@@ -15,9 +15,10 @@ import com.asterion.nexus.NexusVisualLesson.Problem
 import com.asterion.nexus.NexusVisualStill.Purpose
 import java.io.FileDescriptor
 
-/** The system picker grants temporary access for editing. A retained read
- * is taken only for the teaching original, only on approval. The displayed
- * thumbnail is a locator, never a training sample. */
+/** The system picker grants temporary access; a retained SAF read is taken
+ * only on explicit approval. A Library receipt stays tied to the exact
+ * registered local original, not a SAF grant. Neither is training consent.
+ * The displayed thumbnail is a locator, never a training sample. */
 internal object NexusVisualLessonSource {
     class Preview(val uri: Uri, val sha: String, val width: Int, val height: Int, val thumbnail: Bitmap,
                   val cropWidth: Int, val cropHeight: Int) {
@@ -35,16 +36,23 @@ internal object NexusVisualLessonSource {
             throw Problem("Nexus lost access to this original. Choose the same file again to resume.")
     }
 
-    private fun <T> read(c: Context, uri: Uri, retained: Boolean, signal: CancellationSignal,
-                         use: (FileDescriptor, Long) -> T): T {
+    /** The permit decides learning authority; this only checks read availability. */
+    fun hasRead(c: Context, uri: Uri): Boolean =
+        if (NexusVisualLessonLibrary.ownsUri(c, uri)) NexusVisualLessonLibrary.available(c, uri)
+        else NexusCreatorWriting.local(c, uri) && NexusRetainedRead.has(c, uri)
+
+    private fun <T> read(c: Context, uri: Uri, retained: Boolean, signal: CancellationSignal, purpose: Purpose,
+                         use: (FileDescriptor, String) -> T): T {
         signal.throwIfCanceled()
+        if (NexusVisualLessonLibrary.ownsUri(c, uri))
+            return NexusVisualLessonLibrary.read(c, uri, signal, purpose) { fd, receipt -> use(fd, receipt.sha) }
         local(c, uri, retained)
         return checkNotNull(c.contentResolver.openFileDescriptor(uri, "r", signal)).use { input ->
             val fd = input.fileDescriptor
             val stat = Os.fstat(fd)
             if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size <= 0L)
                 throw Problem("Choose a non-empty local picture, not a streaming or virtual file.")
-            val value = use(fd, stat.st_size)
+            val value = use(fd, digest(fd, stat.st_size, signal, purpose))
             signal.throwIfCanceled()
             val latest = Os.fstat(fd)
             if (stat.st_size != latest.st_size || stat.st_mtime != latest.st_mtime || stat.st_ctime != latest.st_ctime)
@@ -69,9 +77,7 @@ internal object NexusVisualLessonSource {
         // the immutable signed recipe sorts the hashes independently.
         val selected = linkedSetOf<String>()
         for (uri in files) {
-            val fingerprint = read(c, uri, false, signal) { fd, size ->
-                digest(fd, size, signal, Purpose.RESERVE)
-            }
+            val fingerprint = read(c, uri, false, signal, Purpose.RESERVE) { _, sha -> sha }
             if (fingerprint == learning.sha || !selected.add(fingerprint))
                 throw Problem("A reserved image is a copy of the lesson or another reserve. Choose independent originals.")
         }
@@ -87,8 +93,8 @@ internal object NexusVisualLessonSource {
     }
 
     fun preview(c: Context, uri: Uri, profile: String, signal: CancellationSignal, fixed: Crop? = null): Preview =
-        read(c, uri, false, signal) { fd, size ->
-            val sha = digest(fd, size, signal, Purpose.PICTURE)
+        read(c, uri, false, signal, Purpose.PICTURE) { fd, sha ->
+            require(profile == "E01" || !NexusVisualLessonLibrary.ownsUri(c, uri))
             NexusVisualLessonVault.allowPreview(c, sha, signal)
             val bounds = options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFileDescriptor(fd, null, bounds)
@@ -132,8 +138,8 @@ internal object NexusVisualLessonSource {
     @Suppress("DEPRECATION") // The FileDescriptor overload without isShareable requires API 31.
     fun detail(c: Context, uri: Uri, expected: String, crop: Crop, signal: CancellationSignal,
                retained: Boolean, frame: NexusVisualFrame? = null,
-               projection: Projection? = null): IntArray = read(c, uri, retained, signal) { fd, size ->
-        if (digest(fd, size, signal, Purpose.RECHECK) != expected)
+               projection: Projection? = null): IntArray = read(c, uri, retained, signal, Purpose.RECHECK) { fd, sha ->
+        if (sha != expected)
             throw Problem("The original changed. Return to the picture and choose it again.")
         signal.throwIfCanceled()
         val region = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))

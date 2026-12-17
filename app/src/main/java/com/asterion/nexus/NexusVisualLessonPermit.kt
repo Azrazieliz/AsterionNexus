@@ -201,6 +201,7 @@ internal object NexusVisualLessonPermit {
         val recipe = Recipe.read(proposed.wire())
         recipe.requireReview(System.currentTimeMillis())
         val selected = Uri.parse(recipe.reference)
+        require(recipe.profile == NexusVisualIntake.Profile.IMAGE || !NexusVisualLessonLibrary.ownsUri(c, selected))
         val reviewed = displayed.copyOf()
         val checked = withContext(Dispatchers.IO) {
             signal.throwIfCanceled()
@@ -237,12 +238,18 @@ internal object NexusVisualLessonPermit {
         }
     }
 
-    /** Only the foreground approval action may take the read grant. */
+    /** Only foreground approval may retain an external read. Library
+     * access remains an exact local receipt, never converted into a grant. */
     fun retain(c: Context, approval: Approved, signal: CancellationSignal) {
         signal.throwIfCanceled()
         approval.requireCurrentWindow(System.currentTimeMillis())
-        require(NexusCreatorWriting.local(c, approval.uri))
-        NexusRetainedRead.retain(c, approval.uri)
+        if (NexusVisualLessonLibrary.ownsUri(c, approval.uri)) {
+            require(approval.profile == "E01")
+            require(NexusVisualLessonSource.hasRead(c, approval.uri))
+        } else {
+            require(NexusCreatorWriting.local(c, approval.uri))
+            NexusRetainedRead.retain(c, approval.uri)
+        }
         val input = approval.reopen(c, signal).first
         NexusVisualLessonVault.keep(c, approval, input, signal)
     }

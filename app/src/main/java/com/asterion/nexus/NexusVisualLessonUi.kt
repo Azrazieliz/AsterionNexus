@@ -81,6 +81,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     var page by mutableStateOf<VisualLessonStep?>(null)
     var choosing by mutableStateOf<String?>(null)
     var source by mutableStateOf<Preview?>(null)
+    var libraryLabel by mutableStateOf<String?>(null)
     var crop by mutableStateOf<Crop?>(null)
     var frame by mutableStateOf<NexusVisualFrame?>(null)
     var pixels by mutableStateOf<IntArray?>(null)
@@ -129,7 +130,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     }
 
     fun clear() {
-        page = null; choosing = null; source = null; crop = null; pixels = null; frame = null
+        page = null; choosing = null; source = null; libraryLabel = null; crop = null; pixels = null; frame = null
         bending = false; guide = null
         from = null; to = null; ink = VISUAL_INK; names = emptyList(); reserved = emptyList()
         lesson = null; saved = null; status = ""; repair = null; frozen = null
@@ -137,11 +138,12 @@ internal class NexusPersonalVisualDraft : ViewModel() {
         allowance = (NexusCreatorSpans.LEGACY_BYTES shr 20).toString()
     }
 
-    fun restoreAccess(approved: Approved) {
+    fun restoreAccess(approved: Approved, library: Boolean = false) {
         clear()
         repair = approved
         page = VisualLessonStep.PICK
-        status = "Reselect the exact learning picture to restore access. You won’t need the reserved files."
+        status = if (library) "Restore the exact original in Library, then check it again. The lesson stays saved."
+            else "Reselect the exact learning picture to restore access. You won’t need the reserved files."
     }
 
     fun detail(window: Crop, selected: IntArray, whole: NexusVisualFrame? = null) {
@@ -189,6 +191,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var awaitingSystem by remember { mutableStateOf(false) }
+    var chooseLibrary by remember { mutableStateOf(false) }
     var acknowledged by remember { mutableStateOf(false) }
     var next by remember(mode) { mutableStateOf<NexusVisualLessonVault.Page?>(null) }
     var before by remember(mode) { mutableStateOf<NexusVisualLessonVault.Cursor?>(null) }
@@ -276,17 +279,19 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         }
     }
 
-    fun locate(uri: Uri) {
+    fun locate(uri: Uri, libraryLabel: String? = null) {
+        val nativeDetail = digital || NexusVisualLessonLibrary.ownsUri(app, uri)
         work("Opening your picture…") { signal ->
             val (preview, area, detail) = withContext(Dispatchers.IO) {
                 val image = NexusVisualLessonSource.preview(app, uri, mode.code, signal)
-                val region = if (digital) image.centered(image.width / 2, image.height / 2) else image.grid
+                val region = if (nativeDetail) image.centered(image.width / 2, image.height / 2) else image.grid
                 Triple(image, region, NexusVisualLessonSource.detail(app, uri, image.sha, region, signal,
-                    retained = false, frame = if (digital) null else image.frame))
+                    retained = false, frame = if (nativeDetail) null else image.frame))
             }
             signal.throwIfCanceled()
             draft.source = preview
-            draft.detail(area, detail, if (digital) null else preview.frame)
+            draft.libraryLabel = libraryLabel
+            draft.detail(area, detail, if (nativeDetail) null else preview.frame)
             draft.reserved = emptyList(); draft.names = emptyList(); draft.frozen = null
             draft.page = VisualLessonStep.DETAIL
         }
@@ -319,12 +324,13 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 pinned.requireCurrentWindow(System.currentTimeMillis())
                 if (selected != null) pinned.restoreRead(app, selected, signal)
                 var pixels: IntArray? = null
-                if (NexusRetainedRead.has(app, image)) pinned.reopen(app, signal) { pixels = it }
+                if (NexusVisualLessonSource.hasRead(app, image)) pinned.reopen(app, signal) { pixels = it }
                 pinned to pixels
             }
             signal.throwIfCanceled()
-            if (restored == null) draft.restoreAccess(signed)
-            else {
+            if (restored == null) {
+                draft.restoreAccess(signed, NexusVisualLessonLibrary.ownsUri(app, signed.uri))
+            } else {
                 draft.saved = signed
                 draft.lesson = signed.recipe
                 draft.pixels = restored
@@ -396,14 +402,14 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                     if (NexusVisualLessonVault.recorded(prior, receipt)) return@withContext VisualResume.CHECK_RESULTS
                     prior.requireCurrentWindow(System.currentTimeMillis())
                     NexusVisualLessonPermit.blocked(app, mode.code)?.let { throw Problem(it) }
-                    if (NexusRetainedRead.has(app, prior.uri)) VisualResume.CHECK_ORIGINAL else VisualResume.RESTORE_READ
+                    if (NexusVisualLessonSource.hasRead(app, prior.uri)) VisualResume.CHECK_ORIGINAL else VisualResume.RESTORE_READ
                 }
                 signal.throwIfCanceled()
                 if (active !== signal || draft.lesson !== lesson || draft.saved !== prior) return@work
                 if (!foreground()) throw Problem("Return to the saved lesson and resume when ready.")
                 when (route) {
                     VisualResume.RESTORE_READ -> {
-                        draft.restoreAccess(prior)
+                        draft.restoreAccess(prior, NexusVisualLessonLibrary.ownsUri(app, prior.uri))
                         return@work
                     }
                     VisualResume.CHECK_RESULTS -> {
@@ -506,8 +512,22 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             Button(enabled = idle, onClick = { choose("new") }) {
                 Text(if (digital) "Choose a palette picture" else "Choose a picture")
             }
-            Text("Choose under Internal storage or SD card, not Recents.", style = MaterialTheme.typography.bodySmall)
+            if (!digital) TextButton(enabled = idle && !chooseLibrary, onClick = {
+                if (foreground()) chooseLibrary = true
+            }) { Text("Choose from Library") }
+            Text("For the device picker, choose Internal storage or SD card, not Recents.", style = MaterialTheme.typography.bodySmall)
         }
+    }
+
+    if (!digital && chooseLibrary) {
+        NexusVisualLessonLibraryPicker(close = { chooseLibrary = false }) { uri, label ->
+            chooseLibrary = false
+            if (idle && foreground() && (current == null || current == VisualLessonStep.PICK) && draft.repair == null) {
+                draft.page = VisualLessonStep.PICK
+                locate(uri, label)
+            }
+        }
+        return
     }
 
     if (current == null || draft.choosing != null) return
@@ -533,10 +553,21 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 if (active != null || draft.recording) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (current) {
-                        VisualLessonStep.PICK -> if (draft.repair != null) {
-                            Text(localVisualFileLabel(checkNotNull(draft.repair).uri))
-                            TextButton(enabled = idle, onClick = { choose("repair") }) { Text("Restore access to the same picture") }
-                        } else Button(enabled = idle, onClick = { choose("new") }) { Text("Choose a picture") }
+                        VisualLessonStep.PICK -> {
+                            val repair = draft.repair
+                            if (repair != null && NexusVisualLessonLibrary.ownsUri(app, repair.uri)) {
+                                Text("Saved Library original")
+                                TextButton(enabled = idle, onClick = { reopen(repair) }) { Text("Check exact original again") }
+                            } else if (repair != null) {
+                                Text(localVisualFileLabel(repair.uri))
+                                TextButton(enabled = idle, onClick = { choose("repair") }) { Text("Restore access to the same picture") }
+                            } else {
+                                Button(enabled = idle, onClick = { choose("new") }) { Text("Choose a picture") }
+                                if (!digital) TextButton(enabled = idle, onClick = {
+                                    if (foreground()) chooseLibrary = true
+                                }) { Text("Choose from Library") }
+                            }
+                        }
                         VisualLessonStep.DETAIL -> VisualLessonArea(draft, digital, idle, ::selectArea)
                         VisualLessonStep.EDIT -> if (digital)
                             NexusVisualLightEditor(draft, idle, reserve = { choose("reserve") })
@@ -572,7 +603,7 @@ private fun VisualLessonArea(draft: NexusPersonalVisualDraft, digital: Boolean, 
             NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Selected detail", Modifier.width(96.dp))
             Text(if (digital) "Choose two colors here for your virtual scene. This isn’t camera calibration."
                 else "This lesson uses the selected " + crop.width + " × " + crop.height +
-                    " pixels, starting at column " + (crop.x + 1) + ", row " + (crop.y + 1) + ".",
+                    " pixels, starting at column " + (crop.x + 1) + ", row " + (crop.y + 1) + ". The rest of the picture is not used.",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         }
         if (!digital && reduced) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -692,7 +723,10 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         }
     }
-    Text((if (lesson.light == null) "" else "Palette: ") + localVisualFileLabel(Uri.parse(lesson.reference)) + " · " +
+    val reference = Uri.parse(lesson.reference)
+    val library = NexusVisualLessonLibrary.ownsUri(LocalContext.current, reference)
+    val label = if (library) draft.libraryLabel ?: "Saved Library original" else localVisualFileLabel(reference)
+    Text((if (lesson.light == null) "" else "Palette: ") + label + " · " +
         teaching.pair.coverage.count { it == 'E' } + " changed pixels", style = MaterialTheme.typography.bodyMedium)
     if (lesson.frame == null && lesson.light == null)
         Text("Original-size detail: " + lesson.crop.width + " × " + lesson.crop.height + " at column " +
@@ -714,7 +748,8 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
             if (end < draft.names.size) TextButton(onClick = { first = end }) { Text("Next names") }
         }
     }
-    val keep = if (lesson.light != null) "Keep read access to the palette and save this digital study on the phone."
+    val keep = if (library) "Use this exact local Library original for this signed lesson only."
+        else if (lesson.light != null) "Keep read access to the palette and save this digital study on the phone."
         else if (lesson.frame != null) "Keep read access to the original and save this whole-picture lesson on the phone."
         else "Keep read access to the teaching image and save its marked detail on this phone."
     Text(keep + " Up to " +
