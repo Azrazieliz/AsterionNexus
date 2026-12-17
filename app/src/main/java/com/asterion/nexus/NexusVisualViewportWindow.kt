@@ -11,6 +11,15 @@ internal data class NexusVisualViewportWindow(val left: Int, val top: Int, val w
             width <= MAX_EDGE && height <= MAX_EDGE && pixels <= MAX_PIXELS)
     }
 
+    /** Move by source pixels, keeping the same orientation and sampling.
+     * Promotion of a position at an image edge must not create blank pixels. */
+    fun panBy(originalWidth: Int, originalHeight: Int, dx: Int, dy: Int): NexusVisualViewportWindow {
+        requireInside(originalWidth, originalHeight)
+        return copy(
+            left = (left.toLong() + dx).coerceIn(0L, (originalWidth - width).toLong()).toInt(),
+            top = (top.toLong() + dy).coerceIn(0L, (originalHeight - height).toLong()).toInt())
+    }
+
     companion object {
         const val MAX_EDGE = 1_024
         const val MAX_PIXELS = 512L * 1_024L
