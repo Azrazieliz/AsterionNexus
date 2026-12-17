@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -39,7 +45,8 @@ import kotlin.math.roundToInt
  * Panning never changes what a lesson uses until the owner selects a location. */
 @Composable
 internal fun NexusVisualOriginalPreview(source: Preview, crop: Crop?, enabled: Boolean,
-                                        choose: (Crop) -> Unit, retained: Boolean = false) {
+                                        choose: (Crop) -> Unit, retained: Boolean = false,
+                                        detailAction: String = "Use this location") {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val fallback = IntOffset(source.width / 2, source.height / 2)
     val selected = crop?.let { IntOffset(it.x + it.width / 2, it.y + it.height / 2) } ?: fallback
@@ -115,7 +122,16 @@ internal fun NexusVisualOriginalPreview(source: Preview, crop: Crop?, enabled: B
                 CustomAccessibilityAction("Pan right") { move((request?.width ?: 1) / 2, 0) },
                 CustomAccessibilityAction("Pan up") { move(0, -(request?.height ?: 1) / 2) },
                 CustomAccessibilityAction("Pan down") { move(0, (request?.height ?: 1) / 2) })
-        }.pointerInput(source, enabled) {
+        }.onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) false
+            else when (event.key) {
+                Key.DirectionLeft -> move(-(request?.width ?: 1) / 2, 0)
+                Key.DirectionRight -> move((request?.width ?: 1) / 2, 0)
+                Key.DirectionUp -> move(0, -(request?.height ?: 1) / 2)
+                Key.DirectionDown -> move(0, (request?.height ?: 1) / 2)
+                else -> false
+            }
+        }.focusable(enabled).pointerInput(source, enabled) {
             if (enabled) {
                 detectDragGestures(onDragStart = { dragging = Offset.Zero },
                     onDragEnd = {
@@ -152,7 +168,7 @@ internal fun NexusVisualOriginalPreview(source: Preview, crop: Crop?, enabled: B
         if (crop != null && request != null && shown != null) {
             TextButton(enabled = enabled, onClick = {
                 choose(source.centered(request.left + request.width / 2, request.top + request.height / 2))
-            }) { Text("Use this location") }
+            }) { Text(detailAction) }
         }
     }
 }
@@ -166,7 +182,8 @@ internal fun NexusVisualRetainedOriginal(recipe: NexusVisualLesson.Recipe, curre
     var open by remember(recipe, retained) { mutableStateOf(false) }
     var failure by remember(recipe, retained, open) { mutableStateOf(false) }
     TextButton(enabled = enabled, onClick = { open = !open }) {
-        Text(if (open) "Hide original picture" else "Show original picture")
+        val label = if (recipe.light != null) "palette original" else "original picture"
+        Text((if (open) "Hide " else "Show ") + label)
     }
     if (!open) return
     val reusable = current?.takeIf { it.uri.toString() == recipe.reference && it.sha == recipe.original }
