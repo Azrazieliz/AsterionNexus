@@ -54,7 +54,7 @@ object AsterionContentSuggestions {
         return (matches.size*14+if(matches.size>1)8 else 0) to
             "Related: "+matches.take(3).joinToString(", ")
     }
-    private fun following(a:Activity):List<String>{
+    private fun following(a:Context):List<String>{
         val user=a.getSharedPreferences("asterion_recommendations",0)
             .getString("interests","").orEmpty().split('\n',',',';')
         // A failed or not-yet-migrated donor database must not disable every recommendation.
@@ -74,7 +74,14 @@ object AsterionContentSuggestions {
         val hasMore get()=next!=null
     }
     internal data class DiscoveryCursor(val through:Long,val asOf:Long,val area:String,val query:String,
-        val terms:List<Pair<String,Int>>,val position:SourceIndexDb.DiscoveryPosition)
+        val terms:List<Pair<String,Int>>,val position:SourceIndexDb.DiscoveryPosition?,
+        val floor:Long?=null,val localOnly:Boolean=false){
+        /** Finish the exact ranked row range first. A sparse/empty range can
+         * advance without inventing a rank or skipping a lower rowid. */
+        fun nextRange():DiscoveryCursor?=floor?.takeIf{it>0L&&it<through}?.let{
+            copy(through=it,position=null,floor=null)
+        }
+    }
     internal data class Choice(val identity:String,val title:String,val accepted:Boolean,val updatedAt:Long)
 
     // Keep explicitly local interests out of the old creator-search field:
@@ -247,11 +254,18 @@ object AsterionContentSuggestions {
 
     /** Local candidate discovery, not a second view of previously downloaded previews.
      * The queued flags are evidence of submission, not proof of acquisition. */
-    internal fun discoveryPage(a:Activity,mode:String,query:String,after:DiscoveryCursor?,
-                             pageSize:Int=40,includeConnected:Boolean=false):DiscoveryPage{
-        require(pageSize in 1..80&&(after==null||after.area==mode&&after.query==query))
+    internal fun discoveryPage(a:Context,mode:String,query:String,after:DiscoveryCursor?,
+                              pageSize:Int=40,includeConnected:Boolean=false,
+                              signal:android.os.CancellationSignal?=null,localOnly:Boolean=false):DiscoveryPage{
+        require(pageSize in 1..80&&(after==null||after.area==mode&&after.query==query&&after.localOnly==localOnly))
+        signal?.throwIfCanceled()
         val areas=areas(mode)
-        val evidence=preferenceEvidence(a)
+        // Optional preference donors may be busy. A reduced pass still uses
+        // explicit feedback and interests, and must never omit dismissal,
+        // queue, retirement or registration checks.
+        val evidence=if(localOnly)Evidence(emptyList(),emptyList(),emptyList(),choices(a),interestTerms(interests(a).text))
+            else preferenceEvidence(a)
+        signal?.throwIfCanceled()
         val terms=after?.terms?:catalogueTerms(evidence)
         val candidates=ArrayList<IndexedItem>(pageSize)
         val unique=HashSet<String>()
@@ -260,34 +274,38 @@ object AsterionContentSuggestions {
             val asOf=after?.asOf?:System.currentTimeMillis()
             val through=after?.through?:db.titleCandidateEnd()
             var position=after?.position
+            val floor=if(includeConnected)after?.floor?:db.discoveryFloor(through,signal) else null
+            val range=DiscoveryCursor(through,asOf,mode,query,terms,position,floor,localOnly)
+            fun finishRange()=DiscoveryPage(ranked(candidates,evidence),range.nextRange(),inspected)
             // Short foreground scan with a reusable exact cursor. Excluded
             // candidates do not occupy the display quota or exhaust later pages.
             val scanLimit=512
             while(inspected<scanLimit&&candidates.size<pageSize){
                 val extent=minOf(128,scanLimit-inspected)
                 val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms,
-                    includeConnected=includeConnected&&terms.isNotEmpty())
-                if(rows.isEmpty())return DiscoveryPage(ranked(candidates,evidence),null,inspected)
+                    includeConnected=includeConnected&&terms.isNotEmpty(),floor=floor,signal=signal)
+                if(rows.isEmpty())return finishRange()
                 // Only open donor queues for plausible matches. An unrelated
                 // video database must not disable book and artwork suggestions.
                 val scoped=rows.take(extent).map{it.item}.filter{
                     SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)
                 }
                 val related=ranked(scoped,evidence).mapTo(hashSetOf()){it.url}
-                val relevant=available(a,mode,scoped.filter{it.url in related}).mapTo(hashSetOf()){it.url}
+                signal?.throwIfCanceled()
+                val relevant=available(a,mode,scoped.filter{it.url in related},signal).mapTo(hashSetOf()){it.url}
                 for((index,row)in rows.take(extent).withIndex()){
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
                     inspected++;position=row.position
                     if(row.item.url in relevant&&unique.add(SearchRanking.discoveryKey(row.item.url)))candidates.add(row.item)
                     if(candidates.size==pageSize){
-                        val next=if(index+1<rows.size)DiscoveryCursor(through,asOf,mode,query,terms,row.position)else null
+                        val next=if(index+1<rows.size)range.copy(position=row.position) else range.nextRange()
                         return DiscoveryPage(ranked(candidates,evidence),next,inspected)
                     }
                 }
-                if(rows.size<=extent)return DiscoveryPage(ranked(candidates,evidence),null,inspected)
+                if(rows.size<=extent)return finishRange()
             }
             return DiscoveryPage(ranked(candidates,evidence),
-                position?.let{DiscoveryCursor(through,asOf,mode,query,terms,it)},inspected)
+                position?.let{range.copy(position=it)},inspected)
         }
     }
 
@@ -302,15 +320,17 @@ object AsterionContentSuggestions {
     private var coreCacheAt = -1L
     private var coreCacheRevision:String?=null
 
-    @Synchronized private fun coreTerms():List<String>{
+    // Never hold the owner preference monitor during optional Core I/O.
+    private val coreLock=Any()
+    private fun coreTerms():List<String> = synchronized(coreLock){
         // Core already has a managed startup. Do not initialize the neural
         // runtime concurrently from a catalogue page or trigger model loading.
-        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return emptyList()
+        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return@synchronized emptyList()
         val now=android.os.SystemClock.elapsedRealtime()
-        return runCatching{
+        runCatching{
             val runtime=com.ailm.android.runtime.StandaloneRuntime
             val revision=runtime.nexusRecommendationRevision()
-            if(coreCacheRevision==revision&&coreCacheAt>=0L&&now-coreCacheAt<120_000L)return coreCache
+            if(coreCacheRevision==revision&&coreCacheAt>=0L&&now-coreCacheAt<120_000L)return@synchronized coreCache
             val terms=runtime.nexusRecommendationTerms()
             check(revision==runtime.nexusRecommendationRevision())
             coreCache=terms
@@ -325,7 +345,7 @@ object AsterionContentSuggestions {
         }
     }
 
-    private fun preferenceEvidence(a:Activity):Evidence{
+    private fun preferenceEvidence(a:Context):Evidence{
         val library=runCatching{
             val registry=NexusRegistry(a)
             registry.recentContinuation(true,8).map{it.name().substringBeforeLast('.')}+
@@ -352,7 +372,8 @@ object AsterionContentSuggestions {
         return true
     }
 
-    private fun available(a:Activity,mode:String,indexed:List<IndexedItem>):List<IndexedItem>{
+    private fun available(a:Context,mode:String,indexed:List<IndexedItem>,
+                          signal:android.os.CancellationSignal?=null):List<IndexedItem>{
         if(indexed.isEmpty())return emptyList()
         val registered=if(indexed.any{it.discoveryQuery!=null})NexusSourceScope.registeredHosts(a) else emptySet()
         val placements=areas(mode)
@@ -363,9 +384,11 @@ object AsterionContentSuggestions {
                     (!RegistrationMedia.videoArea(mode)||RegistrationMedia.videoCatalogue(site))
             }.mapTo(hashSetOf()){it.url}
         }else emptySet()
+        val admissible=indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&eligible(it,mode,registered)}
+        if(admissible.isEmpty())return emptyList()
         val checked=SearchResultsDb(a).use{saved->
-            indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&
-                eligible(it,mode,registered)&&!saved.hasQueuedUrl(it.url)}
+            val submitted=saved.queuedKeys(admissible.map{it.url},signal)
+            admissible.filterNot{SearchRanking.canonicalKey(it.url) in submitted}
         }
         fun video(x:IndexedItem)=x.kind in setOf("video","provider_video")
         if(checked.none(::video))return checked
@@ -415,7 +438,8 @@ object AsterionContentSuggestions {
     private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.personal+evidence.follows,evidence.library,
         evidence.feedback.filter{it.accepted}.sortedByDescending{it.updatedAt}.take(24).map{it.title})
 
-    /** Home and Discover use the same globally ordered candidate ledger. */
+    /** Home uses the global public ordering. The connected Suggestions
+     * surface ranks consecutive bounded ranges of that same ledger. */
     fun homeRecommendations(a:Activity):List<Pick> =
         discoveryPage(a,"ALL","",null,12).picks
 

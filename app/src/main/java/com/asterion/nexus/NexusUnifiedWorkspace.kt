@@ -1560,6 +1560,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var discoveryHasMore by remember(feedKey){mutableStateOf(false)}
     var loadFailed by remember(feedKey){mutableStateOf(false)}
     var emptyPageCount by remember(feedKey){mutableIntStateOf(0)}
+    var localProfile by remember(feedKey){mutableStateOf(false)}
+    var tryingLocal by remember(feedKey){mutableStateOf(false)}
+    var loadStopped by remember(feedKey){mutableStateOf(false)}
+    var readJob by remember(feedKey){mutableStateOf<Job?>(null)}
     data class FeedBatch(val entries:List<NexusUnifiedEntry>,val sources:List<IndexedSource>,
         val more:Boolean,val next:SourceIndex.NexusCatalogueCursor?=null,val scanned:Int=0,
         val recommendationNext:AsterionContentSuggestions.DiscoveryCursor?=null)
@@ -1572,31 +1576,51 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
     }
     LaunchedEffect(feedKey,catalogPage,retryLoad){
-        busy=true;loadFailed=false
+        val owner=checkNotNull(kotlin.coroutines.coroutineContext[Job])
+        readJob=owner
+        busy=true;loadFailed=false;loadStopped=false;tryingLocal=false
         val pageNumber=catalogPage
         val first=pageNumber==0
         val cursor=if(first)null else catalogueNext
         val recommendationCursor=if(first)null else suggestionNext
         val previousSources=providers
-        try{
-            val batch=withTimeoutOrNull(8000L){runInterruptible(Dispatchers.IO){
+        val app=ctx.applicationContext
+        suspend fun readPage(localOnly:Boolean,timeout:Long):FeedBatch?{
+            val cancel=android.os.CancellationSignal()
+            return NexusRetainedRead.await(timeout,cancel::cancel){
                 if(suggestions){
-                    val page=AsterionContentSuggestions.discoveryPage(ctx,feedKey.area,feedKey.query,
-                        recommendationCursor,includeConnected=true)
+                    val page=AsterionContentSuggestions.discoveryPage(app,feedKey.area,feedKey.query,
+                        recommendationCursor,includeConnected=true,signal=cancel,localOnly=localOnly)
                     check(page.next==null||page.next!=recommendationCursor){"Recommendation cursor did not advance"}
                     FeedBatch(page.picks.map{it.suggestionEntry()},emptyList(),page.hasMore,
                         scanned=page.scanned,recommendationNext=page.next)
                 }else{
-                    val page=SourceIndex.nexusCatalogueSlice(ctx,feedKey.query,feedKey.area,feedKey.source,cursor)
+                    val page=SourceIndex.nexusCatalogueSlice(app,feedKey.query,feedKey.area,feedKey.source,cursor)
                     check(page.next==null||page.next!=cursor){"Catalogue cursor did not advance"}
-                    val sources=if(first||feedKey.source!=null)SourceIndex.status(ctx,feedKey.area) else previousSources
+                    val sources=if(first||feedKey.source!=null)SourceIndex.status(app,feedKey.area) else previousSources
                     FeedBatch(page.entries.map{it.nexusEntry()},sources,page.next!=null,page.next,page.scanned)
                 }
-            }}?:run{
-                message=if(suggestions)"Retained recommendations took too long to read" else "Saved catalogue took too long to read"
+            }
+        }
+        try{
+            // A reduced profile is safe only at the start of a new scan:
+            // never splice results into an existing full-profile cursor.
+            val rescue=suggestions&&first&&rows.isEmpty()
+            var reduced=recommendationCursor?.localOnly==true
+            val normal=readPage(reduced,if(rescue)3000L else 8000L)
+            val batch=if(normal!=null)normal else if(rescue&&owner.isActive){
+                tryingLocal=true
+                reduced=true
+                readPage(true,5000L)
+            }else null
+            if(!owner.isActive||readJob!==owner)return@LaunchedEffect
+            if(batch==null){
+                message=if(suggestions)"Saved suggestions are taking too long. Retry this page or search separately."
+                    else "Saved catalogue took too long to read"
                 loadFailed=true
                 return@LaunchedEffect
             }
+            localProfile=reduced
             val before=if(first)0 else rows.size
             val missing=!suggestions&&feedKey.source!=null&&batch.sources.none{it.url==feedKey.source}
             val combined=when{
@@ -1610,9 +1634,16 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             catalogueNext=batch.next.takeUnless{missing};suggestionNext=batch.recommendationNext
             catalogueScanned=(if(first)0 else catalogueScanned)+batch.scanned
             message=""
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){message="Catalogue unavailable: "+e.javaClass.simpleName;loadFailed=true}
-        finally{busy=false}
+        }catch(e:Exception){
+            if(!owner.isActive)throw e
+            if(readJob===owner){
+                message=if(suggestions)"Saved suggestions couldn’t be read. Retry this page or search separately."
+                    else "The saved catalogue couldn’t be read. Retry this page."
+                loadFailed=true
+            }
+        }finally{
+            if(readJob===owner){busy=false;tryingLocal=false;readJob=null}
+        }
     }
     DisposableEffect(Unit){onDispose{onlineRefresh?.cancel()}}
     fun refreshDiscovery(){
@@ -1869,6 +1900,26 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }){Text("Sources")}
             }
         }
+        if(suggestions&&busy&&!updatingQuery){
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(when{
+                    tryingLocal->"Trying saved interests and searches…"
+                    catalogueScanned>0->"Checking more suggestions · $catalogueScanned checked"
+                    else->"Checking saved suggestions…"
+                },modifier=Modifier.weight(1f),fontSize=13.sp,color=C_MUTED)
+                TextButton(enabled=readJob!=null,onClick={
+                    readJob?.cancel()
+                    loadStopped=true;loadFailed=true;busy=false;message="Suggestion check stopped."
+                }){Text("Stop")}
+            }
+        }else if(suggestions&&localProfile&&!updatingQuery){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("Using saved interests, preferences and searches only.",modifier=Modifier.weight(1f),
+                    fontSize=12.sp,color=C_MUTED)
+                TextButton(onClick={catalogPage=0;retryLoad++}){Text("Retry full profile")}
+            }
+        }
         if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
         NexusOriginalNotice(admission,surface,onRoute)
@@ -1919,13 +1970,13 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            if(rows.isEmpty()&&busy)item(span=StaggeredGridItemSpan.FullLine){
-                Text(if(suggestions)"Reading retained recommendations…" else "Reading the saved catalogue…",
-                    color=C_MUTED,modifier=Modifier.padding(16.dp))
+            if(!suggestions&&rows.isEmpty()&&busy)item(span=StaggeredGridItemSpan.FullLine){
+                Text("Reading the saved catalogue…",color=C_MUTED,modifier=Modifier.padding(16.dp))
             }
             if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Text(when{
+                        suggestions&&loadStopped->"Suggestions paused"
                         suggestions&&loadFailed->"Recommendations unavailable"
                         suggestions&&discoveryHasMore->"No matches in the scanned results"
                         suggestions&&appliedQuery.isNotBlank()->"No suggestions match this filter"
@@ -1940,13 +1991,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }){Text("Clear suggestion search")}
                     if(suggestions&&!loadFailed&&catalogQuery.isBlank()){
                         if(area!="ALL")TextButton(onClick={area="ALL"}){Text("Show all categories")}
-                        if(!discoveryHasMore){
+                        if(!discoveryHasMore)
                             Text("Add interests to match titles from your enabled sites, or search once and choose Keep or watch → Keep in Suggestions.",
                                 color=C_MUTED,fontSize=13.sp)
-                            if(onRoute!=null)Button(onClick={onRoute("Search")}){Text("External search")}
-                            TextButton(enabled=!preference.busy,onClick={preference.loadInterests(ctx)}){Text("My interests")}
-                            TextButton(onClick={watchList=true}){Text("Watched searches")}
-                        }
+                    }
+                    if(suggestions){
+                        if(onRoute!=null)Button(onClick={onRoute("Search")}){Text("External search")}
+                        TextButton(enabled=!preference.busy,onClick={preference.loadInterests(ctx)}){Text("My interests")}
+                        TextButton(onClick={watchList=true}){Text("Watched searches")}
                     }
                     if(!suggestions){
                         Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
@@ -1963,7 +2015,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     emptyPageCount=0
                     if(loadFailed)retryLoad++ else catalogPage++
                 },modifier=Modifier.fillMaxWidth()){
-                    Text(when{busy->"Loading more";loadFailed->"Retry retained recommendations"
+                    Text(when{busy->"Loading more";loadStopped->"Resume suggestions";loadFailed->"Retry retained recommendations"
                         rows.isEmpty()->"Scan more saved suggestions";else->"More recommendations"})
                 }
             }else if(!suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
