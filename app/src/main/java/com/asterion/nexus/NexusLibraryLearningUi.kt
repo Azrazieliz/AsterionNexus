@@ -69,8 +69,11 @@ internal object NexusLibraryLearningPresentation {
             NexusLibraryLearningApproval.BATCH_SIZE), safe)
     }
 
-    fun supports(profile: String, project: String?): Boolean =
-        project == null && NexusLibraryLearningApproval.supports(profile) && NexusLibraryLearningExecution.supports(profile)
+    // The Astra workspace uses an empty ID for Independent work. Direct tool
+    // entry can also omit the project extra; neither is a project grant.
+    fun supports(profile: String, project: String?,
+                 storedLearningAvailable: (String) -> Boolean = NexusLibraryLearningExecution::supports): Boolean =
+        project.isNullOrEmpty() && NexusLibraryLearningApproval.supports(profile) && storedLearningAvailable(profile)
 }
 
 /** Keeps the existing single-study form reachable without enrolling anything. */

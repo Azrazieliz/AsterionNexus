@@ -3,6 +3,7 @@ package com.asterion.nexus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusLibraryLearningPresentationTest {
@@ -18,10 +19,16 @@ class NexusLibraryLearningPresentationTest {
             NexusLibraryLearningPresentation.budget(Long.MAX_VALUE))
     }
 
-    @Test fun unsupportedToolsAndProjectWorkspacesDoNotAdvertiseLibraryLearning() {
-        assertFalse(NexusLibraryLearningPresentation.supports("E07", null))
-        assertFalse(NexusLibraryLearningPresentation.supports("E09", null))
-        assertFalse(NexusLibraryLearningPresentation.supports("E01", "exact-project"))
-        assertFalse(NexusLibraryLearningPresentation.supports("E02", ""))
+    @Test fun independentWorkIsRecognizedWithAnEmptyOrMissingProjectExtra() {
+        assertTrue(NexusLibraryLearningPresentation.supports("E01", "") { true })
+        assertTrue(NexusLibraryLearningPresentation.supports("E02", null) { true })
+    }
+
+    @Test fun excludedToolsProjectWorkspacesAndMissingNativeAbiDoNotAdvertiseLibraryLearning() {
+        assertFalse(NexusLibraryLearningPresentation.supports("E07", null) { true })
+        assertFalse(NexusLibraryLearningPresentation.supports("E09", "") { true })
+        assertFalse(NexusLibraryLearningPresentation.supports("E01", "exact-project") { true })
+        assertFalse(NexusLibraryLearningPresentation.supports("E02", " ") { true })
+        assertFalse(NexusLibraryLearningPresentation.supports("E02", "") { false })
     }
 }
