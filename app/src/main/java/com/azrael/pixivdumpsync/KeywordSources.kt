@@ -570,8 +570,8 @@ object KeywordSources {
     }
 
     private const val PUBLIC_ORGANIC="li.b_algo, #b_results .b_algo"
-    private const val PUBLIC_UNAVAILABLE=
-        "#b_captcha, #captcha, #challenge-form, form[action*=captcha], input[name=captcha], input[type=password]"
+    private const val PUBLIC_CHALLENGE=
+        "#b_captcha, #captcha, #challenge-form, form[action*=captcha], input[name=captcha]"
     private const val PUBLIC_NO_MATCH="#b_results > .b_no, #b_results > .b_noResults"
 
     internal data class GeneralWebPage(val hits:List<RankedHit>,val nextFirst:Long?,
@@ -585,10 +585,15 @@ object KeywordSources {
     internal fun publicWebPage(html:String,query:String,first:Long):GeneralWebPage{
         val base=generalWebAddress(query,first)
         val doc=Jsoup.parse(html,base)
-        check(doc.selectFirst(PUBLIC_UNAVAILABLE)==null){
+        check(doc.selectFirst(PUBLIC_CHALLENGE)==null){
             "The public index requires access verification. No alternate request was sent."
         }
         val hits=organicLinks(doc,base,false)
+        // A regular results page may carry an unused account dialog.
+        // On an otherwise empty response, don't try RSS past a sign-in form.
+        check(hits.isNotEmpty()||doc.selectFirst("input[type=password]")==null){
+            "The public index requires sign-in. No alternate request was sent."
+        }
         val step=indexStep(doc,base,query,first,30,PUBLIC_ORGANIC)
         // A 200 response, absent cards or a provider shell is not evidence
         // of a successful zero-result search. Require the index's empty state.

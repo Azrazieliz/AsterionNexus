@@ -205,6 +205,7 @@ class GeneralPublicWebSearchTest {
               <article class="b_algo b_ad"><h2><a href="https://ad.example/">Sponsored</a></h2></article>
               <article class="generic"><h2><a href="https://footer.example/">Unrelated</a></h2></article>
             </main>
+            <form hidden><input type="password"></form>
         """.trimIndent()
         val result=KeywordSources.readGeneralWeb("AI",1L){address,rss->
             assertFalse(rss)
