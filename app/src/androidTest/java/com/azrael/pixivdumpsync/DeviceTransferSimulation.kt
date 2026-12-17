@@ -110,6 +110,11 @@ class DeviceTransferSimulation:Instrumentation() {
                         com.azrael.galleryflow.NexusGalleryReceiptRecoveryFixture.run(this,args,::status)
                         "NEXUS_OFFLINE_GALLERY_RECEIPT_RECOVERY_PASS"
                     }
+                    setOf("nexus_visual_library_fixture","nexus_expected_revision")->{
+                        require(args.getString("nexus_visual_library_fixture")=="true"){"Invalid visual Library fixture selector"}
+                        com.asterion.nexus.NexusVisualLessonLibraryFixture.run(this,args,::status)
+                        "NEXUS_OFFLINE_VISUAL_LIBRARY_PASS"
+                    }
                     else->error("Unsupported or mixed isolated fixture arguments")
                 }
                 status(pass)
