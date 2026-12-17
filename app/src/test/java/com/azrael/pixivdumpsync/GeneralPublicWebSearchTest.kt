@@ -192,4 +192,97 @@ class GeneralPublicWebSearchTest {
         assertEquals(2,hits.size)
         assertEquals("https://www.nasa.gov/",hits.first().url)
     }
+
+    @Test fun percentEscapedCanonicalLinksAndOtherOrganicCardsRemainSearchable(){
+        val ordinary="https://publisher.example/journals"
+        val token=java.util.Base64.getUrlEncoder().encodeToString(ordinary.toByteArray(Charsets.UTF_8))
+            .replace("=","%3D")
+        assertTrue(token.contains("%3D"))
+        val href="https://www.bing.com/ck/a?u=a1"+token
+        val html="""
+            <main id="b_results">
+              <article class="b_algo"><h2><a href="$href">AI</a></h2></article>
+              <article class="b_algo b_ad"><h2><a href="https://ad.example/">Sponsored</a></h2></article>
+              <article class="generic"><h2><a href="https://footer.example/">Unrelated</a></h2></article>
+            </main>
+        """.trimIndent()
+        val result=KeywordSources.readGeneralWeb("AI",1L){address,rss->
+            assertFalse(rss)
+            assertEquals(KeywordSources.generalWebIndexUrl("AI",0),address)
+            html
+        }
+        assertEquals(listOf(ordinary),result.hits.map{it.url})
+        assertEquals("AI",result.hits.single().title)
+        assertFalse(result.noMatch)
+        assertNull(KeywordSources.generalPublisherUrl(href+"&%75=a1"+token))
+        assertNull(KeywordSources.generalPublisherUrl(href.replace("%3D","%253D")))
+        assertNull(KeywordSources.generalPublisherUrl(href+"#wrapper"))
+    }
+
+    @Test fun explicitNoMatchesDoesNotRetryButUnknownFirstPageCanUseSameIndexRss(){
+        var calls=0
+        val absent=KeywordSources.readGeneralWeb("unmatched neutral query",1L){_,rss->
+            calls++
+            assertFalse(rss)
+            """<ol id="b_results"><li class="b_no">No results found</li></ol>"""
+        }
+        assertEquals(1,calls)
+        assertTrue(absent.noMatch)
+        assertTrue(absent.hits.isEmpty())
+        assertFalse(absent.incomplete)
+
+        val requested=mutableListOf<Pair<String,Boolean>>()
+        val query="public astronomy"
+        val recovered=KeywordSources.readGeneralWeb(query,1L){url,rss->
+            requested+=url to rss
+            if(!rss) "<html><body><main id='b_results'></main></body></html>"
+            else """
+              <rss version="2.0"><channel><title>Results</title>
+               <item><title>Astronomy paper</title><link>https://publisher.example/article</link></item>
+              </channel></rss>
+            """.trimIndent()
+        }
+        val html=KeywordSources.generalWebIndexUrl(query,0)
+        assertEquals(listOf(html to false,(html+"&format=rss") to true),requested)
+        assertEquals(listOf("https://publisher.example/article"),recovered.hits.map{it.url})
+        assertFalse(recovered.noMatch)
+        assertTrue(recovered.incomplete)
+        assertNull(recovered.nextFirst)
+    }
+
+    @Test fun accessChecksTransportFailuresAndUnknownLaterPagesNeverFallBack(){
+        for(blocked in listOf(
+            """<ol id="b_results"><li class="b_no">No results</li></ol><form id="b_captcha"></form>""",
+            """<form action="/account/signin"><input type="password"></form>"""
+        )){
+            var calls=0
+            assertThrows(IllegalStateException::class.java){
+                KeywordSources.readGeneralWeb("public astronomy",1L){_,rss->
+                    calls++
+                    assertFalse(rss)
+                    blocked
+                }
+            }
+            assertEquals(1,calls)
+        }
+        var failed=0
+        assertThrows(java.io.IOException::class.java){
+            KeywordSources.readGeneralWeb("public astronomy",1L){_,rss->
+                failed++
+                assertFalse(rss)
+                throw java.io.IOException("HTTP 403")
+            }
+        }
+        assertEquals(1,failed)
+        val requests=mutableListOf<String>()
+        assertThrows(IllegalStateException::class.java){
+            KeywordSources.readGeneralWeb("public astronomy",41L){url,rss->
+                assertFalse(rss)
+                requests+=url
+                "<main id='b_results'></main>"
+            }
+        }
+        assertEquals(1,requests.size)
+        assertTrue(requests.single().endsWith("first=41"))
+    }
 }
