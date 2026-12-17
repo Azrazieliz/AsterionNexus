@@ -36,11 +36,13 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         // Learn opens the real authoring form, not a second intermediary
         // screen. A continued Activity keeps its existing editor state.
         if(savedInstanceState==null && !intent.getBooleanExtra(PRODUCTION,false))writing?.open?.value=true
+        val project = intent.getStringExtra("project")
+        val libraryAvailable = NexusLibraryLearningPresentation.supports(profile, project)
         setContent {
             NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
-                val project = intent.getStringExtra("project")
+                var libraryLearning by rememberSaveable(profile) { mutableStateOf(false) }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
                 if(intent.getBooleanExtra(PRODUCTION,false)){
@@ -53,11 +55,23 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,intent.getStringExtra("project")))}){Text("Open Results")}
                         }
                     }
+                } else if (libraryAvailable && libraryLearning) {
+                    NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile) { libraryLearning = false }
                 } else if (writing != null && writing.open.value) {
-                    NexusFirstWritingPage(protect, retained = writing) { result ->
-                        writing.open.value = false
-                        if (result != null) completed()
+                    val original: @Composable () -> Unit = {
+                        NexusFirstWritingPage(protect, retained = writing) { result ->
+                            writing.open.value = false
+                            if (result != null) completed()
+                        }
                     }
+                    if (libraryAvailable) {
+                        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                                NexusLibraryLearningEntry { libraryLearning = true }
+                            }
+                            Box(Modifier.weight(1f)) { original() }
+                        }
+                    } else original()
                 } else Surface(Modifier.fillMaxSize()) {
                     var advanced by rememberSaveable(profile){mutableStateOf(false)}
                     val scroll = rememberScrollState()
@@ -67,6 +81,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
+                        if (libraryAvailable) NexusLibraryLearningEntry { libraryLearning = true }
                         val next: @Composable () -> Unit = {
                             NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
                                 val host = this@NexusExecutableLearningActivity
