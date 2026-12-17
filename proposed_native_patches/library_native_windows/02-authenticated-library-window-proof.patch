@@ -1,0 +1,387 @@
+diff --git a/native/src/initial_acquisition.rs b/native/src/initial_acquisition.rs
+--- a/native/src/initial_acquisition.rs
++++ b/native/src/initial_acquisition.rs
+@@ -34,6 +34,8 @@
+ mod sequence;
+ #[path = "initial_acquisition_store.rs"]
+ mod storage;
++#[path = "initial_library_proof.rs"]
++mod library_proof;
+ pub(crate) use storage::visual_fields;
+ #[path = "initial_refinement.rs"]
+ mod refinement;
+diff --git a/native/src/initial_library_proof.rs b/native/src/initial_library_proof.rs
+new file mode 100644
+--- /dev/null
++++ b/native/src/initial_library_proof.rs
+@@ -0,0 +1,370 @@
++//! Bounded wire authentication for the Nexus-owned Library acquisition adapter.
++//! The private Java bridge must verify both pinned P-256 authorities before
++//! calling here: the biometric owner over approval_wire, the local app over
++//! scope/page/prior receipt. This module then independently binds those exact
++//! bytes, their Merkle membership and continuation; it has no JNI entry point.
++use super::{exact,parse,operative,Budget,NamespaceId,Result};
++use serde_json::{json,Value};
++use sha2::{Digest as Hash,Sha256};
++use std::collections::BTreeSet;
++
++const RECIPE:&str="nexus-whole-library-visual-component/1";
++const CAPSULE:&str="asterion.library-component-acquisition/1";
++const PAGE:&str="nexus.library-native-page/1";
++const LEAF:&str="nexus.whole-library-roster/leaf-v1";
++const NODE:&str="nexus.whole-library-roster/node-v1";
++const LINEAGE:&str="nexus.library-consumed-lineage/1";
++const ROSTER_PAGE:u64=64;
++const WINDOW:u64=16;
++const APPROVAL_MS:u64=30*24*60*60*1000;
++const GENESIS:&str="0000000000000000000000000000000000000000000000000000000000000000";
++
++fn sha(raw:&[u8])->String{format!("{:x}",Sha256::digest(raw))}
++fn pin(value:&str)->Result<&str>{
++    if value.len()!=64||value==GENESIS||
++        !value.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){
++        return Err("E_TYPE: exact nonzero Library digest".into());
++    }
++    Ok(value)
++}
++fn uuid(value:&str)->Result<&str>{
++    let id:NamespaceId=value.parse()?;
++    if id.to_string()!=value{return Err("E_TYPE: canonical Library work identity".into());}
++    Ok(value)
++}
++fn positive(row:&Value,key:&str)->Result<u64>{
++    row[key].as_u64().filter(|n|*n>0).ok_or_else(||"E_TYPE: positive Library extent".into())
++}
++
++struct Wire<'a>(&'a [u8]);
++impl<'a> Wire<'a>{
++    fn take(&mut self,n:usize)->Result<&'a[u8]>{
++        if n>self.0.len(){return Err("E_INTEGRITY: truncated Library frame".into());}
++        let (head,rest)=self.0.split_at(n);self.0=rest;Ok(head)
++    }
++    fn u64(&mut self)->Result<u64>{
++        let signed=i64::from_be_bytes(self.take(8)?.try_into()?);
++        Ok(u64::try_from(signed)?)
++    }
++    fn len(&mut self,max:usize)->Result<usize>{
++        let n=usize::try_from(i32::from_be_bytes(self.take(4)?.try_into()?))?;
++        if n==0||n>max{return Err("E_LIMIT: bounded Library binary field".into());}
++        Ok(n)
++    }
++    fn frame(&mut self,max:usize)->Result<&'a[u8]>{let n=self.len(max)?;self.take(n)}
++    fn text(&mut self,max:usize)->Result<&'a str>{Ok(std::str::from_utf8(self.frame(max)?)?)}
++    fn tag(&mut self,expected:&str)->Result<()>{
++        if self.text(expected.len())?!=expected{return Err("E_TYPE: Library wire domain".into());}
++        Ok(())
++    }
++    fn end(&self)->Result<()>{
++        if !self.0.is_empty(){return Err("E_INTEGRITY: trailing Library wire data".into());}
++        Ok(())
++    }
++}
++
++pub(super) struct Scope<'a>{
++    pub sha:String,pub job:String,pub profile:&'a str,pub approval:String,pub root:&'a str,
++    pub recipe:String,pub owner:&'a str,pub count:u64,pub maximum:u64,pub expires:u64,
++    roster_id:&'a str,high_water:u64,
++}
++impl<'a> Scope<'a>{
++    /// Both authority signatures were checked against different pinned keys
++    /// by the owner adapter. The clock comes from the current host system.
++    pub fn open(scope_wire:&[u8],approval_wire:&'a[u8],owner_fingerprint:&str,
++                now:u64,maximum:u64,b:&mut Budget<'_>)->Result<Self>{
++        if approval_wire.is_empty()||approval_wire.len()>4096{
++            return Err("E_LIMIT: exact owner Library approval envelope".into());
++        }
++        pin(owner_fingerprint)?;
++        b.charge(approval_wire.len()as u64,approval_wire.len()as u64)?;
++        let mut authority=Wire(approval_wire);
++        authority.tag("nexus.whole-library-owner-consent/1")?;
++        let mut manifest=Wire(authority.frame(2048)?);
++        let owner=pin(authority.text(64)?)?;
++        let approved=authority.u64()?;let expires=authority.u64()?;
++        authority.end()?;
++        if owner!=owner_fingerprint||!(approved..expires).contains(&now)||
++            approved.checked_add(APPROVAL_MS)!=Some(expires){
++            return Err("E_PERMISSION: current exact owner Library approval required".into());
++        }
++        manifest.tag("nexus.whole-library-roster/1")?;manifest.tag(RECIPE)?;
++        let roster_id=uuid(manifest.text(36)?)?;
++        let profile=manifest.text(3)?;
++        pin(manifest.text(64)?)?; // independently captured exact registry frontier
++        let high_water=manifest.u64()?;let captured=manifest.u64()?;
++        let count=manifest.u64()?;let source_bytes=manifest.u64()?;
++        let mut census=count;
++        for _ in 0..5{
++            census=census.checked_add(manifest.u64()?).ok_or("E_LIMIT: signed Library census")?;
++        }
++        let storage=manifest.u64()?;
++        super::storage::read_window(storage)?;
++        if manifest.len(ROSTER_PAGE as usize)?!=ROSTER_PAGE as usize{
++            return Err("E_TYPE: exact approved Library page width".into());
++        }
++        let root=pin(manifest.text(64)?)?;manifest.end()?;
++        if !matches!(profile,"E01"|"E02")||captured==0||captured>approved||count==0||
++            source_bytes<count||census>high_water||storage!=maximum{
++            return Err("E_PERMISSION: Library profile, roster or private storage differs from approval".into());
++        }
++        let capsule=parse(scope_wire,b)?;
++        exact(&capsule,&["schema","job","profile","ownerSha256","approvalSha256","manifestSha256",
++            "recipeSha256","eligibleCount","maximumStorageBytes"])?;
++        let job=uuid(operative::field(&capsule,"job")?)?.to_owned();
++        let recipe=pin(operative::field(&capsule,"recipeSha256")?)?.to_owned();
++        let approval=sha(approval_wire);
++        if capsule["schema"]!=CAPSULE||capsule["profile"]!=profile||capsule["ownerSha256"]!=owner||
++            capsule["approvalSha256"]!=approval||capsule["manifestSha256"]!=root||
++            capsule["eligibleCount"]!=count||capsule["maximumStorageBytes"]!=maximum{
++            return Err("E_STALE: Library capsule left the exact approved owner roster".into());
++        }
++        Ok(Self{sha:sha(scope_wire),job,profile,approval,root,recipe,owner,count,maximum,expires,roster_id,high_water})
++    }
++    pub fn bind_recipe(&self,recipe_wire:&[u8],b:&mut Budget<'_>)->Result<Value>{
++        b.charge(recipe_wire.len()as u64,0)?;
++        if sha(recipe_wire)!=self.recipe{return Err("E_STALE: exact Library numerical proposal changed".into());}
++        let proposal=parse(recipe_wire,b)?;
++        exact(&proposal,&["architecture","acquisition"])?;
++        let arch=&proposal["architecture"];let plan=&proposal["acquisition"];
++        let task=if self.profile=="E01"{"drawing.srgb-flow"}else{"scene.linear-radiance-flow"};
++        if arch["profile"]!=self.profile||arch["source"]["approvalBinding"]!=self.approval||
++            arch["source"]["task"]!=task||plan["steps"]!=self.count||
++            positive(plan,"checkpoint_every")?>WINDOW||plan["device"]!="cpu"||
++            plan["stages"].as_array().is_none_or(|rows|rows.len()!=1||rows[0]["entry"]!=task||
++                rows[0]["corpus"]!="local"||rows[0]["weight"]!=1){
++            return Err("E_PERMISSION: exact fixed private visual acquisition recipe required".into());
++        }
++        // Match the existing private acquisition trust seam: no owner file
++        // can supply pretrained parameters or invent old optimizer history.
++        for row in arch["parameters"].as_object().ok_or("E_TYPE: Library parameter declarations")?.values(){
++            b.branch()?;
++            exact(row,&["shape","dtype","trainable","initializer"])?;
++            if row["trainable"]!=true||row["initializer"]["kind"]=="owned-parent"{
++                return Err("E_PERMISSION: Library continuation cannot import arbitrary initial state".into());
++            }
++        }
++        Ok(proposal)
++    }
++}
++
++fn parent(left:&str,right:&str)->String{
++    let mut hash=Sha256::new();
++    for field in [NODE,left,right]{
++        hash.update((field.len()as u32).to_be_bytes());hash.update(field.as_bytes());
++    }
++    format!("{:x}",hash.finalize())
++}
++struct Source<'a>{ordinal:u64,location:u64,original:&'a str}
++fn roster_leaf<'a>(scope:&Scope<'_>,page:u64,raw:&'a[u8],siblings:&Value,b:&mut Budget<'_>)->Result<Vec<Source<'a>>>{
++    if raw.is_empty()||raw.len()>(ROSTER_PAGE as usize)*2048+4096{
++        return Err("E_LIMIT: bounded Library roster leaf".into());
++    }
++    b.charge(raw.len()as u64,raw.len()as u64)?;
++    let start=page.checked_mul(ROSTER_PAGE).and_then(|n|n.checked_add(1))
++        .filter(|n|*n<=scope.count).ok_or("E_SCOPE: Library roster page outside approved extent")?;
++    let mut wire=Wire(raw);
++    wire.tag(LEAF)?;
++    if wire.text(36)?!=scope.roster_id||wire.u64()?!=page{
++        return Err("E_INTEGRITY: substituted Library roster leaf or position".into());
++    }
++    let count=wire.len(ROSTER_PAGE as usize)? as u64;
++    if count!=(scope.count-start+1).min(ROSTER_PAGE){
++        return Err("E_INTEGRITY: Library roster leaf extent changed".into());
++    }
++    let mut records=Vec::with_capacity(count as usize);
++    let mut last_location=0;let mut unique=BTreeSet::new();
++    for ordinal in start..start+count{
++        b.branch()?;
++        if wire.u64()?!=ordinal{return Err("E_INTEGRITY: noncontiguous Library roster leaf".into());}
++        let location=wire.u64()?;
++        let original=pin(wire.text(64)?)?;
++        let bytes=wire.u64()?;let mime=wire.text(16)?;
++        let selection=wire.text(128)?;let label=wire.text(1024)?;
++        let expected=format!("registered:2:{location}:");
++        pin(selection.strip_prefix(&expected).ok_or("E_INTEGRITY: selected Library receipt identity")?)?;
++        if location<=last_location||location>scope.high_water||!unique.insert(original)||
++            !(1..=(32<<20)).contains(&bytes)||!matches!(mime,"image/png"|"image/jpeg")||
++            label.trim().is_empty()||label.encode_utf16().count()>256||label.chars().any(char::is_control){
++            return Err("E_INTEGRITY: invalid approved local Library original".into());
++        }
++        records.push(Source{ordinal,location,original});last_location=location;
++    }
++    wire.end()?;
++    let nodes=siblings.as_array().filter(|nodes|nodes.len()<=63).ok_or("E_LIMIT: bounded Library Merkle path")?;
++    let mut next=nodes.iter();let mut carry=sha(raw);let mut position=page;
++    let mut width=(scope.count-1)/ROSTER_PAGE+1;let mut level=0u64;
++    while width>1{
++        b.branch()?;b.charge(1024,0)?;
++        let peer=position^1;
++        let other=if peer<width{
++            let node=next.next().ok_or("E_INTEGRITY: missing Library Merkle sibling")?;
++            exact(node,&["level","position","digest"])?;
++            if node["level"]!=level||node["position"]!=peer{
++                return Err("E_INTEGRITY: Library Merkle sibling position changed".into());
++            }
++            pin(operative::field(node,"digest")?)?
++        }else{carry.as_str()};
++        carry=if position%2==0{parent(&carry,other)}else{parent(other,&carry)};
++        position/=2;width=(width-1)/2+1;level+=1;
++    }
++    if next.next().is_some()||carry!=scope.root{
++        return Err("E_INTEGRITY: Library roster differs from owner-signed Merkle root".into());
++    }
++    Ok(records)
++}
++
++pub(super) struct Prior{pub digest:String,pub lineage:String,pub ordinal:u64,pub checkpoint:Value}
++/// The Java adapter already checked the exact prior receipt against its local
++/// pinned host signer. The caller must take it only from authenticated CURRENT,
++/// never an app-owned staged receipt or an arbitrary older valid generation.
++pub(super) fn previous(scope:&Scope<'_>,raw:&[u8],signer:&str,b:&mut Budget<'_>)->Result<Prior>{
++    pin(signer)?;
++    if raw.is_empty(){return Ok(Prior{digest:GENESIS.to_owned(),lineage:GENESIS.to_owned(),ordinal:0,checkpoint:Value::Null});}
++    let mut prior=parse(raw,b)?;
++    exact(&prior,&["schema","job","scopeSha256","approvalSha256","manifestSha256","profile",
++        "ownerSha256","hostSignerSha256","recipeSha256","eligibleCount","maximumStorageBytes",
++        "firstOrdinal","lastOrdinal","priorReceiptSha256","pageSha256","lineageSha256",
++        "optimizerStep","optimizerSha256","finiteOptimizerMovement","acquisitionPerformed",
++        "qualified","activated","checkpoint"])?;
++    let first=positive(&prior,"firstOrdinal")?;let ordinal=positive(&prior,"lastOrdinal")?;
++    let lineage=pin(operative::field(&prior,"lineageSha256")?)?.to_owned();
++    pin(operative::field(&prior,"pageSha256")?)?;
++    let predecessor=operative::field(&prior,"priorReceiptSha256")?;
++    if first==1{
++        if predecessor!=GENESIS{return Err("E_INTEGRITY: first Library receipt predecessor".into());}
++    }else{pin(predecessor)?;}
++    if prior["schema"]!=CAPSULE||prior["job"]!=scope.job||prior["scopeSha256"]!=scope.sha||
++        prior["approvalSha256"]!=scope.approval||prior["manifestSha256"]!=scope.root||
++        prior["profile"]!=scope.profile||prior["recipeSha256"]!=scope.recipe||
++        prior["ownerSha256"]!=scope.owner||prior["hostSignerSha256"]!=signer||
++        prior["eligibleCount"]!=scope.count||prior["maximumStorageBytes"]!=scope.maximum||
++        !(first..=scope.count).contains(&ordinal)||ordinal-first>=WINDOW||
++        (first-1)/ROSTER_PAGE!=(ordinal-1)/ROSTER_PAGE||
++        prior["optimizerStep"]!=ordinal||prior["checkpoint"]["step"]!=ordinal||
++        prior["checkpoint"]["libraryEvidenceScope"]!=scope.sha||
++        prior["checkpoint"]["sourceRevision"]!=scope.sha||
++        prior["checkpoint"]["cursors"]["stage-0"]!=ordinal||
++        prior["finiteOptimizerMovement"]!=true||prior["acquisitionPerformed"]!=true||
++        prior["qualified"]!=false||prior["activated"]!=false{
++        return Err("E_STALE: Library continuation differs from actual signed optimizer receipt".into());
++    }
++    let checkpoint=prior["checkpoint"].take();
++    let digest=checkpoint_digest(&checkpoint,b)?;
++    if prior["optimizerSha256"]!=digest{return Err("E_INTEGRITY: Library optimizer descriptor changed".into());}
++    Ok(Prior{digest:sha(raw),lineage,ordinal,checkpoint})
++}
++
++/// JSON values in the optimizer checkpoint are native canonical numbers and
++/// strings. The verifier takes the same canonical bytes on either side of JNI.
++pub(super) fn checkpoint_digest(checkpoint:&Value,b:&mut Budget<'_>)->Result<String>{
++    canonical_sha(checkpoint,b)
++}
++fn canonical_sha(value:&Value,b:&mut Budget<'_>)->Result<String>{
++    let size=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
++    if size.checked_mul(3).is_none_or(|workspace|workspace>b.limits.memory_bytes){
++        return Err("E_RESOURCE_EXHAUSTED: exact Library receipt encoding window".into());
++    }
++    b.charge(size,0)?;
++    Ok(sha(&serde_json::to_vec(value)?))
++}
++
++pub(super) struct Observation{pub ordinal:u64,pub original:String,pub sample:String,pub sample_bytes:u64}
++pub(super) struct AdmittedPage{pub first:u64,pub last:u64,pub digest:String,pub lineage:String,pub observations:Vec<Observation>}
++pub(super) fn next_page(scope:&Scope<'_>,prior:&Prior,page_wire:&[u8],leaf_wire:&[u8],siblings_wire:&[u8],
++                        b:&mut Budget<'_>)->Result<AdmittedPage>{
++    let page=parse(page_wire,b)?;
++    exact(&page,&["schema","scopeSha256","priorReceiptSha256","firstOrdinal","lastOrdinal","observations"])?;
++    let first=positive(&page,"firstOrdinal")?;let last=positive(&page,"lastOrdinal")?;
++    if page["schema"]!=PAGE||page["scopeSha256"]!=scope.sha||page["priorReceiptSha256"]!=prior.digest||
++        prior.ordinal.checked_add(1)!=Some(first)||!(first..=scope.count).contains(&last)||
++        last-first>=WINDOW||(first-1)/ROSTER_PAGE!=(last-1)/ROSTER_PAGE{
++        return Err("E_STALE: only the next contiguous witnessed Library window is admitted".into());
++    }
++    let siblings=parse(siblings_wire,b)?;
++    let rows=roster_leaf(scope,(first-1)/ROSTER_PAGE,leaf_wire,&siblings,b)?;
++    let observed=page["observations"].as_array().filter(|list|list.len()as u64==last-first+1)
++        .ok_or("E_INTEGRITY: every committed Library position needs its actual sample")?;
++    let mut observations=Vec::with_capacity(observed.len());
++    let mut samples=BTreeSet::new();
++    for (offset,entry) in observed.iter().enumerate(){
++        b.branch()?;
++        exact(entry,&["ordinal","location","originalSha256","sampleSha256","sampleBytes"])?;
++        let ordinal=first+offset as u64;
++        let source=&rows[((ordinal-1)%ROSTER_PAGE)as usize];
++        let sample=pin(operative::field(entry,"sampleSha256")?)?;
++        let bytes=positive(entry,"sampleBytes")?;
++        if ordinal!=source.ordinal||entry["ordinal"]!=ordinal||
++            operative::field(entry,"location")?!=source.location.to_string()||
++            entry["originalSha256"]!=source.original||sample==source.original||
++            bytes>4<<20||!samples.insert(sample){
++            return Err("E_INTEGRITY: prepared observation does not match the approved exact Library original".into());
++        }
++        observations.push(Observation{ordinal,original:source.original.to_owned(),sample:sample.to_owned(),sample_bytes:bytes});
++    }
++    let digest=sha(page_wire);
++    let lineage=canonical_sha(&json!({"schema":LINEAGE,"scopeSha256":scope.sha,
++        "priorLineageSha256":prior.lineage,"pageSha256":digest}),b)?;
++    Ok(AdmittedPage{first,last,digest,lineage,observations})
++}
++
++#[cfg(test)]
++mod tests{
++    use super::*;
++    use std::sync::atomic::AtomicBool;
++
++    fn text(raw:&mut Vec<u8>,value:&str){
++        raw.extend_from_slice(&(value.len()as u32).to_be_bytes());raw.extend_from_slice(value.as_bytes());
++    }
++    fn number(raw:&mut Vec<u8>,value:u64){raw.extend_from_slice(&value.to_be_bytes());}
++    fn leaf(id:&str,page:u64,count:u64)->Vec<u8>{
++        let mut raw=Vec::new();text(&mut raw,LEAF);text(&mut raw,id);number(&mut raw,page);
++        raw.extend_from_slice(&(count as u32).to_be_bytes());
++        for i in 1..=count{
++            let ordinal=page*ROSTER_PAGE+i;
++            number(&mut raw,ordinal);number(&mut raw,ordinal);
++            text(&mut raw,&format!("{ordinal:064x}"));number(&mut raw,100);text(&mut raw,"image/png");
++            text(&mut raw,&format!("registered:2:{ordinal}:{}","a".repeat(64)));
++            text(&mut raw,"Neutral original");
++        }
++        raw
++    }
++    #[test]
++    fn exact_owner_roster_leaf_and_contiguous_observation_are_independently_bound(){
++        let id="12d452cd-0000-4000-8000-000000000001";
++        let owner="2".repeat(64);let signer="3".repeat(64);
++        let first=leaf(id,0,64);let second=leaf(id,1,1);
++        let root=parent(&sha(&first),&sha(&second));
++        let mut manifest=Vec::new();
++        for field in ["nexus.whole-library-roster/1",RECIPE,id,"E01",&"4".repeat(64)]{
++            text(&mut manifest,field);
++        }
++        for field in [65,1,65,6500,0,0,0,0,0,4<<20]{number(&mut manifest,field);}
++        manifest.extend_from_slice(&64u32.to_be_bytes());text(&mut manifest,&root);
++        let mut approval=Vec::new();text(&mut approval,"nexus.whole-library-owner-consent/1");
++        approval.extend_from_slice(&(manifest.len()as u32).to_be_bytes());approval.extend_from_slice(&manifest);
++        text(&mut approval,&owner);number(&mut approval,1);number(&mut approval,1+APPROVAL_MS);
++        let scope_wire=serde_json::to_vec(&json!({"schema":CAPSULE,"job":id,"profile":"E01",
++            "ownerSha256":owner,"approvalSha256":sha(&approval),"manifestSha256":root,
++            "recipeSha256":"5".repeat(64),"eligibleCount":65,"maximumStorageBytes":4<<20})).unwrap();
++        let cancel=AtomicBool::new(false);
++        let mut b=Budget::new(operative::Limits::default(),&cancel);
++        let scope=Scope::open(&scope_wire,&approval,&owner,2,4<<20,&mut b).unwrap();
++        assert!(Scope::open(&scope_wire,&approval,&signer,2,4<<20,&mut b).is_err());
++        assert!(Scope::open(&scope_wire,&approval,&owner,1+APPROVAL_MS,4<<20,&mut b).is_err());
++        let prior=previous(&scope,&[],&signer,&mut b).unwrap();
++        let mut offered=json!({"schema":PAGE,"scopeSha256":scope.sha,"priorReceiptSha256":GENESIS,
++            "firstOrdinal":1,"lastOrdinal":1,"observations":[{"ordinal":1,"location":"1",
++                "originalSha256":format!("{:064x}",1),"sampleSha256":"6".repeat(64),"sampleBytes":80}]});
++        let siblings=serde_json::to_vec(&json!([{"level":0,"position":1,"digest":sha(&second)}])).unwrap();
++        let wire=serde_json::to_vec(&offered).unwrap();
++        let page=next_page(&scope,&prior,&wire,&first,&siblings,&mut b).unwrap();
++        assert_eq!(page.observations[0].original,format!("{:064x}",1));
++        assert_eq!(page.observations[0].sample_bytes,80);
++        assert!(next_page(&scope,&prior,&wire,&second,&siblings,&mut b).is_err());
++        offered["observations"][0]["location"]=json!("2");
++        assert!(next_page(&scope,&prior,&serde_json::to_vec(&offered).unwrap(),&first,&siblings,&mut b).is_err());
++        let committed=Prior{digest:"b".repeat(64),ordinal:1,lineage:page.lineage,checkpoint:Value::Null};
++        assert!(next_page(&scope,&committed,&wire,&first,&siblings,&mut b).is_err());
++    }
++}

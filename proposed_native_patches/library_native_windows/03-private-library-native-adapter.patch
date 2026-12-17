@@ -1,0 +1,349 @@
+diff --git a/native/src/initial_acquisition.rs b/native/src/initial_acquisition.rs
+--- a/native/src/initial_acquisition.rs
++++ b/native/src/initial_acquisition.rs
+@@ -36,6 +36,8 @@
+ mod storage;
+ #[path = "initial_library_proof.rs"]
+ mod library_proof;
++#[path = "initial_library_acquisition.rs"]
++mod library_acquisition;
+ pub(crate) use storage::visual_fields;
+ #[path = "initial_refinement.rs"]
+ mod refinement;
+@@ -330,6 +332,17 @@
+ // The application may narrow this policy in its signed proposal, never widen
+ // it. This entry is a bounded component curriculum, not a bulk model import.
+ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
++    admit_with_steps(request,10_000_000,b)
++}
++
++fn admit_library(request:&Value,roster_count:u64,b:&mut Budget<'_>)->Result<owned_graph::Checked>{
++    if roster_count==0||request["proposal"]["acquisition"]["steps"]!=roster_count{
++        return Err("E_PERMISSION: Library acquisition must cover its exact signed roster".into());
++    }
++    admit_with_steps(request,roster_count,b)
++}
++
++fn admit_with_steps(request:&Value,maximum_steps:u64,b:&mut Budget<'_>)->Result<owned_graph::Checked>{
+     let limits = architecture_growth::limits(request,b);
+     let mut enrollment = json!({"derivatives":[request["profile"]],"architectureLimits":limits,
+         "policy":{"maximumStepsPerCall":64,"optimizer":{"kind":"adamw","beta1":0.9,
+@@ -343,7 +356,7 @@
+         enrollment["policy"]["matrixDeviceCheck"]=mode.clone();
+     }
+     let authority = json!({"devices":["cpu","native"],"architectureLimits":limits,
+-        "maximumSteps":10000000,"maximumSampleBytes":REQUEST,"maximumStages":128,
++        "maximumSteps":maximum_steps,"maximumSampleBytes":REQUEST,"maximumStages":128,
+         "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
+         "weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
+     let mut checked=owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)?;
+diff --git a/native/src/initial_acquisition_store.rs b/native/src/initial_acquisition_store.rs
+--- a/native/src/initial_acquisition_store.rs
++++ b/native/src/initial_acquisition_store.rs
+@@ -362,7 +362,7 @@
+     Ok(buffer)
+ }
+ 
+-fn read_parsed(work:&Work,index:&Value,b:&mut Budget<'_>)->Result<Value>{
++pub(super) fn read_parsed(work:&Work,index:&Value,b:&mut Budget<'_>)->Result<Value>{
+     let raw=read(work,index,b)?;
+     // Charge both the live wire and strict parsed representation until
+     // ownership has passed. Only the parsed object's charge survives.
+diff --git a/native/src/initial_library_acquisition.rs b/native/src/initial_library_acquisition.rs
+new file mode 100644
+--- /dev/null
++++ b/native/src/initial_library_acquisition.rs
+@@ -0,0 +1,193 @@
++//! Private Nexus Library optimizer adapter. Neither the roster nor its
++//! consumed evidence is an array of all Library items in the numerical wire.
++//! Actual sample bytes and the previous moment bank are reopened inside the
++//! existing exclusive metered storage lease. Only the authenticated host
++//! can witness an emitted receipt; nothing here selects a later CURRENT.
++use super::{admit_library,check_fields,exact,host,json,library_proof,operative,storage,
++    tensor_for,Budget,Grant,JournalBudget,Limits,NoParents,Numeric,Result,Value};
++use crate::{
++    native_session::acquisition_storage::{Storage,verify_retained_checkpoint},
++    owned_training::{self,AcquisitionSlice,SampleBatch},
++};
++use jni::{objects::{JByteArray,JClass},sys::{jboolean,jbyteArray,jlong},JNIEnv};
++use std::{collections::BTreeMap,panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,atomic::AtomicBool}};
++
++fn clock()->Result<u64>{
++    Ok(u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis())?)
++}
++
++struct Wire<'a>{
++    scope:&'a[u8],recipe:&'a[u8],page:&'a[u8],previous:&'a[u8],approval:&'a[u8],
++    leaf:&'a[u8],siblings:&'a[u8],owner:String,signer:String,
++}
++fn run(wire:Wire<'_>,grant:Grant,resident:u64,journal:JournalBudget,cancel:&AtomicBool)->Result<Vec<u8>>{
++    let available=journal.available(resident,&[wire.scope.len(),wire.recipe.len(),wire.page.len(),wire.previous.len(),
++        wire.approval.len(),wire.leaf.len(),wire.siblings.len()],16<<20)?;
++    let mut b=Budget::new(Limits{
++        // Reuse the standalone stored acquisition work and I/O boundaries.
++        // This is a per-window grant, not proportional to the roster size.
++        work:16_000_000_000,read_bytes:storage::read_window(grant.maximum)?,
++        memory_bytes:available,depth:64,output_bytes:journal.progress as u64,branches:journal.branches(),
++    },cancel);
++    let scope=library_proof::Scope::open(wire.scope,wire.approval,&wire.owner,clock()?,grant.maximum,&mut b)?;
++    let proposal=scope.bind_recipe(wire.recipe,&mut b)?;
++    let prior=library_proof::previous(&scope,wire.previous,&wire.signer,&mut b)?;
++    let request=json!({"job":scope.job,"profile":scope.profile,"schema":"asterion.library-component-acquisition/1",
++        "authority":{"maximumStorageBytes":scope.maximum},"proposal":proposal});
++    if grant.verify{
++        if prior.ordinal==0||!wire.page.is_empty()||!wire.leaf.is_empty()||!wire.siblings.is_empty(){
++            return Err("E_PERMISSION: signed committed Library optimizer readback only".into());
++        }
++        let work=grant.open(&request,&mut b)?;
++        verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;
++        return Ok(Vec::new());
++    }
++    let page=library_proof::next_page(&scope,&prior,wire.page,wire.leaf,wire.siblings,&mut b)?;
++    let checked=admit_library(&request,scope.count,&mut b)?;
++    let extent=checked.recipe["stages"].as_array().ok_or("E_MODEL: actual Library visual construction stage")?;
++    if extent.len()!=1||extent[0]["name"]!="stage-0"||extent[0]["corpus"]!="local"||extent[0]["weight"]!=1{
++        return Err("E_MODEL: owned Library recipe must use one actual independent visual construction stage".into());
++    }
++    let slice=AcquisitionSlice::admit_library(&checked.recipe,&prior.checkpoint,
++        page.last-page.first+1,&scope.sha,json!({"approvalSha256":scope.approval,"pageSha256":page.digest}))?;
++    let request_bytes=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
++    let checked_bytes=checked.graphs.values().chain([&checked.program,&checked.recipe,&checked.parameters])
++        .try_fold(request_bytes,|used,item|->Result<u64>{
++            used.checked_add(crate::native_program::value_bytes(item,b.limits.memory_bytes,0)?)
++                .ok_or_else(||"E_LIMIT: actual Library curriculum representation".into())
++        })?;
++    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(checked_bytes)
++        .ok_or("E_RESOURCE_EXHAUSTED: exact Library graph and recipe")?;
++    let work=grant.open(&request,&mut b)?;
++    if prior.ordinal>0{verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;}
++    let mut rows=BTreeMap::new();
++    let maximum_sample=request["proposal"]["acquisition"]["maximum_sample_bytes"].as_u64()
++        .filter(|n|(1..=super::REQUEST as u64).contains(n)).ok_or("E_LIMIT: signed Library sample tensor extent")?;
++    for observation in &page.observations{
++        b.branch()?;
++        let source=json!([observation.original]);
++        let descriptor=json!({"stage":"stage-0","evidence":source,
++            "sampleSha256":observation.sample,"sampleBytes":observation.sample_bytes});
++        let mut sample=storage::read_parsed(&work,&descriptor,&mut b)?;
++        exact(&sample,&["stage","evidence","fields"])?;
++        if sample["stage"]!="stage-0"||sample["evidence"]!=source{
++            return Err("E_INTEGRITY: prepared Library observation replaced its original or stage".into());
++        }
++        check_fields(&sample,maximum_sample,&mut b)?;
++        let fields=sample.as_object_mut().ok_or("E_TYPE: actual Library sample fields")?;
++        fields.remove("stage");
++        fields.insert("corpus".into(),json!("local"));
++        fields.insert("partition".into(),json!("construction"));
++        let ordinal=observation.ordinal-1;
++        fields.insert("ordinal".into(),json!(ordinal));
++        rows.insert(("stage-0".to_owned(),ordinal),Arc::new(sample));
++    }
++    let batch=SampleBatch{
++        identity:json!({"schema":"asterion.library-component-acquisition/1",
++            "scopeSha256":scope.sha,"manifestSha256":scope.root,"recipeSha256":scope.recipe}),
++        counts:BTreeMap::from([("stage-0".to_owned(),scope.count)]),rows,
++    };
++    let store=Storage::open(&work.root,work.storage,(!prior.checkpoint.is_null()).then_some(&prior.checkpoint),&mut b)?;
++    let metadata=b.limits.memory_bytes/8;
++    store.admit_metadata(metadata)?;
++    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(metadata+(1<<20))
++        .ok_or("E_RESOURCE_EXHAUSTED: Library retained span index")?;
++    let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
++    store.grant(reads.clone(),work.storage)?;
++    // The resumed acquisition consumes the same full bank identity and
++    // numerical recipe. Each page narrows dispatch only; no page initializes
++    // the parameters or supplies its own optimizer state/clock.
++    let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":prior.checkpoint,"revision":scope.sha});
++    let duplicated=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?;
++    let scratch=b.limits.memory_bytes.checked_sub(duplicated).ok_or("E_RESOURCE_EXHAUSTED: Library optimizer input")?;
++    let mut numeric=Numeric::new(scratch,b.limits.work-b.work);
++    let mut output=owned_training::acquire_windowed(&checked.program,&checked.graphs,&inputs,&NoParents,
++        &mut numeric,cancel,&tensor_for,Some(&store),&batch,&slice)?;
++    store.verify_result(&output,&mut b)?;
++    slice.verify_result(&output)?;
++    let last=page.observations.last().ok_or("E_INTEGRITY: actual Library observation receipt")?;
++    if output["last"]["step"]!=page.last||output["last"]["sample"]!=page.last-1||
++        output["last"]["stage"]!="stage-0"||output["last"]["evidence"]!=json!([last.original])||
++        output["canonicalWrite"]!=false||output["sealedTruthConsumed"]!=false||
++        output["accepted"]!=false||output["qualityVerified"]!=false{
++        return Err("E_INTEGRITY: exact Library optimizer sample or authority changed".into());
++    }
++    let output_size=crate::native_program::value_bytes(&output,scratch,0)?;
++    numeric.reserve(output_size)?;
++    super::measure(&mut output,&checked.parameters,&inputs["recipe"]["seed"],Some(&store),&mut numeric,cancel)?;
++    let moved=output["movedParameters"].as_array().ok_or("E_INTEGRITY: actual Library optimizer movement")?;
++    if output["gradientMovement"]!=true||!moved.iter().any(|name|name.as_str().is_some_and(|key|{
++        let old=&inputs["checkpoint"]["parameters"][key];let new=&output["checkpoint"]["parameters"][key];
++        new["step"].as_u64().unwrap_or(0)>old["step"].as_u64().unwrap_or(0)&&
++            new["tensor"]["sha256"]!=old["tensor"]["sha256"]
++    })){
++        return Err("E_INCOMPLETE: no finite observed Library weight update from this window".into());
++    }
++    let checkpoint=output["checkpoint"].take();
++    // Read back exact emitted master/first/second spans before the host may
++    // even consider a durable witness. No lease renewal is implied.
++    verify_retained_checkpoint(&work.root,&checkpoint,&mut b)?;
++    b.observed_precharged_reads(reads.used())?;
++    b.charge(numeric.work,0)?;
++    if clock()?>=scope.expires{return Err("E_PERMISSION: Library approval expired before checkpoint return".into());}
++    let optimizer=library_proof::checkpoint_digest(&checkpoint,&mut b)?;
++    let receipt=json!({"schema":"asterion.library-component-acquisition/1",
++        "job":scope.job,"scopeSha256":scope.sha,"approvalSha256":scope.approval,
++        "manifestSha256":scope.root,"profile":scope.profile,"ownerSha256":scope.owner,
++        "hostSignerSha256":wire.signer,"recipeSha256":scope.recipe,
++        "eligibleCount":scope.count,"maximumStorageBytes":scope.maximum,
++        "firstOrdinal":page.first,"lastOrdinal":page.last,"priorReceiptSha256":prior.digest,
++        "pageSha256":page.digest,"lineageSha256":page.lineage,
++        "optimizerStep":page.last,"optimizerSha256":optimizer,"finiteOptimizerMovement":true,
++        "acquisitionPerformed":true,"qualified":false,"activated":false,"checkpoint":checkpoint});
++    let length=host::count_json(&receipt,journal.progress as u64,cancel)?;
++    b.charge((length as u64).div_ceil(4),0)?;
++    host::encode_json(&receipt,length,cancel)
++}
++
++#[no_mangle]
++pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_libraryVisual0(
++    mut env:JNIEnv,_:JClass,scope:JByteArray,recipe:JByteArray,page:JByteArray,previous:JByteArray,
++    approval:JByteArray,leaf:JByteArray,siblings:JByteArray,owner:JByteArray,signer:JByteArray,
++    root:JByteArray,maximum:jlong,verify:jboolean,
++)->jbyteArray{
++    let result=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
++        let admission=host::begin_learning_admission()?;
++        let resident=super::learning_memory(admission.memory_limit());
++        let journal=JournalBudget::jni(&mut env,resident)?;
++        for (arr,minimum,limit) in [(&scope,1,16<<10),(&recipe,1,journal.request),
++            (&page,0,24<<10),(&previous,0,journal.progress),(&approval,1,4096),
++            (&leaf,0,(64*2048)+4096),(&siblings,0,16<<10),(&owner,32,32),(&signer,32,32),(&root,1,4096)]{
++            if !(minimum..=limit).contains(&usize::try_from(env.get_array_length(arr)?)?){
++                return Err("E_LIMIT: bounded private Library JNI frame".into());
++            }
++        }
++        let mut conversion=|value:&JByteArray|->Result<Vec<u8>>{Ok(env.convert_byte_array(value)?)};
++        let capsule=conversion(&scope)?;let proposal=conversion(&recipe)?;let page=conversion(&page)?;
++        let previous=conversion(&previous)?;let approval=conversion(&approval)?;
++        let leaf=conversion(&leaf)?;let siblings=conversion(&siblings)?;
++        let owner=super::Digest(conversion(&owner)?.try_into().map_err(|_|"E_TYPE: owner fingerprint")?).to_string();
++        let signer=super::Digest(conversion(&signer)?.try_into().map_err(|_|"E_TYPE: host fingerprint")?).to_string();
++        if owner==signer{return Err("E_PERMISSION: independent owner and app Library verifiers required".into());}
++        let grant=Grant{root:String::from_utf8(conversion(&root)?)?.into(),maximum:u64::try_from(maximum)?,verify:verify!=0};
++        let cancel=AtomicBool::new(false);
++        let output=run(Wire{scope:&capsule,recipe:&proposal,page:&page,previous:&previous,approval:&approval,
++            leaf:&leaf,siblings:&siblings,owner,signer},grant,resident,journal,&cancel)?;
++        JournalBudget::admit_reply(&mut env,output.len())?;
++        Ok(env.byte_array_from_slice(&output)?.into_raw())
++    }));
++    match result{
++        Ok(Ok(reply))=>reply,
++        failed=>{
++            let error=match failed{
++                Ok(Err(error))=>error.to_string(),
++                _=>"E_INTERNAL: private Library acquisition failure".into(),
++            };
++            #[cfg(target_os="android")]
++            crate::android::report_diagnostic(&mut env,&error);
++            #[cfg(not(target_os="android"))]
++            {let _=env.throw_new("java/io/IOException",error);}
++            std::ptr::null_mut()
++        },
++    }
++}
+diff --git a/native/android/src/org/asterion/runtime/InitialAcquisition.java b/native/android/src/org/asterion/runtime/InitialAcquisition.java
+--- a/native/android/src/org/asterion/runtime/InitialAcquisition.java
++++ b/native/android/src/org/asterion/runtime/InitialAcquisition.java
+@@ -54,6 +54,86 @@
+         return "asterion.initial-owned-codec-flow/1";
+     }
+ 
++    /** This identifies the implementation, not an owner grant or a signed
++     * optimizer checkpoint. The host must also verify both exact entry points. */
++    public static String wholeLibraryVisualComponentSchema() {
++        return "nexus-whole-library-visual-component/1";
++    }
++
++    /** Dispatch one contiguous visual Library window after the trusted host
++     * has checked its live consent, immutable Merkle roster and exact current
++     * checkpoint. Neither signature is acceptance or publication authority. */
++    public static byte[] advanceLibraryVisualComponentStored(byte[] scopeUtf8, byte[] scopeSignature,
++            byte[] recipeUtf8, byte[] pageUtf8, byte[] pageSignature,
++            byte[] previousReceiptUtf8, byte[] previousReceiptSignature,
++            byte[] approvalWire, byte[] approvalSignature, byte[] merkleLeafWire, byte[] merkleSiblingsUtf8,
++            PublicKey pinnedOwnerKey, PublicKey pinnedHostKey, File privateRoot, long maximumBytes)
++            throws IOException {
++        return libraryVisual(scopeUtf8, scopeSignature, recipeUtf8, pageUtf8, pageSignature,
++                previousReceiptUtf8, previousReceiptSignature, approvalWire, approvalSignature,
++                merkleLeafWire, merkleSiblingsUtf8, pinnedOwnerKey, pinnedHostKey, privateRoot, maximumBytes, false);
++    }
++
++    /** Verify all optimizer slots and exact signed receipt identity without
++     * opening Library originals, staging a page or starting an update. */
++    public static void verifyLibraryVisualComponentStored(byte[] scopeUtf8, byte[] scopeSignature,
++            byte[] recipeUtf8, byte[] receiptUtf8, byte[] receiptSignature, byte[] approvalWire,
++            byte[] approvalSignature, PublicKey pinnedOwnerKey, PublicKey pinnedHostKey,
++            File privateRoot, long maximumBytes) throws IOException {
++        byte[] result = libraryVisual(scopeUtf8, scopeSignature, recipeUtf8, null, null,
++                receiptUtf8, receiptSignature, approvalWire, approvalSignature, null, null,
++                pinnedOwnerKey, pinnedHostKey, privateRoot, maximumBytes, true);
++        if (result == null || result.length != 0)
++            throw new IOException("E_INTEGRITY: unexpected Library readback result");
++    }
++
++    private static byte[] libraryVisual(byte[] scopeUtf8, byte[] scopeSignature, byte[] recipeUtf8,
++            byte[] pageUtf8, byte[] pageSignature, byte[] prior, byte[] priorSignature,
++            byte[] approvalWire, byte[] approvalSignature, byte[] leaf, byte[] siblings,
++            PublicKey pinnedOwnerKey, PublicKey pinnedHostKey, File privateRoot, long maximumBytes,
++            boolean verify) throws IOException {
++        if (privateRoot == null || !privateRoot.isAbsolute() || !privateRoot.isDirectory() ||
++                maximumBytes < (4L << 20) || maximumBytes > 9_007_199_254_740_991L)
++            throw new IOException("E_PERMISSION: exact private Library work directory required");
++        boolean priorPresent = prior != null && prior.length > 0;
++        boolean proofPresent = priorSignature != null && priorSignature.length > 0;
++        if (priorPresent != proofPresent || (verify && !priorPresent))
++            throw new IOException("E_PERMISSION: complete witnessed Library continuation required");
++        try {
++            byte[] owner = fingerprint(pinnedOwnerKey);
++            byte[] signer = fingerprint(pinnedHostKey);
++            if (MessageDigest.isEqual(owner, signer))
++                throw new IOException("E_PERMISSION: separate owner approval and app journal signatures required");
++            byte[] approval = checked(approvalWire, approvalSignature, 4096, pinnedOwnerKey);
++            byte[] scope = checked(scopeUtf8, scopeSignature, 16 << 10, pinnedHostKey);
++            byte[] recipe = libraryInput(recipeUtf8, requestLimit());
++            byte[] page = verify ? new byte[0] : checked(pageUtf8, pageSignature, 24 << 10, pinnedHostKey);
++            byte[] previous = priorPresent ? checked(prior, priorSignature, progressLimit(), pinnedHostKey)
++                    : new byte[0];
++            byte[] witness = verify ? new byte[0] : libraryInput(leaf, 64 * 2048 + 4096);
++            byte[] path = privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8);
++            byte[] proof = verify ? new byte[0] : libraryInput(siblings, 16 << 10);
++            long count = (long)approval.length + scope.length + recipe.length + page.length +
++                    previous.length + witness.length + path.length + proof.length;
++            if (count > Integer.MAX_VALUE) throw new IOException("E_LIMIT: exact Library input extent");
++            admitCopy((int)count);
++            System.loadLibrary("asterion_store");
++            byte[] reply = libraryVisual0(scope, recipe, page, previous, approval, witness, proof, owner, signer,
++                    path, maximumBytes, verify);
++            if (reply == null) throw new IOException("E_INTEGRITY: no native Library reply");
++            return reply;
++        } catch (GeneralSecurityException ex) {
++            throw new IOException("E_PERMISSION: Library owner or local receipt authentication", ex);
++        }
++    }
++
++    private static byte[] libraryInput(byte[] value, int maximum) throws IOException {
++        if (value == null || value.length == 0 || value.length > maximum)
++            throw new IOException("E_LIMIT: exact bounded Library input required");
++        admitCopy(value.length);
++        return value.clone();
++    }
++
+     static byte[] checked(byte[] input, byte[] signature, int maximum,
+                                   PublicKey key) throws GeneralSecurityException, IOException {
+         if (input == null || input.length == 0 || input.length > maximum ||
+@@ -354,6 +434,9 @@
+     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)
+             throws IOException;
+     private static native byte[] expand0(byte[] proposal, byte[] plan) throws IOException;
++    private static native byte[] libraryVisual0(byte[] scope, byte[] recipe, byte[] page, byte[] previous,
++            byte[] approval, byte[] leaf, byte[] siblings, byte[] ownerDigest, byte[] signerDigest,
++            byte[] path, long maximumBytes, boolean verify) throws IOException;
+     private static native byte[] recovered0(byte[] request, byte[] previous, byte[] keyDigest,
+             byte[] privatePath, long maximumBytes, byte[] recovery) throws IOException;
+ }
