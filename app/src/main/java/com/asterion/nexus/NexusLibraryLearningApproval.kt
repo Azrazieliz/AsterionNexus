@@ -46,8 +46,10 @@ internal object NexusLibraryLearningApproval {
     private const val MAX_WIRE_BYTES = 48_000
     private const val REVIEW_WINDOW = 10L * 60 * 1000
     private const val APPROVAL_WINDOW = 30L * 24 * 60 * 60 * 1000
-    const val MAX_ORIGINALS = 64
-    const val BATCH_SIZE = 4
+    const val MAX_ORIGINALS = 16
+    const val BATCH_SIZE = MAX_ORIGINALS
+    private const val HISTORICAL_BATCH_SIZE = 4
+    private const val HISTORICAL_MAX_ORIGINALS = 64
     private const val MAX_CANDIDATES = 512
     private val HEX = Regex("[0-9a-f]{64}")
     private val STAMP = Regex("[0-9a-f]{32}:[0-9]{1,19}")
@@ -94,19 +96,44 @@ internal object NexusLibraryLearningApproval {
 
     data class Preview(val pin: Pin, val displayName: String)
 
-    data class Review internal constructor(
+    class Review internal constructor(
         val profile: Profile,
         val nameContains: String,
         val maximumOriginals: Int,
         val approvedStorageBytes: Long,
         val registryRevision: String,
         val capturedAtUtcMs: Long,
-        val entries: List<Preview>,
+        entries: List<Preview>,
         /** The review does not promise a complete census beyond its bounded selection. */
-        val selectionLimited: Boolean
+        val selectionLimited: Boolean,
+        observedEntries: List<Preview> = entries
     ) {
+        val entries = java.util.Collections.unmodifiableList(entries.toList())
+        internal val observedEntries = java.util.Collections.unmodifiableList(observedEntries.toList())
         val totalSourceBytes get() = entries.sumOf { it.pin.length }
         val count get() = entries.size
+
+        init {
+            require(maximumOriginals in 1..MAX_ORIGINALS && this.observedEntries.size in 1..maximumOriginals)
+            require(this.observedEntries.zipWithNext().all { (left, right) -> left.pin.locationId > right.pin.locationId })
+            require(this.observedEntries.distinctBy { it.pin.sha256 }.size == this.observedEntries.size)
+            val chosen = this.entries.map { it.pin.locationId }.toSet()
+            require(this.entries.isNotEmpty() &&
+                this.observedEntries.filter { it.pin.locationId in chosen } == this.entries)
+            NexusCreatorSpans.range(approvedStorageBytes)
+        }
+
+        /** Accept only an explicit nonempty subset of the rows already shown.
+         * Do not consult a new catalogue, refill a removed row or accept caller
+         * supplied order. Unchecked originals get no teaching commitment. */
+        fun withSelected(selectedLocationIds: Set<Long>): Review {
+            val selected = selectedLocationIds.toSet()
+            require(selected.isNotEmpty()) { "Keep at least one original in this study." }
+            val retained = entries.filter { it.pin.locationId in selected }
+            require(retained.size == selected.size) { "A selected original was not in this reviewed group." }
+            return Review(profile, nameContains, maximumOriginals, approvedStorageBytes, registryRevision,
+                capturedAtUtcMs, retained, selectionLimited, observedEntries)
+        }
     }
 
     /** Canonical signed scope. No raw bytes, file paths, names or arbitrary caller text.
@@ -121,17 +148,22 @@ internal object NexusLibraryLearningApproval {
         val approvedAtUtcMs: Long,
         val expiresAtUtcMs: Long,
         entries: List<Pin>,
-        val recipeVersion: String = RECIPE_VERSION
+        val recipeVersion: String = RECIPE_VERSION,
+        val batchSize: Int = BATCH_SIZE
     ) {
         val sources: List<Pin> = java.util.Collections.unmodifiableList(entries.toList())
-        val batchSize get() = BATCH_SIZE
         init {
             require(UUID.fromString(id).toString() == id && STAMP.matches(registryRevision) && RECIPE.matches(recipeVersion))
             pin(filterSha256); pin(ownerSha256)
             NexusCreatorSpans.range(approvedStorageBytes)
             require(approvedAtUtcMs > 0 && Math.addExact(approvedAtUtcMs, APPROVAL_WINDOW) == expiresAtUtcMs)
-            require(sources.size in 1..MAX_ORIGINALS && sources.distinctBy { it.sha256 }.size == sources.size)
-            require(approvedStorageBytes >= NexusCreatorSpans.MIN_BYTES * ((sources.size + BATCH_SIZE - 1) / BATCH_SIZE))
+            val maximum = when (batchSize) {
+                BATCH_SIZE -> MAX_ORIGINALS
+                HISTORICAL_BATCH_SIZE -> HISTORICAL_MAX_ORIGINALS
+                else -> throw IllegalArgumentException("Invalid signed Library group size")
+            }
+            require(sources.size in 1..maximum && sources.distinctBy { it.sha256 }.size == sources.size)
+            require(approvedStorageBytes >= NexusCreatorSpans.MIN_BYTES * ((sources.size + batchSize - 1) / batchSize))
             require(sources.zipWithNext().all { (left, right) -> left.locationId > right.locationId })
             require(sources.all { it.mime in profile.mime && it.length in profile.minimumSourceBytes..profile.maximumSourceBytes })
         }
@@ -184,13 +216,13 @@ internal object NexusLibraryLearningApproval {
                     val maximum = input.readLong()
                     val start = input.readLong()
                     val expires = input.readLong()
-                    require(input.readInt() == BATCH_SIZE)
+                    val groupSize = input.readInt()
                     val count = input.readInt()
-                    require(count in 1..MAX_ORIGINALS)
+                    require(count in 1..HISTORICAL_MAX_ORIGINALS)
                     val sources = List(count) {
                         Pin(input.readLong(), input.readUTF(), input.readLong(), input.readUTF(), input.readUTF())
                     }
-                    val result = Manifest(id, profile, stamp, filter, owner, maximum, start, expires, sources, recipe)
+                    val result = Manifest(id, profile, stamp, filter, owner, maximum, start, expires, sources, recipe, groupSize)
                     require(input.read() == -1 && bytes.contentEquals(result.wire()))
                     result
                 }
@@ -223,8 +255,8 @@ internal object NexusLibraryLearningApproval {
                 require(sha(signed.wire()) == address && signed.verify(owner, proof)) { "The phone approval changed." }
                 if (!supports(signed.profile.code))
                     throw Unavailable("This tool’s independent review material is not yet isolated from Library learning.")
-                if (signed.recipeVersion != RECIPE_VERSION)
-                    throw Unavailable("This Library approval uses an older learning recipe. Review the scope again.")
+                if (signed.recipeVersion != RECIPE_VERSION || signed.batchSize != BATCH_SIZE)
+                    throw Unavailable("This Library approval uses a different training group. Review the scope again.")
                 if (!signed.current(now)) throw Unavailable("This Library approval has expired. Review the scope again.")
                 return Approval(signed, address)
             }
@@ -304,8 +336,6 @@ internal object NexusLibraryLearningApproval {
             if (chosen.isEmpty())
                 throw Unavailable("No eligible local ${mode.format} originals match this Library selection.")
             signal.throwIfCanceled()
-            if (approvedStorageBytes < NexusCreatorSpans.MIN_BYTES * ((chosen.size + BATCH_SIZE - 1) / BATCH_SIZE))
-                throw Unavailable("This Library selection exceeds the reviewed learning storage allowance.")
             return Review(mode, filter, maxOriginals, approvedStorageBytes, start, System.currentTimeMillis(),
                 java.util.Collections.unmodifiableList(chosen), limited)
         }
@@ -355,8 +385,8 @@ internal object NexusLibraryLearningApproval {
             selected.entries.all { it.pin.mime in selected.profile.mime &&
                 it.pin.length in selected.profile.minimumSourceBytes..selected.profile.maximumSourceBytes &&
                 it.displayName.contains(selected.nameContains) })
-        val current = exact(c, selected.entries.map { it.pin }, signal)
-        if (current.map { it.displayName } != selected.entries.map { it.displayName })
+        val current = exact(c, selected.observedEntries.map { it.pin }, signal)
+        if (current.map { it.displayName } != selected.observedEntries.map { it.displayName })
             throw Unavailable("The Library selection changed. Review it again before approving.")
     }
 
@@ -441,7 +471,8 @@ internal object NexusLibraryLearningApproval {
     suspend fun approve(host: Activity, proposed: Review, signal: CancellationSignal,
                         beforePrompt: () -> Unit): Approval {
         val app = host.applicationContext
-        val review = proposed.copy(entries = proposed.entries.toList())
+        // Review owns immutable copies of the displayed and authorized subset.
+        val review = proposed
         val checked = withContext(Dispatchers.IO) {
             recheck(app, review, signal)
             if (app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true)
@@ -629,7 +660,10 @@ internal object NexusLibraryLearningApproval {
                             signal.throwIfCanceled()
                             val address = rows.getString(8)
                             val saved = read(rows,address)
-                            add(Approval.authenticated(saved.manifest,address,ownerKey(false),saved.ownerProof,now))
+                            // Keep historical records available to custody, not
+                            // the current one-optimizer execution adapter.
+                            if (saved.manifest.batchSize == BATCH_SIZE)
+                                add(Approval.authenticated(saved.manifest,address,ownerKey(false),saved.ownerProof,now))
                         }
                     }
                 }

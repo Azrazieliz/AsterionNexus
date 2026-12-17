@@ -4,6 +4,8 @@ import com.asterion.nexus.NexusLibraryLearningApproval.Approval
 import com.asterion.nexus.NexusLibraryLearningApproval.Manifest
 import com.asterion.nexus.NexusLibraryLearningApproval.Pin
 import com.asterion.nexus.NexusLibraryLearningApproval.Profile
+import com.asterion.nexus.NexusLibraryLearningApproval.Preview
+import com.asterion.nexus.NexusLibraryLearningApproval.Review
 import org.junit.Assert.*
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -27,9 +29,10 @@ class NexusLibraryLearningApprovalTest {
 
     private fun manifest(pins: List<Pin> = listOf(photo(9), photo(7)), profile: Profile = Profile.DRAWING,
                          windowEnd: Long = end, budget: Long = 128L shl 20,
-                         recipeVersion: String = NexusLibraryLearningApproval.RECIPE_VERSION) =
+                         recipeVersion: String = NexusLibraryLearningApproval.RECIPE_VERSION,
+                         batchSize: Int = NexusLibraryLearningApproval.BATCH_SIZE) =
         Manifest("fac98763-908e-435b-a6fe-f312c66b4bff", profile, "c".repeat(32) + ":7",
-            "d".repeat(64), digest(owner.public.encoded), budget, now, windowEnd, pins, recipeVersion)
+            "d".repeat(64), digest(owner.public.encoded), budget, now, windowEnd, pins, recipeVersion, batchSize)
 
     private fun signature(m: Manifest) = Signature.getInstance("SHA256withECDSA").run {
         initSign(owner.private); update(m.wire()); sign()
@@ -90,16 +93,48 @@ class NexusLibraryLearningApprovalTest {
         }
     }
 
-    @Test fun batchesCannotAddASourceOrReuseAnOutOfRangeOrdinal() {
-        val scope = manifest((10L downTo 6L).map { photo(it) })
+    @Test fun oneSignedGroupRetainsAllSixteenAndTheExactStorageAllowance() {
+        val scope = manifest((20L downTo 5L).map { photo(it) })
         val approval = Approval.authenticated(scope, digest(scope.wire()), owner.public, signature(scope), now)
-        assertEquals(2, approval.batchCount)
-        assertEquals(4, approval.batchSize)
-        assertEquals(approval.approvedStorageBytes, (0 until approval.batchCount).sumOf(approval::batchStorageBytes))
-        assertThrows(IllegalArgumentException::class.java) { approval.batchStorageBytes(2) }
-        assertEquals(scope.sources.take(4), approval.batch(0))
-        assertEquals(scope.sources.drop(4), approval.batch(1))
-        assertThrows(IllegalArgumentException::class.java) { approval.batch(2) }
+        assertEquals(1, approval.batchCount)
+        assertEquals(16, approval.batchSize)
+        assertEquals(approval.approvedStorageBytes, approval.batchStorageBytes(0))
+        assertEquals(scope.sources, approval.batch(0))
+        assertThrows(IllegalArgumentException::class.java) { approval.batchStorageBytes(1) }
+        assertThrows(IllegalArgumentException::class.java) { approval.batch(1) }
+        assertThrows(IllegalArgumentException::class.java) { manifest((21L downTo 5L).map { photo(it) }) }
+        assertThrows(IllegalArgumentException::class.java) { manifest(budget = NexusCreatorSpans.MIN_BYTES - 1) }
         assertThrows(UnsupportedOperationException::class.java) { (approval.sources as MutableList<Pin>).clear() }
+    }
+
+    @Test fun oldMultiGroupConsentRemainsDecodableButCannotAuthorizeAnUpdate() {
+        val scope = manifest((10L downTo 6L).map { photo(it) }, batchSize = 4)
+        val decoded = Manifest.read(scope.wire())
+        val proof = signature(scope)
+        assertTrue(decoded.verify(owner.public, proof))
+        assertEquals(scope.sources, decoded.sources)
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java) {
+            Approval.authenticated(decoded, digest(decoded.wire()), owner.public, proof, now)
+        }
+    }
+
+    @Test fun subsetRetainsDisplayOrderAndNeverAddsUncheckedOrUnseenOriginals() {
+        val visible = (11L downTo 8L).map { Preview(photo(it), "Neutral original " + it) }
+        val initial = Review(Profile.DRAWING, "", 16, 128L shl 20, "c".repeat(32) + ":7",
+            now, visible, true)
+        val selection = initial.withSelected(linkedSetOf(8L, 10L))
+        assertEquals(listOf(10L, 8L), selection.entries.map { it.pin.locationId })
+        assertEquals(visible, selection.observedEntries)
+        assertEquals(visible, initial.entries)
+        assertEquals(2, selection.count)
+        assertEquals(2400L, selection.totalSourceBytes)
+        assertEquals(initial.approvedStorageBytes, selection.approvedStorageBytes)
+        val signed = manifest(selection.entries.map { it.pin })
+        val proof = signature(signed)
+        assertEquals(selection.entries.map { it.pin }, Manifest.read(signed.wire()).sources)
+        assertFalse(manifest(visible.map { it.pin }).verify(owner.public, proof))
+        assertThrows(IllegalArgumentException::class.java) { initial.withSelected(emptySet()) }
+        assertThrows(IllegalArgumentException::class.java) { initial.withSelected(setOf(7L)) }
+        assertThrows(IllegalArgumentException::class.java) { selection.withSelected(setOf(11L)) }
     }
 }
