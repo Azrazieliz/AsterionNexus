@@ -14,7 +14,6 @@ import java.nio.file.LinkOption
 import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.spec.X509EncodedKeySpec
-import java.util.UUID
 
 /**
  * Whole-Library visual driver. Only available when Files supplies the
@@ -60,7 +59,7 @@ internal object NexusWholeLibraryLearningDriver {
         val witness = approvals.requireLibraryWitness(c,address,0,signal)
         val owner = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(witness.ownerSpki))
         val host = keys.operator()
-        val job = UUID.nameUUIDFromBytes(p.utf8("nexus whole library component " + address)).toString()
+        val job = frontier.jobForApproval(address)
         val course = NexusCreatorCurriculum(job,approved.profile,address,1)
         val proposal = course.wholeLibraryVisualPlan(approved.eligibleCount,frontier.MAX_PAGE)
         val scope = NexusWholeLibraryLearningFrontier.Scope(address,approved.manifestSha256,approved.profile,
@@ -82,10 +81,11 @@ internal object NexusWholeLibraryLearningDriver {
         require(keys.operator().encoded.contentEquals(o.host.encoded)) { "The phone’s learning verifier identity changed." }
     }
 
-    private fun nativeCall(method: Method,signal: CancellationSignal,vararg args: Any): Any? {
+    private fun nativeCall(method: Method,signal: CancellationSignal,vararg args: Any,
+                           keepCompleted: Boolean = false): Any? {
         signal.throwIfCanceled()
         return try {
-            method.invoke(null,*args).also { signal.throwIfCanceled() }
+            method.invoke(null,*args).also { if (!keepCompleted) signal.throwIfCanceled() }
         } catch (failure: InvocationTargetException) {
             signal.throwIfCanceled()
             val code = failure.cause?.message?.substringBefore(':')?.takeIf { it.matches(Regex("E_[A-Z_]{1,48}")) }
@@ -245,7 +245,8 @@ internal object NexusWholeLibraryLearningDriver {
                 NexusNativeHost.initialize(c)
                 val result = nativeCall(o.bridge.advance,stop,scopeRaw,keys.sign(scopeRaw),recipeRaw,
                     pageRaw,keys.sign(pageRaw),priorRaw,priorProof,source.authorityBytes,source.ownerProof,
-                    source.leafBytes,frontier.bytes(siblings),o.owner,o.host,root,scope.maximumStorageBytes) as ByteArray
+                    source.leafBytes,frontier.bytes(siblings),o.owner,o.host,root,scope.maximumStorageBytes,
+                    keepCompleted=true) as ByteArray
                 require(result.size.toLong() in 1..scope.journalMetadataBytes)
                 NexusJournalWire.decode(result,scope.journalMetadataBytes.toInt()).also {
                     require(result.contentEquals(frontier.bytes(it))) { "The native checkpoint's canonical bytes changed." }

@@ -10,8 +10,14 @@ class NexusLibraryLearningExecutionTest {
         val scope = "f".repeat(64)
         val drawing = NexusLibraryLearningExecution.identity("E01", scope)
         assertEquals(drawing, NexusLibraryLearningExecution.identity("E01", scope))
-        assertNotEquals(drawing, NexusLibraryLearningExecution.identity("E02", scope))
-        assertNotEquals(drawing, NexusLibraryLearningExecution.identity("E01", "a".repeat(64)))
+        assertNotEquals(drawing.first, NexusLibraryLearningExecution.identity("E02", scope).first)
+        assertNotEquals(drawing.first, NexusLibraryLearningExecution.identity("E01", "a".repeat(64)).first)
+        val nativeId = java.util.UUID.fromString(drawing.first)
+        assertEquals(4,nativeId.version())
+        assertEquals(2,nativeId.variant())
+        val oldV3 = java.util.UUID.nameUUIDFromBytes(
+            ("nexus library visual " + drawing.second).toByteArray(Charsets.US_ASCII)).toString()
+        assertNotEquals(oldV3,drawing.first)
         assertTrue(NexusCorpusProtocol.uuid.matches(drawing.first))
         assertTrue(NexusCorpusProtocol.sha.matches(drawing.second))
     }

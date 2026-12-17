@@ -18,6 +18,7 @@ internal object NexusWholeLibraryLearningFrontier {
     private const val CURRENT = "nexus.library-native-current/1"
     private const val PAGE = "nexus.library-native-page/1"
     private const val PAGE_WITNESS = "nexus.library-native-page-witness/1"
+    private const val PENDING = "nexus.library-native-pending/1"
     private const val RECORD_ALLOWANCE = 256L
     const val MAX_PAGE = 16
     private const val MAX_SAFE = 9_007_199_254_740_991L
@@ -81,6 +82,20 @@ internal object NexusWholeLibraryLearningFrontier {
     internal fun digest(value: Any?): String =
         p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes(value)))
 
+    /** Files uses canonical RFC v4 namespace identifiers. Derive a stable
+     * per-approval private job, with a separate domain from scope, evidence
+     * and capsule hashing. The UUID version does not imply random sampling. */
+    internal fun jobForApproval(address: String): String {
+        hash(address)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(p.utf8("nexus.whole-library-private-job/1\u0000"))
+        digest.update(ByteArray(32) { i -> address.substring(i*2,i*2+2).toInt(16).toByte() })
+        val raw = digest.digest().copyOf(16)
+        raw[6] = ((raw[6].toInt() and 15) or 64).toByte()
+        raw[8] = ((raw[8].toInt() and 63) or 128).toByte()
+        return java.nio.ByteBuffer.wrap(raw).run { java.util.UUID(long,long).toString() }
+    }
+
     /** Authoritative adapter constructs this from a live signed LibraryApproval
      * only, never from a preview, naked "read Library" grant, or app UI fields. */
     data class Scope(val approvalSha256: String, val manifestSha256: String, val profile: String,
@@ -89,7 +104,7 @@ internal object NexusWholeLibraryLearningFrontier {
         init {
             hash(approvalSha256); hash(manifestSha256); hash(recipeSha256); hash(ownerSha256); hash(hostSignerSha256)
             require(ownerSha256 != hostSignerSha256)
-            require(p.uuid.matches(job))
+            require(job == jobForApproval(approvalSha256))
             require(profile == "E01" || profile == "E02")
             require(eligibleCount in 1..MAX_SAFE)
             NexusCreatorSpans.range(maximumStorageBytes)
@@ -198,6 +213,58 @@ internal object NexusWholeLibraryLearningFrontier {
         return selected
     }
 
+    /** A signed private recovery candidate is not a committed checkpoint.
+     * Always reopen the verified CURRENT first and re-run authorization and
+     * that exact page's preparation before promoting an uncommitted reply. */
+    internal class Pending private constructor(val candidate: Checkpoint,private val pageWire: JSONObject,
+                                              private val body: JSONObject) {
+        enum class Match { NEXT, ALREADY_COMMITTED }
+
+        fun match(current: Checkpoint?): Match {
+            require(current == null || current.scopeSha256 == candidate.scopeSha256)
+            if (current?.receiptSha256 == candidate.receiptSha256)
+                return Match.ALREADY_COMMITTED
+            require(pageWire.getString("priorReceiptSha256") == (current?.receiptSha256 ?: none) &&
+                pageWire.getLong("firstOrdinal") == Math.addExact(current?.lastOrdinal ?: 0L,1L)) {
+                "The pending Library result has no matching witnessed predecessor. Nothing was re-run."
+            }
+            return Match.NEXT
+        }
+
+        fun requireSamePage(page: Page): Checkpoint {
+            require(digest(page.wire) == digest(pageWire)) {
+                "The prepared Library window changed. Its pending result cannot be reused."
+            }
+            return transition(page,candidate.receipt())
+        }
+
+        fun wire(): JSONObject = p.copy(body)
+
+        companion object {
+            fun prepare(page: Page,native: JSONObject): Pending {
+                val checked = transition(page,native)
+                return open(page.scope,JSONObject().put("schema",PENDING).put("scopeSha256",page.scope.digest)
+                    .put("page",page.wire).put("native",checked.receipt()))
+            }
+            fun open(scope: Scope,row: JSONObject): Pending {
+                exact(row,"schema","scopeSha256","page","native")
+                require(row.get("schema") == PENDING && row.get("scopeSha256") == scope.digest)
+                val page = row.getJSONObject("page")
+                val native = row.getJSONObject("native")
+                val decoded = Checkpoint.reopen(scope,native)
+                exact(page,"schema","scopeSha256","priorReceiptSha256","firstOrdinal","lastOrdinal","observations")
+                require(page.get("schema") == PAGE && page.get("scopeSha256") == scope.digest &&
+                    digest(page) == native.getString("pageSha256") &&
+                    page.get("priorReceiptSha256") == native.get("priorReceiptSha256") &&
+                    page.getLong("firstOrdinal") == native.getLong("firstOrdinal") &&
+                    page.getLong("lastOrdinal") == decoded.lastOrdinal &&
+                    page.getJSONArray("observations").length().toLong() ==
+                    decoded.lastOrdinal - page.getLong("firstOrdinal") + 1L)
+                return Pending(decoded,p.copy(page),p.copy(row))
+            }
+        }
+    }
+
     /**
      * Host journal after native support. The caller must pass the real stored
      * optimizer verifier, not just compare text. All functions use the same
@@ -230,6 +297,19 @@ internal object NexusWholeLibraryLearningFrontier {
 
         private fun witnessFile(current: AtomicFile, digest: String): AtomicFile =
             record(checkNotNull(current.baseFile.parentFile),"page-" + hash(digest) + ".json",16_384L)
+
+        private fun pendingFile(current: AtomicFile): AtomicFile =
+            record(checkNotNull(current.baseFile.parentFile),"pending.json",
+                Math.addExact(scope.journalMetadataBytes,16_384L))
+
+        private fun cleanCommittedPending(current: AtomicFile,head: Checkpoint) {
+            val file = pendingFile(current)
+            val row = NexusPhoneReview.load(file) ?: return
+            // Never remove a pending result for a different scope/parent/
+            // window. Ordinary resume after interrupted cleanup is harmless.
+            val pending = Pending.open(scope,row)
+            if (pending.match(head) == Pending.Match.ALREADY_COMMITTED) file.delete()
+        }
 
         private fun witnessAllowance(body: JSONObject): Long =
             Math.addExact(p.utf8(p.canonical(body)).size.toLong(),RECORD_ALLOWANCE).also { require(it <= 16_384L) }
@@ -293,8 +373,19 @@ internal object NexusWholeLibraryLearningFrontier {
             NexusIntegratedExecutables.learningLease(app,scope.profile) {
                 NexusPhoneBudget.exclusive(app,signal) {
                     verifyScope(signal)
-                    val old = read(current(create = false),signal)
+                    val locationBefore = current(create = false)
+                    val old = read(locationBefore,signal)
                     val prior = old?.head
+                    val retainedPending = locationBefore?.let { NexusPhoneReview.load(pendingFile(it)) }
+                        ?.let { Pending.open(scope,it) }
+                    val pending = when (retainedPending?.match(prior)) {
+                        Pending.Match.ALREADY_COMMITTED -> {
+                            cleanCommittedPending(checkNotNull(locationBefore),checkNotNull(prior))
+                            null
+                        }
+                        Pending.Match.NEXT -> retainedPending
+                        null -> null
+                    }
                     if (prior?.complete == true) return@exclusive prior
                     val cursor = prior?.lastOrdinal ?: 0L
                     val limit = minOf(MAX_PAGE.toLong(), scope.eligibleCount - cursor).toInt()
@@ -304,9 +395,40 @@ internal object NexusWholeLibraryLearningFrontier {
                     NexusLessonCustody.enroll(app,signal) {
                         verifyScope(signal)
                         authorizePage(page,signal)
-                        val native = operation(page,signal)
+                        val checked = if (pending != null) {
+                            // Re-derived samples and exact originals must
+                            // match the signed candidate before native readback.
+                            pending.requireSamePage(page)
+                        } else {
+                            val native = operation(page,signal)
+                            val stage = Pending.prepare(page,native)
+                            // Android pause can arrive immediately after the
+                            // non-interruptible JNI returns. Seal that *already
+                            // returned* result without publishing it, then obey
+                            // the original cancel signal at the next boundary.
+                            // Use no detached signal for native execution.
+                            val sealing = CancellationSignal()
+                            verifyScope(sealing)
+                            authorizePage(page,sealing)
+                            val location = checkNotNull(current(create = true))
+                            val file = pendingFile(location)
+                            val candidate = stage.wire()
+                            val extent = Math.addExact(p.utf8(p.canonical(candidate)).size.toLong(),RECORD_ALLOWANCE)
+                            val previousEnvelope = location.baseFile.length()
+                            val metered = Math.addExact(nativeStorageBytes(sealing),
+                                Math.addExact(old?.witnessAllowance ?: 0L,Math.addExact(previousEnvelope,extent)))
+                            require(extent <= Math.addExact(scope.journalMetadataBytes,16_384L) &&
+                                metered <= scope.maximumStorageBytes &&
+                                NexusPhoneBudget.spendable(checkNotNull(location.baseFile.parentFile)) >= extent + 4096L) {
+                                "The approved storage cannot retain the pending Library result. The prior checkpoint was kept."
+                            }
+                            require(NexusPhoneReview.load(file) == null)
+                            NexusPhoneReview.save(file,candidate)
+                            val reopened = checkNotNull(NexusPhoneReview.load(file))
+                            require(p.same(reopened,candidate))
+                            stage.candidate
+                        }
                         signal.throwIfCanceled()
-                        val checked = transition(page,native)
                         verifyNative(checked.receipt(),signal)
                         // Optimizer descriptors remain only in the CURRENT and
                         // native retained generations. Keep lightweight, signed
@@ -322,8 +444,10 @@ internal object NexusWholeLibraryLearningFrontier {
                         val location = checkNotNull(current(create = true))
                         val signedBytes = p.utf8(p.canonical(saved)).size.toLong()
                         val nativeBytes = nativeStorageBytes(signal)
-                        require(nativeBytes >= 0L && signedBytes <= scope.journalMetadataBytes &&
-                            Math.addExact(nativeBytes,Math.addExact(allowance,Math.addExact(signedBytes,RECORD_ALLOWANCE))) <=
+                        val pendingBytes = pendingFile(location).baseFile.length()
+                        require(nativeBytes >= 0L && pendingBytes > 0L && signedBytes <= scope.journalMetadataBytes &&
+                            Math.addExact(nativeBytes,Math.addExact(allowance,
+                                Math.addExact(pendingBytes,Math.addExact(signedBytes,RECORD_ALLOWANCE)))) <=
                             scope.maximumStorageBytes &&
                             NexusPhoneBudget.spendable(checkNotNull(location.baseFile.parentFile)) >=
                             Math.addExact(witnessAllowance(witness),Math.addExact(Math.multiplyExact(signedBytes,2L),4096L))) {
@@ -340,6 +464,7 @@ internal object NexusWholeLibraryLearningFrontier {
                         NexusPhoneReview.save(location,saved)
                         val reopened = checkNotNull(NexusPhoneReview.load(location))
                         require(p.same(saved,reopened))
+                        cleanCommittedPending(location,checked)
                         checked
                     }
                 }

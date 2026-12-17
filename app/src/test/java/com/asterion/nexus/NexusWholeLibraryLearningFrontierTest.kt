@@ -12,7 +12,7 @@ class NexusWholeLibraryLearningFrontierTest {
     private fun digest(i: Long) = i.toString(16).padStart(64,'0')
     private fun scope(count: Long) = NexusWholeLibraryLearningFrontier.Scope(
         digest(1),digest(2),"E01",digest(3),count,64L shl 20,
-        "4aed5843-b916-4884-a8b8-7258391c29c1",digest(4),digest(5))
+        NexusWholeLibraryLearningFrontier.jobForApproval(digest(1)),digest(4),digest(5))
     private fun observations(first: Long,last: Long) = (first..last).map { ordinal ->
         NexusWholeLibraryLearningFrontier.Observation(ordinal,ordinal,digest(ordinal+10),digest(ordinal+100),4096)
     }
@@ -64,6 +64,44 @@ class NexusWholeLibraryLearningFrontierTest {
         assertEquals(120_000L,proposal.getJSONObject("acquisition").getLong("steps"))
         assertEquals(16,proposal.getJSONObject("acquisition").getInt("checkpoint_every"))
         assertEquals("E01",proposal.getJSONObject("architecture").getString("profile"))
+    }
+
+    @Test fun theFilesJobIsStableCanonicalV4AndBoundToTheSpecificApproval() {
+        val scope = scope(33)
+        val native = java.util.UUID.fromString(scope.job)
+        assertEquals(4,native.version())
+        assertEquals(2,native.variant())
+        assertEquals(scope.job,NexusWholeLibraryLearningFrontier.jobForApproval(scope.approvalSha256))
+        assertEquals("2ed41355-3f8e-43d9-9fcd-9bf30e1015d5",
+            NexusWholeLibraryLearningFrontier.jobForApproval("0123456789abcdef".repeat(4)))
+        assertFalse(scope.job == NexusWholeLibraryLearningFrontier.jobForApproval(digest(2)))
+        assertThrows(IllegalArgumentException::class.java) {
+            scope.copy(job = NexusWholeLibraryLearningFrontier.jobForApproval(digest(2)))
+        }
+    }
+
+    @Test fun signedPendingShapeRejoinsOnlyItsExactCurrentAndPreparedPage() {
+        val scope = scope(33)
+        val first = NexusWholeLibraryLearningFrontier.Page(scope,null,observations(1,16))
+        val current = NexusWholeLibraryLearningFrontier.transition(first,receipt(first))
+        val second = NexusWholeLibraryLearningFrontier.Page(scope,current,observations(17,32))
+        val native = receipt(second)
+        val encoded = NexusWholeLibraryLearningFrontier.Pending.prepare(second,native).wire()
+        val reopened = NexusWholeLibraryLearningFrontier.Pending.open(scope,encoded)
+        assertEquals(NexusWholeLibraryLearningFrontier.Pending.Match.NEXT,reopened.match(current))
+        assertEquals(reopened.candidate.receiptSha256,reopened.requireSamePage(second).receiptSha256)
+        assertEquals(NexusWholeLibraryLearningFrontier.Pending.Match.ALREADY_COMMITTED,
+            reopened.match(reopened.candidate))
+        assertThrows(IllegalArgumentException::class.java) { reopened.match(null) }
+        val switched = observations(17,32).mapIndexed { i,row ->
+            if (i == 0) row.copy(sampleSha256 = digest(90)) else row
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            reopened.requireSamePage(NexusWholeLibraryLearningFrontier.Page(scope,current,switched))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusWholeLibraryLearningFrontier.Pending.open(scope.copy(hostSignerSha256=digest(99)),encoded)
+        }
     }
 
     @Test fun journalCannotAcceptScopeSubstitutionOrResetAfterProcessRestart() {
