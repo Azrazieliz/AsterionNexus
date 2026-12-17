@@ -13,12 +13,17 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 MANIFEST = Path(__file__).with_name("library-native-series-01-09.json")
 MANIFEST_SHA256 = "8a5ff6d2876d5bf099aa83e8a35a179b1760f319970162f07326325c5ead33e8"
 SUBMODULE = "vendor/asterion-format"
 SESSION = "asterion-nexus-library-native-lab/1"
 LIMIT = 1 << 20
+LICENSED_QAIRT_SHA256 = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
+AAR_HANDOFF = ("asterion-runtime.aar", "asterion-runtime.aar.sha256",
+               "native-build-receipt.json", "nexus-runtime-source.json")
+DSP_MANIFEST = "assets/asterion/qairt/v81/manifest.json"
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SAFE_NATIVE = re.compile(r"native/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z")
 
@@ -234,6 +239,67 @@ def future_compile_prerequisites(args, env):
                ASTERION_PYTHON=Path(sys.executable).as_posix(),
                QNN_SDK_ARCHIVE=archive.resolve().as_posix())
 
+def check_archive_receipt(approved):
+    # The original NDK verifier also supports an independently installed SDK.
+    # This isolated path permits only the owner's digest-checked archive; its
+    # already authenticated in-package manifest must report that provenance.
+    with zipfile.ZipFile(approved / AAR_HANDOFF[0]) as package:
+        info = package.getinfo(DSP_MANIFEST)
+        require(0 < info.file_size <= 64 << 10, "Invalid isolated QAIRT receipt extent")
+        body = json.loads(package.read(info), object_pairs_hook=unique)
+        require(isinstance(body, dict) and body.get("archiveSha256") == LICENSED_QAIRT_SHA256,
+                "The isolated NDK AAR does not attest the exact local licensed QAIRT archive")
+
+def complete_android_handoff(args, nexus, files, workspace, env, verifier):
+    final = workspace / "aar"
+    require(not final.exists() and not final.is_symlink(),
+            "Refusing to overwrite an existing verified or partial AAR handoff")
+    # Keep extraction, compiler scratch and all unverified candidates on the
+    # isolated lab's volume. Only create the stable aar/ after verification.
+    # On a normal failure clean up this invocation's private scratch while
+    # leaving its diagnostics and existing authenticated lab receipt intact.
+    with tempfile.TemporaryDirectory(prefix="unverified-android-aar-", dir=workspace,
+                                   ignore_cleanup_errors=True) as scratch:
+        attempt = Path(scratch).resolve()
+        temp = attempt / "temp"
+        payload = attempt / "build"
+        checked = attempt / "checked"
+        for private in (temp, payload, checked):
+            private.mkdir()
+        isolated = dict(env, TMPDIR=temp.as_posix(), TEMP=str(temp), TMP=str(temp))
+        log = workspace / (attempt.name + ".log")
+        print("ISOLATED_ANDROID_BUILD_LOG file=" + str(log), flush=True)
+        relative = "../" + attempt.name + "/build"
+        with log.open("xb") as diagnostics:
+            build = subprocess.run([args.git_bash, "scripts/build_asterion_runtime.sh", relative],
+                                   cwd=nexus, env=isolated, stdout=diagnostics,
+                                   stderr=subprocess.STDOUT, check=False)
+            require(build.returncode == 0, "Original AAR build/record failed; see " + str(log))
+            for name in AAR_HANDOFF:
+                component = payload / name
+                require(component.is_file() and component.resolve(strict=True) == component,
+                        "An exact AAR handoff component is missing or redirected: " + name)
+                os.replace(component, checked / name)
+            # sha256sum recorded the old attempt's absolute file name. Keep
+            # the observed digest, but make the sidecar checkable after the
+            # directory move; the verifier below recomputes the AAR digest.
+            sidecar = checked / AAR_HANDOFF[1]
+            raw_checksum = sidecar.read_bytes()
+            fields = raw_checksum.split()
+            require(len(raw_checksum) <= 8192 and fields and re.fullmatch(rb"[0-9a-f]{64}", fields[0]),
+                    "Invalid isolated AAR checksum sidecar")
+            sidecar.write_bytes(fields[0] + b"  " + AAR_HANDOFF[0].encode("ascii") + b"\n")
+            verified = subprocess.run([sys.executable, str(verifier), "verify", str(nexus), str(checked), "ndk"],
+                                      cwd=workspace, env=isolated, stdout=diagnostics,
+                                      stderr=subprocess.STDOUT, check=False)
+            require(verified.returncode == 0, "Exact Java/JNI/AAR verification failed; see " + str(log))
+            check_archive_receipt(checked)
+            clean(files, isolated)
+            clean(nexus, isolated)
+        require(not final.exists() and not final.is_symlink(), "The stable AAR handoff appeared during verification")
+        os.rename(checked, final)
+    return final / "nexus-runtime-source.json"
+
 def future_compile(args, plan, candidate, nexus, files, workspace, env):
     env = dict(env, ASTERION_ISOLATED_LIBRARY_LAB_ID=candidate["commit"],
                ASTERION_EXPECTED_SOURCE_REVISION=candidate["commit"],
@@ -259,16 +325,7 @@ def future_compile(args, plan, candidate, nexus, files, workspace, env):
             subprocess.run(cmd, cwd=workspace, env=env, check=True)
     clean(files, env)
     clean(nexus, env)
-    # Original Nexus builder performs clean-pin checks, local QAIRT archive
-    # digest/extraction, Rust + JNI linking, AAR receipts and production check.
-    subprocess.run([args.git_bash, "scripts/build_asterion_runtime.sh", "../aar"],
-                   cwd=nexus, env=env, check=True)
-    aar_dir = workspace / "aar"
-    subprocess.run([sys.executable, str(verifier), "verify", str(nexus), str(aar_dir), "ndk"],
-                   cwd=workspace, env=env, check=True)
-    clean(files, env)
-    clean(nexus, env)
-    return aar_dir / "nexus-runtime-source.json"
+    return complete_android_handoff(args, nexus, files, workspace, env, verifier)
 
 def main():
     require(sys.version_info >= (3, 11), "Python 3.11 or newer is required by the pinned license verifier")
@@ -332,5 +389,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         raise SystemExit("Experimental Library series stopped: " + str(error))

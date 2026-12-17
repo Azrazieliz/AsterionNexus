@@ -12,6 +12,8 @@ When a separate Windows build is authorized, append `--compile --git-bash "C:\Pr
 
 The original Nexus runtime builder and admission verifier check both ARM64 and x86_64 AAR members, exact class/JNI descriptors, dynamic ELF exports, linked libraries, QAIRT V81 assets, embedded receipts, hashes and source identity. The guarded local overlay changes only the candidate pin and adds the five exact Java methods and three JNI exports; it preserves the Creator and every other pre-existing gate. The host test includes 37 synthetic originals, AdamW state reopen, interrupted/repeated window replay and negative optimizer identity cases, not owner media. On success only the disposable lab gains a verified AAR and the matching local provenance record; no APK is produced.
 
+The Android phase writes QAIRT extraction and every unverified AAR file into private scratch on the lab volume. Only after the unchanged source/Java/JNI/ELF verifier reopens the exact AAR and the NDK package attests the licensed input archive does it publish the four-file `aar/` handoff by same-volume rename. Its checksum names the actual final AAR file. A normal failed attempt leaves a named log, cleans only its own scratch and does not create `aar/`; rerunning remains a fresh private attempt, not a bypass or an adoption of partial files.
+
 ### Host-only verification in an existing source-checked lab
 
 After separate execution authorization, this runs only the four exact native Rust unit tests without rebuilding the source lab or using QAIRT, NDK, AAR or packaging:
