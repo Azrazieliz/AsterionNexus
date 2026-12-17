@@ -69,7 +69,7 @@ private class VisualReserves : ActivityResultContracts.OpenMultipleDocuments() {
 }
 
 internal enum class VisualLessonStep(val heading: String) {
-    PICK("Choose your picture"), DETAIL("Choose a detail"), EDIT("Draw a line"),
+    PICK("Choose your picture"), DETAIL("Choose the area"), EDIT("Draw a line"),
     REVIEW("Review your lesson"), SAVED("Saved on this phone")
 }
 
@@ -82,6 +82,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     var choosing by mutableStateOf<String?>(null)
     var source by mutableStateOf<Preview?>(null)
     var crop by mutableStateOf<Crop?>(null)
+    var frame by mutableStateOf<NexusVisualFrame?>(null)
     var pixels by mutableStateOf<IntArray?>(null)
     var from by mutableStateOf<Int?>(null)
     var to by mutableStateOf<Int?>(null)
@@ -128,7 +129,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     }
 
     fun clear() {
-        page = null; choosing = null; source = null; crop = null; pixels = null
+        page = null; choosing = null; source = null; crop = null; pixels = null; frame = null
         bending = false; guide = null
         from = null; to = null; ink = VISUAL_INK; names = emptyList(); reserved = emptyList()
         lesson = null; saved = null; status = ""; repair = null; frozen = null
@@ -143,8 +144,10 @@ internal class NexusPersonalVisualDraft : ViewModel() {
         status = "Reselect the exact learning picture to restore access. You won’t need the reserved files."
     }
 
-    fun detail(window: Crop, selected: IntArray) {
-        crop = window; pixels = selected
+    fun detail(window: Crop, selected: IntArray, whole: NexusVisualFrame? = null) {
+        whole?.check(window)
+        require(selected.size == window.width * window.height)
+        crop = window; pixels = selected; frame = whole
         bending = false; guide = null
         from = null; to = null; lesson = null
         ambient = null; lamp = null; brighten = null
@@ -161,7 +164,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
             NexusVisualLight(checkNotNull(ambient), checkNotNull(lamp), a, b, checkNotNull(brighten)) else null
         val maximum = checkNotNull(NexusCreatorSpans.fromMiB(allowance))
         lesson = Recipe(image.uri.toString(), image.sha, checkNotNull(crop), stroke,
-            reserved.toList(), System.currentTimeMillis(), maximum, light, frozen)
+            reserved.toList(), System.currentTimeMillis(), maximum, light, frozen, frame)
         page = VisualLessonStep.REVIEW
         status = ""
     }
@@ -277,14 +280,31 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         work("Opening your picture…") { signal ->
             val (preview, area, detail) = withContext(Dispatchers.IO) {
                 val image = NexusVisualLessonSource.preview(app, uri, mode.code, signal)
-                val region = image.centered(image.width / 2, image.height / 2)
-                Triple(image, region, NexusVisualLessonSource.detail(app, uri, image.sha, region, signal, retained = false))
+                val region = if (digital) image.centered(image.width / 2, image.height / 2) else image.grid
+                Triple(image, region, NexusVisualLessonSource.detail(app, uri, image.sha, region, signal,
+                    retained = false, frame = if (digital) null else image.frame))
             }
             signal.throwIfCanceled()
             draft.source = preview
-            draft.detail(area, detail)
+            draft.detail(area, detail, if (digital) null else preview.frame)
             draft.reserved = emptyList(); draft.names = emptyList(); draft.frozen = null
             draft.page = VisualLessonStep.DETAIL
+        }
+    }
+
+    fun selectArea(area: Crop, frame: NexusVisualFrame?) {
+        val image = draft.source ?: return
+        if (!idle || draft.saved != null || draft.page != VisualLessonStep.DETAIL ||
+            (area == draft.crop && frame == draft.frame) ||
+            (frame != null && (digital || frame != image.frame || area != image.grid))) return
+        work(if (frame == null) "Opening the original detail…" else "Reading the whole picture…") { signal ->
+            val pixels = withContext(Dispatchers.IO) {
+                NexusVisualLessonSource.detail(app, image.uri, image.sha, area, signal,
+                    retained = false, frame = frame)
+            }
+            signal.throwIfCanceled()
+            if (active === signal && draft.source === image && draft.page == VisualLessonStep.DETAIL)
+                draft.detail(area, pixels, frame)
         }
     }
 
@@ -461,7 +481,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     Text(if (digital) "Make a virtual light study" else "Teach a line edit", style = MaterialTheme.typography.titleMedium)
     Text(if (digital)
         "Choose two colors from your picture and design a light panel. Nexus renders two exposures for a synthetic practice lesson. This doesn’t calibrate your camera."
-        else "Pick your own PNG or JPEG, draw on a small detail and reserve an unrelated PNG for later checks.",
+        else "Draw on a whole picture or on an original-size detail. Use your own PNG or JPEG and set aside an unrelated PNG for checks.",
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     if (current == null) {
         if (draft.status.isNotEmpty()) Text(draft.status)
@@ -499,7 +519,11 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val heading = if (digital && current == VisualLessonStep.EDIT) "Design your light panel" else current.heading
+                    val heading = when {
+                        digital && current == VisualLessonStep.EDIT -> "Design your light panel"
+                        current == VisualLessonStep.DETAIL && draft.frame != null -> "Whole picture"
+                        else -> current.heading
+                    }
                     Text(heading, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     TextButton(enabled = active != null || !draft.recording, onClick = ::leave) {
                         Text(if (active != null) "Stop" else if (current == VisualLessonStep.SAVED) "Done" else "Close")
@@ -513,31 +537,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                             Text(localVisualFileLabel(checkNotNull(draft.repair).uri))
                             TextButton(enabled = idle, onClick = { choose("repair") }) { Text("Restore access to the same picture") }
                         } else Button(enabled = idle, onClick = { choose("new") }) { Text("Choose a picture") }
-                        VisualLessonStep.DETAIL -> {
-                            val source = checkNotNull(draft.source)
-                            val crop = checkNotNull(draft.crop)
-                            Text(if (digital) "Tap the area to use for colors. The preview uses the file’s stored orientation."
-                                else "Tap the part to edit. The preview uses the file’s stored orientation.")
-                            NexusVisualLessonLocator(source, crop) { area ->
-                                if (area != crop) work("Opening the original detail…") { signal ->
-                                    val pixels = withContext(Dispatchers.IO) {
-                                        NexusVisualLessonSource.detail(app, source.uri, source.sha, area, signal, retained = false)
-                                    }
-                                    signal.throwIfCanceled()
-                                    draft.detail(area, pixels)
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Selected detail",
-                                    Modifier.width(96.dp))
-                                Text(if (digital) "Use two colors from this detail for your virtual scene. The photograph isn’t a calibrated view."
-                                    else "Only this " + crop.width + " × " + crop.height + " detail is used at its original resolution. The file won’t change.",
-                                    Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            }
-                            Button(enabled = idle, onClick = { draft.page = VisualLessonStep.EDIT; draft.status = "" }) {
-                                Text("Use this detail")
-                            }
-                        }
+                        VisualLessonStep.DETAIL -> VisualLessonArea(draft, digital, idle, ::selectArea)
                         VisualLessonStep.EDIT -> if (digital)
                             NexusVisualLightEditor(draft, idle, reserve = { choose("reserve") })
                         else VisualStrokeEditor(draft, idle, reserve = { choose("reserve") })
@@ -547,6 +547,51 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VisualLessonArea(draft: NexusPersonalVisualDraft, digital: Boolean, idle: Boolean,
+                             choose: (Crop, NexusVisualFrame?) -> Unit) {
+    val source = checkNotNull(draft.source)
+    val crop = checkNotNull(draft.crop)
+    val frame = draft.frame
+    val reduced = source.width != crop.width || source.height != crop.height
+    if (frame != null) {
+        Text(frame.summary(crop))
+        NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Whole picture used for this lesson",
+            Modifier.fillMaxWidth())
+        Text("The file stays unchanged. The preview uses its stored orientation.",
+            style = MaterialTheme.typography.bodyMedium)
+    } else {
+        Text(if (digital) "Tap the area to use for colors. The preview uses the file’s stored orientation."
+            else "Tap a place to edit at original resolution. The file stays unchanged.")
+        NexusVisualLessonLocator(source, crop) { choose(it, null) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Selected detail", Modifier.width(96.dp))
+            Text(if (digital) "Choose two colors here for your virtual scene. This isn’t camera calibration."
+                else "This lesson uses the selected " + crop.width + " × " + crop.height +
+                    " pixels, starting at column " + (crop.x + 1) + ", row " + (crop.y + 1) + ".",
+                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        }
+        if (!digital && reduced) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((label, dx, dy) in listOf(Triple("Left", -1, 0), Triple("Right", 1, 0),
+                Triple("Up", 0, -1), Triple("Down", 0, 1))) {
+                val area = source.frame.move(crop, dx, dy)
+                TextButton(enabled = idle && area != crop, onClick = { choose(area, null) }) { Text(label) }
+            }
+        }
+    }
+    Button(enabled = idle, onClick = { draft.page = VisualLessonStep.EDIT; draft.status = "" }) {
+        Text(if (frame != null) "Use whole picture" else "Use this detail")
+    }
+    if (!digital && reduced) {
+        if (frame == null) TextButton(enabled = idle, onClick = { choose(source.grid, source.frame) }) {
+            Text("Switch to whole picture")
+        } else TextButton(enabled = idle, onClick = {
+            choose(source.centered(source.width / 2, source.height / 2), null)
+        }) { Text("Choose an original-size detail") }
     }
 }
 
@@ -592,7 +637,7 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
         if (end != null) TextButton(onClick = {
             draft.bending = !bending; draft.guide = null; draft.status = ""
         }) { Text(if (bending) "Straighten" else "Bend line") }
-        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Change detail") }
+        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Change area") }
         TextButton(enabled = start != null, onClick = {
             draft.from = null; draft.to = null; draft.bending = false; draft.guide = null; draft.status = ""
         }) { Text("Clear line") }
@@ -649,6 +694,9 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
     }
     Text((if (lesson.light == null) "" else "Palette: ") + localVisualFileLabel(Uri.parse(lesson.reference)) + " · " +
         teaching.pair.coverage.count { it == 'E' } + " changed pixels", style = MaterialTheme.typography.bodyMedium)
+    if (lesson.frame == null && lesson.light == null)
+        Text("Original-size detail: " + lesson.crop.width + " × " + lesson.crop.height + " at column " +
+            (lesson.crop.x + 1) + ", row " + (lesson.crop.y + 1) + ".", style = MaterialTheme.typography.bodyMedium)
     Text("Reserved for later checks: " + lesson.reserved.size)
     lesson.frozen?.let { frozen ->
         Text(if (frozen.previous.isEmpty()) "Includes your frozen comparison."
@@ -667,6 +715,7 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
         }
     }
     val keep = if (lesson.light != null) "Keep read access to the palette and save this digital study on the phone."
+        else if (lesson.frame != null) "Keep read access to the original and save this whole-picture lesson on the phone."
         else "Keep read access to the teaching image and save its marked detail on this phone."
     Text(keep + " Up to " +
         NexusVisualIntake.STEPS + " updates, with a " + NexusCreatorSpans.label(lesson.maximum) +

@@ -13,7 +13,8 @@ import java.io.DataInputStream
  * before and after each native checkpoint. No held-out paths or pixels. */
 internal class NexusVisualForeground private constructor(
     private val review: Review, private val permit: Uri?, private val proof: String,
-    private val active: CancellationSignal, private val personal: NexusVisualLessonPermit.Approved? = null
+    private val active: CancellationSignal, private val personal: NexusVisualLessonPermit.Approved? = null,
+    private val projection: NexusVisualLessonSource.Projection? = null
 ) : NexusForegroundIntake {
     init { require((permit == null) == (personal != null)) }
     override val profile = review.mode.code
@@ -107,14 +108,15 @@ internal class NexusVisualForeground private constructor(
             signal.throwIfCanceled()
             check(NexusCreatorTraining.fullAvailable(permit.profile))
             val saved = NexusVisualLessonVault.load(c, permit.locator())
-            val verified = saved.reopen(c, signal).first
+            val projection = saved.recipe.frame?.let { NexusVisualLessonSource.Projection(saved.recipe) }
+            val verified = saved.recheck(c, signal, projection).first
             // Recheck current exclusion metadata once on entry to a run.
             // No raw holdout, scores, or opaque cross-vault lock per slice.
             NexusVisualLessonVault.admit(c, verified, saved.recipe, signal)
             val selection = verified.selection
             val review = Review(selection.profile, listOf(saved.uri), saved.trusted, verified.roster, verified.pin,
                 selection.boundaries, selection.notBefore, selection.expires)
-            return NexusVisualForeground(review, null, saved.proofSha, signal, saved)
+            return NexusVisualForeground(review, null, saved.proofSha, signal, saved, projection)
         }
 
         fun authorize(c: Context, review: Review, permit: Uri, signal: CancellationSignal): NexusVisualForeground {
@@ -132,7 +134,7 @@ internal class NexusVisualForeground private constructor(
         signal.throwIfCanceled()
         check(NexusCreatorTraining.fullAvailable(profile))
         personal?.let { saved ->
-            val reopened = NexusVisualLessonVault.load(c, saved.locator()).reopen(c, signal)
+            val reopened = NexusVisualLessonVault.load(c, saved.locator()).recheck(c, signal, projection)
             require(reopened.first.pin == review.pin && reopened.first.roster == review.roster &&
                 NexusVisualRights.hash(reopened.second) == proof)
             return reopened

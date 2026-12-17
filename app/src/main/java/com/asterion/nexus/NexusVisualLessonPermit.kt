@@ -67,6 +67,7 @@ internal object NexusVisualLessonPermit {
                     .setTitle("Approve this private lesson")
                     .setSubtitle(if (checked.inspected.selection.profile == NexusVisualIntake.Profile.RADIOMETRIC)
                         "Virtual light study only. No camera measurements."
+                        else if (checked.recipe.frame != null) "Whole picture and the reviewed line edit"
                         else "Only the reviewed image detail and your edit")
                     .setDescription("Allow up to " + NexusVisualIntake.STEPS +
                         " updates on this phone. No upload or approval of results.")
@@ -129,6 +130,9 @@ internal object NexusVisualLessonPermit {
                    showVerified: ((IntArray) -> Unit)? = null): Pair<NexusVisualRights.Open, ByteArray> =
             verify(c, signal, retained = true, showVerified = showVerified)
 
+        fun recheck(c: Context, signal: CancellationSignal, projection: NexusVisualLessonSource.Projection?) =
+            verify(c, signal, retained = true, showVerified = null, projection = projection)
+
         /** The repair picker gives temporary access, not permission to keep
          * a changed or unapproved document. A byte match alone is insufficient.
          * The caller still reopens under the retained grant before display. */
@@ -149,12 +153,14 @@ internal object NexusVisualLessonPermit {
         /** Rebuild from the currently readable selected original, not from
          * a retained thumbnail or caller-supplied teaching documents. */
         private fun verify(c: Context, signal: CancellationSignal, retained: Boolean,
-                           showVerified: ((IntArray) -> Unit)?): Pair<NexusVisualRights.Open, ByteArray> {
+                           showVerified: ((IntArray) -> Unit)?,
+                           projection: NexusVisualLessonSource.Projection? = null): Pair<NexusVisualRights.Open, ByteArray> {
             signal.throwIfCanceled()
             requireCurrentWindow(System.currentTimeMillis())
             val owner = key(false)
             require(NexusVisualRights.hash(owner) == trusted && uri.toString() == recipe.reference)
-            val pixels = NexusVisualLessonSource.detail(c, uri, recipe.original, recipe.crop, signal, retained = retained)
+            val pixels = NexusVisualLessonSource.detail(c, uri, recipe.original, recipe.crop, signal,
+                retained = retained, frame = recipe.frame, projection = projection)
             val opened = recipe.inspect(pixels, owner)
             val signature = decode()
             require(opened.roster == roster && opened.pin.job == job && opened.pin.binding == binding &&
@@ -202,7 +208,8 @@ internal object NexusVisualLessonPermit {
             if (c.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true)
                 throw Problem("Set up a phone screen lock to approve a personal lesson. Fingerprints aren’t required.")
             require(NexusCreatorTraining.fullAvailable(recipe.profile.code))
-            val pixels = NexusVisualLessonSource.detail(c, selected, recipe.original, recipe.crop, signal, retained = false)
+            val pixels = NexusVisualLessonSource.detail(c, selected, recipe.original, recipe.crop, signal,
+                retained = false, frame = recipe.frame)
             require(pixels.contentEquals(reviewed))
             recipe.requireReview(System.currentTimeMillis())
             val owner = key(true)
