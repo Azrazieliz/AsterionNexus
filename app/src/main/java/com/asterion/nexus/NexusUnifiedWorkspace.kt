@@ -68,6 +68,7 @@ import com.azrael.pixivdumpsync.AsterionSearchHub
 import com.azrael.pixivdumpsync.AsterionSmartAdd
 import com.azrael.pixivdumpsync.AdaptiveProviderActions
 import com.azrael.pixivdumpsync.AdaptiveProviderRouting
+import com.azrael.pixivdumpsync.KeywordSources
 import com.azrael.pixivdumpsync.SearchRoutePage
 import com.azrael.pixivdumpsync.SearchPageCoverage
 import com.azrael.pixivdumpsync.AdultGalleryActions
@@ -556,6 +557,30 @@ private fun NexusPrivateSearch(
     }
 }
 
+/** Only a submitted public query and an observed ordinal, never an index-supplied URL.
+ * A partial page can be retried even when there is no trustworthy next ordinal. */
+internal data class NexusPublicWebAction(
+    val query:String,val generation:Int,val first:Long=1L,val retry:Boolean=false
+){
+    fun matches(draft:String,mode:Int,currentGeneration:Int)=
+        mode==8&&generation==currentGeneration&&draft.trim()==query
+
+    fun after(page:KeywordSources.GeneralWebPage):NexusPublicWebAction? {
+        val next=page.nextFirst
+        return when{
+            page.incomplete->copy(retry=true)
+            next==null->null
+            else->copy(first=next,retry=false)
+        }
+    }
+
+    fun merge(previous:List<NexusUnifiedEntry>,page:KeywordSources.GeneralWebPage):List<NexusUnifiedEntry>{
+        val incoming=page.hits.map{NexusUnifiedEntry(it.title,it.description,it.source,
+            web=it.url,area="WEB",kind="public_web",sources=listOf(it.source))}
+        return (previous+incoming).distinctBy{KeywordSources.publicPageKey(it.web.orEmpty())}
+    }
+}
+
 @Composable
 private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit){
     val ctx=LocalContext.current
@@ -596,7 +621,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var providerCursor by remember{mutableStateOf<String?>(null)}
     var providerSource by remember{mutableStateOf<String?>(null)}
     var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
-    var nextWebStart by remember{mutableStateOf<Long?>(null)}
+    var webAction by remember{mutableStateOf<NexusPublicWebAction?>(null)}
     var providerArea by remember{mutableStateOf<String?>(null)}
     var openedSource by rememberSaveable{mutableStateOf<String?>(null)}
     var openedModule by rememberSaveable{mutableStateOf("ALL")}
@@ -604,28 +629,49 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     val generation=remember{AtomicInteger()}
     val publicSearchInstance=remember{java.util.UUID.randomUUID().toString()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
-    suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
-        if(mode==8){
-            val first=if(page==0)1L else checkNotNull(nextWebStart)
-            val result=runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.KeywordSources.generalWeb(ctx,query,first)}
-            if(token!=generation.get())return
-            val incoming=result.hits.map{NexusUnifiedEntry(it.title,it.description,it.source,
-                web=it.url,area="WEB",kind="public_web",sources=listOf(it.source))}
-            val before=hits.size
-            hits=(hits+incoming).distinctBy{com.azrael.pixivdumpsync.KeywordSources.publicPageKey(it.web.orEmpty())}
-            providerCount=1
-            completedQuery=query;completedMode=mode;searchPage=page
-            nextWebStart=result.nextFirst
-            moreOnline=result.nextFirst!=null
-            autoContinue=false
-            status="${hits.size} public webpages · "+when{
-                result.incomplete->"more pages could not be verified"
-                !moreOnline->"no next page offered"
-                before==hits.size->"no new links on this page"
-                else->"not verified downloads"
-            }
-            return
+    fun loadPublicWeb(request:NexusPublicWebAction){
+        fun current()=request==webAction&&request.matches(term,onlineMode,generation.get())
+        if(loading||!current()||!AsterionSearchHub.watchable(request.query))return
+        loading=true;nextPageFailed=false
+        status=when{
+            request.retry->"Retrying this web page"
+            request.first==1L->"Searching the public web"
+            else->"Loading more webpages"
         }
+        activeSearch=scope.launch{
+            try{
+                if(!current())return@launch
+                val result=runInterruptible(Dispatchers.IO){
+                    KeywordSources.generalWeb(ctx,request.query,request.first)
+                }
+                if(!current())return@launch
+                val before=hits.size
+                hits=request.merge(hits,result)
+                providerCount=1
+                webAction=request.after(result)
+                status="${hits.size} public webpages · "+when{
+                    result.incomplete->"more pages could not be verified"
+                    result.nextFirst==null->"no next page offered"
+                    before==hits.size->"no new links on this page"
+                    else->"not verified downloads"
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(current()){
+                    // Keep the attempted ordinal and all earlier hits on a transport failure.
+                    if(request.first==1L)webAction=request.copy(retry=true)
+                    nextPageFailed=true
+                    status=when{
+                        hits.isEmpty()->"Public web search unavailable"
+                        request.retry->"Web page unavailable · existing results retained"
+                        else->"Next page unavailable · existing results retained"
+                    }
+                }
+            }finally{if(request.generation==generation.get())loading=false}
+        }
+    }
+    suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
+        check(mode!=8) // Public web uses its own exact ordinal, not a category page number.
         if (AdaptiveProviderActions.supports(query)) {
             val cursor = providerCursor
             val provider = providerSource
@@ -778,13 +824,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             activeSearch?.cancel()
             onlineQuery="";onlineSession="";hits=emptyList();providerCount=0;providerErrors=emptyList()
             moreOnline=false;nextPageFailed=false;autoContinue=false;completedQuery="";completedMode=-1
-            providerFilter="";creatorFilter="";searchPage=-1;loading=true;status="Searching the public web"
-            activeSearch=scope.launch{
-                try{providerPage(query,8,0,token)}
-                catch(e:CancellationException){throw e}
-                catch(e:Exception){if(token==generation.get())status=e.message?:"Public web search unavailable"}
-                finally{if(token==generation.get())loading=false}
-            }
+            providerFilter="";creatorFilter="";searchPage=-1
+            coverageByPage=emptyMap();routePages=emptyMap()
+            val request=NexusPublicWebAction(query,token)
+            webAction=request
+            loadPublicWeb(request)
             return
         }
         if(com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(query)==null&&
@@ -947,6 +991,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         }
     }
     fun invalidateSearch(){
+        webAction=null
         onlineQuery="";onlineSession="";onlineLaunch=false;onlineSearching=false
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
@@ -1003,6 +1048,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
     val requestGeneration=generation.get()
+    val visibleWebAction=webAction?.takeIf{it.matches(term,onlineMode,requestGeneration)}
     val selectionId=remember(requestGeneration,providerFilter,creatorFilter){java.util.UUID.randomUUID().toString()}
     val visibleSelectionId by rememberUpdatedState(selectionId)
     val visibleHits by rememberUpdatedState(shown)
@@ -1037,7 +1083,12 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     }
                     NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search once"){
                         if(onlineSearching){onlineStop++}
-                        else if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
+                        else if(loading){
+                            val stopped=generation.incrementAndGet()
+                            activeSearch?.cancel();loading=false;status="Search stopped"
+                            // Only a new explicit tap may replay the interrupted request.
+                            webAction=webAction?.copy(generation=stopped,retry=true)
+                        }
                         else{focus.clearFocus();submit()}
                     }
                 }})
@@ -1057,6 +1108,12 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     NexusOnlineFederation(onlineQuery,onlineMode,onlineSession,onlineLaunch,onlineStop,
                         onLaunchConsumed={onlineLaunch=false},onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh,
                         watchRevision=watchRevision,onRoute=onRoute,
+                        onPublicWeb={id,category,query->
+                            if(!loading&&!onlineSearching&&onlineSession==id&&onlineMode==category&&
+                                onlineQuery==query&&term.trim()==query&&AsterionSearchHub.watchable(query)){
+                                onlineMode=8;invalidateSearch();submit()
+                            }
+                        },
                         isCurrent={id,category->onlineSession==id&&onlineMode==category&&onlineQuery==term.trim()})
                 }
             }
@@ -1117,7 +1174,16 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                         }){onLibraryRefresh()}
                 }
             }
-            if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span=StaggeredGridItemSpan.FullLine){
+            if(visibleWebAction!=null)item(span=StaggeredGridItemSpan.FullLine){
+                TextButton(onClick={loadPublicWeb(visibleWebAction)},enabled=!loading,modifier=Modifier.fillMaxWidth()){
+                    Text(when{
+                        loading->"Loading…"
+                        visibleWebAction.retry->"Retry this web page"
+                        nextPageFailed->"Retry next page"
+                        else->"More results"
+                    })
+                }
+            }else if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(onClick={nextPage()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
                     Text(if(loading)"Loading…" else if(nextPageFailed)"Retry next page" else "More results")
                 }
@@ -1139,7 +1205,12 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             if(providerErrors.isNotEmpty())Text("Results are incomplete",color=MaterialTheme.colorScheme.error)
             providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
         }},confirmButton={
-            TextButton(enabled=!loading&&completedQuery.isNotBlank()&&coverageByPage.values.any{it.isNotEmpty()},
+            if(onlineMode==8){
+                if(visibleWebAction!=null&&(visibleWebAction.retry||nextPageFailed))
+                    TextButton(enabled=!loading,onClick={diagnostics=false;loadPublicWeb(visibleWebAction)}){
+                        Text(if(visibleWebAction.retry)"Retry this web page" else "Retry next page")
+                    }
+            }else TextButton(enabled=!loading&&completedQuery.isNotBlank()&&coverageByPage.values.any{it.isNotEmpty()},
                 onClick={diagnostics=false;retryIncomplete()}){Text("Retry incomplete search")}
         },dismissButton={TextButton(onClick={diagnostics=false}){Text("Close")}})
 
@@ -1495,6 +1566,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var discoveryHasMore by remember(feedKey){mutableStateOf(false)}
     var loadFailed by remember(feedKey){mutableStateOf(false)}
     var emptyPageCount by remember(feedKey){mutableIntStateOf(0)}
+    var localProfile by remember(feedKey){mutableStateOf(false)}
+    var tryingLocal by remember(feedKey){mutableStateOf(false)}
+    var loadStopped by remember(feedKey){mutableStateOf(false)}
+    var readJob by remember(feedKey){mutableStateOf<Job?>(null)}
     data class FeedBatch(val entries:List<NexusUnifiedEntry>,val sources:List<IndexedSource>,
         val more:Boolean,val next:SourceIndex.NexusCatalogueCursor?=null,val scanned:Int=0,
         val recommendationNext:AsterionContentSuggestions.DiscoveryCursor?=null)
@@ -1507,31 +1582,51 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
     }
     LaunchedEffect(feedKey,catalogPage,retryLoad){
-        busy=true;loadFailed=false
+        val owner=checkNotNull(kotlin.coroutines.coroutineContext[Job])
+        readJob=owner
+        busy=true;loadFailed=false;loadStopped=false;tryingLocal=false
         val pageNumber=catalogPage
         val first=pageNumber==0
         val cursor=if(first)null else catalogueNext
         val recommendationCursor=if(first)null else suggestionNext
         val previousSources=providers
-        try{
-            val batch=withTimeoutOrNull(8000L){runInterruptible(Dispatchers.IO){
+        val app=ctx.applicationContext
+        suspend fun readPage(localOnly:Boolean,timeout:Long):FeedBatch?{
+            val cancel=android.os.CancellationSignal()
+            return NexusRetainedRead.await(timeout,cancel::cancel){
                 if(suggestions){
-                    val page=AsterionContentSuggestions.discoveryPage(ctx,feedKey.area,feedKey.query,
-                        recommendationCursor,includeConnected=true)
+                    val page=AsterionContentSuggestions.discoveryPage(app,feedKey.area,feedKey.query,
+                        recommendationCursor,includeConnected=true,signal=cancel,localOnly=localOnly)
                     check(page.next==null||page.next!=recommendationCursor){"Recommendation cursor did not advance"}
                     FeedBatch(page.picks.map{it.suggestionEntry()},emptyList(),page.hasMore,
                         scanned=page.scanned,recommendationNext=page.next)
                 }else{
-                    val page=SourceIndex.nexusCatalogueSlice(ctx,feedKey.query,feedKey.area,feedKey.source,cursor)
+                    val page=SourceIndex.nexusCatalogueSlice(app,feedKey.query,feedKey.area,feedKey.source,cursor)
                     check(page.next==null||page.next!=cursor){"Catalogue cursor did not advance"}
-                    val sources=if(first||feedKey.source!=null)SourceIndex.status(ctx,feedKey.area) else previousSources
+                    val sources=if(first||feedKey.source!=null)SourceIndex.status(app,feedKey.area) else previousSources
                     FeedBatch(page.entries.map{it.nexusEntry()},sources,page.next!=null,page.next,page.scanned)
                 }
-            }}?:run{
-                message=if(suggestions)"Retained recommendations took too long to read" else "Saved catalogue took too long to read"
+            }
+        }
+        try{
+            // A reduced profile is safe only at the start of a new scan:
+            // never splice results into an existing full-profile cursor.
+            val rescue=suggestions&&first&&rows.isEmpty()
+            var reduced=recommendationCursor?.localOnly==true
+            val normal=readPage(reduced,if(rescue)3000L else 8000L)
+            val batch=if(normal!=null)normal else if(rescue&&owner.isActive){
+                tryingLocal=true
+                reduced=true
+                readPage(true,5000L)
+            }else null
+            if(!owner.isActive||readJob!==owner)return@LaunchedEffect
+            if(batch==null){
+                message=if(suggestions)"Saved suggestions are taking too long. Retry this page or search separately."
+                    else "Saved catalogue took too long to read"
                 loadFailed=true
                 return@LaunchedEffect
             }
+            localProfile=reduced
             val before=if(first)0 else rows.size
             val missing=!suggestions&&feedKey.source!=null&&batch.sources.none{it.url==feedKey.source}
             val combined=when{
@@ -1545,9 +1640,16 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             catalogueNext=batch.next.takeUnless{missing};suggestionNext=batch.recommendationNext
             catalogueScanned=(if(first)0 else catalogueScanned)+batch.scanned
             message=""
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){message="Catalogue unavailable: "+e.javaClass.simpleName;loadFailed=true}
-        finally{busy=false}
+        }catch(e:Exception){
+            if(!owner.isActive)throw e
+            if(readJob===owner){
+                message=if(suggestions)"Saved suggestions couldn’t be read. Retry this page or search separately."
+                    else "The saved catalogue couldn’t be read. Retry this page."
+                loadFailed=true
+            }
+        }finally{
+            if(readJob===owner){busy=false;tryingLocal=false;readJob=null}
+        }
     }
     DisposableEffect(Unit){onDispose{onlineRefresh?.cancel()}}
     fun refreshDiscovery(){
@@ -1804,6 +1906,26 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }){Text("Sources")}
             }
         }
+        if(suggestions&&busy&&!updatingQuery){
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(when{
+                    tryingLocal->"Trying saved interests and searches…"
+                    catalogueScanned>0->"Checking more suggestions · $catalogueScanned checked"
+                    else->"Checking saved suggestions…"
+                },modifier=Modifier.weight(1f),fontSize=13.sp,color=C_MUTED)
+                TextButton(enabled=readJob!=null,onClick={
+                    readJob?.cancel()
+                    loadStopped=true;loadFailed=true;busy=false;message="Suggestion check stopped."
+                }){Text("Stop")}
+            }
+        }else if(suggestions&&localProfile&&!updatingQuery){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("Using saved interests, preferences and searches only.",modifier=Modifier.weight(1f),
+                    fontSize=12.sp,color=C_MUTED)
+                TextButton(onClick={catalogPage=0;retryLoad++}){Text("Retry full profile")}
+            }
+        }
         if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
         NexusOriginalNotice(admission,surface,onRoute)
@@ -1854,13 +1976,13 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            if(rows.isEmpty()&&busy)item(span=StaggeredGridItemSpan.FullLine){
-                Text(if(suggestions)"Reading retained recommendations…" else "Reading the saved catalogue…",
-                    color=C_MUTED,modifier=Modifier.padding(16.dp))
+            if(!suggestions&&rows.isEmpty()&&busy)item(span=StaggeredGridItemSpan.FullLine){
+                Text("Reading the saved catalogue…",color=C_MUTED,modifier=Modifier.padding(16.dp))
             }
             if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){
                 Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     Text(when{
+                        suggestions&&loadStopped->"Suggestions paused"
                         suggestions&&loadFailed->"Recommendations unavailable"
                         suggestions&&discoveryHasMore->"No matches in the scanned results"
                         suggestions&&appliedQuery.isNotBlank()->"No suggestions match this filter"
@@ -1875,13 +1997,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }){Text("Clear suggestion search")}
                     if(suggestions&&!loadFailed&&catalogQuery.isBlank()){
                         if(area!="ALL")TextButton(onClick={area="ALL"}){Text("Show all categories")}
-                        if(!discoveryHasMore){
+                        if(!discoveryHasMore)
                             Text("Add interests to match titles from your enabled sites, or search once and choose Keep or watch → Keep in Suggestions.",
                                 color=C_MUTED,fontSize=13.sp)
-                            if(onRoute!=null)Button(onClick={onRoute("Search")}){Text("External search")}
-                            TextButton(enabled=!preference.busy,onClick={preference.loadInterests(ctx)}){Text("My interests")}
-                            TextButton(onClick={watchList=true}){Text("Watched searches")}
-                        }
+                    }
+                    if(suggestions){
+                        if(onRoute!=null)Button(onClick={onRoute("Search")}){Text("External search")}
+                        TextButton(enabled=!preference.busy,onClick={preference.loadInterests(ctx)}){Text("My interests")}
+                        TextButton(onClick={watchList=true}){Text("Watched searches")}
                     }
                     if(!suggestions){
                         Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
@@ -1898,7 +2021,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     emptyPageCount=0
                     if(loadFailed)retryLoad++ else catalogPage++
                 },modifier=Modifier.fillMaxWidth()){
-                    Text(when{busy->"Loading more";loadFailed->"Retry retained recommendations"
+                    Text(when{busy->"Loading more";loadStopped->"Resume suggestions";loadFailed->"Retry retained recommendations"
                         rows.isEmpty()->"Scan more saved suggestions";else->"More recommendations"})
                 }
             }else if(!suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){

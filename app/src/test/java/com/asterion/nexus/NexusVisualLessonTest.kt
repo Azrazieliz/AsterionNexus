@@ -36,6 +36,109 @@ class NexusVisualLessonTest {
         try { action(); fail("expected rejection") } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun wholePicturesUseTheRealGridContractWithoutNewCropOrImplicitUpscaling() {
+        val frame = NexusVisualFrame(128, 64)
+        val grid = frame.grid()
+        assertEquals(NexusVisualLesson.Crop(0, 0, 128, 64), grid)
+        val source = IntArray(128 * 64) { it * 65537 }
+        assertArrayEquals(source, frame.project(grid, {}) { x, y, w, h, out ->
+            assertEquals(listOf(0, 0, 128, 64), listOf(x, y, w, h))
+            source.copyInto(out)
+        })
+        val wide = NexusVisualFrame(3840, 2160)
+        val next = wide.grid(32, 32)
+        assertTrue(next.width > 32 && next.height > 32 && next.width * next.height <= 8192)
+        assertEquals(NexusVisualLesson.Crop(0, 0, 32, 32), wide.grid(32, 32, fixed = true))
+        reject { frame.grid(64, 80) }
+        reject { frame.check(grid.copy(x = 1)) }
+        reject { NexusVisualFrame(16, 16).check(grid) }
+        reject { NexusVisualFrame(Int.MAX_VALUE, Int.MAX_VALUE) }
+        val odd = NexusVisualFrame(219, 205)
+        val start = odd.grid()
+        var area = start
+        while (area.x + area.width < odd.width || area.y + area.height < odd.height) {
+            val moved = odd.move(area, 1, 1)
+            assertTrue(moved != area && moved.x <= area.x + area.width && moved.y <= area.y + area.height)
+            area = moved
+        }
+        assertEquals(odd.width, area.x + area.width)
+        assertEquals(odd.height, area.y + area.height)
+        assertEquals(area, odd.move(area, 1, 1))
+    }
+
+    @Test fun streamingReductionCoversBothSeamsAndEveryEdgeWithoutUsingTransparentRgb() {
+        val frame = NexusVisualFrame(2051, 259)
+        val grid = frame.grid()
+        val seen = BooleanArray(frame.width * frame.height)
+        val ink = 0xff335577.toInt()
+        var reads = 0
+        val reduced = frame.project(grid, {}) { x, y, w, h, out ->
+            assertTrue(out.size <= 512 * 1024)
+            reads++
+            for (row in 0 until h) for (column in 0 until w) {
+                val at = (row + y) * frame.width + column + x
+                assertFalse(seen[at])
+                seen[at] = true
+                out[row * w + column] = ink
+            }
+        }
+        assertTrue(reads > 1 && seen.all { it })
+        assertTrue(reduced.all { it == ink })
+        val alpha = NexusVisualFrame(32, 16).project(NexusVisualLesson.Crop(0, 0, 16, 16), {}) { _, _, _, _, out ->
+            for (i in out.indices) out[i] = if (i % 2 == 0) 0x00ffffff else ink
+        }
+        assertTrue(alpha.all { it == 0x80335577.toInt() })
+        var blocks = 0
+        reject {
+            frame.project(grid, { require(blocks == 0) }) { _, _, _, _, _ -> blocks++ }
+        }
+        assertEquals(1, blocks)
+    }
+
+    @Test fun wholePicturePermissionCannotBeSubstitutedForLegacyDetailOrAnotherFrame() {
+        val local = recipe.copy(crop = crop.copy(x = 0, y = 0))
+        assertFalse(local.wire().has("frame"))
+        assertEquals(local, NexusVisualLesson.Recipe.read(local.wire()))
+        val whole = local.copy(frame = NexusVisualFrame(48, 32))
+        assertEquals(whole, NexusVisualLesson.Recipe.read(whole.wire()))
+        val opened = whole.inspect(pixels, owner)
+        assertNotEquals(local.inspect(pixels, owner).pin, opened.pin)
+        val proof = Signature.getInstance("SHA256withECDSA").run {
+            initSign(keys.private); update(p.utf8(opened.pin.scope)); sign()
+        }
+        for (replacement in listOf(local, whole.copy(frame = NexusVisualFrame(49, 32)))) reject {
+            NexusVisualIntake.requireCurrent(replacement.inspect(pixels, owner).selection, owner, opened.pin, proof, 1100)
+        }
+        reject { recipe.copy(frame = NexusVisualFrame(48, 32)) }
+        reject {
+            val row = whole.wire()
+            row.getJSONObject("frame").put("schema", "different")
+            NexusVisualLesson.Recipe.read(row)
+        }
+    }
+
+    @Test fun entireApprovedGridReachesTheFiveStageRequest() {
+        val frame = NexusVisualFrame(2048, 1024)
+        val grid = frame.grid()
+        val lesson = recipe.copy(crop = grid, frame = frame, line = trace.copy(from = 0, to = grid.width * grid.height - 1))
+        val data = frame.project(grid, {}) { x, y, w, h, out ->
+            for (i in 0 until w * h) out[i] = 0xff000000.toInt() or ((x + i % w) shl 8) or ((y + i / w) and 255)
+        }
+        val opened = lesson.inspect(data, owner)
+        val proof = Signature.getInstance("SHA256withECDSA").run {
+            initSign(keys.private); update(p.utf8(opened.pin.scope)); sign()
+        }
+        val assets = listOf(File("src/main/assets"), File("app/src/main/assets"))
+            .map { File(it, mode.asset) }.first { it.isFile }.readBytes()
+        val request = NexusVisualIntake.request(assets, opened.selection, owner, opened.pin, proof, 1100) {}
+        val source = request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        assertEquals("[64,128]", source.getJSONObject("imageProfile").getJSONArray("extent").toString())
+        val record = JSONObject(source.getJSONObject("ownedAssets").getString("initialImageSupervision"))
+        assertEquals(8192, record.getString("coverage").length)
+        assertEquals(NexusVisualRights.hash(NexusVisualLesson.png(grid, data)), record.getString("source"))
+        assertEquals(5, request.getJSONArray("samples").length())
+    }
+
     private fun readPixels(bytes: ByteArray): IntArray {
         val input = DataInputStream(ByteArrayInputStream(bytes))
         assertEquals(0x89504e470d0a1a0aUL.toLong(), input.readLong())

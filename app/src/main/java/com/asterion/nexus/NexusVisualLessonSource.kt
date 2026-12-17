@@ -21,6 +21,8 @@ import java.io.FileDescriptor
 internal object NexusVisualLessonSource {
     class Preview(val uri: Uri, val sha: String, val width: Int, val height: Int, val thumbnail: Bitmap,
                   val cropWidth: Int, val cropHeight: Int) {
+        val frame get() = NexusVisualFrame(width, height)
+        val grid get() = Crop(0, 0, cropWidth, cropHeight)
         fun centered(atX: Int, atY: Int): Crop = Crop(
             (atX - cropWidth / 2).coerceIn(0, width - cropWidth),
             (atY - cropHeight / 2).coerceIn(0, height - cropHeight), cropWidth, cropHeight)
@@ -95,38 +97,67 @@ internal object NexusVisualLessonSource {
             if (bounds.outMimeType !in setOf("image/png", "image/jpeg") || w < 16 || h < 16 ||
                 w.toLong() * h > Int.MAX_VALUE / 4L)
                 throw Problem("Choose a readable PNG or JPEG with at least 16 pixels on each side.")
-            val prior = if (fixed != null || NexusIntegratedExecutables.operationalJournal(c, profile) == null) null
+            val source = if (fixed != null || NexusIntegratedExecutables.operationalJournal(c, profile) == null) null
                 else NexusCreatorTraining.architectureSource(c, profile).getJSONObject("proposal")
-                    .getJSONObject("architecture").getJSONObject("source").getJSONObject("imageProfile").getJSONArray("extent")
-            val cw = fixed?.width ?: prior?.getInt(1) ?: minOf(32, w / 8 * 8)
-            val ch = fixed?.height ?: prior?.getInt(0) ?: minOf(32, h / 8 * 8)
-            if (!NexusVisualGrid.accepts(cw, ch) || cw > w || ch > h)
-                throw Problem("The existing lesson needs an original of at least $cw × $ch pixels.")
+                    .getJSONObject("architecture").getJSONObject("source")
+            val prior = source?.getJSONObject("imageProfile")?.getJSONArray("extent")
+            val locked = source != null && (source.has("nativeEvolution") ||
+                NexusIntegratedExecutables.expansion(c, profile) != null ||
+                NexusIntegratedExecutables.interventionSelection(c, profile) != null ||
+                NexusIntegratedExecutables.focus(c, profile) != null)
+            val chosen = fixed ?: NexusVisualFrame(w, h).grid(prior?.getInt(1) ?: 16, prior?.getInt(0) ?: 16, locked)
+            chosen.check(w, h)
             val sample = options().apply {
                 while (maxOf(w, h) / inSampleSize > 768) inSampleSize *= 2
             }
             val thumbnail = checkNotNull(BitmapFactory.decodeFileDescriptor(fd, null, sample))
             require(thumbnail.width in 1..1024 && thumbnail.height in 1..1024)
-            Preview(uri, sha, w, h, thumbnail, cw, ch)
+            Preview(uri, sha, w, h, thumbnail, chosen.width, chosen.height)
         }
+
+    /** Scoped to one authorized foreground run. Never caches a source file,
+     * a permit, or a right to reuse it. Every hit still requires a fresh
+     * retained grant, exact original digest, dimensions and signature check. */
+    class Projection(private val recipe: NexusVisualLesson.Recipe) {
+        private var cells: IntArray? = null
+
+        @Synchronized
+        fun resolve(uri: Uri, sha: String, frame: NexusVisualFrame, crop: Crop, decode: () -> IntArray): IntArray {
+            require(recipe.reference == uri.toString() && recipe.original == sha &&
+                recipe.frame == frame && recipe.crop == crop)
+            return cells?.copyOf() ?: decode().also { cells = it.copyOf() }
+        }
+    }
 
     @Suppress("DEPRECATION") // The FileDescriptor overload without isShareable requires API 31.
     fun detail(c: Context, uri: Uri, expected: String, crop: Crop, signal: CancellationSignal,
-               retained: Boolean): IntArray = read(c, uri, retained, signal) { fd, size ->
+               retained: Boolean, frame: NexusVisualFrame? = null,
+               projection: Projection? = null): IntArray = read(c, uri, retained, signal) { fd, size ->
         if (digest(fd, size, signal, Purpose.RECHECK) != expected)
             throw Problem("The original changed. Return to the picture and choose it again.")
         signal.throwIfCanceled()
         val region = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))
         try {
             crop.check(region.width, region.height)
-            val rect = Rect(crop.x, crop.y, crop.x + crop.width, crop.y + crop.height)
-            val bitmap = checkNotNull(region.decodeRegion(rect, options().apply { inPremultiplied = false }))
-            try {
-                require(bitmap.width == crop.width && bitmap.height == crop.height)
-                IntArray(crop.width * crop.height).also {
-                    bitmap.getPixels(it, 0, crop.width, 0, 0, crop.width, crop.height)
+            fun decode(x: Int, y: Int, w: Int, h: Int, into: IntArray) {
+                signal.throwIfCanceled()
+                val bitmap = checkNotNull(region.decodeRegion(Rect(x, y, x + w, y + h),
+                    options().apply { inPremultiplied = false }))
+                try {
+                    require(bitmap.width == w && bitmap.height == h)
+                    bitmap.getPixels(into, 0, w, 0, 0, w, h)
+                } finally { bitmap.recycle() }
+            }
+            if (frame == null) {
+                IntArray(crop.width * crop.height).also { decode(crop.x, crop.y, crop.width, crop.height, it) }
+            } else {
+                require(frame.width == region.width && frame.height == region.height)
+                if (projection == null) frame.project(crop, signal::throwIfCanceled, ::decode)
+                else {
+                    require(retained)
+                    projection.resolve(uri, expected, frame, crop) { frame.project(crop, signal::throwIfCanceled, ::decode) }
                 }
-            } finally { bitmap.recycle() }
+            }
         } finally { region.recycle() }
     }
 }

@@ -36,6 +36,7 @@ internal class NexusViewerOriginalPin {
     }
 
     private var bound: Bound? = null
+    @Synchronized fun hasBoundChecksum() = bound?.hasChecksum == true
     private var device: NexusDeviceDisplayPin? = null
     private var document: String? = null
 

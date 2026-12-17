@@ -121,6 +121,23 @@ class SearchResultsDb(context:Context):
         "SELECT 1 FROM results WHERE url_key=? AND queued=1 LIMIT 1",
         arrayOf(SearchRanking.canonicalKey(url))).use{it.moveToFirst()}
 
+    /** Search receipts are indexed by (query, url), not URL alone. A results
+     * panel previously scanned the entire cross-query ledger once per card.
+     * Keep the same canonical equality in one cancellable pass per slice. */
+    internal fun queuedKeys(urls:List<String>,signal:android.os.CancellationSignal?):Set<String>{
+        val keys=urls.map{SearchRanking.canonicalKey(it)}.distinct()
+        if(keys.isEmpty())return emptySet()
+        require(keys.size<=250)
+        val slots=keys.joinToString(","){"?"}
+        return readableDatabase.rawQuery("SELECT DISTINCT url_key FROM results "+
+            "WHERE queued=1 AND url_key IN ($slots)",keys.toTypedArray(),signal).use{rows->
+            buildSet<String>{while(rows.moveToNext()){
+                signal?.throwIfCanceled()
+                add(rows.getString(0))
+            }}
+        }
+    }
+
     fun markQueued(query:String,url:String) {
         writableDatabase.update("results",ContentValues().apply{put("queued",1)},
             "query_key=? AND url_key=?",arrayOf(searchQueryKey(query),SearchRanking.canonicalKey(url)))

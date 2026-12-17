@@ -1592,6 +1592,16 @@ class SourceIndexDb(context:Context):
     internal data class DiscoveryPosition(val rank:Int,val discovered:Long,val url:String)
     internal data class DiscoveryRow(val item:IndexedItem,val position:DiscoveryPosition)
 
+    /** Locate the exclusive lower edge using the rowid B-tree, not a count
+     * or subtraction: deleted rows can leave arbitrarily large gaps. This
+     * applies only to the foreground Suggestions feed, not exact admission. */
+    internal fun discoveryFloor(through:Long,signal:android.os.CancellationSignal?):Long {
+        require(through>=0)
+        return readableDatabase.rawQuery("SELECT rowid FROM entries NOT INDEXED "+
+            "WHERE rowid<=? AND rowid>0 ORDER BY rowid DESC LIMIT 1 OFFSET 2048",
+            arrayOf(through.toString()),signal).use{if(it.moveToFirst())it.getLong(0) else 0L}
+    }
+
     /** Preserve the selected ranking boundary under insertion or consumption.
      * The cursor is the last checked row, not a count of currently eligible
      * rows. Registered/retired/acquired exclusions are additionally joined
@@ -1599,7 +1609,9 @@ class SourceIndexDb(context:Context):
     internal fun discoveryRows(areas:List<String>,through:Long,asOf:Long,
                               after:DiscoveryPosition?,limit:Int,
                               preferences:List<Pair<String,Int>>,
-                              includeConnected:Boolean=false,selected:String?=null):List<DiscoveryRow>{
+                              includeConnected:Boolean=false,selected:String?=null,
+                              floor:Long?=null,signal:android.os.CancellationSignal?=null):List<DiscoveryRow>{
+        require(floor==null||selected==null&&floor in 0L..through)
         require(through>=0&&asOf>=0&&limit in 1..250)
         val placeholders=areas.joinToString(","){"?"}
         val areaFilter=if(areas.isEmpty()) "" else " AND area IN ($placeholders)"
@@ -1626,18 +1638,24 @@ class SourceIndexDb(context:Context):
         val remaining=if(after==null)"" else " WHERE find_rank<CAST(? AS INTEGER) OR "+
             "(find_rank=CAST(? AS INTEGER) AND (discovered_at<CAST(? AS INTEGER) OR "+
             "(discovered_at=CAST(? AS INTEGER) AND url>?)))"
-        val args=(rankArgs+listOf(through.toString(),asOf.toString())+listOfNotNull(selected)+areas+
+        // A computed preference ORDER BY precedes LIMIT. Without a physical
+        // lower edge, every 128-candidate discovery read sorts the entire index.
+        val entries=if(floor==null)"entries WHERE rowid<=?"
+            else "entries NOT INDEXED WHERE rowid<=? AND rowid>?"
+        val args=(rankArgs+listOf(through.toString())+listOfNotNull(floor?.toString())+
+            listOf(asOf.toString())+listOfNotNull(selected)+areas+
             placements+
             (after?.let{listOf(it.rank.toString(),it.rank.toString(),it.discovered.toString(),it.discovered.toString(),it.url)}
                 ?:emptyList())+listOf(limit.toString())).toTypedArray()
         val sql="SELECT "+discoveryColumns+",find_rank,discovery_only,publisher_file,publisher_epoch,"+
             "detail_checked,publisher_post FROM (SELECT "+discoveryColumns+
-            ",discovery_only,"+rank+" AS find_rank,"+bookColumns+" FROM entries WHERE rowid<=? AND discovered_at<=? AND queued=0"+
+            ",discovery_only,"+rank+" AS find_rank,"+bookColumns+" FROM "+entries+" AND discovered_at<=? AND queued=0"+
             (if(selected!=null)" AND url=?" else "")+" AND ("+public+connected+"))"+remaining+
             " ORDER BY find_rank DESC,discovered_at DESC,url ASC LIMIT ?"
-        return readableDatabase.rawQuery(sql,args).use{c->
+        return readableDatabase.rawQuery(sql,args,signal).use{c->
             buildList{
                 while(c.moveToNext()){
+                    signal?.throwIfCanceled()
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
                     val raw=discoveryItem(c)
                     // A promoted search hit may have stale public resolver

@@ -15,6 +15,26 @@ class NexusOnlineFederationPolicyTest{
         assertTrue(NexusOnlineFederationPolicy.accepts(0,"HENTAI"))
         assertFalse(NexusOnlineFederationPolicy.accepts(0,"BOOKS"))
     }
+    @Test fun filteredPagesKeepProvenContinuationSeparateFromRetries(){
+        fun next(rows:Int=0,stopped:Boolean=false,restored:Boolean=true,busy:Boolean=false,
+            last:Int=1,more:Boolean=true,failed:Set<Int> = setOf(0,1))=
+            NexusOnlineFederationPolicy.missingRowNext(rows,stopped,restored,busy,last,more,failed)
+        assertEquals(2,next())
+        assertNull(next(rows=1)) // normal inline More is already present
+        assertNull(next(stopped=true))
+        assertNull(next(restored=false))
+        assertNull(next(busy=true))
+        assertNull(next(last=-1,failed=emptySet()))
+        assertNull(next(more=false))
+        assertNull(next(failed=setOf(2)))
+        assertNull(next(last=1000))
+    }
+    @Test fun shortFailureHintsNeverEchoLocators(){
+        fun hint(message:String)=NexusOnlineFederationPolicy.failureHint(listOf(message))
+        assertEquals("Address lookup failed",hint("Unable to resolve host private.invalid"))
+        assertEquals("Provider timed out",hint("https://private.invalid exceeded shared deadline"))
+        assertEquals("Incomplete",hint("https://private.invalid?secret=hidden"))
+    }
     @Test fun failureAndRetryDoNotAdvanceOtherPageCursors(){
         assertEquals(2,NexusOnlineFederationPolicy.nextPage(2,3,false))
         assertEquals(3,NexusOnlineFederationPolicy.nextPage(2,3,true))

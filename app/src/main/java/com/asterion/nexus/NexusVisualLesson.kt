@@ -40,7 +40,7 @@ internal object NexusVisualLesson {
         }
     }
 
-    /** All positions are indices in the selected original-resolution crop. */
+    /** Positions are indices in the reviewed grid, whether a detail or a whole-picture study. */
     data class Line(val from: Int, val to: Int, val color: Int, val guide: Int? = null) {
         init { require(color ushr 24 == 255 && from >= 0 && to >= 0 && from != to && (guide == null || guide >= 0)) }
         fun wire(): JSONObject = JSONObject().put("from", from).put("to", to).put("color", color)
@@ -261,10 +261,14 @@ internal object NexusVisualLesson {
     data class Recipe(
         val reference: String, val original: String, val crop: Crop, val line: Line?,
         val reserved: List<String>, val start: Long, val maximum: Long, val light: NexusVisualLight? = null,
-        val frozen: Frozen? = null
+        val frozen: Frozen? = null, val frame: NexusVisualFrame? = null
     ) {
         val profile = if (light != null) Profile.RADIOMETRIC else Profile.IMAGE
-        val purpose = if (light != null) NexusVisualLight.PURPOSE + " " + PURPOSE else PURPOSE
+        val purpose = when {
+            light != null -> NexusVisualLight.PURPOSE + " " + PURPOSE
+            frame != null -> frame.summary(crop) + " " + PURPOSE
+            else -> PURPOSE
+        }
         val declaration = if (frozen == null || frozen.previous.isEmpty()) DECLARATION else
             "I own these originals and the edit. The study and each reserved original are independent, " +
             "with no shared subject, work, source or ancestry. No reserve was used for learning. " +
@@ -273,6 +277,10 @@ internal object NexusVisualLesson {
         val expires = Math.addExact(start, PERMIT_MS)
         init {
             require((line != null) != (light != null))
+            if (frame != null) {
+                require(light == null)
+                frame.check(crop)
+            }
             digest(original)
             require(reference.isNotBlank() && reference.length <= 8192 && start > 0 && expires <= 253402300799999L)
             require(reserved.isNotEmpty() && reserved == reserved.distinct().sorted())
@@ -293,6 +301,7 @@ internal object NexusVisualLesson {
             .put("reference", reference).put("original", original).put("crop", crop.wire())
             .apply { if (light != null) put("light", light.wire()) else put("line", checkNotNull(line).wire()) }
             .apply { if (frozen != null) put("frozen", frozen.wire()) }
+            .apply { if (frame != null) put("frame", frame.wire()) }
             .put("reserved", JSONArray(reserved)).put("start", start).put("maximum", maximum)
 
         fun teaching(pixels: IntArray): Teaching = light?.study(crop, pixels) ?: drawing(crop, pixels, checkNotNull(line))
@@ -356,7 +365,8 @@ internal object NexusVisualLesson {
                 return Recipe(row.getString("reference"), row.getString("original"), Crop.read(row.getJSONObject("crop")),
                     row.optJSONObject("line")?.let { Line.read(it) }, List(reserve.length()) { reserve.getString(it) },
                     row.getLong("start"), row.getLong("maximum"), row.optJSONObject("light")?.let { NexusVisualLight.read(it) },
-                    row.optJSONObject("frozen")?.let { Frozen.read(it) })
+                    row.optJSONObject("frozen")?.let { Frozen.read(it) },
+                    row.optJSONObject("frame")?.let { NexusVisualFrame.read(it) })
                     .also { require(p.same(it.wire(), row)) }
             }
         }
