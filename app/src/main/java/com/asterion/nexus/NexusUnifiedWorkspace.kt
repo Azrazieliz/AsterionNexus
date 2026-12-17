@@ -595,7 +595,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     }
     var term by rememberSaveable(stateSaver=draftSaver){mutableStateOf("")}
     var reviewVideo by rememberSaveable{mutableStateOf(false)}
-    var onlineMode by rememberSaveable{mutableStateOf(NexusOnlineFederationPolicy.ALL)}
+    // General web search is the ordinary Internet choice; provider-specific search is still selectable.
+    var onlineMode by rememberSaveable{mutableStateOf(8)}
     var onlineQuery by rememberSaveable{mutableStateOf("")}
     var onlineSession by rememberSaveable{mutableStateOf("")}
     var onlineLaunch by remember{mutableStateOf(false)}
@@ -651,7 +652,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 hits=request.merge(hits,result)
                 providerCount=1
                 webAction=request.after(result)
-                status="${hits.size} public webpages · "+when{
+                status=if(result.noMatch&&hits.isEmpty())"No matching public webpages"
+                    else "${hits.size} public webpages · "+when{
                     result.incomplete->"more pages could not be verified"
                     result.nextFirst==null->"no next page offered"
                     before==hits.size->"no new links on this page"

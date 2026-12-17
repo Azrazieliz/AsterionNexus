@@ -513,13 +513,22 @@ object KeywordSources {
         val outer=runCatching{URI(raw)}.getOrNull()?:return null
         val host=outer.host.orEmpty().lowercase(Locale.ROOT)
         val candidate=if(host=="bing.com"||host=="www.bing.com"){
-            if(outer.scheme!="https"||outer.path!="/ck/a"||outer.userInfo!=null||outer.port!=-1)return null
-            val tokens=outer.rawQuery.orEmpty().split('&').filter{it.startsWith("u=")}
-            if(tokens.size!=1)return null
-            val token=tokens.single().removePrefix("u=")
+            if(outer.scheme!="https"||outer.rawPath!="/ck/a"||outer.userInfo!=null||
+                outer.port!=-1||outer.rawFragment!=null)return null
+            val token=runCatching {
+                val u=outer.rawQuery.orEmpty().split('&').filter{
+                    java.net.URLDecoder.decode(it.substringBefore('='),"UTF-8")=="u"
+                }.single()
+                // The index may escape Base64URL padding in its HTML links.
+                // Decode exactly one layer; never follow the wrapper itself.
+                java.net.URLDecoder.decode(u.substringAfter('=',""),"UTF-8")
+            }.getOrNull()?:return null
             if(!token.startsWith("a1")||token.length !in 14..4000||
                 !token.drop(2).matches(Regex("[A-Za-z0-9_-]+={0,2}")))return null
-            runCatching{String(Base64.getUrlDecoder().decode(token.drop(2)),Charsets.UTF_8)}.getOrNull()?:return null
+            runCatching{
+                Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(
+                    Base64.getUrlDecoder().decode(token.drop(2)))).toString()
+            }.getOrNull()?:return null
         }else raw
         val uri=runCatching{URI(candidate)}.getOrNull()?:return null
         val domain=uri.host.orEmpty().lowercase(Locale.ROOT).trimEnd('.').removePrefix("www.")
@@ -542,7 +551,8 @@ object KeywordSources {
 
     private fun organicLinks(doc:Document,base:String,rss:Boolean):List<RankedHit>{
         val hits=linkedMapOf<String,RankedHit>()
-        for(node in doc.select(if(rss)"rss > channel > item" else "li.b_algo").take(60)){
+        for(node in doc.select(if(rss)"rss > channel > item" else PUBLIC_ORGANIC).take(60)){
+            if(!rss&&(node.hasClass("b_ad")||node.hasClass("b_sponsored")))continue
             val link=node.selectFirst(if(rss)"link" else "h2 a[href]")?:continue
             // Jsoup's URL normalization can discard user-info before
             // validation. Resolve the literal attribute using URI instead,
@@ -552,14 +562,22 @@ object KeywordSources {
             val resolved=runCatching{URI(base).resolve(URI(raw)).toString()}.getOrNull()?:continue
             val url=generalPublisherUrl(resolved)?:continue
             val title=(if(rss)node.selectFirst("title")?.text() else link.text()).orEmpty().trim().take(220)
-            if(title.length<3)continue
+            if(title.isBlank()||title.any{it.isISOControl()})continue
             val snippet=node.selectFirst(if(rss)"description" else ".b_caption p,.compText")?.text().orEmpty().take(400)
             hits.putIfAbsent(publicPageKey(url),RankedHit(title,url,"Public web index",snippet))
         }
         return hits.values.toList()
     }
 
-    internal data class GeneralWebPage(val hits:List<RankedHit>,val nextFirst:Long?,val incomplete:Boolean=false)
+    private const val PUBLIC_ORGANIC="li.b_algo, #b_results .b_algo"
+    private const val PUBLIC_CHALLENGE=
+        "#b_captcha, #captcha, #challenge-form, form[action*=captcha], input[name=captcha]"
+    private const val PUBLIC_NO_MATCH="#b_results > .b_no, #b_results > .b_noResults"
+
+    internal data class GeneralWebPage(val hits:List<RankedHit>,val nextFirst:Long?,
+                                       val incomplete:Boolean=false,val noMatch:Boolean=false){
+        init { require(!noMatch||(hits.isEmpty()&&nextFirst==null&&!incomplete)) }
+    }
 
     /** A public index can serve fewer rows than requested. Stepping by the
      * requested count skips actual results. Read only the validated ordinal;
@@ -567,12 +585,25 @@ object KeywordSources {
     internal fun publicWebPage(html:String,query:String,first:Long):GeneralWebPage{
         val base=generalWebAddress(query,first)
         val doc=Jsoup.parse(html,base)
+        check(doc.selectFirst(PUBLIC_CHALLENGE)==null){
+            "The public index requires access verification. No alternate request was sent."
+        }
         val hits=organicLinks(doc,base,false)
-        val step=indexStep(doc,base,query,first,30)
-        return GeneralWebPage(hits,step.next,step.incomplete)
+        // A regular results page may carry an unused account dialog.
+        // On an otherwise empty response, don't try RSS past a sign-in form.
+        check(hits.isNotEmpty()||doc.selectFirst("input[type=password]")==null){
+            "The public index requires sign-in. No alternate request was sent."
+        }
+        val step=indexStep(doc,base,query,first,30,PUBLIC_ORGANIC)
+        // A 200 response, absent cards or a provider shell is not evidence
+        // of a successful zero-result search. Require the index's empty state.
+        val noMatch=hits.isEmpty()&&doc.selectFirst(PUBLIC_ORGANIC)==null&&step.next==null&&
+            !step.incomplete&&doc.selectFirst(PUBLIC_NO_MATCH)!=null
+        return GeneralWebPage(hits,step.next,step.incomplete,noMatch)
     }
 
-    private fun indexStep(doc:Document,base:String,query:String,first:Long,window:Int):SearchIndexStep{
+    private fun indexStep(doc:Document,base:String,query:String,first:Long,window:Int,
+                          organicSelector:String="li.b_algo"):SearchIndexStep{
         fun offset(href:String):Long?=runCatching{
             val link=if(href.startsWith('?'))URI(base.substringBefore('?')+href) else URI(base).resolve(URI(href))
             if(link.scheme!="https"||link.host?.lowercase(Locale.ROOT) !in setOf("www.bing.com","bing.com")||
@@ -597,24 +628,40 @@ object KeywordSources {
         }
         val later=numbered.filter{current==null||it.first>current}
         val following=later.filter{current!=null&&it.first-current==1L}.map{offset(it.second)}.distinct().singleOrNull()
-        return SearchIndexStep(first,following,following==null&&(later.isNotEmpty()||doc.select("li.b_algo").size>=window))
+        return SearchIndexStep(first,following,following==null&&(later.isNotEmpty()||doc.select(organicSelector).size>=window))
     }
 
-    internal fun generalWeb(context:Context,query:String,first:Long):GeneralWebPage{
+    /** The only alternate representation is the same public index's first
+     * page RSS. An access/transport error, challenge, or later page never
+     * switches providers or repeats an earlier page as the requested one. */
+    internal fun readGeneralWeb(query:String,first:Long,fetch:(String,Boolean)->String):GeneralWebPage{
         val address=generalWebAddress(query,first)
-        val response=connection(context,address).followRedirects(false).ignoreHttpErrors(true)
-            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(12_000).execute()
-        DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX)
-        val results=publicWebPage(response.body(),query,first)
-        if(results.hits.isNotEmpty()||results.nextFirst!=null)return results
+        fun checkCancelled(){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Public web search stopped")
+        }
+        checkCancelled()
+        val results=publicWebPage(fetch(address,false),query,first)
+        checkCancelled()
+        if(results.noMatch||results.hits.isNotEmpty()||results.nextFirst!=null)return results
         check(first==1L){"No additional organic page could be read"}
-        val fallback=connection(context,address+"&format=rss").followRedirects(false)
-            .ignoreHttpErrors(true).maxBodySize(DiscoveryPageBody.INDEX+1).timeout(10_000).execute()
-        DiscoveryPageBody.checked(fallback,DiscoveryPageBody.INDEX)
-        val rss=parseGeneralWeb(fallback.body(),address,true)
+        val rss=parseGeneralWeb(fetch(address+"&format=rss",true),address,true)
+        checkCancelled()
         check(rss.isNotEmpty()){"No organic results could be verified from the index response"}
         return GeneralWebPage(rss,null,incomplete=true)
     }
+
+    internal fun generalWeb(context:Context,query:String,first:Long):GeneralWebPage =
+        readGeneralWeb(query,first){ address,rss->
+            // The body is bounded and parsed only as the known HTML or RSS
+            // shape. Some valid feeds are labelled application/octet-stream;
+            // the declared MIME is not authority to execute or open any file.
+            val response=connection(context,address).followRedirects(false).ignoreHttpErrors(true)
+                .ignoreContentType(true)
+                .header("Accept",if(rss)"application/rss+xml, application/xml;q=0.9, text/xml;q=0.8"
+                    else "text/html, application/xhtml+xml;q=0.9")
+                .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(if(rss)10_000 else 12_000).execute()
+            DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX).body()
+        }
 
     /** Bing organic web index, paged and never mistaken for original media. */
     internal fun webIndexUrl(keyword:String,area:VideoSearchArea,page:Int):String{
