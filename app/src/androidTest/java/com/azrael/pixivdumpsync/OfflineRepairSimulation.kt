@@ -99,6 +99,8 @@ internal object OfflineRepairSimulation {
             try {
                 ui.home()
                 ui.capture("home")
+                ui.openLibrarySectionsWithAccessibility()
+                status("NEXUS_HOME_LIBRARY_ACCESSIBILITY_OK")
                 status("NEXUS_HOME_OK")
                 ui.fileActions(context, art)
                 status("NEXUS_FILE_ACTIONS_OK")
@@ -271,6 +273,28 @@ internal object OfflineRepairSimulation {
             val shown = root()
             for (label in listOf("Library", "Search Library", "On this phone", "Downloads", "Astra", "File actions for $ART"))
                 check(find(shown) { matches(it, label, false) } != null) { "Cut off Home action: $label" }
+        }
+
+        fun openLibrarySectionsWithAccessibility() {
+            var node: AccessibilityNodeInfo? = await("Library")
+            val label = "Open Library sections"
+            repeat(10) {
+                val control = node ?: error("No Home Library accessibility action")
+                val matches = control.actionList.filter { it.label?.toString() == label }
+                check(matches.size <= 1)
+                if (control.isEnabled && matches.size == 1) {
+                    checkNotNull(root())
+                    check(control.performAction(matches.single().id)) { "Could not invoke Library sections" }
+                    await("TeraBox folders", button = true)
+                    await("Collections", button = true)
+                    await("Assemble episodes", button = true)
+                    back()
+                    home()
+                    return
+                }
+                node = control.parent
+            }
+            error("No Home Library accessibility action")
         }
 
         fun fileActions(context: Context, art: NexusRegistry.Item) {
