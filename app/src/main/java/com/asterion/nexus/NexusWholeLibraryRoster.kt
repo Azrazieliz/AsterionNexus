@@ -194,15 +194,18 @@ internal object NexusWholeLibraryRoster {
                               now:Long,signal:CancellationSignal):Stage = db.transaction {
         cleanStaging(db,now)
         val cutoff=(now-REVIEW_RESUME).coerceAtLeast(0L)
+        val partialCutoff=(now-DRAFT_TTL).coerceAtLeast(0L)
         val known=db.rawQuery("""
             SELECT r.id,r.state,r.manifest,s.frontier,s.high_water,s.after_location,s.eligible,s.source_bytes,
                    s.duplicates,s.cloud,s.generated,s.unsupported,s.unavailable
             FROM roster_scans s JOIN rosters r ON r.id=s.roster
             WHERE s.recipe=? AND s.frontier=? AND s.high_water=CAST(? AS INTEGER) AND s.budget=CAST(? AS INTEGER)
-              AND r.profile=? AND (r.state=0 OR (r.state=1 AND r.begun>=CAST(? AS INTEGER)))
+              AND r.profile=? AND r.begun<=CAST(? AS INTEGER)
+              AND ((r.state=0 AND r.begun>=CAST(? AS INTEGER)) OR
+                   (r.state=1 AND r.begun>=CAST(? AS INTEGER)))
             ORDER BY r.begun DESC,r.id LIMIT 1
         """.trimIndent(),arrayOf(w.RECIPE,frontier,highWater.toString(),maximum.toString(),profile,
-            cutoff.toString()),signal).use { row ->
+            now.toString(),partialCutoff.toString(),cutoff.toString()),signal).use { row ->
             if(!row.moveToFirst())null else {
                 val id=rosterId(row.getString(0))
                 val scan=NexusWholeLibraryScanState(row.getString(3),row.getLong(4),row.getLong(5),
