@@ -87,6 +87,19 @@ internal object NexusVisualLessonLibraryFixture {
                 check(actualView.getPixel(width - 1 - view.left, height - 1 - view.top) == expected.last())
                 check(actualView.getPixel(0, 0) == 0xffe6c374.toInt())
             } finally { actualView.recycle() }
+            // The same pane's bounded pan must leave the locked edge only
+            // in a legal direction, without converting the next crop to an overview.
+            check(view.panBy(width, height, 0, view.height / 2) == view)
+            val previous = view.panBy(width, height, 0, -view.height / 4)
+            check(previous.top == view.top - view.height / 4 && previous.width == view.width &&
+                previous.height == view.height)
+            val previousView = NexusVisualLessonSource.viewport(c, preview, previous, stop, retained = true)
+            try {
+                check(previousView.width == previous.width && previousView.height == previous.height)
+                val x = area.x - previous.left
+                val y = area.y - previous.top
+                check(y == previous.height && previousView.getPixel(x, y - 1) == 0xffe6c374.toInt())
+            } finally { previousView.recycle() }
             status("VISUAL_LIBRARY_ORIGINAL_VIEWPORT_NOT_LESSON_GRID_OBSERVED")
             for (other in listOf(NexusLibraryProvider.uriFor(c, sha), NexusLibraryProvider.uriForItem(c, item),
                 uri.buildUpon().appendQueryParameter("location", item.locationId.toString()).build())) {
