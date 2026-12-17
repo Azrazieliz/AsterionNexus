@@ -1,9 +1,56 @@
 package com.azrael.pixivdumpsync
 
+import com.asterion.nexus.NexusPublicWebAction
 import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun incompletePublicWebPageReplaysItsOwnOrdinalAndKeepsEarlierLinks(){
+        val query="open source"
+        val earlier="https://publisher.example/earlier"
+        val seen="https://publisher.example/seen"
+        val recovered="https://publisher.example/recovered"
+        fun hit(url:String)="<li class='b_algo'><h2><a href='$url'>Public article</a></h2></li>"
+        fun next(first:Long)="<a class='sb_pagN' href='?q=open+source&amp;first=$first'>Next</a>"
+        val start=NexusPublicWebAction(query,7)
+        val firstPage=KeywordSources.publicWebPage(hit(earlier)+next(31L),query,start.first)
+        val before=start.merge(emptyList(),firstPage)
+        val second=checkNotNull(start.after(firstPage))
+        assertEquals(31L,second.first)
+        assertFalse(second.retry)
+
+        val partial=KeywordSources.publicWebPage(hit(seen)+next(41L)+next(51L),query,second.first)
+        assertTrue(partial.incomplete)
+        assertNull(partial.nextFirst)
+        val kept=second.merge(before,partial)
+        val retry=checkNotNull(second.after(partial))
+        assertTrue(retry.retry)
+        assertEquals(31L,retry.first)
+        assertTrue(retry.matches(query,8,7))
+        assertFalse(retry.matches("changed query",8,7))
+        assertFalse(retry.matches(query,0,7))
+        assertFalse(retry.matches(query,8,8))
+        assertEquals(retry,retry.after(partial))
+        assertEquals(listOf(earlier,seen),kept.map{it.web})
+
+        val corrected=KeywordSources.publicWebPage(hit(seen)+hit(recovered)+next(42L),query,retry.first)
+        assertEquals(listOf(earlier,seen,recovered),retry.merge(kept,corrected).map{it.web})
+        val more=checkNotNull(retry.after(corrected))
+        assertEquals(42L,more.first)
+        assertFalse(more.retry)
+        assertNull(more.after(KeywordSources.publicWebPage(hit(earlier),query,more.first)))
+    }
+
+    @Test fun firstPageFallbackIsRetryableButNeverInventsASecondPage(){
+        val start=NexusPublicWebAction("open source",3)
+        val rss=KeywordSources.GeneralWebPage(
+            listOf(RankedHit("Example","https://publisher.example/","Public web index")),null,true)
+        val retry=checkNotNull(start.after(rss))
+        assertEquals(1L,retry.first)
+        assertTrue(retry.retry)
+        assertEquals(1,retry.merge(start.merge(emptyList(),rss),rss).size)
+    }
+
     @Test fun videoCategoryCursorsFollowObservedPositionsNotRequestedPageSize(){
         fun page(link:String)=KeywordSources.videoIndexPage(
             "<a class='sb_pagN' href='$link'>Next</a>","small publisher",VideoSearchArea.GENERAL,1L)
