@@ -49,4 +49,13 @@ class NexusProviderDispatchTest {
     @Test fun nonHttpsIsRejected(){
         assertThrows(IllegalArgumentException::class.java){NexusProviderDispatch.route("http://example.org/file.zip","ASSETS","",null,false)}
     }
+
+    @Test fun exactVideoWithQueryRetainsVideoFlowButFragmentIsNotQueued() {
+        val original="https://media.example.org/Box%20Set/exact.mp4?token=redacted%2Btest"
+        assertEquals(NexusProviderDispatch.Route.WEB_VIDEO,
+            NexusProviderDispatch.route(original,"VIDEOS","video",null,false))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java){
+            NexusProviderDispatch.route(original+"#t=45","VIDEOS","video",null,false)
+        }
+    }
 }

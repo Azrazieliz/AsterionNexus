@@ -554,7 +554,8 @@ object VideoEngine {
         // from a progress callback which can remain at zero indefinitely.
         var signedRuntimePrimed=false
         fun executeControlled(link:String,referer:String?=null,
-                              verifiedFirstPartyMp4:Boolean=false):VideoNativeOutput? {
+                              verifiedFirstPartyMp4:Boolean=false,exactAttachment:Boolean=false):VideoNativeOutput? {
+            check(!exactAttachment||link==item.url&&referer==null&&!verifiedFirstPartyMp4)
             if(attempt.stopped)
                 throw java.util.concurrent.CancellationException("Video paused")
             checkSourceConnectionBudget()
@@ -597,6 +598,7 @@ object VideoEngine {
             val jkNative=JavGuruJkNativeHls.eligible(item.url,link,referer)
             val native=jkNative || NativeMediaDownloader.isNativeEligible(
                 item.url,link,verifiedFirstPartyMp4)
+            check(!exactAttachment||(native&&!jkNative)){"Exact attachment must use native HTTPS transfer"}
             val future=(if(native)nativeExecutor else transferExecutor).submit<VideoNativeOutput?>{
                 if(jkNative) {
                     // Strictly the selected Jav Guru JK finalized AES-128 HLS.
@@ -653,7 +655,11 @@ object VideoEngine {
                         cookieHeader=if(SiteSession.bound(context,link))
                             SiteSession.cookie(context,link) else null,
                         filenameStem=item.title+" ["+item.id+"]",
-                        connection=selectedRoute::open,
+                        connection={address->
+                            if(exactAttachment&&!VideoCandidatePlan.attachmentHttps(address))
+                                throw java.io.IOException("Attachment redirected outside public HTTPS")
+                            selectedRoute.open(address)
+                        },
                         progress={percent->
                             if(!db.progressClaim(item.id,item.lease,percent))
                                 throw java.util.concurrent.CancellationException(
@@ -924,8 +930,9 @@ object VideoEngine {
         }
         var selectedNative:VideoNativeOutput?=null
         fun execute(link:String,referer:String?=null,
-                    verifiedFirstPartyMp4:Boolean=false) {
-            val result=executeControlled(link,referer,verifiedFirstPartyMp4)
+                    verifiedFirstPartyMp4:Boolean=false,exactAttachment:Boolean=false) {
+            val result=executeControlled(link,referer,verifiedFirstPartyMp4,exactAttachment)
+            if(exactAttachment)checkNotNull(result){"Exact attachment must use the native byte receipt"}
             if(result==null && VideoPayloadBytes.count(parent)<=0L)
                 throw java.io.IOException("No original media bytes received")
             // Keep the actual native output, never a larger older candidate.
@@ -1050,7 +1057,13 @@ object VideoEngine {
             throw IllegalStateException(
                 "3DHentaiX original identity unverified: selected player "+
                 "must expose exactly one attributable media source")
-        val publishedPlayerInspection=if(!canInspectPublisherHtml ||
+        // Only after the publisher-specific mandatory evidence checks above:
+        // a generic direct attachment should go straight to exact bytes in
+        // this existing folder-bound job, never to HTML/Python substitutes.
+        val exactAttachment=!lightweight&&publishedOriginals.isEmpty()&&
+            prefs.getString("quality","")!="bestaudio/best"&&
+            VideoCandidatePlan.exactManualAttachment(item.url,item.title,userRequested)
+        val publishedPlayerInspection=if(exactAttachment||!canInspectPublisherHtml ||
             publishedOriginals.isNotEmpty())
             Result.success(emptyList<String>()) else publisherResult {
                 WebDiscovery.embeddedCandidates(item.url,context,
@@ -1058,16 +1071,21 @@ object VideoEngine {
             }
         val discoveryFailure=publishedPlayerInspection.exceptionOrNull()
         var renderedPlayerFailure:Throwable?=null
-        val variants=VideoCandidatePlan.ordered(item.url,
+        val variants=if(exactAttachment)emptyList() else VideoCandidatePlan.ordered(item.url,
             EpornerOriginalSource.videoCandidates(item.url,connected),
             publishedPlayerInspection.getOrDefault(emptyList()))
-        val watchPorn=if(!canInspectPublisherHtml ||
+        val watchPorn=if(exactAttachment||!canInspectPublisherHtml ||
             NetworkRoute.siteKey(item.url)!="watchporn.to")null else publisherResult{
             WatchPornOriginalSource.resolve(item.url,context)
         }.getOrNull()
         var last:Throwable?=null
         var downloaded=false
-        if(lightweight){
+        if(exactAttachment){
+            // Preserve a specific 401/403/429 or interrupted original. A
+            // different extractor must not replace the owner's exact file.
+            execute(item.url,exactAttachment=true)
+            downloaded=true
+        }else if(lightweight){
             val exact=publishedOriginals.single()
             execute(exact.url,exact.referer,
                 SecondaryLightNativeOriginal.verifiedFirstPartyMp4(
