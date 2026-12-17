@@ -445,7 +445,7 @@ private fun timestamp(time: Long) = DateFormat.getDateTimeInstance(DateFormat.SH
 private fun roleTitle(code: String) = code + "  " + NexusInitialBaselines.profiles.getValue(code)
 private fun capability(profile: String) = when (profile) {
     "K06" -> "Build an editable two-link motion draft from one calibrated ZIP (frames, rig, camera, clock and manifest; up to 16 MiB). This is not a signed Motion file."
-    "E09" -> "A qualified File Creator still requires independent pre-Creator Motion evidence and the predecessor chain."
+    "E09" -> "Prepare a private Creator study. Issuing the first signed File Creator is separate and still requires independent Motion evidence and the signed predecessor chain."
     "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08" -> "Prepare local evidence. Signing and publication are separate from initial learning."
     else -> "Bind local originals to this objective. This step prepares evidence, not a signed file. Native construction requires a compatible signed run."
 }

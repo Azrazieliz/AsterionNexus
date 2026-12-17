@@ -500,18 +500,20 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             }
             if (host is NexusExecutableLearningActivity && now is NexusCreatorAdvance.Private && empty) {
                 if (!imported) {
-                    Text("Use four frames and a stereo WAV you own. Mark the moving detail and explain it in your own words. Set aside a different original for later.")
+                    Text("Choose how to prepare a private Creator edition. The built-in lesson teaches digital motion; it is not a test required for all Knowledge types.")
+                    Text("For that lesson, use four frames and a stereo WAV you own. Mark one detail and set aside a different original.",
+                        style = MaterialTheme.typography.bodySmall)
                     Button(enabled=free && !unavailable,onClick={
                         if(selectPurpose()==now){authoring=true;message=""}
                     },modifier=Modifier.fillMaxWidth()) {
-                        Text("Teach digital motion")
+                        Text("Try a digital motion lesson")
                     }
                     TextButton(enabled=free,onClick={ if(selectPurpose()==now){imported=true;message=""} }) {
-                        Text("I already have signed Creator lessons")
+                        Text("Import signed Creator lessons")
                     }
                     return@Column
                 }
-                TextButton(enabled=free,onClick={ clearDraft();message="" }) { Text("‹  Use my own originals") }
+                TextButton(enabled=free,onClick={ clearDraft();message="" }) { Text("‹  Learning choices") }
             }
             if(now is NexusCreatorAdvance.Trial)Text(if(now.job==null)
                 "Trial "+now.round+" needs new signed lessons. Personal motion stays outside campaigns."
