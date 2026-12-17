@@ -17,7 +17,9 @@ class NexusWholeLibraryLearningFrontierTest {
         NexusWholeLibraryLearningFrontier.Observation(ordinal,ordinal,digest(ordinal+10),digest(ordinal+100),4096)
     }
     private fun checkpoint(page: NexusWholeLibraryLearningFrontier.Page) = JSONObject()
-        .put("step",page.last).put("parameters",JSONObject().put("fixture",digest(page.last+7)))
+        .put("step",page.last).put("libraryEvidenceScope",page.scope.digest).put("sourceRevision",page.scope.digest)
+        .put("cursors",JSONObject().put("stage-0",page.last))
+        .put("parameters",JSONObject().put("parameter/fixture",digest(page.last+7)))
     private fun receipt(page: NexusWholeLibraryLearningFrontier.Page): JSONObject = JSONObject()
         .put("schema",NexusWholeLibraryLearningFrontier.ABI).put("scopeSha256",page.scope.digest)
         .put("approvalSha256",page.scope.approvalSha256).put("manifestSha256",page.scope.manifestSha256)
@@ -29,9 +31,16 @@ class NexusWholeLibraryLearningFrontierTest {
         .put("priorReceiptSha256",page.previous?.receiptSha256 ?: none)
         .put("pageSha256",page.digest).put("lineageSha256",page.lineage)
         .put("optimizerStep",page.last).put("checkpoint",checkpoint(page))
-        .put("optimizerSha256",NexusCorpusProtocol.digest(checkpoint(page)))
+        .put("optimizerSha256",NexusWholeLibraryLearningFrontier.digest(checkpoint(page)))
         .put("finiteOptimizerMovement",true).put("acquisitionPerformed",true)
         .put("qualified",false).put("activated",false)
+
+    @Test fun privateWireDoesNotEscapeSerdeLiteralSlashes() {
+        val raw = NexusWholeLibraryLearningFrontier.bytes(JSONObject()
+            .put("schema","asterion.library-component-acquisition/1").put("parameter/codec","\n"))
+        assertEquals("{\"parameter/codec\":\"\\n\",\"schema\":\"asterion.library-component-acquisition/1\"}",
+            raw.toString(Charsets.UTF_8))
+    }
 
     @Test fun wholeScopeHasNoSixteenOriginalCeilingAndFinishesOnlyAtItsHorizon() {
         val scope = scope(33)

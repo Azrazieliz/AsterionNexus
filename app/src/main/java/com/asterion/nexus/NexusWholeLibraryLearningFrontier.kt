@@ -17,6 +17,8 @@ internal object NexusWholeLibraryLearningFrontier {
     const val ABI = "asterion.library-component-acquisition/1"
     private const val CURRENT = "nexus.library-native-current/1"
     private const val PAGE = "nexus.library-native-page/1"
+    private const val PAGE_WITNESS = "nexus.library-native-page-witness/1"
+    private const val RECORD_ALLOWANCE = 256L
     const val MAX_PAGE = 16
     private const val MAX_SAFE = 9_007_199_254_740_991L
     private const val MIB = 1L shl 20
@@ -27,6 +29,57 @@ internal object NexusWholeLibraryLearningFrontier {
     private fun exact(value: JSONObject, vararg fields: String) {
         require(value.keys().asSequence().toSet() == fields.toSet())
     }
+
+    /** Match the private Rust serde_json canonical envelope, rather than
+     * Android JSONObject.quote (which may escape literal slashes). All
+     * scope/page/receipt field names and descriptor strings are ASCII. */
+    internal fun bytes(value: Any?): ByteArray = p.utf8(buildString {
+        fun text(word: String) {
+            require(word.all { it.code < 128 })
+            append('"')
+            for (ch in word) when (ch) {
+                '"','\\' -> { append('\\'); append(ch) }
+                '\b' -> append("\\b")
+                '\u000c' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 32) append("\\u").append(ch.code.toString(16).padStart(4,'0'))
+                    else append(ch)
+            }
+            append('"')
+        }
+        fun emit(x: Any?,depth: Int) {
+            require(depth <= 64)
+            when (x) {
+                null,JSONObject.NULL -> append("null")
+                is String -> text(x)
+                is Boolean -> append(x.toString())
+                is Number -> append(JSONObject.numberToString(x))
+                is JSONArray -> {
+                    append('[')
+                    for (i in 0 until x.length()) {
+                        if (i != 0) append(',')
+                        emit(x.get(i),depth+1)
+                    }
+                    append(']')
+                }
+                is JSONObject -> {
+                    append('{')
+                    for ((i,k) in x.keys().asSequence().toList().sorted().withIndex()) {
+                        if (i != 0) append(',')
+                        text(k); append(':'); emit(x.get(k),depth+1)
+                    }
+                    append('}')
+                }
+                else -> error("Invalid whole-Library native envelope")
+            }
+        }
+        emit(value,0)
+    })
+
+    internal fun digest(value: Any?): String =
+        p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes(value)))
 
     /** Authoritative adapter constructs this from a live signed LibraryApproval
      * only, never from a preview, naked "read Library" grant, or app UI fields. */
@@ -45,7 +98,7 @@ internal object NexusWholeLibraryLearningFrontier {
             .put("manifestSha256", manifestSha256).put("profile", profile).put("recipeSha256", recipeSha256)
             .put("eligibleCount", eligibleCount).put("maximumStorageBytes", maximumStorageBytes)
             .put("job",job).put("ownerSha256",ownerSha256)
-        val digest: String get() = p.digest(wire)
+        val digest: String get() = NexusWholeLibraryLearningFrontier.digest(wire)
         val journalMetadataBytes: Long get() = minOf(8L*MIB,maximumStorageBytes/32)
     }
 
@@ -76,15 +129,15 @@ internal object NexusWholeLibraryLearningFrontier {
                 previous.approvalSha256 == scope.approvalSha256 && !previous.complete)
             first = Math.addExact(previous?.lastOrdinal ?: 0L, 1L)
             last = Math.addExact(first, this.observations.lastIndex.toLong())
-            require(last <= scope.eligibleCount &&
+            require(last <= scope.eligibleCount && (first-1)/64 == (last-1)/64 &&
                 this.observations.indices.all { this.observations[it].ordinal == Math.addExact(first,it.toLong()) })
         }
         val wire: JSONObject get() = JSONObject().put("schema", PAGE).put("scopeSha256", scope.digest)
             .put("priorReceiptSha256", previous?.receiptSha256 ?: none)
             .put("firstOrdinal", first).put("lastOrdinal", last)
             .put("observations", JSONArray(observations.map(Observation::wire)))
-        val digest: String get() = p.digest(wire)
-        val lineage: String get() = p.digest(JSONObject()
+        val digest: String get() = NexusWholeLibraryLearningFrontier.digest(wire)
+        val lineage: String get() = digest(JSONObject()
             .put("schema", "nexus.library-consumed-lineage/1").put("scopeSha256", scope.digest)
             .put("priorLineageSha256", previous?.lineageSha256 ?: none).put("pageSha256", digest))
     }
@@ -116,16 +169,18 @@ internal object NexusWholeLibraryLearningFrontier {
                 val last = p.integer(wire,"lastOrdinal",first,scope.eligibleCount)
                 val step = p.integer(wire,"optimizerStep",1,scope.eligibleCount)
                 val prior = wire.getString("priorReceiptSha256")
-                require((last - first) < MAX_PAGE && step == last &&
+                require((last - first) < MAX_PAGE && (first-1)/64 == (last-1)/64 && step == last &&
                     (if (first == 1L) prior == none else hash(prior) != none))
                 hash(wire.getString("pageSha256"))
                 val bank = wire.getJSONObject("checkpoint")
                 val optimizer = hash(wire.getString("optimizerSha256"))
-                require(p.integer(bank,"step",1,scope.eligibleCount) == step && p.digest(bank) == optimizer &&
+                require(p.integer(bank,"step",1,scope.eligibleCount) == step && digest(bank) == optimizer &&
+                    bank.get("sourceRevision") == scope.digest && bank.get("libraryEvidenceScope") == scope.digest &&
+                    p.integer(bank.getJSONObject("cursors"),"stage-0",1,scope.eligibleCount) == step &&
                     bank.getJSONObject("parameters").length() > 0)
                 return Checkpoint(scope.digest, scope.approvalSha256, last, scope.eligibleCount,
                     step, optimizer, hash(wire.getString("lineageSha256")),
-                    p.digest(wire), p.copy(wire))
+                    digest(wire), p.copy(wire))
             }
         }
     }
@@ -151,7 +206,9 @@ internal object NexusWholeLibraryLearningFrontier {
      */
     internal class Journal(private val app: Context, private val scope: Scope,
                            private val stillActive: (CancellationSignal) -> Scope,
-                           private val verifyNative: (JSONObject, CancellationSignal) -> Unit) {
+                           private val verifyNative: (JSONObject, CancellationSignal) -> Unit,
+                           private val nativeStorageBytes: (CancellationSignal) -> Long) {
+        private class Stored(val head: Checkpoint,val witnessAllowance: Long)
         private fun current(create: Boolean): AtomicFile? {
             val root = File(app.noBackupFilesDir.canonicalFile,"nexus-whole-library-component-v1")
             val dir = File(root,scope.approvalSha256)
@@ -161,11 +218,40 @@ internal object NexusWholeLibraryLearningFrontier {
                 check(dir.mkdirs() || dir.isDirectory)
             }
             require(dir.isDirectory)
-            val file = File(dir,"current.json")
+            return record(dir,"current.json",Math.addExact(scope.journalMetadataBytes,RECORD_ALLOWANCE))
+        }
+
+        private fun record(dir: File, leaf: String, ceiling: Long): AtomicFile {
+            val file = File(dir,leaf)
             for (f in listOf(file,File(file.path + ".bak"),File(file.path + ".new")))
-                require(f.canonicalFile == f && (!f.exists() || f.isFile) &&
-                    f.length() <= Math.addExact(scope.journalMetadataBytes,256L))
+                require(f.canonicalFile == f && (!f.exists() || f.isFile) && f.length() <= ceiling)
             return AtomicFile(file)
+        }
+
+        private fun witnessFile(current: AtomicFile, digest: String): AtomicFile =
+            record(checkNotNull(current.baseFile.parentFile),"page-" + hash(digest) + ".json",16_384L)
+
+        private fun witnessAllowance(body: JSONObject): Long =
+            Math.addExact(p.utf8(p.canonical(body)).size.toLong(),RECORD_ALLOWANCE).also { require(it <= 16_384L) }
+
+        private fun checkWitness(current: AtomicFile,head: Checkpoint): Long {
+            val body = checkNotNull(NexusPhoneReview.load(witnessFile(current,head.receiptSha256)))
+            exact(body,"schema","scopeSha256","receiptSha256","optimizerSha256","priorLineageSha256",
+                "lineageSha256","previousAllowance","page")
+            val native = head.receipt()
+            val page = body.getJSONObject("page")
+            val prior = body.getString("priorLineageSha256")
+            val oldBytes = p.integer(body,"previousAllowance",0L,scope.maximumStorageBytes)
+            require(body.get("schema") == PAGE_WITNESS && body.get("scopeSha256") == scope.digest &&
+                body.get("receiptSha256") == head.receiptSha256 && body.get("optimizerSha256") == head.optimizerSha256 &&
+                body.get("lineageSha256") == head.lineageSha256 &&
+                digest(page) == native.getString("pageSha256") &&
+                page.get("scopeSha256") == scope.digest &&
+                page.get("priorReceiptSha256") == native.get("priorReceiptSha256") &&
+                (if(native.getLong("firstOrdinal") == 1L) prior == none && oldBytes == 0L else hash(prior) != none && oldBytes > 0L) &&
+                digest(JSONObject().put("schema","nexus.library-consumed-lineage/1").put("scopeSha256",scope.digest)
+                    .put("priorLineageSha256",prior).put("pageSha256",digest(page))) == head.lineageSha256)
+            return Math.addExact(oldBytes,witnessAllowance(body))
         }
 
         private fun verifyScope(signal: CancellationSignal) {
@@ -174,20 +260,23 @@ internal object NexusWholeLibraryLearningFrontier {
             signal.throwIfCanceled()
         }
 
-        private fun read(file: AtomicFile?, signal: CancellationSignal): Checkpoint? {
-            val saved = file?.let(NexusPhoneReview::load) ?: return null
-            exact(saved,"schema","scopeSha256","native")
+        private fun read(file: AtomicFile?, signal: CancellationSignal): Stored? {
+            if (file == null) return null
+            val saved = NexusPhoneReview.load(file) ?: return null
+            exact(saved,"schema","scopeSha256","witnessAllowance","native")
             require(saved.get("schema") == CURRENT && saved.get("scopeSha256") == scope.digest)
             val native = saved.getJSONObject("native")
             val head = Checkpoint.reopen(scope,native)
+            val allowance = checkWitness(file,head)
+            require(p.integer(saved,"witnessAllowance",1L,scope.maximumStorageBytes) == allowance)
             verifyNative(p.copy(native),signal)
-            return head
+            return Stored(head,allowance)
         }
 
         internal fun status(signal: CancellationSignal): Checkpoint? =
             NexusIntegratedExecutables.learningLease(app,scope.profile) {
                 verifyScope(signal)
-                read(current(create = false),signal).also { verifyScope(signal) }
+                read(current(create = false),signal)?.head.also { verifyScope(signal) }
             }
 
         /**
@@ -204,7 +293,8 @@ internal object NexusWholeLibraryLearningFrontier {
             NexusIntegratedExecutables.learningLease(app,scope.profile) {
                 NexusPhoneBudget.exclusive(app,signal) {
                     verifyScope(signal)
-                    val prior = read(current(create = false),signal)
+                    val old = read(current(create = false),signal)
+                    val prior = old?.head
                     if (prior?.complete == true) return@exclusive prior
                     val cursor = prior?.lastOrdinal ?: 0L
                     val limit = minOf(MAX_PAGE.toLong(), scope.eligibleCount - cursor).toInt()
@@ -218,13 +308,32 @@ internal object NexusWholeLibraryLearningFrontier {
                         signal.throwIfCanceled()
                         val checked = transition(page,native)
                         verifyNative(checked.receipt(),signal)
+                        // Optimizer descriptors remain only in the CURRENT and
+                        // native retained generations. Keep lightweight, signed
+                        // consumed page pins for later lineage investigation.
+                        val witness = JSONObject().put("schema",PAGE_WITNESS).put("scopeSha256",scope.digest)
+                            .put("receiptSha256",checked.receiptSha256).put("optimizerSha256",checked.optimizerSha256)
+                            .put("priorLineageSha256",prior?.lineageSha256 ?: none)
+                            .put("lineageSha256",checked.lineageSha256).put("previousAllowance",old?.witnessAllowance ?: 0L)
+                            .put("page",page.wire)
+                        val allowance = Math.addExact(old?.witnessAllowance ?: 0L,witnessAllowance(witness))
                         val saved = JSONObject().put("schema",CURRENT).put("scopeSha256",scope.digest)
-                            .put("native",checked.receipt())
+                            .put("witnessAllowance",allowance).put("native",checked.receipt())
                         val location = checkNotNull(current(create = true))
                         val signedBytes = p.utf8(p.canonical(saved)).size.toLong()
-                        require(signedBytes <= scope.journalMetadataBytes &&
+                        val nativeBytes = nativeStorageBytes(signal)
+                        require(nativeBytes >= 0L && signedBytes <= scope.journalMetadataBytes &&
+                            Math.addExact(nativeBytes,Math.addExact(allowance,Math.addExact(signedBytes,RECORD_ALLOWANCE))) <=
+                            scope.maximumStorageBytes &&
                             NexusPhoneBudget.spendable(checkNotNull(location.baseFile.parentFile)) >=
-                            Math.addExact(Math.multiplyExact(signedBytes,2L),4096L))
+                            Math.addExact(witnessAllowance(witness),Math.addExact(Math.multiplyExact(signedBytes,2L),4096L))) {
+                            "The exact Library storage allowance is not enough for this checkpoint. The prior checkpoint was kept."
+                        }
+                        val pageFile = witnessFile(location,checked.receiptSha256)
+                        val existing = NexusPhoneReview.load(pageFile)
+                        if (existing == null) NexusPhoneReview.save(pageFile,witness)
+                        else require(p.same(existing,witness))
+                        require(checkWitness(location,checked) == allowance)
                         verifyScope(signal)
                         authorizePage(page,signal)
                         signal.throwIfCanceled()

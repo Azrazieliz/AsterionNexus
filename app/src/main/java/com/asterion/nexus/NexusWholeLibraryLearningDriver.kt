@@ -64,7 +64,7 @@ internal object NexusWholeLibraryLearningDriver {
         val course = NexusCreatorCurriculum(job,approved.profile,address,1)
         val proposal = course.wholeLibraryVisualPlan(approved.eligibleCount,frontier.MAX_PAGE)
         val scope = NexusWholeLibraryLearningFrontier.Scope(address,approved.manifestSha256,approved.profile,
-            p.digest(proposal),approved.eligibleCount,approved.approvedStorageBytes,job,
+            frontier.digest(proposal),approved.eligibleCount,approved.approvedStorageBytes,job,
             wire.digest(owner.encoded),wire.digest(host.encoded))
         require(scope.ownerSha256 == approved.authority.keyPin &&
             wire.digest(witness.authorityBytes) == address && witness.ownerSpki.contentEquals(owner.encoded))
@@ -96,8 +96,8 @@ internal object NexusWholeLibraryLearningDriver {
     }
 
     private fun journal(c: Context,o: Opening): NexusWholeLibraryLearningFrontier.Journal {
-        val scopeRaw = p.utf8(p.canonical(o.scope.wire))
-        val recipeRaw = p.utf8(p.canonical(o.proposal))
+        val scopeRaw = frontier.bytes(o.scope.wire)
+        val recipeRaw = frontier.bytes(o.proposal)
         return NexusWholeLibraryLearningFrontier.Journal(c,o.scope,stillActive = { signal ->
             val current = approvals.requireLibraryActive(c,o.scope.approvalSha256,signal)
             require(current.authority == o.approval.authority &&
@@ -108,11 +108,24 @@ internal object NexusWholeLibraryLearningDriver {
             signerStill(o,signal)
             val root = spanRoot(c,o.scope.job)
             require(root.isDirectory) { "The exact stored visual optimizer is unavailable." }
-            val raw = p.utf8(p.canonical(receipt))
+            val raw = frontier.bytes(receipt)
             require(raw.size.toLong() <= o.scope.journalMetadataBytes)
             NexusNativeHost.initialize(c)
             nativeCall(o.bridge.verify,signal,scopeRaw,keys.sign(scopeRaw),recipeRaw,raw,keys.sign(raw),
                 o.witness.authorityBytes,o.witness.ownerProof,o.owner,o.host,root,o.scope.maximumStorageBytes)
+        },nativeStorageBytes = { signal ->
+            val root = spanRoot(c,o.scope.job)
+            require(root.isDirectory)
+            var bytes = 0L
+            Files.newDirectoryStream(root.toPath()).use { entries ->
+                for (file in entries) {
+                    signal.throwIfCanceled()
+                    require(Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
+                    bytes = Math.addExact(bytes,Files.size(file))
+                    require(bytes <= o.scope.maximumStorageBytes)
+                }
+            }
+            bytes
         })
     }
 
@@ -221,10 +234,10 @@ internal object NexusWholeLibraryLearningDriver {
                 val siblings = JSONArray(source.siblings.map {
                     JSONObject().put("level",it.level).put("position",it.position).put("digest",it.digest)
                 })
-                val scopeRaw = p.utf8(p.canonical(scope.wire))
-                val recipeRaw = p.utf8(p.canonical(o.proposal))
-                val pageRaw = p.utf8(p.canonical(page.wire))
-                val priorRaw = page.previous?.let { p.utf8(p.canonical(it.receipt())) } ?: ByteArray(0)
+                val scopeRaw = frontier.bytes(scope.wire)
+                val recipeRaw = frontier.bytes(o.proposal)
+                val pageRaw = frontier.bytes(page.wire)
+                val priorRaw = page.previous?.let { frontier.bytes(it.receipt()) } ?: ByteArray(0)
                 val priorProof = if (priorRaw.isEmpty()) ByteArray(0) else keys.sign(priorRaw)
                 signerStill(o,stop)
                 // Custody remains held by the journal. Future hold-out or
@@ -232,9 +245,11 @@ internal object NexusWholeLibraryLearningDriver {
                 NexusNativeHost.initialize(c)
                 val result = nativeCall(o.bridge.advance,stop,scopeRaw,keys.sign(scopeRaw),recipeRaw,
                     pageRaw,keys.sign(pageRaw),priorRaw,priorProof,source.authorityBytes,source.ownerProof,
-                    source.leafBytes,p.utf8(p.canonical(siblings)),o.owner,o.host,root,scope.maximumStorageBytes) as ByteArray
+                    source.leafBytes,frontier.bytes(siblings),o.owner,o.host,root,scope.maximumStorageBytes) as ByteArray
                 require(result.size.toLong() in 1..scope.journalMetadataBytes)
-                NexusJournalWire.decode(result,scope.journalMetadataBytes.toInt())
+                NexusJournalWire.decode(result,scope.journalMetadataBytes.toInt()).also {
+                    require(result.contentEquals(frontier.bytes(it))) { "The native checkpoint's canonical bytes changed." }
+                }
             } finally {
                 // Natively consumed observation pages are reproducible from
                 // the authorized originals. Retain the signed provenance and
