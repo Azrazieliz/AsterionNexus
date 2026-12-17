@@ -13,6 +13,10 @@ import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.asterion.nexus.NexusDownloadBlocked
+import com.asterion.nexus.NexusDownloadRecovery
+import com.asterion.nexus.NexusDownloadRequirement
+import com.asterion.videoflow.NetworkRoute
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -168,17 +172,18 @@ object DirectDownloadRetry {
      * The error receipt remains as a private tombstone.
      */
     fun clearFailed(ctx:Context,id:Long):Boolean {
-        if(id<=0 || inFlight.contains(id) || manualScheduled.contains(id))
-            return false
-        val state=DirectDownloadTracker.state(ctx,id)?:return false
-        val receipt=OriginalReceiptState.get(ctx,id)
-        if(!DirectDownloadClearPolicy.mayAcknowledge(state.status,receipt))
-            return false
-        OriginalReceiptState.set(ctx,id,"DISMISSED")
-        DirectRetryVault.remove(ctx,id)
-        CrossSourceDedup(ctx).use{it.releaseById(id)}
-        DownloadStateSignals.changed(ctx)
-        return true
+        if(id<=0 || manualScheduled.contains(id) || !inFlight.add(id))return false
+        return try{
+            val state=DirectDownloadTracker.state(ctx,id)?:return false
+            val receipt=OriginalReceiptState.get(ctx,id)
+            if(!DirectDownloadClearPolicy.mayAcknowledge(state.status,receipt))return false
+            OriginalReceiptState.set(ctx,id,"DISMISSED")
+            OriginalReceiptState.recordRetryBlock(ctx,id,null)
+            DirectRetryVault.remove(ctx,id)
+            CrossSourceDedup(ctx).use{it.releaseById(id)}
+            DownloadStateSignals.changed(ctx)
+            true
+        }finally{inFlight.remove(id)}
     }
 
     /** Old requests without a destination cannot inherit an account by
@@ -215,19 +220,19 @@ object DirectDownloadRetry {
                     .setNegativeButton("Cancel",null).setPositiveButton("Use for this original"){_,_->
                         thread(name="nexus-bind-original-destination") bind@{
                             if(!inFlight.add(id)){alert("The request is busy. Refresh and try again.");return@bind}
+                            val next=record.copy(uploadScope=chosen.scope,destination=chosen.path,
+                                selection=record.selection?:java.util.UUID.randomUUID().toString())
                             val changed=try{
                                 runCatching{
                                     check(OriginalReceiptState.get(app,id)=="SELECT_DESTINATION"&&
                                         DirectRetryVault.find(app,id)==record&&destination(app,record.folder)==chosen)
-                                    val next=record.copy(uploadScope=chosen.scope,destination=chosen.path,
-                                        selection=record.selection?:java.util.UUID.randomUUID().toString())
                                     DirectRetryVault.remember(app,next)
                                     check(DirectRetryVault.find(app,id)==next)
                                     OriginalReceiptState.set(app,id,"UNVERIFIED")
                                 }.isSuccess
                             }finally{inFlight.remove(id)}
                             if(changed){
-                                runCatching{retrySelected(app,id)}
+                                runCatching{retrySelected(app,id,expected=next)}
                                 DownloadStateSignals.changed(app)
                                 alert("Destination saved. Check Downloads for the current step.")
                             }else alert("Selection changed. Review this request again.")
@@ -236,8 +241,17 @@ object DirectDownloadRetry {
             }
         }
     }
+    /** UI affordance only. Never return the sealed locator or proxy values. */
+    internal fun retryRouteSite(ctx:Context,id:Long):String?{
+        val record=DirectRetryVault.find(ctx,id)?:return null
+        val owner=record.referer?.takeIf{SearchRanking.validUrl(it)}?:record.url
+        val selected=NetworkRoute.selectedRouteSite(owner,record.url,NetworkRoute.configured(ctx,record.url)?.mode)
+        return NetworkRoute.siteKey(selected).takeIf{it.isNotBlank()}
+    }
+
     fun retryNow(ctx:Context,id:Long):Boolean{
-        if(!AppPower.enabled(ctx))return false
+        val power=AppPower.ticket(ctx)
+        if(!AppPower.current(ctx,power))return false
         val record=DirectRetryVault.find(ctx,id)?:return false
         DirectDownloadTracker.recoverRetained(ctx,listOf(record))
         if(OriginalReceiptState.get(ctx,id)=="NEEDS_GALLERY")return false
@@ -255,10 +269,14 @@ object DirectDownloadRetry {
             ))return false
         if(inFlight.contains(id) || !manualScheduled.add(id))return false
         return try{
-            DirectRetryVault.remember(ctx,record.copy(attempts=0,after=0))
+            // The click does not rewrite the retained attempt or its
+            // automatic retry budget. Reset only a confirmed replacement.
             thread(name="asterion-manual-direct-retry"){
-                try{retrySelected(ctx.applicationContext,id)}
-                finally{manualScheduled.remove(id)}
+                try{retrySelected(ctx.applicationContext,id,power,record)}
+                finally{
+                    manualScheduled.remove(id)
+                    DownloadStateSignals.changed(ctx.applicationContext)
+                }
             }
             true
         }catch(_:Exception){
@@ -316,11 +334,23 @@ object DirectDownloadRetry {
                     // The verified OS original remains available. A failed
                     // handoff is a retryable storage operation, not a second
                     // file download or an invisible indefinitely queued job.
+                    val block=NexusDownloadRecovery.requirement(it)?.let{issue->
+                        when(issue){
+                            NexusDownloadRequirement.FOLDER->issue
+                            NexusDownloadRequirement.ACCOUNT->issue.takeIf{
+                                runCatching{NduSettings.uploadAccounts(ctx).none{it.scope==record.uploadScope}}
+                                    .getOrDefault(false)
+                            }
+                            else->null
+                        }
+                    }
+                    OriginalReceiptState.recordRetryBlock(ctx,record.id,block)
                     OriginalReceiptState.set(ctx,record.id,"STORAGE_RETRY")
                     DownloadStateSignals.changed(ctx)
                 }
             return false
         }
+        OriginalReceiptState.recordRetryBlock(ctx,record.id,null)
         OriginalReceiptState.set(ctx,record.id,"VERIFIED")
         CrossSourceDedup(ctx).use{it.completeById(record.id)}
         DirectRetryVault.remove(ctx,record.id)
@@ -404,8 +434,10 @@ object DirectDownloadRetry {
         reconcileStalled(ctx)
         return retrySelected(ctx,null)
     }
-    private fun retrySelected(ctx:Context,forceId:Long?):Int{
-        if(!AppPower.enabled(ctx))return 0
+    private fun retrySelected(ctx:Context,forceId:Long?,power:AppPower.Ticket=AppPower.ticket(ctx),
+                              expected:DirectRetryVault.Request?=null):Int{
+        fun active()=!Thread.currentThread().isInterrupted&&AppPower.current(ctx,power)
+        if(!active())return 0
         val manager=ctx.getSystemService(DownloadManager::class.java)
         val records=if(forceId==null)DirectRetryVault.all(ctx)
             else listOfNotNull(DirectRetryVault.find(ctx,forceId))
@@ -417,19 +449,24 @@ object DirectDownloadRetry {
         for(record in records){
             if(Thread.currentThread().isInterrupted)break
             if(forceId!=null && record.id!=forceId)continue
+            if(expected!=null&&expected!=record)continue
+            if(forceId==null&&manualScheduled.contains(record.id))continue
             if(!inFlight.add(record.id))continue
             try {
+            if(forceId==null&&manualScheduled.contains(record.id))continue
+            fun sameRequest()=DirectRetryVault.find(ctx,record.id)==record
             if(record.staged && OriginalReceiptState.get(ctx,record.id) in setOf("STAGED","CLEANUP_RETRY")){
-                releaseTransferredStaging(ctx,manager,record.id)
+                if(active()&&sameRequest())releaseTransferredStaging(ctx,manager,record.id)
                 continue
             }
             val state=status[record.id]?:continue
             val systemSuccess=state.status==DownloadManager.STATUS_SUCCESSFUL
-            val receipt=if(systemSuccess)
+            val receipt=if(systemSuccess){
+                if(!active()||!sameRequest())continue
                 OriginalFileReceipt.verify(ctx,manager,record.id,record.name,state.total)
-                else null
+            }else null
             if(receipt?.valid==true){
-                finishVerified(ctx,manager,record,receipt.bytes)
+                if(active())finishVerified(ctx,manager,record,receipt.bytes)
                 continue
             }
             // Old builds queued isolated Cosplay photos through the OS,
@@ -452,6 +489,7 @@ object DirectDownloadRetry {
                             owner.url,it)
                     }
                     if(exact!=null){
+                        if(!active()||!sameRequest())continue
                         val migrated=runCatching{
                             ApprovedCosplayActions.enqueueExactOriginal(ctx,
                                 owner.url,exact,record.name)
@@ -502,42 +540,68 @@ object DirectDownloadRetry {
                 else manualResume || DirectRetryPolicy.shouldAttempt(
                     state.status==DownloadManager.STATUS_FAILED,state.reason,
                     record.attempts,record.after,now,forceId==record.id)
-            if(!due)continue
-            if(record.uploadScope==null){
+            val manual=forceId==record.id
+            if(!due||!DirectRetryPolicy.mayAttemptAfterAdmission(OriginalReceiptState.retryBlock(ctx,record.id),manual))continue
+            if(!active()||!sameRequest())continue
+            val scope=record.uploadScope
+            if(scope==null){
                 OriginalReceiptState.set(ctx,record.id,"SELECT_DESTINATION")
+                DownloadStateSignals.changed(ctx)
                 continue
             }
+            var unconfirmed:Long?=null
+            var replaced=false
             try{
-                val request=NexusDownloadStaging.request(ctx,record.url,record.name,record.referer)
-                // Do not destroy the failed transfer until the replacement is queued,
-                // tracked, encrypted and bound to its existing deduplication claim.
-                val id=manager.enqueue(request)
-                val committed=runCatching{
-                    DirectDownloadTracker.record(ctx,id,record.name,record.folder,record.url,
-                        requiresPublication=true)
-                    OriginalReceiptState.set(ctx,id,"UNVERIFIED")
-                    DirectRetryVault.remember(ctx,record.copy(id=id,
-                        staged=true,
-                        attempts=record.attempts+1,
-                        after=now+DirectRetryPolicy.backoffMs(
-                            record.attempts,state.reason)))
-                    check(CrossSourceDedup(ctx).use{
-                        it.replaceDownloadId(record.url,record.id,id)
-                    }){"This original is already claimed by another transfer"}
-                }.isSuccess
-                if(!committed){
-                    manager.remove(id)
-                    DirectDownloadTracker.forget(ctx,id)
-                    DirectRetryVault.remove(ctx,id)
-                    continue
+                val account=NduSettings.uploadAccounts(ctx).singleOrNull{it.scope==scope}
+                    ?:throw NexusDownloadBlocked(NexusDownloadRequirement.ACCOUNT)
+                fun checkCurrent(){
+                    if(!active())throw NexusDownloadBlocked(NexusDownloadRequirement.POWER)
+                    if(!NduSettings.stillAuthorized(ctx,account))throw NexusDownloadBlocked(NexusDownloadRequirement.ACCOUNT)
+                    check(sameRequest()){"Original request changed"}
                 }
-                if(record.staged || state.bytes<=0L)manager.remove(record.id)
-                DirectDownloadTracker.forget(ctx,record.id)
-                DirectRetryVault.remove(ctx,record.id)
-                OriginalReceiptState.clear(ctx,record.id)
+                checkCurrent()
+                val request=NexusDownloadStaging.request(ctx,record.url,record.name,record.referer)
+                checkCurrent()
+                // Keep the old exact request and its bytes on any refusal.
+                // Only a tracked, sealed replacement may take its claim.
+                val id=manager.enqueue(request)
+                check(id>0L){"Android did not confirm the replacement"}
+                unconfirmed=id
+                DirectDownloadTracker.record(ctx,id,record.name,record.folder,record.url,
+                    requiresPublication=true)
+                OriginalReceiptState.set(ctx,id,"UNVERIFIED")
+                val attempts=DirectRetryPolicy.replacementAttemptBase(record.attempts,manual)
+                DirectRetryVault.remember(ctx,record.copy(id=id,staged=true,attempts=attempts+1,
+                    after=now+DirectRetryPolicy.backoffMs(attempts,state.reason)))
+                checkCurrent()
+                check(CrossSourceDedup(ctx).use{
+                    it.replaceDownloadId(record.url,record.id,id)
+                }){"This original is already claimed by another transfer"}
+                unconfirmed=null
+                replaced=true
                 count++
-            }catch(_:Exception){
-                // Preserve the prior encrypted record and retry status for investigation.
+                if(record.staged || state.bytes<=0L)runCatching{manager.remove(record.id)}
+                runCatching{DirectDownloadTracker.forget(ctx,record.id)}
+                runCatching{DirectRetryVault.remove(ctx,record.id)}
+                runCatching{OriginalReceiptState.clear(ctx,record.id)}
+                runCatching{scheduleStallCheck(ctx)}
+                DownloadStateSignals.changed(ctx)
+            }catch(problem:Exception){
+                if(problem is InterruptedException)Thread.currentThread().interrupt()
+                // Preserve provider/route diagnosis without persisting URLs,
+                // exception text, sessions, or a new upload account choice.
+                if(!replaced&&sameRequest()){
+                    val block=NexusDownloadRecovery.requirement(problem)?:NexusDownloadRequirement.ANDROID
+                    OriginalReceiptState.recordRetryBlock(ctx,record.id,block)
+                    DownloadStateSignals.changed(ctx)
+                }
+            }finally{
+                unconfirmed?.let{id->
+                    runCatching{manager.remove(id)}
+                    runCatching{DirectDownloadTracker.forget(ctx,id)}
+                    runCatching{DirectRetryVault.remove(ctx,id)}
+                    runCatching{OriginalReceiptState.clear(ctx,id)}
+                }
             }
             } finally {
                 inFlight.remove(record.id)

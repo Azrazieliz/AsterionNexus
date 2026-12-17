@@ -1,5 +1,7 @@
 package com.azrael.pixivdumpsync
 
+import com.asterion.nexus.NexusDownloadRequirement
+
 /** Connection-only auto retry for Android DownloadManager; auth, missing
  * originals, storage errors and invalid media never loop automatically.
  * Manual user retry still requires a terminated/paused request.
@@ -18,6 +20,14 @@ internal object DirectRetryPolicy {
                       now:Long,manual:Boolean):Boolean=
         failed && (manual || (attempts<5 && now>=after &&
             transientFailure(reason)))
+
+    /** Reconnect or a mapping adjustment never opts a stopped request into
+     * replacing its old transfer. Transient VPN/storage state is separate. */
+    internal fun mayAttemptAfterAdmission(block:NexusDownloadRequirement?,manual:Boolean):Boolean =
+        manual||block !in setOf(NexusDownloadRequirement.ACCOUNT,NexusDownloadRequirement.FOLDER)
+
+    internal fun replacementAttemptBase(previous:Int,manual:Boolean):Int =
+        if(manual)0 else previous
 
     fun manualRetryable(failed:Boolean,paused:Boolean,
                         invalidSavedFile:Boolean):Boolean=
