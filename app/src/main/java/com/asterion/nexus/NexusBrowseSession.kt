@@ -104,6 +104,81 @@ internal fun BrowseReconnectAction(
     }
 }
 
+/** This route never enrolls an account or changes which account/folder is used.
+ * A complete local directory is required even if just one slot seems usable. */
+internal enum class NexusSavedReconnectStep {
+    READING, RETRY, EMPTY, VERIFY_ONLY_ACCOUNT, CHOOSE_ACCOUNT;
+
+    companion object {
+        fun from(scopes:List<String>?,failed:Boolean):NexusSavedReconnectStep=when{
+            failed->RETRY
+            scopes==null->READING
+            scopes.any{it.isBlank()}||scopes.distinct().size!=scopes.size->RETRY
+            scopes.isEmpty()->EMPTY
+            scopes.size==1->VERIFY_ONLY_ACCOUNT
+            else->CHOOSE_ACCOUNT
+        }
+    }
+}
+
+@Composable
+internal fun NexusSavedReconnectDialog(close:()->Unit,renewed:()->Unit){
+    val app=LocalContext.current.applicationContext
+    val directory=remember(app){NexusCloudAccess(app,controls=false)}
+    var attempt by remember{mutableIntStateOf(0)}
+    var accounts by remember{mutableStateOf<List<FgTeraboxClient.Account>?>(null)}
+    var failed by remember{mutableStateOf(false)}
+    var selected by remember(attempt){mutableStateOf<String?>(null)}
+    LaunchedEffect(directory,attempt){
+        try{accounts=directory.checked().accounts}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){accounts=null;failed=true}
+    }
+    val observed=accounts.orEmpty()
+    val step=NexusSavedReconnectStep.from(accounts?.map{it.scope},failed)
+    val target=when(step){
+        NexusSavedReconnectStep.VERIFY_ONLY_ACCOUNT->observed.single()
+        NexusSavedReconnectStep.CHOOSE_ACCOUNT->observed.singleOrNull{it.scope==selected}
+        else->null
+    }
+    if(target!=null){
+        BrowseReconnect(target,{
+            if(step==NexusSavedReconnectStep.CHOOSE_ACCOUNT)selected=null else close()
+        }){
+            check(it.scope==target.scope)
+            renewed()
+        }
+        return
+    }
+    AlertDialog(onDismissRequest=close,title={Text("Reconnect TeraBox")},text={
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            when(step){
+                NexusSavedReconnectStep.READING->{
+                    Text("Reading saved TeraBox accounts…")
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                NexusSavedReconnectStep.RETRY->Text("Saved TeraBox accounts couldn’t be confirmed. Retry before reconnecting.")
+                NexusSavedReconnectStep.EMPTY->Text("No saved TeraBox account to reconnect. Use TeraBox to connect one first.")
+                NexusSavedReconnectStep.CHOOSE_ACCOUNT->{
+                    Text("Choose the original account to renew its NDUS session. Your folders and settings stay the same.")
+                    observed.forEachIndexed{index,slot->
+                        val suffix=if(observed.count{it.label==slot.label}>1)" · "+(index+1) else ""
+                        TextButton(onClick={selected=slot.scope},modifier=Modifier.fillMaxWidth()){
+                            Text(NexusCloudTreeActions.literal(slot.label)+suffix)
+                        }
+                    }
+                }
+                NexusSavedReconnectStep.VERIFY_ONLY_ACCOUNT->Unit
+            }
+        }
+    },confirmButton={
+        if(step==NexusSavedReconnectStep.RETRY)TextButton(onClick={
+            accounts=null;failed=false;attempt++
+        }){Text("Retry")}
+    },dismissButton={TextButton(onClick=close){Text("Close")}})
+}
+
 @Composable
 internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                              recheck:()->Unit={},connected:(FgTeraboxClient.Account)->Unit){
@@ -337,8 +412,10 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
                         if(!active)OutlinedButton(enabled=!busy,onClick={confirm(observed){slot.scope}}){
                             Text("Use for downloads")
                         }
-                        TextButton(enabled=!busy,onClick={renew=slot}){Text("Reconnect TeraBox")}
-                    }else Text("Browsing only. Connect an upload account under TeraBox → Sources.")
+                    }else Text("Browsing only. Reconnecting doesn’t choose this account for downloads.")
+                    // An existing browser-only slot can be renewed without
+                    // selecting it or granting upload authority.
+                    TextButton(enabled=!busy,onClick={renew=slot}){Text("Reconnect TeraBox")}
                 }
             }
             if(busy||observed==null&&notice.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())

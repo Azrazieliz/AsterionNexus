@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusBrowseSessionTest {
+    @Test fun reconnectNeverMistakesAMissingOrUnreadableDirectoryForAnAccount(){
+        fun step(found:List<String>?,failed:Boolean=false)=NexusSavedReconnectStep.from(found,failed)
+        assertEquals(NexusSavedReconnectStep.READING,step(null))
+        assertEquals(NexusSavedReconnectStep.RETRY,step(null,true))
+        assertEquals(NexusSavedReconnectStep.RETRY,step(listOf("saved"),true))
+        assertEquals(NexusSavedReconnectStep.EMPTY,step(emptyList()))
+        assertEquals(NexusSavedReconnectStep.RETRY,step(listOf("", "saved")))
+        assertEquals(NexusSavedReconnectStep.RETRY,step(listOf("same","same")))
+    }
+
+    @Test fun onlyAUniqueExistingSlotCanProceedWithoutAnAccountChoice(){
+        assertEquals(NexusSavedReconnectStep.VERIFY_ONLY_ACCOUNT,
+            NexusSavedReconnectStep.from(listOf("saved-browser-slot"),false))
+        assertEquals(NexusSavedReconnectStep.CHOOSE_ACCOUNT,
+            NexusSavedReconnectStep.from(listOf("original","another"),false))
+    }
+
     @Test fun nonRootFailureDoesNotOfferUnneededSignIn(){
         assertFalse(BrowseCoverage.needsSession("1 folder page(s) awaiting retry · Folder unavailable (-9); root access verified"))
         assertFalse(BrowseCoverage.needsSession("TeraBox directory listing error code 20 (unknown)"))

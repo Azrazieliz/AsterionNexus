@@ -248,6 +248,11 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
     var translationError by remember{mutableStateOf(false)}
     var ready by remember{mutableStateOf(false)}
     var expanded by rememberSaveable{mutableStateOf(false)}
+    var showReconnect by remember{mutableStateOf(false)}
+    var reconnectNotice by remember{mutableStateOf(false)}
+    if(showReconnect)NexusSavedReconnectDialog({showReconnect=false}){
+        showReconnect=false;reconnectNotice=true
+    }
     LaunchedEffect(activity,expanded){
         while(true){
             val result=withContext(Dispatchers.IO){
@@ -277,6 +282,11 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         }
         if(cloudError)Text("Could not confirm the current TeraBox settings. Open Cloud settings to retry.",fontSize=12.sp,color=C_MUTED)
         else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
+        if(ready&&(cloud.isNotEmpty()||cloudError))TextButton(onClick={
+            reconnectNotice=false;showReconnect=true
+        }){Text("Reconnect TeraBox")}
+        if(reconnectNotice)Text("TeraBox access verified. Organisation rules and folders are unchanged.",
+            modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite},fontSize=12.sp,color=C_MUTED)
         cloud.forEach{cycle->
             Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -2295,6 +2305,11 @@ private fun NexusUnifiedTransfers(){
     val requests=remember{Channel<Unit>(Channel.CONFLATED)}
     fun refresh(){requests.trySend(Unit)}
     var accountSheet by remember{mutableStateOf(false)}
+    var showReconnect by remember(openVersion){mutableStateOf(false)}
+    var reconnectNotice by remember(openVersion){mutableStateOf(false)}
+    if(showReconnect)NexusSavedReconnectDialog({showReconnect=false}){
+        showReconnect=false;reconnectNotice=true;refresh();historyEvents.trySend(Unit)
+    }
     if(accountSheet)NexusDownloadAccess({accountSheet=false}){
         accountSheet=false;actionError=null;refresh();historyEvents.trySend(Unit)
     }
@@ -2595,7 +2610,12 @@ private fun NexusUnifiedTransfers(){
                             Text("Needs action"+(needsAction?.let{" · "+it}?:""))
                         }
                         TextButton(onClick={selectView("Active")}){Text("Active work"+(activeCount?.let{" · "+it}?:""))}
+                        if(filter=="Board"||sourceView==NexusNoticeSource.UPLOADS)TextButton(onClick={
+                            reconnectNotice=false;showReconnect=true
+                        }){Text("TeraBox access")}
                     }
+                    if(reconnectNotice)Text("TeraBox access verified. Download destinations and saving settings are unchanged.",
+                        modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite},fontSize=12.sp,color=C_MUTED)
                     if(filter=="Board"&&latestReadOk)snapshot.recentFailed()?.let{recentFailure->
                         val pending=recentFailure.key in pendingCommands
                         Column(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
