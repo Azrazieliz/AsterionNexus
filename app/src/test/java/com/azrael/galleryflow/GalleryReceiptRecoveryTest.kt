@@ -41,4 +41,26 @@ class GalleryReceiptRecoveryTest {
         }
         assertSame(revoked, error)
     }
+
+    @Test fun matchingIllustratedArchiveMustRehashBeforeLocalHandoff() {
+        val plan = GalleryReceiptRecovery.IllustratedArchive("selected", "current", 2, 128L, "a".repeat(64))
+        assertEquals(plan.sha256, GalleryReceiptRecovery.reopenIllustrated(
+            plan, "selected", "current", 2, false, 128L
+        ) { plan.sha256 })
+        assertNull(GalleryReceiptRecovery.reopenIllustrated(
+            plan, "selected", "current", 2, false, 128L
+        ) { "b".repeat(64) })
+    }
+
+    @Test fun differentOrUnboundIllustratedArchiveIsNotOpenedForValidatorPinnedPages() {
+        val plan = GalleryReceiptRecovery.IllustratedArchive("selected", "old", 2, 128L, "a".repeat(64))
+        val notRead: () -> String = { error("Unrelated archive was read") }
+        assertNull(GalleryReceiptRecovery.reopenIllustrated(plan, "selected", "current", 2, false, 128L, notRead))
+        assertNull(GalleryReceiptRecovery.reopenIllustrated(plan.copy(binding = null), "selected", "current",
+            2, false, 128L, notRead))
+        assertNull(GalleryReceiptRecovery.reopenIllustrated(plan, "selected", "old", 3, true, 128L, notRead))
+        assertNull(GalleryReceiptRecovery.reopenIllustrated(plan, "selected", "old", 2, true, 127L, notRead))
+        assertEquals(plan.sha256, GalleryReceiptRecovery.reopenIllustrated(plan.copy(binding = null), "selected", "old",
+            2, true, 128L) { plan.sha256 })
+    }
 }
