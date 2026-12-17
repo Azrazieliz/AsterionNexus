@@ -1,0 +1,512 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Entry point only for implemented Library component learners. No report,
+ * approval preview, or signed receipt is treated as completed learning. */
+internal object NexusLibraryLearningPresentation {
+    private const val PRIVATE_LIMIT = 128L shl 20
+
+    internal data class Budget(val originals: Int, val bytes: Long)
+
+    fun budget(spendable: Long): Budget? {
+        val safe = minOf(spendable, PRIVATE_LIMIT)
+        if (safe < NexusCreatorSpans.MIN_BYTES) return null
+        return Budget(minOf(NexusLibraryLearningApproval.MAX_ORIGINALS,
+            NexusLibraryLearningApproval.BATCH_SIZE), safe)
+    }
+
+    fun supports(profile: String, project: String?): Boolean =
+        project == null && NexusLibraryLearningApproval.supports(profile) && NexusLibraryLearningExecution.supports(profile)
+}
+
+/** Keeps the existing single-study form reachable without enrolling anything. */
+@Composable
+internal fun NexusLibraryLearningEntry(onOpen: () -> Unit) {
+    OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+        Text("Learn from Library")
+    }
+}
+
+@Composable
+internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: () -> Unit) {
+    val app = host.applicationContext
+    val mode = NexusLibraryLearningApproval.Profile.parse(profile)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val reads = remember(profile) { arrayOfNulls<CancellationSignal>(2) }
+    var review by remember(profile) { mutableStateOf<NexusLibraryLearningApproval.Review?>(null) }
+    var excluded by remember(profile) { mutableStateOf<Set<Long>>(emptySet()) }
+    var approvals by remember(profile) { mutableStateOf<List<NexusLibraryLearningApproval.Approval>?>(null) }
+    var selected by rememberSaveable(profile) { mutableStateOf<String?>(null) }
+    var signal by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
+    var busyText by remember(profile) { mutableStateOf("") }
+    var notice by remember(profile) { mutableStateOf<String?>(null) }
+    var loadError by remember(profile) { mutableStateOf(false) }
+    var refreshVersion by remember(profile) { mutableIntStateOf(0) }
+    var resumed by remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var withdraw by remember(profile) { mutableStateOf<String?>(null) }
+    var requestedStart by remember(profile) { mutableStateOf<String?>(null) }
+    var preferApproval by remember(profile) { mutableStateOf<String?>(null) }
+    var running by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
+    var runJob by remember(profile) { mutableStateOf<Job?>(null) }
+    var runStatus by remember(profile) { mutableStateOf("") }
+    var pausing by remember(profile) { mutableStateOf(false) }
+    var progress by remember(profile, selected) { mutableStateOf<NexusLibraryLearningExecution.Checkpoint?>(null) }
+    var progressError by remember(profile, selected) { mutableStateOf(false) }
+    var progressLoaded by remember(profile, selected) { mutableStateOf(false) }
+    val idle = signal == null && running == null
+    val current = approvals?.firstOrNull { it.approvalSha256 == selected }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumed = true
+                Lifecycle.Event.ON_PAUSE -> {
+                    resumed = false
+                    requestedStart = null
+                    running?.cancel()
+                    pausing = running != null
+                    reads.forEach { it?.cancel() }
+                }
+                Lifecycle.Event.ON_STOP -> signal?.cancel()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            reads.forEach { it?.cancel() }
+            signal?.cancel()
+            running?.cancel()
+        }
+    }
+
+    fun exit() {
+        requestedStart = null
+        running?.cancel()
+        signal?.cancel()
+        onExit()
+    }
+    BackHandler { exit() }
+
+    LaunchedEffect(resumed, profile, refreshVersion, signal == null) {
+        if (!resumed || signal != null) return@LaunchedEffect
+        val read = CancellationSignal()
+        reads[0] = read
+        try {
+            val saved = withContext(Dispatchers.IO) {
+                NexusLibraryLearningApproval.active(app, profile, read)
+            }
+            approvals = saved
+            loadError = false
+            val preferred = preferApproval ?: selected
+            selected = saved.firstOrNull { it.approvalSha256 == preferred }?.approvalSha256
+                ?: saved.firstOrNull()?.approvalSha256
+            if (saved.any { it.approvalSha256 == preferApproval }) preferApproval = null
+            val automatic = requestedStart
+            if (automatic != null && saved.none { it.approvalSha256 == automatic }) {
+                requestedStart = null
+                notice = "This approval wasn’t available to start. Refresh or review the scope again."
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: OperationCanceledException) {
+            // Leaving this screen never changes a saved approval or worker.
+        } catch (_: Exception) {
+            loadError = true
+        } finally {
+            read.cancel()
+            if (reads[0] === read) reads[0] = null
+        }
+    }
+
+    LaunchedEffect(resumed, current?.approvalSha256, refreshVersion, idle) {
+        val id = current?.approvalSha256 ?: return@LaunchedEffect
+        if (!resumed || !idle) return@LaunchedEffect
+        val read = CancellationSignal()
+        reads[1] = read
+        try {
+            progress = withContext(Dispatchers.IO) { NexusLibraryLearningExecution.status(app, id, read) }
+            progressError = false
+            progressLoaded = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: OperationCanceledException) {
+            // Foreground suspension leaves the last authenticated checkpoint intact.
+        } catch (_: Exception) {
+            progressError = true
+        } finally {
+            read.cancel()
+            if (reads[1] === read) reads[1] = null
+        }
+    }
+
+    fun pause() {
+        requestedStart = null
+        val work = running ?: return
+        pausing = true
+        work.cancel()
+    }
+
+    fun begin(id: String) {
+        if (running != null || signal != null || current?.approvalSha256 != id || progress?.complete == true ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        requestedStart = null
+        reads[1]?.cancel()
+        val work = CancellationSignal()
+        running = work
+        pausing = false
+        runStatus = "Checking the approved originals…"
+        notice = null
+        runJob = scope.launch {
+            try {
+                while (true) {
+                    work.throwIfCanceled()
+                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                    val next = withContext(Dispatchers.IO) {
+                        NexusLibraryLearningExecution.advance(app, id, work) { update ->
+                            if (update.startsWith("Checking original ") || update.startsWith("Private component study · step ")) {
+                                host.runOnUiThread {
+                                    if (running === work && !work.isCanceled) runStatus = update
+                                }
+                            }
+                        }
+                    }
+                    work.throwIfCanceled()
+                    progress = next
+                    progressLoaded = true
+                    progressError = false
+                    runStatus = "Saved progress " + next.step + " of " + next.steps
+                    if (next.complete) break
+                    yield()
+                }
+                notice = "Private component checkpoint saved. It has not been activated for making or qualified."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: OperationCanceledException) {
+                notice = "Paused. Continue from this approval when ready."
+            } catch (unavailable: NexusLibraryLearningApproval.Unavailable) {
+                notice = unavailable.message ?: "This approval no longer lets Nexus continue."
+            } catch (invalid: IllegalArgumentException) {
+                notice = safeLearningFailure(invalid.message)
+            } catch (_: Exception) {
+                notice = "Learning stopped. Saved work is kept. Review local originals to leave out a file and try a new group."
+            } finally {
+                if (running === work) {
+                    running = null
+                    runJob = null
+                    pausing = false
+                }
+                refreshVersion++
+            }
+        }
+    }
+
+    LaunchedEffect(requestedStart, current?.approvalSha256, resumed, idle, loadError) {
+        val id = requestedStart ?: return@LaunchedEffect
+        if (resumed && idle && !loadError && current?.approvalSha256 == id) begin(id)
+    }
+
+    fun perform(label: String, failure: String, allowRunning: Boolean = false,
+                action: suspend (CancellationSignal) -> Unit) {
+        if (signal != null || (!allowRunning && running != null) ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val operation = CancellationSignal()
+        signal = operation
+        busyText = label
+        notice = null
+        scope.launch {
+            try {
+                action(operation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: OperationCanceledException) {
+                // A user-held pause is a durable runner command, not this UI cancellation.
+            } catch (unavailable: NexusLibraryLearningApproval.Unavailable) {
+                notice = unavailable.message ?: failure
+            } catch (_: Exception) {
+                notice = failure
+            } finally {
+                if (signal === operation) signal = null
+                refreshVersion++
+            }
+        }
+    }
+
+    fun inspect() {
+        perform("Checking local originals…", "Couldn’t review the Library. Open Library and try again.") { check ->
+            review = null
+            excluded = emptySet()
+            review = withContext(Dispatchers.IO) {
+                val budget = NexusLibraryLearningPresentation.budget(NexusPhoneBudget.spendable(app.noBackupFilesDir))
+                    ?: throw NexusLibraryLearningApproval.Unavailable("Free some phone storage and try again.")
+                NexusLibraryLearningApproval.review(app, profile, "", budget.originals, budget.bytes, check)
+            }
+        }
+    }
+
+    val checked = review
+    val list = rememberLazyListState()
+    LaunchedEffect(checked != null) { list.scrollToItem(0) }
+    val included = checked?.entries.orEmpty().filterNot { it.pin.locationId in excluded }
+    val approveEnabled = included.isNotEmpty() && idle && resumed && !loadError
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp),
+                state = list,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 8.dp, bottom = 24.dp)
+            ) {
+                item {
+                    TextButton(onClick = ::exit) { Text("‹  Learning") }
+                    Text("Learn from Library", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                    Text(mode.label + " · On this phone", style = MaterialTheme.typography.titleMedium)
+                    Text("Review one group of originals and approve it once. Nexus uses the exact versions shown here. "
+                        + "Nothing is uploaded, published or activated automatically.")
+                }
+                item {
+                    if (signal != null) Text(busyText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    notice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                    if (loadError) {
+                        Text("Saved Library approvals couldn’t be read. Learning controls are unavailable until they can be checked.")
+                        TextButton(onClick = { refreshVersion++ }, enabled = idle && resumed) { Text("Refresh") }
+                    } else if (approvals == null) {
+                        Text("Checking saved approvals…")
+                    }
+                }
+                if (checked == null) {
+                    if (!loadError && current != null) {
+                        item {
+                            Title("Approved originals")
+                            Text(sourceCount(current.sources.size) + " · Permission ends " +
+                                java.text.DateFormat.getDateInstance().format(java.util.Date(current.expiresAtUtcMs)))
+                            val saved = progress
+                            if (running != null) {
+                                Text(if (pausing) "Pausing at a safe boundary…" else runStatus,
+                                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                Text("Keep this screen open while it learns. Leaving pauses the run.")
+                                OutlinedButton(onClick = ::pause, enabled = !pausing && signal == null) { Text("Pause") }
+                            } else if (progressError) {
+                                Text("Progress is temporarily unavailable. Last saved work is kept.")
+                                TextButton(onClick = { refreshVersion++ }, enabled = idle && resumed) { Text("Refresh progress") }
+                            } else if (!progressLoaded) {
+                                Text("Checking the saved run…")
+                            } else if (saved?.complete == true) {
+                                Text("Private checkpoint saved. Not a ready-to-use generator or qualified edition.")
+                            } else {
+                                Text(if (saved == null) "Approved. No learning checkpoint yet."
+                                    else "Saved progress " + saved.step + " of " + saved.steps)
+                                Button(onClick = { begin(current.approvalSha256) }, enabled = idle && resumed) {
+                                    Text(if (saved == null) "Start learning" else "Resume learning")
+                                }
+                            }
+                            TextButton(onClick = { withdraw = current.approvalSha256 }, enabled = signal == null && resumed) {
+                                Text("Stop and withdraw approval")
+                            }
+                            HorizontalDivider(Modifier.padding(top = 8.dp))
+                        }
+                    }
+                    val otherApprovals = if (loadError) emptyList() else approvals.orEmpty().filter {
+                        it.approvalSha256 != selected
+                    }
+                    if (otherApprovals.isNotEmpty()) {
+                        item { Title("Other saved approvals") }
+                        itemsIndexed(otherApprovals, key = { _, saved -> saved.approvalSha256 }) { _, saved ->
+                            TextButton(onClick = { selected = saved.approvalSha256 }, enabled = idle && resumed) {
+                                Text(sourceCount(saved.sources.size) + " · Approved " +
+                                    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                                        java.text.DateFormat.SHORT).format(java.util.Date(saved.approvedAtUtcMs)))
+                            }
+                        }
+                    }
+                    item {
+                        Title(if (current == null) "Review originals" else "Review a Library scope")
+                        Text("Includes the newest eligible local " + mode.format + " originals registered in Library. "
+                            + "It does not include cloud-only files, generated work, duplicates, other formats, "
+                            + "files too large for this lesson, or files added after you approve. A changed or unavailable file is not replaced.")
+                        Text("Images must be at least 8 × 8 pixels. Sampled regions must be opaque; transparent or unreadable images may stop the study. You can leave individual files out before approving.")
+                        Text("This exercise helps the tool " + mode.objective + ". It saves a private component checkpoint, not a production image or qualified edition.")
+                        OutlinedButton(onClick = ::inspect, enabled = idle && resumed && !loadError && approvals != null) {
+                            Text("Review local originals")
+                        }
+                    }
+                } else {
+                    item {
+                        Title("Review the originals")
+                        Text(included.size.toString() + " selected out of " + checked.count + " · " +
+                            Formatter.formatShortFileSize(app, included.sumOf { it.pin.length }),
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        Text("Uncheck any file you don’t want Nexus to use. Only checked files will be approved.")
+                        if (included.isEmpty()) Text("Include at least one original to continue.")
+                        if (checked.selectionLimited)
+                            Text("This group is limited. Other matching originals may not be included.")
+                        if (excluded.isNotEmpty()) {
+                            TextButton(onClick = {
+                                if (signal == null && running == null && review === checked) excluded = emptySet()
+                            }, enabled = idle && resumed) { Text("Include all shown") }
+                        }
+                        Text("Learn only from originals you have permission to use. Phone approval allows private "
+                            + "component learning from your selection for up to 30 days. That is not a training time estimate.")
+                    }
+                    itemsIndexed(checked.entries, key = { _, row -> row.pin.locationId }) { index, row ->
+                        val id = row.pin.locationId
+                        val isIncluded = id !in excluded
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(value = isIncluded, enabled = idle && resumed,
+                                role = Role.Checkbox, onValueChange = { include ->
+                                    if (signal == null && running == null && review === checked &&
+                                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                        excluded = if (include) excluded - id else excluded + id
+                                    }
+                                }).padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = isIncluded, onCheckedChange = null, enabled = idle && resumed)
+                            Column(Modifier.weight(1f)) {
+                                Text((index + 1).toString() + ". " + row.displayName)
+                                Text(Formatter.formatShortFileSize(app, row.pin.length),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+            if (checked != null) {
+                HorizontalDivider()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Button(modifier = Modifier.fillMaxWidth(), enabled = approveEnabled, onClick = {
+                        val selectedIds = if (review === checked) checked.entries.asSequence()
+                            .filterNot { it.pin.locationId in excluded }.map { it.pin.locationId }.toSet()
+                        else emptySet()
+                        if (selectedIds.isNotEmpty()) perform("Waiting for phone approval…",
+                            "Couldn’t confirm the run. Check saved approvals before trying again.") { check ->
+                            val exact = checked.withSelected(selectedIds)
+                            val approved = NexusLibraryLearningApproval.approve(host, exact, check) {
+                                check.throwIfCanceled()
+                                if (host.isFinishing || host.isDestroyed ||
+                                    !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                                    throw OperationCanceledException()
+                            }
+                            preferApproval = approved.approvalSha256
+                            selected = approved.approvalSha256
+                            review = null
+                            excluded = emptySet()
+                            check.throwIfCanceled()
+                            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                notice = "Approval saved. Start learning when you’re ready."
+                            } else {
+                                requestedStart = approved.approvalSha256
+                                notice = "Approval saved. Preparing to learn on this phone."
+                            }
+                        }
+                    }) { Text("Approve and start learning") }
+                    TextButton(onClick = { review = null }, enabled = idle) { Text("Cancel review") }
+                }
+            }
+        }
+    }
+    withdraw?.let { id ->
+        AlertDialog(
+            onDismissRequest = { withdraw = null },
+            title = { Text("Stop Library learning?") },
+            text = { Text("This withdraws approval for the selected group. Your originals and saved private checkpoints stay on the phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    withdraw = null
+                    perform("Withdrawing approval…", "Couldn’t confirm withdrawal. Refresh saved approvals.",
+                        allowRunning = true) {
+                        val advancing = runJob
+                        pause()
+                        // The confirmed denial must not be tied to the cancelled slice or UI signal.
+                        withContext(NonCancellable) {
+                            advancing?.join()
+                            withContext(Dispatchers.IO) {
+                                NexusLibraryLearningApproval.revoke(app, id, CancellationSignal())
+                            }
+                        }
+                        if (preferApproval == id) preferApproval = null
+                        notice = "Library learning approval withdrawn."
+                        progress = null
+                    }
+                }) { Text("Stop and withdraw") }
+            },
+            dismissButton = { TextButton(onClick = { withdraw = null }) { Text("Keep approval") } }
+        )
+    }
+}
+
+private fun safeLearningFailure(reason: String?): String =
+    when (reason) {
+        "This visual component needs opaque image regions. No selected original was skipped." ->
+            "An original has transparent sampled pixels. Review local originals and leave out the transparent file. Nothing was skipped."
+        "An approved image changed during this learning slice. No file was substituted.",
+        "An approved image observation changed. No sample was substituted." ->
+            "An approved image changed. Review the current originals again; no substitute was used."
+        else -> "Couldn’t learn from this group. Check the images and phone storage, or review again and leave out an unsupported file."
+    }
+
+private fun sourceCount(count: Int): String = if (count == 1) "1 original" else "$count originals"
+
+@Composable
+private fun Title(text: String) {
+    Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+}
