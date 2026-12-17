@@ -298,7 +298,7 @@ internal object NexusLibraryLearningExecution {
         val selector = (sha.take(15).toLong(16) xor ordinal) and Long.MAX_VALUE
         val uri = NexusLibraryProvider.uriForLocalReceipt(c,original)
         val art = try {
-            NexusVisualLessonLibrary.read(c,uri,signal,NexusVisualStill.Purpose.PICTURE) { fd,receipt ->
+            NexusVisualLessonLibrary.readForWholeLibrary(c,uri,signal) { fd,receipt ->
                 require(receipt.location == original.locationId && receipt.sha == sha && receipt.length == original.length &&
                     receipt.mime == original.mime && receipt.source == original.sourceKind && receipt.account == original.accountKey)
                 pixels(fd,signal) { width,height ->

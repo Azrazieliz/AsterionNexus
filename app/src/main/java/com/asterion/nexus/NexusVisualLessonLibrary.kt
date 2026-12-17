@@ -69,7 +69,32 @@ internal object NexusVisualLessonLibrary {
      * Return that value only while the held inode and exact eligible row match.
      */
     fun <T> read(c: Context, uri: Uri, signal: CancellationSignal, purpose: Purpose,
-                 use: (FileDescriptor, Receipt) -> T): T {
+                 use: (FileDescriptor, Receipt) -> T): T =
+        readVerified(c,uri,signal,purpose,signal::throwIfCanceled,signal::throwIfCanceled,use)
+
+    /** Whole-library input is not loaded into RAM or staged as another copy.
+     * Hash/CRC verification uses the exact local descriptor and yields at
+     * existing bounded buffer reads. Check live phone readiness periodically
+     * during long reads and both sides of the actual original-pixel decode. */
+    fun <T> readForWholeLibrary(c:Context,uri:Uri,signal:CancellationSignal,
+                                use:(FileDescriptor,Receipt)->T):T {
+        val app=c.applicationContext
+        var last=android.os.SystemClock.elapsedRealtime()
+        fun ready() {
+            NexusPhoneBudget.ready(app,signal)
+            last=android.os.SystemClock.elapsedRealtime()
+        }
+        fun duringRead() {
+            signal.throwIfCanceled()
+            if(android.os.SystemClock.elapsedRealtime()-last>=1000L)ready()
+        }
+        ready()
+        return readVerified(app,uri,signal,Purpose.PICTURE,::duringRead,::ready,use)
+    }
+
+    private fun <T> readVerified(c:Context,uri:Uri,signal:CancellationSignal,purpose:Purpose,
+                                 duringRead:()->Unit,aroundDecode:()->Unit,
+                                 use:(FileDescriptor,Receipt)->T):T {
         require(purpose != Purpose.RESERVE) { "Independent references use the separate reservation path" }
         signal.throwIfCanceled()
         val registry = NexusRegistry(c)
@@ -83,13 +108,13 @@ internal object NexusVisualLessonLibrary {
         try {
             val stat = Os.fstat(fd)
             if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != pinned.length) throw Problem(unavailable)
-            val actual = NexusVisualStill.fingerprint(pinned.length, purpose, signal::throwIfCanceled) { at, bytes, offset, count ->
+            val actual = NexusVisualStill.fingerprint(pinned.length, purpose, duringRead) { at, bytes, offset, count ->
                 Os.pread(fd, bytes, offset, count, at)
             }
             if (actual != pinned.sha) throw Problem(unavailable)
-            signal.throwIfCanceled()
+            aroundDecode()
             val result = use(fd, pinned)
-            signal.throwIfCanceled()
+            aroundDecode()
             if (!sameStat(stat, Os.fstat(fd)) || !sameStat(stat, Os.lstat(file.path)) ||
                 selected(c, registry, uri, signal).registeredSelectionKey() != key) throw Problem(unavailable)
             return result
