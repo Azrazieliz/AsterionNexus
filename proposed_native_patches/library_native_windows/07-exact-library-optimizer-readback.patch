@@ -1,0 +1,369 @@
+diff --git a/native/src/initial_library_acquisition.rs b/native/src/initial_library_acquisition.rs
+--- a/native/src/initial_library_acquisition.rs
++++ b/native/src/initial_library_acquisition.rs
+@@ -20,6 +20,90 @@
+     scope:&'a[u8],recipe:&'a[u8],page:&'a[u8],previous:&'a[u8],approval:&'a[u8],
+     leaf:&'a[u8],siblings:&'a[u8],owner:String,signer:String,
+ }
++fn identity(scope:&library_proof::Scope<'_>)->Value{
++    json!({"schema":"asterion.library-component-acquisition/1","scopeSha256":scope.sha,
++        "manifestSha256":scope.root,"recipeSha256":scope.recipe})
++}
++
++fn counts(scope:&library_proof::Scope<'_>)->BTreeMap<String,u64>{
++    BTreeMap::from([("stage-0".to_owned(),scope.count)])
++}
++
++fn admitted_digest(domain:&str,value:&Value,b:&mut Budget<'_>)->Result<String>{
++    let resident=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
++    let scratch=operative::canonical_scratch(value,&mut |n|b.charge(n,0))?;
++    if resident.checked_add(scratch).is_none_or(|n|n>b.limits.memory_bytes){
++        return Err("E_RESOURCE_EXHAUSTED: exact Library optimizer identity workspace".into());
++    }
++    operative::digest_metered(domain,value,&mut |n|b.charge(n,0))
++}
++
++// A valid host signature and self-consistent tensor hashes are not enough
++// to report a usable checkpoint. Readback and advance must agree on the
++// independently lowered numerical identities and full parameter inventory.
++pub(super) fn verify_bank(scope:&library_proof::Scope<'_>,checked:&crate::owned_graph::Checked,
++               ordinal:u64,state:&Value,b:&mut Budget<'_>)->Result<()>{
++    exact(state,&["schema","sourceRevision","program","recipe","samples","step",
++        "cursors","numericalPolicy","libraryEvidenceScope","parameters"])?;
++    if state["schema"]!="asterion.native-acquisition-checkpoint/1"||
++        state["sourceRevision"]!=scope.sha||state["libraryEvidenceScope"]!=scope.sha||
++        state["step"]!=ordinal||state["cursors"]!=json!({"stage-0":ordinal})||
++        state["numericalPolicy"]!=json!({"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":null})||
++        !(1..=scope.count).contains(&ordinal){
++        return Err("E_STALE: Library checkpoint scheduler or CPU numerical policy changed".into());
++    }
++    let slots=state["parameters"].as_object().ok_or("E_INTEGRITY: exact Library parameter bank")?;
++    let declared=checked.parameters.as_object().ok_or("E_MODEL: admitted Library parameter bank")?;
++    if slots.len()!=declared.len(){return Err("E_INTEGRITY: incomplete Library parameter bank".into());}
++    let mut trained=false;
++    for (name,declaration) in declared{
++        b.branch()?;
++        let row=slots.get(name).ok_or("E_INTEGRITY: missing admitted Library parameter")?;
++        exact(row,&["step","acquisition","tensor","first","second"])?;
++        let clock=row["step"].as_u64().filter(|n|*n<=ordinal)
++            .ok_or("E_INTEGRITY: exact Library parameter optimizer clock")?;
++        let lineage=&row["acquisition"];
++        if row["tensor"]["shape"]!=declaration["shape"]||lineage["updates"]!=clock{
++            return Err("E_INTEGRITY: Library parameter topology or bounded evidence changed".into());
++        }
++        let chain=owned_training::prior_library_evidence(lineage,&scope.sha,name,clock)?;
++        trained|=chain.is_some();
++        if ordinal==scope.count&&clock==0{
++            return Err("E_INCOMPLETE: complete Library optimizer lacks observed parameter updates".into());
++        }
++    }
++    if !trained{return Err("E_INCOMPLETE: Library checkpoint has no observed parameter updates".into());}
++    let bank=json!({"corpus":identity(scope),"stageCounts":counts(scope)});
++    for (slot,domain,value) in [("program","native-acquisition-program",&checked.program),
++            ("recipe","native-acquisition-recipe",&checked.recipe),("samples","native-acquisition-samples",&bank)]{
++        if state[slot]!=admitted_digest(domain,value,b)?{
++            return Err("E_STALE: Library checkpoint names a different exact program, recipe or corpus".into());
++        }
++    }
++    Ok(())
++}
++
++pub(super) fn admit_recipe(scope:&library_proof::Scope<'_>,recipe:&[u8],b:&mut Budget<'_>)
++    ->Result<(Value,crate::owned_graph::Checked)>{
++    let proposal=scope.bind_recipe(recipe,b)?;
++    let request=json!({"job":scope.job,"profile":scope.profile,"schema":"asterion.library-component-acquisition/1",
++        "authority":{"maximumStorageBytes":scope.maximum},"proposal":proposal});
++    let checked=admit_library(&request,scope.count,b)?;
++    let extent=checked.recipe["stages"].as_array().ok_or("E_MODEL: actual Library visual construction stage")?;
++    if extent.len()!=1||extent[0]["name"]!="stage-0"||extent[0]["corpus"]!="local"||extent[0]["weight"]!=1{
++        return Err("E_MODEL: owned Library recipe must use one actual independent visual construction stage".into());
++    }
++    let request_bytes=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
++    let checked_bytes=checked.graphs.values().chain([&checked.program,&checked.recipe,&checked.parameters])
++        .try_fold(request_bytes,|used,item|->Result<u64>{
++            used.checked_add(crate::native_program::value_bytes(item,b.limits.memory_bytes,0)?)
++                .ok_or_else(||"E_LIMIT: actual Library curriculum representation".into())
++        })?;
++    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(checked_bytes)
++        .ok_or("E_RESOURCE_EXHAUSTED: exact Library graph and recipe")?;
++    Ok((request,checked))
++}
++
+ fn run(wire:Wire<'_>,grant:Grant,resident:u64,journal:JournalBudget,cancel:&AtomicBool)->Result<Vec<u8>>{
+     let available=journal.available(resident,&[wire.scope.len(),wire.recipe.len(),wire.page.len(),wire.previous.len(),
+         wire.approval.len(),wire.leaf.len(),wire.siblings.len()],16<<20)?;
+@@ -30,36 +114,25 @@
+         memory_bytes:available,depth:64,output_bytes:journal.progress as u64,branches:journal.branches(),
+     },cancel);
+     let scope=library_proof::Scope::open(wire.scope,wire.approval,&wire.owner,clock()?,grant.maximum,&mut b)?;
+-    let proposal=scope.bind_recipe(wire.recipe,&mut b)?;
+     let prior=library_proof::previous(&scope,wire.previous,&wire.signer,&mut b)?;
+-    let request=json!({"job":scope.job,"profile":scope.profile,"schema":"asterion.library-component-acquisition/1",
+-        "authority":{"maximumStorageBytes":scope.maximum},"proposal":proposal});
++    let (request,checked)=admit_recipe(&scope,wire.recipe,&mut b)?;
+     if grant.verify{
+         if prior.ordinal==0||!wire.page.is_empty()||!wire.leaf.is_empty()||!wire.siblings.is_empty(){
+             return Err("E_PERMISSION: signed committed Library optimizer readback only".into());
+         }
+         let work=grant.open(&request,&mut b)?;
++        verify_bank(&scope,&checked,prior.ordinal,&prior.checkpoint,&mut b)?;
+         verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;
+         return Ok(Vec::new());
+     }
+     let page=library_proof::next_page(&scope,&prior,wire.page,wire.leaf,wire.siblings,&mut b)?;
+-    let checked=admit_library(&request,scope.count,&mut b)?;
+-    let extent=checked.recipe["stages"].as_array().ok_or("E_MODEL: actual Library visual construction stage")?;
+-    if extent.len()!=1||extent[0]["name"]!="stage-0"||extent[0]["corpus"]!="local"||extent[0]["weight"]!=1{
+-        return Err("E_MODEL: owned Library recipe must use one actual independent visual construction stage".into());
+-    }
+     let slice=AcquisitionSlice::admit_library(&checked.recipe,&prior.checkpoint,
+         page.last-page.first+1,&scope.sha,json!({"approvalSha256":scope.approval,"pageSha256":page.digest}))?;
+-    let request_bytes=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?;
+-    let checked_bytes=checked.graphs.values().chain([&checked.program,&checked.recipe,&checked.parameters])
+-        .try_fold(request_bytes,|used,item|->Result<u64>{
+-            used.checked_add(crate::native_program::value_bytes(item,b.limits.memory_bytes,0)?)
+-                .ok_or_else(||"E_LIMIT: actual Library curriculum representation".into())
+-        })?;
+-    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(checked_bytes)
+-        .ok_or("E_RESOURCE_EXHAUSTED: exact Library graph and recipe")?;
+     let work=grant.open(&request,&mut b)?;
+-    if prior.ordinal>0{verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;}
++    if prior.ordinal>0{
++        verify_bank(&scope,&checked,prior.ordinal,&prior.checkpoint,&mut b)?;
++        verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;
++    }
+     let mut rows=BTreeMap::new();
+     let maximum_sample=request["proposal"]["acquisition"]["maximum_sample_bytes"].as_u64()
+         .filter(|n|(1..=super::REQUEST as u64).contains(n)).ok_or("E_LIMIT: signed Library sample tensor extent")?;
+@@ -83,9 +156,7 @@
+         rows.insert(("stage-0".to_owned(),ordinal),Arc::new(sample));
+     }
+     let batch=SampleBatch{
+-        identity:json!({"schema":"asterion.library-component-acquisition/1",
+-            "scopeSha256":scope.sha,"manifestSha256":scope.root,"recipeSha256":scope.recipe}),
+-        counts:BTreeMap::from([("stage-0".to_owned(),scope.count)]),rows,
++        identity:identity(&scope),counts:counts(&scope),rows,
+     };
+     let store=Storage::open(&work.root,work.storage,(!prior.checkpoint.is_null()).then_some(&prior.checkpoint),&mut b)?;
+     let metadata=b.limits.memory_bytes/8;
+@@ -126,6 +197,7 @@
+     let checkpoint=output["checkpoint"].take();
+     // Read back exact emitted master/first/second spans before the host may
+     // even consider a durable witness. No lease renewal is implied.
++    verify_bank(&scope,&checked,page.last,&checkpoint,&mut b)?;
+     verify_retained_checkpoint(&work.root,&checkpoint,&mut b)?;
+     b.observed_precharged_reads(reads.used())?;
+     b.charge(numeric.work,0)?;
+@@ -261,4 +333,159 @@
+     fn native_library_windows_beyond_sixteen_preserve_weights_moments_and_exact_lineage(){
+         assert_eq!(finish(16).unwrap(),finish(7).unwrap());
+     }
++    use sha2::{Digest as Hash,Sha256};
++    use std::{fs,sync::atomic::Ordering};
++
++    const FIXTURE_COUNT:u64=37;
++    const FIXTURE_MAX:u64=32<<20;
++    const FIXTURE_RESIDENT:u64=128<<20;
++    fn fixture_sha(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
++    fn field(out:&mut Vec<u8>,bytes:&[u8]){
++        out.extend_from_slice(&(bytes.len()as u32).to_be_bytes());out.extend_from_slice(bytes);
++    }
++    fn fixture_approval(now:u64,owner:&str)->(Vec<u8>,Vec<u8>,String){
++        let roster="12d452cd-0000-4000-8000-000000000001";
++        let mut leaf=Vec::new();
++        field(&mut leaf,b"nexus.whole-library-roster/leaf-v1");field(&mut leaf,roster.as_bytes());
++        leaf.extend_from_slice(&0u64.to_be_bytes());
++        leaf.extend_from_slice(&(FIXTURE_COUNT as u32).to_be_bytes());
++        for ordinal in 1..=FIXTURE_COUNT{
++            leaf.extend_from_slice(&ordinal.to_be_bytes());leaf.extend_from_slice(&ordinal.to_be_bytes());
++            field(&mut leaf,format!("{ordinal:064x}").as_bytes());leaf.extend_from_slice(&100u64.to_be_bytes());
++            field(&mut leaf,b"image/png");
++            field(&mut leaf,format!("registered:2:{ordinal}:{}","a".repeat(64)).as_bytes());
++            field(&mut leaf,b"Neutral original");
++        }
++        let root=fixture_sha(&leaf);
++        let mut manifest=Vec::new();
++        for value in ["nexus.whole-library-roster/1","nexus-whole-library-visual-component/1",
++            roster,"E01",&"4".repeat(64)]{field(&mut manifest,value.as_bytes());}
++        for n in [FIXTURE_COUNT,now,FIXTURE_COUNT,100*FIXTURE_COUNT,0,0,0,0,0,FIXTURE_MAX]{
++            manifest.extend_from_slice(&n.to_be_bytes());
++        }
++        manifest.extend_from_slice(&64u32.to_be_bytes());field(&mut manifest,root.as_bytes());
++        let mut approval=Vec::new();
++        field(&mut approval,b"nexus.whole-library-owner-consent/1");field(&mut approval,&manifest);
++        field(&mut approval,owner.as_bytes());approval.extend_from_slice(&now.to_be_bytes());
++        approval.extend_from_slice(&(now+30*24*60*60*1000u64).to_be_bytes());
++        (approval,leaf,root)
++    }
++    fn fixture_recipe(approval:&str)->Value{
++        let (_,graphs,_)=acquisition_fixture(4);
++        let task="drawing.srgb-flow";
++        let form=|id:&str|json!({"semantic_id":id,"native_type":"f32le","schema_revision":"test-v1"});
++        json!({"architecture":{"version":1,"kind":"native-graph","profile":"E01",
++            "source":{"approvalBinding":approval,"task":task},
++            "limits":{"maximum_nodes":16,"maximum_parameters":8,"maximum_tensor_elements":64,"maximum_total_elements":64},
++            "programs":{(task):graphs["graph"]},
++            "parameters":{"weight":{"shape":[1,1],"dtype":"f32le","trainable":true,
++                "initializer":{"kind":"constant","value":0.25}},
++                "bias":{"shape":[1],"dtype":"f32le","trainable":true,
++                "initializer":{"kind":"constant","value":0.1}}},
++            "boundaries":{(task):{"owner_revision":"self","numeric_policy":"strict-reference-v1","effects":[],
++                "inputs":{"input":form("neutral.input")},"outputs":{"value":form("neutral.output")}}}},
++            "acquisition":{"seed":7,"steps":FIXTURE_COUNT,"learning_rate":0.01,"weight_decay":0.01,
++                "gradient_clip":1,"checkpoint_every":16,"device":"cpu","maximum_sample_bytes":1024,
++                "stages":[{"entry":task,"corpus":"local","weight":1,"inputs":{"input":"input"},
++                    "objectives":[{"kind":"mse","output":"value","target":"target","weight":1}]}]}})
++    }
++    fn fixture_page(root:&std::path::Path,scope:&str,prior:&[u8],start:u64,end:u64)
++        ->Result<(Vec<u8>,Vec<std::path::PathBuf>)>{
++        let mut observed=Vec::new();let mut staged=Vec::new();
++        for ordinal in start..=end{
++            let original=format!("{ordinal:064x}");
++            let sample=serde_json::to_vec(&json!({"stage":"stage-0","evidence":[original],"fields":{
++                "input":{"shape":[1,1],"dtype":"f32le","values":[(ordinal%7+1)as f32/4.0]},
++                "target":{"shape":[1,1],"dtype":"f32le","values":[1.25+(ordinal%3)as f32/8.0]}
++            }}))?;
++            let digest=fixture_sha(&sample);
++            let path=root.join(format!("sample-{digest}.json"));
++            fs::write(&path,&sample)?;staged.push(path);
++            observed.push(json!({"ordinal":ordinal,"location":ordinal.to_string(),"originalSha256":original,
++                "sampleSha256":digest,"sampleBytes":sample.len()}));
++        }
++        Ok((serde_json::to_vec(&json!({"schema":"nexus.library-native-page/1","scopeSha256":scope,
++            "priorReceiptSha256":if prior.is_empty(){"0".repeat(64)}else{fixture_sha(prior)},
++            "firstOrdinal":start,"lastOrdinal":end,"observations":observed}))?,staged))
++    }
++
++    /// The Java JNI adapter verifies P256 owner/app signatures before calling
++    /// into this route. Drive its post-signature envelopes through the actual
++    /// private Work lock, sample paths, proposal admission and stored AdamW.
++    #[test]
++    fn exact_library_adapter_reopens_and_retries_unwitnessed_windows()->Result<()>{
++        let directory=tempfile::tempdir()?;
++        let owner="2".repeat(64);let signer="3".repeat(64);
++        let (approval,leaf,manifest)=fixture_approval(clock()?,&owner);
++        let address=fixture_sha(&approval);
++        let job=library_proof::job_for_approval(&address)?;
++        let recipe=serde_json::to_vec(&fixture_recipe(&address))?;
++        let scope=serde_json::to_vec(&json!({"schema":"asterion.library-component-acquisition/1",
++            "job":job,"profile":"E01","ownerSha256":owner,"approvalSha256":address,"manifestSha256":manifest,
++            "recipeSha256":fixture_sha(&recipe),"eligibleCount":FIXTURE_COUNT,"maximumStorageBytes":FIXTURE_MAX}))?;
++        let scope_hash=fixture_sha(&scope);
++        let root=directory.path().canonicalize()?.join("nexus-creator-components").join(&job).join("spans");
++        fs::create_dir_all(&root)?;
++        let cancel=AtomicBool::new(false);
++        let invoke=|previous:&[u8],page:&[u8],verify:bool|->Result<Vec<u8>>{
++            run(Wire{scope:&scope,recipe:&recipe,page,previous,approval:&approval,owner:owner.clone(),signer:signer.clone(),
++                leaf:if verify{&[]}else{leaf.as_slice()},siblings:if verify{&[]}else{b"[]"}},
++                Grant{root:root.clone(),maximum:FIXTURE_MAX,verify},FIXTURE_RESIDENT,
++                JournalBudget::from_memory(FIXTURE_RESIDENT),&cancel)
++        };
++        let mut current=Vec::new();
++        for (start,end) in [(1,16),(17,32),(33,FIXTURE_COUNT)]{
++            let (page,staged)=fixture_page(&root,&scope_hash,&current,start,end)?;
++            if start==17{
++                let previous=current.clone();
++                cancel.store(true,Ordering::Release);
++                assert!(invoke(&current,&page,false).is_err());
++                cancel.store(false,Ordering::Release);
++                assert!(invoke(&current,b"",true)?.is_empty());
++                let interrupted=invoke(&current,&page,false)?; // Returned but never witnessed as CURRENT.
++                assert_eq!(current,previous);
++                assert_eq!(serde_json::from_slice::<Value>(&current)?["optimizerStep"],16);
++                let recovered=invoke(&current,&page,false)?;
++                assert_eq!(interrupted,recovered); // Same exact tensors, moments, evidence and previous receipt.
++                current=recovered;
++            }else{
++                current=invoke(&current,&page,false)?;
++            }
++            for sample in staged{fs::remove_file(sample)?;}
++            assert!(invoke(&current,b"",true)?.is_empty()); // Reopen without page samples.
++            let state:Value=serde_json::from_slice(&current)?;
++            assert_eq!(state["optimizerStep"],end);
++            assert_eq!(state["activated"],false);assert_eq!(state["qualified"],false);
++            for parameter in state["checkpoint"]["parameters"].as_object().unwrap().values(){
++                assert_eq!(parameter["step"],end);
++                assert_eq!(parameter["acquisition"]["rollingEvidence"]["updates"],end);
++                for slot in ["tensor","first","second"]{
++                    let spans=parameter[slot]["nativeSpans"].as_array().unwrap();
++                    assert!(!spans.is_empty());
++                    assert!(spans.iter().all(|span|root.join(format!("acquisition-span-{}",
++                        span["sha256"].as_str().unwrap())).is_file()));
++                }
++            }
++        }
++        // Keep real span digests. Even a host-witnessed malformed descriptor
++        // must never be treated as a verified optimizer from this recipe.
++        let original:Value=serde_json::from_slice(&current)?;
++        let wrong=|slot:&str|->Result<Vec<u8>>{
++            let mut altered=original.clone();
++            if slot=="missing"{
++                altered["checkpoint"]["parameters"].as_object_mut().unwrap().remove("bias");
++            }else{
++                altered["checkpoint"][slot]=json!("f".repeat(64));
++            }
++            let mut meter=Budget::new(Limits::default(),&cancel);
++            altered["optimizerSha256"]=json!(library_proof::checkpoint_digest(&altered["checkpoint"],&mut meter)?);
++            Ok(serde_json::to_vec(&altered)?)
++        };
++        for defect in ["missing","program","recipe","samples"]{
++            assert!(invoke(&wrong(defect)?,b"",true).is_err());
++        }
++        assert!(invoke(&current,b"",true)?.is_empty());
++        Ok(())
++    }
++
+ }
+diff --git a/native/src/initial_library_storage_inspection.rs b/native/src/initial_library_storage_inspection.rs
+--- a/native/src/initial_library_storage_inspection.rs
++++ b/native/src/initial_library_storage_inspection.rs
+@@ -3,7 +3,7 @@
+ //! before inspecting allocation. It cannot authorize payload retirement:
+ //! neither the v1 owner approval nor the v1 host journal carries a retained
+ //! optimizer predecessor or a consented numerical-history policy.
+-use super::{exact,host,json,library_proof,operative,parse,Budget,Grant,JournalBudget,Limits,Result,Value};
++use super::{exact,host,json,library_acquisition,library_proof,operative,parse,Budget,Grant,JournalBudget,Limits,Result,Value};
+ use crate::native_session::{
+     acquisition_storage::{span_path,verify_retained_checkpoint},
+     learning_cycle::Work,
+@@ -182,13 +182,14 @@
+     let mut b=Budget::new(Limits{work:16_000_000_000,read_bytes:super::storage::read_window(grant.maximum)?,
+         memory_bytes:available,depth:64,output_bytes:journal.progress as u64,branches:journal.branches()},cancel);
+     let scope=library_proof::Scope::open(wire.scope,wire.approval,wire.owner,now()?,grant.maximum,&mut b)?;
+-    scope.bind_recipe(wire.recipe,&mut b)?;
+-    let work=grant.open_inspection(&json!({"job":scope.job}),&mut b)?;
++    let (request,checked)=library_acquisition::admit_recipe(&scope,wire.recipe,&mut b)?;
++    let work=grant.open_inspection(&request,&mut b)?;
+     let control=control(&work.root,&scope.approval)?;
+     let current=control.join("current.json");
+     let page=control.join(format!("page-{}.json",wire.expected));
+     same_frame(&current,wire.head,&mut b)?;same_frame(&page,wire.witness,&mut b)?;
+     let (prior,witness_allowance)=scope_state(&scope,wire.signer,wire.head,wire.witness,wire.expected,&mut b)?;
++    library_acquisition::verify_bank(&scope,&checked,prior.ordinal,&prior.checkpoint,&mut b)?;
+     verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;
+     let live=references(&work,&prior.checkpoint,&mut b)?;
+     let usage=inventory(&work,live,&mut b)?;
+diff --git a/native/src/initial_library_proof.rs b/native/src/initial_library_proof.rs
+--- a/native/src/initial_library_proof.rs
++++ b/native/src/initial_library_proof.rs
+@@ -36,7 +36,7 @@
+ /// of that snapshot. Bind this private directory only to the whole-Library
+ /// approval digest. Keep normal Files namespaces strict UUIDv4; the adapter
+ /// deterministically sets its version/variant bits on a separate SHA domain.
+-fn job_for_approval(approval:&str)->Result<String>{
++pub(super) fn job_for_approval(approval:&str)->Result<String>{
+     let digest:Digest=pin(approval)?.parse()?;
+     let mut hash=Sha256::new();
+     hash.update(b"nexus.whole-library-private-job/1\0");
+diff --git a/native/src/owned_training.rs b/native/src/owned_training.rs
+--- a/native/src/owned_training.rs
++++ b/native/src/owned_training.rs
+@@ -246,7 +246,7 @@
+ /// The authenticated page ledger retains the actual original and prepared
+ /// sample identities. A digest here is never an original, an evidence grant
+ /// or permission to resume under another owner or scope.
+-fn prior_library_evidence<'a>(acquisition:&'a Value,scope:&str,name:&str,updates:u64)->Result<Option<&'a str>>{
++pub(crate) fn prior_library_evidence<'a>(acquisition:&'a Value,scope:&str,name:&str,updates:u64)->Result<Option<&'a str>>{
+     if acquisition["evidence"].as_array().is_none_or(|rows|!rows.is_empty())||
+         acquisition["objectives"].as_array().is_none_or(|rows|!rows.is_empty()){
+         return Err("E_INTEGRITY: cannot reinterpret explicit evidence as a Library chain".into());
