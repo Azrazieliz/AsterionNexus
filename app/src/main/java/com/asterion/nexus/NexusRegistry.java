@@ -3107,6 +3107,64 @@ public final class NexusRegistry {
         if(item==null||!item.sha256.matches("[0-9a-f]{64}"))throw new IOException("Invalid original identity");
         return NexusOriginalStore.matches(new File(new File(privateRoot,"originals"),item.sha256),item.length,item.sha256);
     }
+    /** With no explicit location, allow repair only for one registered row.
+     * A same-hash location or account is not proof of the selected copy. */
+    Item uniqueRecoveryLocation(String sha)throws IOException{
+        if(sha==null||!sha.matches("[0-9a-f]{64}"))throw new IOException("Unknown recorded original");
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.sha256=? LIMIT 2",new String[]{sha})){
+            if(!c.moveToFirst())throw new IOException("Unknown recorded original");
+            Item item=item(c);
+            if(c.moveToNext())throw new IOException("Open the exact Library location before recovering this file");
+            return item;
+        }finally{helper.close();}
+    }
+    private void requireLocalRecoveryRow(SQLiteDatabase db,Item selected)throws IOException{
+        if(selected==null||selected.locationId<=0)throw new IOException("Open the exact Library location");
+        try(Cursor c=db.rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=? "+
+            "AND l.source_kind<>'cloud-verified' "+
+            "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) "+
+            "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)",
+            new String[]{Long.toString(selected.locationId),selected.sha256})){
+            if(!c.moveToFirst()||!sameDeviceChoice(selected,item(c)))
+                throw new IOException("This exact local record changed or is no longer available for local repair. Reopen its Library location.");
+        }
+    }
+    void requireLocalRecoveryRow(Item selected)throws IOException{
+        Database helper=new Database(app);
+        try{requireLocalRecoveryRow(helper.getReadableDatabase(),selected);}finally{helper.close();}
+    }
+    boolean verifySelectedLocalOriginal(Item selected)throws IOException{
+        requireLocalRecoveryRow(selected);
+        boolean valid=verifyOriginal(selected);
+        requireLocalRecoveryRow(selected);
+        return valid;
+    }
+    NexusOriginalStore.Recovery recoverSelectedLocalOriginal(Item selected,InputStream replacement,
+                         java.util.function.BooleanSupplier active)throws IOException{
+        requireLocalRecoveryRow(selected);
+        if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())
+            throw new java.io.InterruptedIOException("Recovery permission changed; original retained");
+        return NexusOriginalStore.recoverExact(replacement,privateRoot,selected.length,selected.sha256,commit->{
+            Database helper=new Database(app);
+            try{
+                SQLiteDatabase db=helper.getWritableDatabase();
+                // Lock order matches verified eviction: registry transaction
+                // before the per-original file lock. No provider IO here.
+                db.beginTransaction();
+                try{
+                    requireLocalRecoveryRow(db,selected);
+                    NexusOriginalStore.Recovery result=commit.run(active);
+                    db.setTransactionSuccessful();
+                    return result;
+                }finally{db.endTransaction();}
+            }finally{helper.close();}
+        });
+    }
     public NexusOriginalStore.Recovery recoverOriginal(Item item,InputStream replacement)throws IOException{
         if(item==null)throw new IOException("Unknown verified original");
         Item recorded=find(item.sha256);

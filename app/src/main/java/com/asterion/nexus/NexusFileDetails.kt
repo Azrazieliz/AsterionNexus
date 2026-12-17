@@ -513,7 +513,7 @@ object NexusFileDetails {
                 text="Verify or recover original"
                 setOnClickListener{
                     activity.startActivity(android.content.Intent(activity,NexusRecoveryActivity::class.java)
-                        .putExtra("sha256",uri.lastPathSegment))
+                        .setData(uri))
                 }
             })
         }
