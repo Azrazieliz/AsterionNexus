@@ -10,7 +10,6 @@ import android.system.Os
 import android.system.StructStat
 import org.json.JSONObject
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.util.Random
 import java.util.UUID
 import kotlin.math.ceil
@@ -53,8 +52,15 @@ internal object NexusLibraryLearningExecution {
         require(approvals.supports(profile) && p.sha.matches(approvalSha256))
         val binding = p.digest(JSONObject().put("schema", VERSION)
             .put("approval", approvalSha256).put("profile", profile))
-        return UUID.nameUUIDFromBytes(("nexus library visual " + binding).toByteArray(StandardCharsets.US_ASCII))
-            .toString() to binding
+        // NamespaceId in Files refuses version-3 name UUIDs before
+        // numerical acquisition. Keep the approved binding unchanged and
+        // derive a stable RFC v4 identity in its own domain. Old v3 draft
+        // directories are not adopted or deleted.
+        val encoded = p.digest("nexus.library-private-component-job/1:" + binding)
+        val raw = ByteArray(16) { i -> encoded.substring(i*2,i*2+2).toInt(16).toByte() }
+        raw[6] = ((raw[6].toInt() and 15) or 64).toByte()
+        raw[8] = ((raw[8].toInt() and 63) or 128).toByte()
+        return java.nio.ByteBuffer.wrap(raw).run { UUID(long,long).toString() } to binding
     }
 
     private fun scope(c: Context, approvalSha256: String, signal: CancellationSignal):
