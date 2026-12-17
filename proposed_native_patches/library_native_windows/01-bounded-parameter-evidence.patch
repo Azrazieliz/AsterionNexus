@@ -1,0 +1,200 @@
+diff --git a/native/src/owned_training.rs b/native/src/owned_training.rs
+--- a/native/src/owned_training.rs
++++ b/native/src/owned_training.rs
+@@ -71,7 +71,12 @@
+ /// immutable numerical recipe. It carries no path, source-selection or new
+ /// optimizer authority. A document cannot supply this capability through its
+ /// input object; the native router carries it with the verified sample bank.
+-pub(crate) struct AcquisitionSlice{start:u64,end:u64,receipt:Value}
++pub(crate) struct AcquisitionSlice{
++    start:u64,end:u64,receipt:Value,
++    // Not a wire/program option. Only the authenticated private Library
++    // adapter may carry this narrow capability into the numerical engine.
++    library_scope:Option<String>,
++}
+ impl AcquisitionSlice{
+     pub(crate) fn admit(recipe:&Value,checkpoint:&Value,steps:u64,resources:Value)->Result<Self>{
+         let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: resource-admitted acquisition start")?};
+@@ -80,8 +85,18 @@
+         let end=start.checked_add(steps).filter(|end|steps>0&&*end<=declared_end)
+             .ok_or("E_PERMISSION: a host acquisition slice may only narrow its exact recipe")?;
+         Ok(Self{start,end,receipt:json!({"schema":"asterion.host-acquisition-slice/1","startStep":start,
+-            "endStep":end,"declaredEndStep":declared_end,"steps":steps,"resources":resources})})
++            "endStep":end,"declaredEndStep":declared_end,"steps":steps,"resources":resources}),library_scope:None})
+     }
++    /// The caller must first bind the exact signed Library roster and its
++    /// previous witnessed optimizer state. This is not an acquisition entry
++    /// point and may not be constructed by a supplied graph or JSON option.
++    pub(crate) fn admit_library(recipe:&Value,checkpoint:&Value,steps:u64,scope:&str,resources:Value)->Result<Self>{
++        if !exact_nonzero_sha(scope){return Err("E_PERMISSION: exact Library scope digest required".into());}
++        let mut slice=Self::admit(recipe,checkpoint,steps,resources)?;
++        slice.receipt["libraryEvidenceScope"]=json!(scope);
++        slice.library_scope=Some(scope.to_owned());
++        Ok(slice)
++    }
+     pub(crate) fn end(&self,recipe:&Value,checkpoint:&Value)->Result<u64>{
+         let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: continued acquisition slice start")?};
+         let maximum=start.saturating_add(count(recipe,"stepsPerCheckpoint")?).min(count(recipe,"steps")?);
+@@ -217,9 +232,38 @@
+ /// Collect only this call's successful updates. Fold them into the established
+ /// sorted checkpoint arrays once at publication, not once per optimizer step.
+ #[derive(Default)]
+-struct LineageBatch { rows:BTreeMap<String,LineageDelta>, held:u64 }
++struct LineageBatch { rows:BTreeMap<String,LineageDelta>, held:u64, library_scope:Option<String> }
+ #[derive(Default)]
+-struct LineageDelta { roots:BTreeSet<String>, objectives:BTreeSet<String>, held:u64 }
++struct LineageDelta { roots:BTreeSet<String>, objectives:BTreeSet<String>, held:u64, rolling:Option<String> }
++
++const PARAMETER_LIBRARY_EVIDENCE:&str="asterion.library-parameter-evidence/1";
++fn exact_nonzero_sha(value:&str)->bool{
++    value.len()==64&&value.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))&&
++        value.bytes().any(|v|v!=b'0')
++}
++
++/// Check continuation without expanding all consumed originals in memory.
++/// The authenticated page ledger retains the actual original and prepared
++/// sample identities. A digest here is never an original, an evidence grant
++/// or permission to resume under another owner or scope.
++fn prior_library_evidence<'a>(acquisition:&'a Value,scope:&str,name:&str,updates:u64)->Result<Option<&'a str>>{
++    if acquisition["evidence"].as_array().is_none_or(|rows|!rows.is_empty())||
++        acquisition["objectives"].as_array().is_none_or(|rows|!rows.is_empty()){
++        return Err("E_INTEGRITY: cannot reinterpret explicit evidence as a Library chain".into());
++    }
++    let Some(rolling)=acquisition.get("rollingEvidence") else {
++        return if updates==0{Ok(None)}else{Err("E_INTEGRITY: missing Library parameter evidence chain".into())};
++    };
++    if updates==0||rolling.as_object().is_none_or(|fields|fields.len()!=5)||
++        rolling["schema"]!=PARAMETER_LIBRARY_EVIDENCE||rolling["scopeSha256"]!=scope||
++        rolling["parameter"]!=name||rolling["updates"]!=updates{
++        return Err("E_STALE: Library parameter evidence scope, identity or update count changed".into());
++    }
++    let head=rolling["chainSha256"].as_str().filter(|pin|exact_nonzero_sha(pin))
++        .ok_or("E_INTEGRITY: Library parameter evidence head")?;
++    Ok(Some(head))
++}
++
+ fn lineage_work(key:&str,entries:usize,b:&mut Budget,c:&AtomicBool)->Result<()> {
+     let levels=u64::from(usize::BITS-(entries|1).leading_zeros())+1;
+     let work=(key.len()as u64).checked_add(1).and_then(|n|n.checked_mul(levels*16))
+@@ -244,6 +288,24 @@
+             self.rows.insert(name.to_owned(),LineageDelta{held,..LineageDelta::default()});
+         }
+         let row=self.rows.get_mut(name).ok_or("E_INVARIANT: acquisition parameter delta")?;
++        if let Some(scope)=self.library_scope.as_deref(){
++            let roots=evidence.as_array().filter(|rows|rows.len()==1)
++                .ok_or("E_EVIDENCE: Library component uses one exact original per observation")?;
++            let root=roots[0].as_str().filter(|pin|exact_nonzero_sha(pin))
++                .ok_or("E_INTEGRITY: Library sample has no exact original digest")?;
++            if !exact_nonzero_sha(objective){return Err("E_INTEGRITY: exact Library objective identity required".into());}
++            let prior=match row.rolling.as_deref(){
++                Some(local)=>Some(local),
++                None=>prior_library_evidence(a,scope,name,updates-1)?,
++            };
++            let next=hash_value("library-parameter-consumed-observation",&json!({
++                "schema":PARAMETER_LIBRARY_EVIDENCE,"scopeSha256":scope,"parameter":name,
++                "updates":updates,"prior":prior,"originalSha256":root,"objectiveSha256":objective
++            }),b,c)?;
++            row.rolling=Some(next);
++            a["updates"]=json!(updates);
++            return Ok(());
++        }
+         let mut growth=0u64;
+         for value in evidence.as_array().ok_or("E_EVIDENCE: actual evidence roots")?{
+             let key=value.as_str().ok_or("E_EVIDENCE: evidence identity")?;
+@@ -256,8 +318,18 @@
+     }
+     fn finish(&mut self,name:&str,a:&mut Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+         let Some(row)=self.rows.remove(name) else{return Ok(());};
+-        let LineageDelta{roots,objectives,held}=row;
++        let LineageDelta{roots,objectives,held,rolling}=row;
+         let old=crate::native_program::value_bytes(a,b.max_bytes,0)?;
++        if let Some(head)=rolling{
++            let scope=self.library_scope.as_deref().ok_or("E_INVARIANT: Library parameter evidence scope")?;
++            a["rollingEvidence"]=json!({"schema":PARAMETER_LIBRARY_EVIDENCE,"scopeSha256":scope,
++                "parameter":name,"updates":a["updates"],"chainSha256":head});
++            let retained=crate::native_program::value_bytes(a,b.max_bytes,0)?;
++            b.release(old.checked_add(held).ok_or("E_LIMIT: retired Library lineage metadata")?);
++            b.reserve(retained)?;
++            self.held=self.held.checked_sub(held).ok_or("E_INVARIANT: Library lineage settlement")?;
++            return Ok(());
++        }
+         // The working generation owns these arrays; move their strings instead
+         // of cloning prior hashes or touching the read-only input checkpoint.
+         let retained=b.with_live_scope(|b|{
+@@ -656,7 +728,32 @@
+         let mut experiment=Value::Null;let mut response_loss=0.0f64;let mut matched=0u64;
+         let investigate=paired.is_some()&&batch.is_some()&&storage.is_some();
+         if investigate{b.reserve(8192)?;}
+-        let mut last=Value::Null;let mut changed=BTreeSet::new();let mut lineage=LineageBatch::default();
++        let library_scope=slice.and_then(|scope|scope.library_scope.as_deref());
++        if let Some(scope)=library_scope{
++            // The complete corpus bank stays authenticated by the private
++            // adapter, while this kernel binds the exact compact mode to the
++            // same numerical checkpoint. Legacy/inherited learning retains
++            // its existing explicit independent-evidence representation.
++            if storage.is_none()||batch.is_none()||warm.is_some()||transfer.is_some()||paired.is_some()||
++                stages.len()!=1||!focused.is_empty()||
++                (!checkpoint.is_null()&&checkpoint["libraryEvidenceScope"]!=scope){
++                return Err("E_PERMISSION: exact private Library window and its retained checkpoint required".into());
++            }
++            if !checkpoint.is_null(){
++                for (name,row) in checkpoint["parameters"].as_object().ok_or("E_INTEGRITY: Library optimizer parameter bank")?{
++                    b.charge(1,c)?;
++                    let acquisition=&row["acquisition"];
++                    let updates=acquisition["updates"].as_u64().ok_or("E_INTEGRITY: Library parameter update count")?;
++                    if row["step"]!=updates{return Err("E_INTEGRITY: Library optimizer clock and evidence clock differ".into());}
++                    prior_library_evidence(acquisition,scope,name,updates)?;
++                }
++            }
++        }else if checkpoint.get("libraryEvidenceScope").is_some()||
++            warm.is_some_and(|prior|prior.get("libraryEvidenceScope").is_some()){
++            return Err("E_PERMISSION: a private Library component cannot enter another acquisition route".into());
++        }
++        let mut last=Value::Null;let mut changed=BTreeSet::new();
++        let mut lineage=LineageBatch{library_scope:library_scope.map(str::to_owned),..LineageBatch::default()};
+         for step in start..end{
+             b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
+             let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
+@@ -800,6 +897,7 @@
+             "recipe":recipe_digest,"samples":sample_digest,"step":end,"cursors":cursors,
+             "numericalPolicy":{"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":program.get("accelerationPolicy").or_else(||program["policy"].get("acceleration"))}});
+         checkpoint["parameters"]=Value::Object(saved);
++        if let Some(scope)=library_scope{checkpoint["libraryEvidenceScope"]=json!(scope);}
+         let mut output=json!({"sourceRevision":inputs["revision"],"canonicalWrite":false,"acquisitionPerformed":end>start,"complete":complete,
+             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
+             "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt(),
+@@ -842,6 +940,34 @@
+         assert_eq!(lineage.held,0);
+         assert!(lineage.rows.is_empty());
+     }
++    #[test]
++    fn library_parameter_chain_is_bounded_and_independent_of_window_boundaries(){
++        let c=AtomicBool::new(false);
++        let scope="1".repeat(64);let objective="2".repeat(64);
++        let empty=json!({"updates":0,"evidence":[],"objectives":[]});
++        let run=|window:u64|{
++            let mut b=Budget::new(1<<20,1u64<<33);
++            let mut a=empty.clone();
++            b.reserve(crate::native_program::value_bytes(&a,b.max_bytes,0).unwrap()).unwrap();
++            let mut take=LineageBatch{library_scope:Some(scope.clone()),..LineageBatch::default()};
++            for ordinal in 1..=4_097u64{
++                let root=format!("{ordinal:064x}");
++                take.record("weight",&mut a,&json!([root]),&objective,&mut b,&c).unwrap();
++                if ordinal%window==0||ordinal==4_097{
++                    take.finish("weight",&mut a,&mut b,&c).unwrap();
++                    assert!(take.rows.is_empty());assert_eq!(take.held,0);
++                }
++            }
++            assert_eq!(a["updates"],4_097);
++            assert_eq!(a["evidence"],json!([])); assert_eq!(a["objectives"],json!([]));
++            assert!(serde_json::to_vec(&a).unwrap().len()<512);
++            assert!(prior_library_evidence(&a,&"3".repeat(64),"weight",4_097).is_err());
++            assert!(prior_library_evidence(&a,&scope,"bias",4_097).is_err());
++            assert!(prior_library_evidence(&a,&scope,"weight",4_096).is_err());
++            a
++        };
++        assert_eq!(run(1),run(16));
++    }
+     pub(crate) struct Parents;
+     impl ParameterSource for Parents{
+         fn load(&self,name:&str,descriptor:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
