@@ -7,6 +7,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class BundledModelInstallGateTest {
+    @Test fun missingProviderKeepsInstalledFilesInsteadOfStagingAnotherArchive() {
+        fun existing(ready: Boolean, bundled: Boolean, needsProvider: Boolean) =
+            BundledModelInstallGate.existing(ready, bundled, needsProvider)
+        assertEquals(BundledModelInstallGate.Existing.WAIT_FOR_PROVIDER, existing(false, true, true))
+        assertEquals(BundledModelInstallGate.Existing.PREPARED, existing(true, true, false))
+        assertEquals(BundledModelInstallGate.Existing.REPAIR_BUNDLED_FILES, existing(false, true, false))
+        assertEquals(BundledModelInstallGate.Existing.KEEP_OTHER_MODEL, existing(false, false, true))
+        assertEquals(BundledModelInstallGate.Existing.KEEP_OTHER_MODEL, existing(false, false, false))
+    }
+
     @Test fun concurrentReadinessChecksStartOnlyOneInstallation() {
         val gate = BundledModelInstallGate()
         val pool = Executors.newFixedThreadPool(12)

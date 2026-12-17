@@ -4849,6 +4849,33 @@ private fun AiModelManagerScreen(
     val embedded = LocalEmbeddedCore.current
     var setup by remember { mutableStateOf("idle") }
     var setupProblem by remember { mutableStateOf("") }
+    var setupRequestPending by remember { mutableStateOf(false) }
+    var setupRequestNotice by remember { mutableStateOf("") }
+    val setupScope = rememberCoroutineScope()
+    fun requestBundledSetup() {
+        if (setupRequestPending || !AppBootstrap.isRuntimeInitialized()) return
+        setupRequestPending = true
+        setupRequestNotice = ""
+        setupScope.launch {
+            try {
+                val started = withContext(Dispatchers.IO) { StandaloneRuntime.requestBundledArtworkClassifierSetup() }
+                if (!started) setupRequestNotice = when (StandaloneRuntime.localModelSetup.value) {
+                    "installing" -> "Bundled classifier preparation is already running."
+                    "ready" -> "Bundled classifier files are prepared. Check the package below."
+                    "failed" -> "Preparation is waiting to retry. Wait a minute, then try again."
+                    "unavailable" -> "This installation cannot prepare the bundled classifier."
+                    else -> "Local model setup is not ready to start."
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                setupRequestNotice = "Could not start local classifier preparation."
+            } catch (_: LinkageError) {
+                setupRequestNotice = "The local classifier runtime is unavailable."
+            } finally {
+                setupRequestPending = false
+            }
+        }
+    }
     var selectedModelDocumentName by remember(selectedModelSource) { mutableStateOf("") }
     var selectionProblem by remember(selectedModelSource) { mutableStateOf("") }
     var filesProblem by remember { mutableStateOf("") }
@@ -4858,6 +4885,7 @@ private fun AiModelManagerScreen(
         if (AppBootstrap.isRuntimeInitialized()) {
             StandaloneRuntime.localModelSetup.collect { stage ->
                 setup = stage
+                setupRequestNotice = ""
                 setupProblem = if (stage in setOf("failed", "unavailable"))
                     StandaloneRuntime.localModelSetupProblem() else ""
                 onRefreshAi()
@@ -4991,11 +5019,18 @@ private fun AiModelManagerScreen(
                 Text(if (state.modelRegistryStatus == "failed") "Retry" else "Refresh")
             }
         }
-        if (state.modelRegistryStatus == "loading" || state.modelActionPending || setup == "installing") {
+        if (state.modelRegistryStatus == "loading" || state.modelActionPending || setup == "installing" || setupRequestPending) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
         if (state.modelRegistryProblem.isNotBlank()) Text(state.modelRegistryProblem, color = MaterialTheme.colorScheme.error)
         if (setup == "installing") Text("Preparing the bundled classifier.", style = MaterialTheme.typography.bodySmall)
+        if (setup in setOf("idle", "failed") && AppBootstrap.isRuntimeInitialized()) {
+            OutlinedButton(onClick = ::requestBundledSetup,
+                enabled = !setupRequestPending && !state.modelActionPending && !modelTransferBusy) {
+                Text(if (setup == "failed") "Retry bundled classifier" else "Prepare bundled classifier")
+            }
+        }
+        if (setupRequestNotice.isNotBlank()) Text(setupRequestNotice, style = MaterialTheme.typography.bodySmall)
         if (setupProblem.isNotBlank()) Text(setupProblem, style = MaterialTheme.typography.bodySmall,
             color = if (setup == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         if (state.modelActionNotice.isNotBlank()) Text(state.modelActionNotice, style = MaterialTheme.typography.bodyMedium)
@@ -5018,9 +5053,13 @@ private fun AiModelManagerScreen(
             }
         }
         if (modelSection == "Packages") {
-        if (loaded && models.isEmpty() && !showImportTools) {
-            Text("No local package is registered. Import a readable file or folder, then verify it before selecting tasks.",
-                style = MaterialTheme.typography.bodyMedium)
+        if (loaded && models.isEmpty() && !showImportTools && setup != "installing" && !setupRequestPending) {
+            Text(
+                if (setup in setOf("idle", "failed"))
+                    "No local package is registered yet. Prepare the bundled classifier or import a readable package."
+                else "No local package is registered. Import a readable package, then verify it before selecting tasks.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         Button(onClick = { showImportTools = !showImportTools }, enabled = !modelTransferBusy) {
             Text(if (showImportTools) "Close import" else "Import local model")

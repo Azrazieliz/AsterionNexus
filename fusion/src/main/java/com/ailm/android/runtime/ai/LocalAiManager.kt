@@ -181,13 +181,13 @@ class LocalAiManager(
         }
     }
 
-    fun requestBundledArtworkTaggerInstallation() {
-        if (!initialized) return
+    fun requestBundledArtworkTaggerInstallation(): Boolean {
+        if (!initialized) return false
         val repair = bundledTaggerInstall.state == "ready" &&
             repository.getModel(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION)?.let {
                 it.sourceUri == BUNDLED_TAGGER_URI && !modelArtifactsPresent(it)
             } != false
-        if (!bundledTaggerInstall.begin(android.os.SystemClock.elapsedRealtime(), repair)) return
+        if (!bundledTaggerInstall.begin(android.os.SystemClock.elapsedRealtime(), repair)) return false
         runtimeScope.launch(Dispatchers.IO) {
             runCatching { bootstrapBundledArtworkTagger() }.onFailure {
                 modelSetupProblem = it.message.orEmpty().ifBlank { "Bundled classifier setup failed. Check storage." }
@@ -195,6 +195,7 @@ class LocalAiManager(
                 Log.e(TAG, "Bundled visual model setup will retry after cooldown", it)
             }
         }
+        return true
     }
 
     /**
@@ -206,15 +207,24 @@ class LocalAiManager(
         val existing = repository.getModel(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION)
         if (existing != null) {
             val ready = modelTaskExecutionReadiness(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION, "tag_prediction")
-            if (ready["ready"] == true) {
-                bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
-                return
-            }
-            if (existing.sourceUri != BUNDLED_TAGGER_URI) {
-                modelSetupProblem = "The installed classifier was preserved. " +
-                    ready["message"]?.toString().orEmpty().ifBlank { "Check its files and dependencies." }
-                bundledTaggerInstall.finish("unavailable", android.os.SystemClock.elapsedRealtime())
-                return
+            when (BundledModelInstallGate.existing(ready["ready"] == true,
+                existing.sourceUri == BUNDLED_TAGGER_URI, ready["provider_unavailable"] == true)) {
+                BundledModelInstallGate.Existing.PREPARED -> {
+                    bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
+                    return
+                }
+                BundledModelInstallGate.Existing.KEEP_OTHER_MODEL -> {
+                    modelSetupProblem = "The installed classifier was preserved. " +
+                        ready["message"]?.toString().orEmpty().ifBlank { "Check its files and dependencies." }
+                    bundledTaggerInstall.finish("unavailable", android.os.SystemClock.elapsedRealtime())
+                    return
+                }
+                BundledModelInstallGate.Existing.WAIT_FOR_PROVIDER -> {
+                    modelSetupProblem = "Bundled classifier files are installed. No compatible local provider is available yet."
+                    bundledTaggerInstall.finish("failed", android.os.SystemClock.elapsedRealtime())
+                    return
+                }
+                BundledModelInstallGate.Existing.REPAIR_BUNDLED_FILES -> Unit
             }
         }
         if (appContext.assets.list("")?.contains(BUNDLED_TAGGER_ASSET) != true) {
@@ -440,6 +450,7 @@ class LocalAiManager(
             "version" to model.version,
             "task_type" to normalizedTask,
             "runtime_candidates" to runtimes,
+            "provider_unavailable" to runtimes.isEmpty(),
             "message" to if (runtimes.isEmpty()) "No available provider supports $normalizedTask." else "",
         )
     }

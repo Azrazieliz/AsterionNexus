@@ -1852,6 +1852,14 @@ object StandaloneRuntime {
         return localAiManager.listInstalledModels()
     }
 
+    /** Explicit local Models action: use only the already shipped classifier.
+     * Scheduling its existing installer does not verify/assign a user model,
+     * run inference, or acquire a package from a network provider. */
+    internal fun requestBundledArtworkClassifierSetup(): Boolean {
+        ensureInitialized()
+        return localAiManager.requestBundledArtworkTaggerInstallation()
+    }
+
     internal val localModelSetup get() = localAiManager.modelSetup
     internal fun installedModelChoices(): List<Map<String, Any>> {
         ensureInitialized()
