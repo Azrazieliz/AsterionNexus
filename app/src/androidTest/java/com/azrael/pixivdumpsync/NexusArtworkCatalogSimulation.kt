@@ -13,6 +13,7 @@ import com.ailm.android.runtime.NexusArtworkCatalogEntry
 import com.ailm.android.runtime.NexusArtworkCatalogStore
 import com.ailm.android.runtime.ScanMetadata
 import com.ailm.android.runtime.StorageNode
+import com.asterion.nexus.NexusArtworkCatalogBridge
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -54,7 +55,7 @@ internal object NexusArtworkCatalogSimulation {
             for (account in accounts) {
                 context.getSharedPreferences("fg_terabox_account_slots", 0).edit().putString(account, "Fixture").commit()
                 context.getSharedPreferences("fg_terabox_secure_" + account, 0).edit()
-                    .putString("preview_scope", account).putString("ndus", "fixture").putString("iv", "fixture").commit()
+                    .putString("preview_scope", account).putString("ndus", "f".repeat(32)).putString("iv", "fixture").commit()
             }
             fun root(account: String, path: String = "/") = FgTeraboxDocumentsProvider.folderUriForAccount(account, path).toString()
             fun uri(account: String, path: String, size: Long = 1234) = FgTeraboxDocumentsProvider.uriForAccount(account, path, size).toString()
@@ -182,6 +183,19 @@ internal object NexusArtworkCatalogSimulation {
             }
             consume(b)
             check((store.statistics()["core_total_images"] as Number).toInt() == 605)
+            check((store.statistics()["core_eligible_pending"] as Number).toInt() == 605)
+
+            // A damaged saved slot used to vanish from the permissive list,
+            // making preparation incorrectly disconnect its registered artwork.
+            val slotB = context.getSharedPreferences("fg_terabox_secure_" + b, 0)
+            check(slotB.edit().remove("iv").commit())
+            check(FgTeraboxClient.accounts(context).map { it.scope } == listOf(a))
+            check(NexusArtworkCatalogBridge.reconcileAccountDirectory(context, store) { true } == null)
+            check((store.statistics()["core_eligible_pending"] as Number).toInt() == 605) {
+                "An unreadable saved account was applied as a disconnect"
+            }
+            check(slotB.edit().putString("iv", "fixture").commit())
+            check(NexusArtworkCatalogBridge.reconcileAccountDirectory(context, store) { true } == accounts)
             check((store.statistics()["core_eligible_pending"] as Number).toInt() == 605)
             fun imageId(account: String, path: String) = core.readableDatabase.rawQuery(
                 "SELECT image_id FROM nexus_artwork_catalog_bindings WHERE account=? AND path=?", arrayOf(account, path),

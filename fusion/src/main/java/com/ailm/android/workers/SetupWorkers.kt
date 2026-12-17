@@ -449,6 +449,7 @@ class LibraryAutomationWorker(
             // The host importer resumes its own provider and Core cursors.
             val beforeCatalog = StandaloneRuntime.automationCheckpoint()
             var catalogueContinuation=false
+            var catalogueHold=""
             // Each bounded continuation can advance an incomplete source
             // catalogue while the already indexed image work keeps running.
             // Provider/page and Core delta cursors prevent repeated prefix work.
@@ -481,6 +482,7 @@ class LibraryAutomationWorker(
                 // independent account failed. Process already indexed work;
                 // retain the incomplete catalogue as a separate dependency.
                 val catalogueComplete = preparation["ok"] == true
+                catalogueHold = AutomationSourcePolicy.catalogueHold(preparation)
                 catalogueContinuation=!catalogueComplete&&preparation["continuation_ready"]==true
                 val remaining = StandaloneRuntime.countAutomationPass(forceAll,
                     failedOnly = beforeCatalog["failed_only"] == true,
@@ -523,7 +525,9 @@ class LibraryAutomationWorker(
             val checkpoint = StandaloneRuntime.automationCheckpoint()
             val catalogMessage = checkpoint["catalog_message"]?.toString().orEmpty()
             var pass = AutomationSourcePolicy.cursor(checkpoint)
-            var outage = ""
+            // This local settings failure doesn't retire prior account
+            // bindings. Use the independent cursor until a checked roster returns.
+            var outage = catalogueHold
             fun nextBatch(limit: Int) = StandaloneRuntime.automationPassBatch(
                 forceAll, pass, limit, independentOnly = outage.isNotEmpty())
             var total = (initial["automation_total"] as? Number)?.toInt() ?: 0
@@ -561,13 +565,13 @@ class LibraryAutomationWorker(
                 // from accumulating hours of WorkManager failure backoff.
                 // Keep Android's normal backoff for scheduler/worker errors.
                 val previous = inputData.getInt(SOURCE_WAIT_STREAK, 0).coerceIn(0, 3)
-                val transport = AutomationSourcePolicy.unavailable(reason)
-                val streak = if (transport && pass.main == AutomationSourcePolicy.cursor(checkpoint).main)
+                val cloudHold = AutomationSourcePolicy.holdCloud(reason)
+                val streak = if (cloudHold && pass.main == AutomationSourcePolicy.cursor(checkpoint).main)
                     previous else 0
                 val delay = AutomationSourcePolicy.retryDelaySeconds(streak)
                 val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
                     .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation,
-                        SOURCE_WAIT_STREAK to if (transport) streak + 1 else 0))
+                        SOURCE_WAIT_STREAK to if (cloudHold) streak + 1 else 0))
                     .setInitialDelay(delay, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
                 if (!StandaloneRuntime.registerAutomationWork(generation) {
@@ -577,9 +581,10 @@ class LibraryAutomationWorker(
                 val reasonText = when (reason) {
                     AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
+                    AutomationSourcePolicy.ACCOUNT_DIRECTORY -> "Check the saved TeraBox account in Sources."
                     else -> "Several originals could not be read."
                 }
-                val retained = if (transport) "Cloud originals remain pending." else "Saved progress is retained."
+                val retained = if (cloudHold) "Cloud originals remain pending." else "Saved progress is retained."
                 status("queued", "$reasonText $retained Automatic retry in $delay seconds or later.",
                     wait = reason)
                 return Result.success()

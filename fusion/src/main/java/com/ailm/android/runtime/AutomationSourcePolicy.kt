@@ -12,6 +12,7 @@ class ArtworkOriginalIntegrityException(cause: Throwable? = null) :
 internal object AutomationSourcePolicy {
     const val DNS = "cloud_dns"
     const val CONNECTION = "cloud_connection"
+    const val ACCOUNT_DIRECTORY = "cloud_account_directory"
     const val READS = "source_reads"
     const val INTEGRITY = "original_integrity_mismatch"
     private const val DOCUMENTS = "content://com.asterion.nexus.terabox.documents/"
@@ -46,6 +47,14 @@ internal object AutomationSourcePolicy {
     }
 
     fun unavailable(code: String): Boolean = code == DNS || code == CONNECTION
+
+    /** A local roster read failure is not a network or per-original failure.
+     * Hold cloud work without interpreting earlier scope rows as current. */
+    fun catalogueHold(preparation: Map<String, Any>): String =
+        if (preparation["ok"] == false && preparation["status"] == "catalogue_accounts_unavailable")
+            ACCOUNT_DIRECTORY else ""
+
+    fun holdCloud(code: String): Boolean = unavailable(code) || code == ACCOUNT_DIRECTORY
 
     /** This generation's first unread cloud image is never passed by the
      * main cursor. Independent rows may run ahead during an outage. Keep the
@@ -103,6 +112,7 @@ internal object AutomationSourcePolicy {
         return when (snapshot["automation_source_wait"]) {
             DNS -> DNS
             CONNECTION -> CONNECTION
+            ACCOUNT_DIRECTORY -> ACCOUNT_DIRECTORY
             READS -> READS
             else -> if (snapshot["automation_message"]?.toString()?.startsWith(
                 "Five source reads were deferred. Continuing from the saved checkpoint after backoff.") == true)
