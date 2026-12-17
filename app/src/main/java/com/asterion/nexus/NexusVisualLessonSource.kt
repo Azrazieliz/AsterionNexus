@@ -69,18 +69,34 @@ internal object NexusVisualLessonSource {
             Os.pread(fd, bytes, offset, count, at)
         }
 
-    fun reserve(c: Context, files: List<Uri>, learning: Preview, signal: CancellationSignal): List<String> {
-        if (files.isEmpty() || files.any { it == learning.uri } || files.distinct().size != files.size)
+    // Each roster entry needs at least five full SHA-256 values.
+    const val MAX_RESERVED_ORIGINALS=NexusVisualRights.LIMIT/(64*5)
+
+    fun reserve(c:Context, files:List<Uri>, learning:Preview, signal:CancellationSignal):List<String> =
+        reserveChecked(files,learning,signal) { uri ->
+            read(c,uri,false,signal,Purpose.RESERVE) { _,sha -> sha }
+        }
+
+    fun reserveFromLibrary(c:Context, choices:List<NexusVisualLessonLibrary.Reserve>, learning:Preview,
+                           signal:CancellationSignal):List<String> {
+        val pinned=choices.associateBy { it.uri }
+        return reserveChecked(choices.map { it.uri },learning,signal) { uri ->
+            NexusVisualLessonLibrary.reserveFingerprint(c,pinned.getValue(uri),learning.sha,signal)
+        }
+    }
+
+    private fun reserveChecked(files:List<Uri>,learning:Preview,signal:CancellationSignal,
+                               fingerprint:(Uri)->String):List<String> {
+        if(files.isEmpty() || learning.uri in files || files.distinct().size!=files.size)
             throw Problem("Reserve different, unrelated originals. The learning image must not be in the set.")
-        // Each roster entry needs at least five full SHA-256 values.
-        if (files.size > NexusVisualRights.LIMIT / (64 * 5))
+        if(files.size>MAX_RESERVED_ORIGINALS)
             throw Problem("This group of reserved images is too large. Choose a smaller group.")
-        // Keep picker order for the transient name-to-commitment review;
-        // the immutable signed recipe sorts the hashes independently.
-        val selected = linkedSetOf<String>()
-        for (uri in files) {
-            val fingerprint = read(c, uri, false, signal, Purpose.RESERVE) { _, sha -> sha }
-            if (fingerprint == learning.sha || !selected.add(fingerprint))
+        // Preserve picker order only for transient review labels.
+        val selected=linkedSetOf<String>()
+        for(uri in files){
+            signal.throwIfCanceled()
+            val sha=fingerprint(uri)
+            if(sha==learning.sha || !selected.add(sha))
                 throw Problem("A reserved image is a copy of the lesson or another reserve. Choose independent originals.")
         }
         signal.throwIfCanceled()

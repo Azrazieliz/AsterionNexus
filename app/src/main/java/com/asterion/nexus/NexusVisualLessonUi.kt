@@ -192,6 +192,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var awaitingSystem by remember { mutableStateOf(false) }
     var chooseLibrary by remember { mutableStateOf(false) }
+    var chooseLibraryReserve by remember { mutableStateOf(false) }
     var acknowledged by remember { mutableStateOf(false) }
     var next by remember(mode) { mutableStateOf<NexusVisualLessonVault.Page?>(null) }
     var before by remember(mode) { mutableStateOf<NexusVisualLessonVault.Cursor?>(null) }
@@ -351,28 +352,34 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             else if (draft.repair == null) draft.clear()
         }
     }
-    val reserve = rememberLauncherForActivityResult(remember { VisualReserves() }) { files ->
-        val expected = draft.choosing == "reserve"
-        draft.choosing = null
-        val image = draft.source
-        if (expected && files.isNotEmpty() && active == null && draft.page == VisualLessonStep.EDIT && image != null) {
-            work("Recording the files to keep out of learning…") { signal ->
-                val (fingerprints, frozen) = withContext(Dispatchers.IO) {
-                    val ids = NexusVisualLessonSource.reserve(app, files, image, signal)
-                    val suite = NexusIntegratedExecutables.imageReview(app, mode.code)
-                    ids to Frozen.capture(suite, ids.toSet())
-                }
-                signal.throwIfCanceled()
-                val previous = frozen?.previous.orEmpty().toSet()
-                draft.reserved = fingerprints.sorted()
-                draft.frozen = frozen
-                draft.names = files.mapIndexed { i, file ->
-                    val label = localVisualFileLabel(file)
-                    if (fingerprints[i] in previous) "Previously reviewed · $label" else label
-                }
-                acknowledged = false
-                draft.review(mode)
+    fun reviewReserve(names:List<String>, open:(NexusVisualLessonSource.Preview,CancellationSignal)->List<String>) {
+        val image=draft.source
+        if(names.isEmpty() || active!=null || draft.page!=VisualLessonStep.EDIT || image==null)return
+        work("Checking the originals to keep out of learning…") { signal ->
+            val (fingerprints,frozen)=withContext(Dispatchers.IO) {
+                val ids=open(image,signal)
+                require(ids.size==names.size)
+                val suite=NexusIntegratedExecutables.imageReview(app,mode.code)
+                ids to Frozen.capture(suite,ids.toSet())
             }
+            signal.throwIfCanceled()
+            if(active!==signal || draft.source!==image || draft.page!=VisualLessonStep.EDIT)return@work
+            val previous=frozen?.previous.orEmpty().toSet()
+            draft.reserved=fingerprints.sorted()
+            draft.frozen=frozen
+            draft.names=names.mapIndexed { i,name ->
+                if(fingerprints[i] in previous)"Previously reviewed · $name" else name
+            }
+            acknowledged=false
+            draft.review(mode)
+        }
+    }
+
+    val reserve = rememberLauncherForActivityResult(remember { VisualReserves() }) { files ->
+        val expected=draft.choosing=="reserve"
+        draft.choosing=null
+        if(expected)reviewReserve(files.map(::localVisualFileLabel)){image,signal->
+            NexusVisualLessonSource.reserve(app,files,image,signal)
         }
     }
 
@@ -520,6 +527,19 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         }
     }
 
+    val libraryReserveSource=draft.source
+    if(!digital && chooseLibraryReserve && current==VisualLessonStep.EDIT && libraryReserveSource!=null) {
+        NexusVisualLessonReservePicker(libraryReserveSource.sha,close={chooseLibraryReserve=false}) { choices ->
+            chooseLibraryReserve=false
+            if(idle && foreground() && draft.source===libraryReserveSource) {
+                reviewReserve(choices.map { it.label }) { image,signal ->
+                    NexusVisualLessonSource.reserveFromLibrary(app,choices,image,signal)
+                }
+            }
+        }
+        return
+    }
+
     if (!digital && chooseLibrary) {
         NexusVisualLessonLibraryPicker(close = { chooseLibrary = false }) { uri, label ->
             chooseLibrary = false
@@ -572,7 +592,9 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                         VisualLessonStep.DETAIL -> VisualLessonArea(draft, digital, idle, ::selectArea)
                         VisualLessonStep.EDIT -> if (digital)
                             NexusVisualLightEditor(draft, idle, reserve = { choose("reserve") })
-                        else VisualStrokeEditor(draft, idle, reserve = { choose("reserve") })
+                        else VisualStrokeEditor(draft,idle,reserve={choose("reserve")},reserveLibrary={
+                            if(idle && foreground())chooseLibraryReserve=true
+                        })
                         VisualLessonStep.REVIEW -> VisualLessonReview(draft, idle, acknowledged, { acknowledged = it }, ::run)
                         VisualLessonStep.SAVED -> Button(onClick = ::leave) { Text("See next steps") }
                     }
@@ -626,7 +648,8 @@ private fun VisualLessonArea(draft: NexusPersonalVisualDraft, digital: Boolean, 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, reserve: () -> Unit) {
+private fun VisualStrokeEditor(draft:NexusPersonalVisualDraft,idle:Boolean,reserve:()->Unit,
+                               reserveLibrary:()->Unit) {
     val crop = checkNotNull(draft.crop)
     val pixels = checkNotNull(draft.pixels)
     val start = draft.from
@@ -676,19 +699,22 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
         }) { Text("Clear line") }
     }
     if (edited != null && (!bending || guide != null))
-        VisualReserveActions(draft, NexusVisualIntake.Profile.IMAGE, idle, reserve)
+        VisualReserveActions(draft,NexusVisualIntake.Profile.IMAGE,idle,reserve,reserveLibrary)
 }
 
 @Composable
 internal fun VisualReserveActions(draft: NexusPersonalVisualDraft, mode: NexusVisualIntake.Profile,
-                                  idle: Boolean, reserve: () -> Unit) {
+                                  idle:Boolean,reserve:()->Unit,reserveLibrary:(()->Unit)?=null) {
     Text("Set aside an unrelated, unused PNG. If you froze a comparison, include all its references, even the ones checked before. Only fingerprints are saved here, not pictures or locations.",
         style = MaterialTheme.typography.bodyMedium)
     val valid = NexusCreatorSpans.fromMiB(draft.allowance) != null
-    if (draft.reserved.isNotEmpty()) {
-        Button(enabled = idle && valid, onClick = { draft.review(mode) }) { Text("Review lesson") }
-        TextButton(enabled = idle && valid, onClick = reserve) { Text("Change reserved images") }
-    } else Button(enabled = idle && valid, onClick = reserve) { Text("Choose images to reserve") }
+    if(draft.reserved.isNotEmpty()) {
+        Button(enabled=idle && valid,onClick={draft.review(mode)}) { Text("Review lesson") }
+        if(reserveLibrary==null)TextButton(enabled=idle && valid,onClick=reserve) { Text("Change reserved images") }
+        else TextButton(enabled=idle && valid,onClick=reserveLibrary) { Text("Change reserved images in Library") }
+    } else if(reserveLibrary==null)Button(enabled=idle && valid,onClick=reserve) { Text("Choose images to reserve") }
+    else Button(enabled=idle && valid,onClick=reserveLibrary) { Text("Set aside pictures from Library") }
+    if(reserveLibrary!=null)TextButton(enabled=idle && valid,onClick=reserve) { Text("Choose from device files instead") }
     var settings by remember { mutableStateOf(!valid) }
     TextButton(onClick = { settings = !settings }) { Text(if (settings) "Hide storage options" else "Storage options") }
     if (settings) NexusLearningStorageUi(draft.allowance, { draft.allowance = it }, idle)

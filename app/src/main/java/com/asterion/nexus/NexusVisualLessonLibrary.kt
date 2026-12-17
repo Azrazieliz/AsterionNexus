@@ -28,6 +28,18 @@ internal object NexusVisualLessonLibrary {
         item.locationId > 0 && item.length > 0 && sha.matches(item.sha256) &&
             item.mime in imageMime && item.sourceKind != "cloud-verified"
 
+    /** Selection is local UI state. It grants no read or learning authority. */
+    data class Reserve(val uri:Uri,val exactKey:String,val sha:String,val label:String)
+
+    private val knownDerivatives=setOf("nexus-derivative","nexus-extraction","nexus-translation",
+        "nexus-comic-release","nexus-assembly","nexus-video-edit","office-edit")
+
+    private fun reserveOriginal(item:NexusRegistry.Item):Boolean =
+        candidate(item) && item.mime=="image/png" && item.sourceKind !in knownDerivatives
+
+    fun reserveCandidate(item:NexusRegistry.Item,learningSha:String):Boolean =
+        reserveOriginal(item) && item.sha256!=learningSha
+
     internal data class Receipt(val location: Long, val sha: String, val length: Long,
                                 val mime: String, val source: String, val account: String) {
         companion object {
@@ -71,10 +83,24 @@ internal object NexusVisualLessonLibrary {
     fun <T> read(c: Context, uri: Uri, signal: CancellationSignal, purpose: Purpose,
                  use: (FileDescriptor, Receipt) -> T): T {
         require(purpose != Purpose.RESERVE) { "Independent references use the separate reservation path" }
+        return readExact(c,uri,signal,purpose,null,use)
+    }
+
+    /** Independent owner holdouts use only their exact pinned local PNG and
+     * return a digest. They confer no read grant or evaluator authority. */
+    fun reserveFingerprint(c:Context, choice:Reserve, learningSha:String, signal:CancellationSignal):String {
+        if(choice.sha==learningSha)throw Problem("A reserved image is a copy of the lesson. Choose an independent original.")
+        return readExact(c,choice.uri,signal,Purpose.RESERVE,choice) { _, receipt -> receipt.sha }
+    }
+
+    private fun <T> readExact(c:Context, uri:Uri, signal:CancellationSignal, purpose:Purpose,
+                             reserve:Reserve?, use:(FileDescriptor,Receipt)->T):T {
         signal.throwIfCanceled()
         val registry = NexusRegistry(c)
         val row = selected(c, registry, uri, signal)
         val key = row.registeredSelectionKey()
+        if(reserve!=null && (reserve.exactKey!=key || reserve.sha!=row.sha256 || !reserveOriginal(row)))
+            throw Problem("This reserved PNG changed. Select the same original again in Library.")
         val pinned = Receipt.of(row)
         val file = try { registry.original(row) }
         catch (_: java.io.IOException) { throw Problem(unavailable) }
