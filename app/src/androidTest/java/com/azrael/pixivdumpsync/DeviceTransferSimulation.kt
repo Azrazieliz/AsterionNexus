@@ -33,7 +33,11 @@ class DeviceTransferSimulation:Instrumentation() {
     // Instrumentation.onCreate is a no-op: explicitly start the runner thread.
     // Otherwise onStart is never invoked, `am instrument -w` hangs until
     // the CI timeout, and no native/Python transfer is actually tested.
+    private var isolatedFixture:Bundle?=null
     private var offlineRepairs:Bundle?=null
+    private val legacyNexusArguments=setOf("nexus_offline_repairs","nexus_expected_revision",
+        "nexus_cache_restart","nexus_live_adaptive","nexus_archive_fixture","nexus_seven_zip_fixture",
+        "nexus_pdf_fixture","nexus_correction_fixture","nexus_creator_fixture")
     private var cacheRestart=false
     private var liveAdaptive=false
     private var archiveFixture=false
@@ -43,6 +47,15 @@ class DeviceTransferSimulation:Instrumentation() {
     private var creatorFixture=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
+        // A new selector, its companion-only key, or an unrecognized Nexus
+        // argument is resolved only by the strict isolated dispatcher.
+        // Match presence, not a truthy value, so malformed requests cannot
+        // fall through to either the legacy selector or a live branch.
+        if(arguments!=null&&arguments.keySet().any{it.startsWith("nexus_")&&it !in legacyNexusArguments}){
+            isolatedFixture=Bundle(arguments)
+            start()
+            return
+        }
         // A missing/invalid companion argument must never fall through into
         // the general downloader simulation (or any of its live branches).
         if(arguments!=null && (arguments.containsKey("nexus_offline_repairs") ||
@@ -80,6 +93,30 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        isolatedFixture?.let { args ->
+            try{
+                require(args.getString("nexus_expected_revision").orEmpty().matches(Regex("[0-9a-f]{40}"))){
+                    "An exact source revision is required for an isolated fixture"
+                }
+                val keys=args.keySet().filter{it.startsWith("nexus_")}.toSet()
+                val pass=when(keys){
+                    setOf("nexus_offline_navigation","nexus_expected_revision","nexus_expected_font_scale")->{
+                        require(args.getString("nexus_offline_navigation")=="true"){"Invalid coordinate fixture selector"}
+                        com.asterion.nexus.NexusOfflineNavigationIntegrationFixture.run(this,args,::status)
+                        "NEXUS_OFFLINE_COORDINATE_NAVIGATION_PASS"
+                    }
+                    setOf("nexus_gallery_receipt_recovery","nexus_expected_revision")->{
+                        require(args.getString("nexus_gallery_receipt_recovery")=="true"){"Invalid gallery receipt fixture selector"}
+                        com.azrael.galleryflow.NexusGalleryReceiptRecoveryFixture.run(this,args,::status)
+                        "NEXUS_OFFLINE_GALLERY_RECEIPT_RECOVERY_PASS"
+                    }
+                    else->error("Unsupported or mixed isolated fixture arguments")
+                }
+                status(pass)
+                finish(0,Bundle().apply{putString("result",pass)})
+            }catch(t:Throwable){reportFailure(t)}
+            return
+        }
         offlineRepairs?.let { args ->
             try {
                 OfflineRepairSimulation.run(this,args,::status)
