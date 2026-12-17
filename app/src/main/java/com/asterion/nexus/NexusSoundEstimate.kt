@@ -39,6 +39,19 @@ internal object NexusSoundEstimate {
     }
     fun lines(score:String)=score.lineSequence().filter{it.isNotBlank()}.take(129).toList()
 
+    data class TaskScore(val score:String,val fromBrief:Boolean,val problem:String?=null)
+
+    /** An ordinary task can use the owner's own words as one short section.
+     * Do not fabricate an arrangement, prune text to fit an edition, or
+     * reinterpret a punctuation character as a hidden choice in the score. */
+    fun taskScore(ordinary:Boolean,brief:String,explicitScore:String):TaskScore{
+        if(!ordinary||explicitScore.isNotBlank())return TaskScore(explicitScore,false)
+        val section=brief.lineSequence().map(String::trim).filter(String::isNotEmpty).joinToString(" ")
+        return if('|' in section)TaskScore("",true,
+            "For a single section, describe the sound without |, or set alternatives in Sound options.")
+        else TaskScore(section,true)
+    }
+
     fun sections(lines:List<String>,bpm:Int,beats:Int,bars:Int):List<List<String>>{
         require(bpm in 30..300&&beats in 1..16&&bars in 1..128){"Use 30–300 BPM, 1–16 beats and 1–128 bars per section."}
         require(lines.size in 1..128){"Use 1–128 nonempty score lines."}

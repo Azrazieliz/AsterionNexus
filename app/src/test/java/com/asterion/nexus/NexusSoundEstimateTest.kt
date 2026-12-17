@@ -26,6 +26,30 @@ class NexusSoundEstimateTest {
         check(NexusSoundEstimate.preview(snapshot,"a","a\n"+"é".repeat(48),"120","4","1",1L,false,false).problem?.contains("Section 2")==true)
     }
 
+    @Test fun ordinaryBriefBecomesOneRealScoreSectionAndKeepsTheSignedClock(){
+        val brief="Quiet brushed drums\nwith a low bass line"
+        val task=NexusSoundEstimate.taskScore(true,brief,"")
+        check(task.fromBrief&&task.problem==null&&task.score=="Quiet brushed drums with a low bass line")
+        check(NexusSoundEstimate.sections(NexusSoundEstimate.lines(task.score),120,4,1)==listOf(listOf(task.score)))
+        val planned=NexusSoundEstimate.preview(snapshot,brief,task.score,"120","4","1",1L,false,false)
+        check(planned.problem==null&&planned.summary.contains("2.000 s")&&planned.summary.contains("192044 bytes"))
+    }
+
+    @Test fun taskDoesNotImplyAlternativesTruncationOrExpertDefault(){
+        val separator=NexusSoundEstimate.taskScore(true,"Piano | soft brass","")
+        check(separator.fromBrief&&separator.score.isEmpty()&&separator.problem!=null)
+        val brief="a".repeat(96)
+        val oversized=NexusSoundEstimate.taskScore(true,brief,"")
+        check(oversized.score==brief)
+        check(NexusSoundEstimate.preview(snapshot,brief,oversized.score,"120","4","1",1L,false,false).problem!=null)
+        check(NexusSoundEstimate.taskScore(false,"Piano","").score.isEmpty())
+        val explicit="Warm piano\nSoft brass | brushes"
+        for(ordinary in listOf(false,true)){
+            val task=NexusSoundEstimate.taskScore(ordinary,"Irrelevant brief",explicit)
+            check(!task.fromBrief&&task.problem==null&&task.score==explicit)
+        }
+    }
+
     @Test fun noSilentClockRepairScopeWideningOrWaveGrant(){
         fun checkScore(score:String,bars:String="1",reviewed:Boolean=false,memory:Boolean=false)=
             NexusSoundEstimate.preview(snapshot,"piano",score,"120","4",bars,1L,memory,reviewed).problem
