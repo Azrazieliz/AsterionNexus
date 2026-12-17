@@ -1620,7 +1620,7 @@ private fun NexusHome(
                 library={showTools=false;toolGroup="";showMore=!showMore},
                 organising={select("Organising","Activity")},
                 downloads={select("Downloading","Transfers")},
-                astra={select("Astra",astraContext,resume=true)},
+                astra={select("Astra","Executables")},
                 libraryMenu={SectionMenu("Library")})
         }
         AnimatedVisibility(visible=!compactHome&&!showSearch&&chromeVisible,
