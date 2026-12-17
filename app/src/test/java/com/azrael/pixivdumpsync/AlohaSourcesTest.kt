@@ -11,10 +11,14 @@ class AlohaSourcesTest {
         assertTrue(sites.all{it.url.startsWith("https://")})
         assertTrue(sites.none{it.url.contains("slot-id=")})
         assertTrue(sites.none{it.area==AlohaArea.REFERENCE ||
-            it.area==AlohaArea.STUDY || it.area==AlohaArea.ARTWORK})
+            it.area==AlohaArea.STUDY})
         assertEquals(5,AlohaSources.by(AlohaArea.COSPLAY).size)
         assertEquals(20,AlohaSources.by(AlohaArea.ADULT).size)
-        assertEquals(3,AlohaSources.by(AlohaArea.ARTWORK).size)
+        assertEquals(setOf("pornpics.com", "en.girlstop.info", "erosberry.com"),
+            AlohaSources.by(AlohaArea.ARTWORK).map { it.host }.toSet())
+        assertTrue(AlohaSources.by(AlohaArea.ADULT).none {
+            it.host in setOf("pornpics.com", "en.girlstop.info", "erosberry.com")
+        })
         assertTrue(AlohaSources.by(AlohaArea.VIDEOS).isEmpty())
         assertEquals(3,AlohaSources.by(AlohaArea.TORRENTS).size)
         assertEquals(setOf("onejav.com","sukebei.nyaa.si","xxxclub.to"),
