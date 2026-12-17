@@ -6,7 +6,6 @@ import android.content.Context
 import com.azrael.galleryflow.SiteSession
 import java.net.URI
 import java.net.URLEncoder
-import java.net.URLDecoder
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -161,55 +160,39 @@ internal object PerformerIdentity {
      * every discovered URL still needs a live first-party profile with a
      * matching visible heading and canonical identity.
      */
-    internal fun discoveredProfileUrls(name:String,html:String,base:String):List<String>{
-        val doc=Jsoup.parse(html,base)
-        val results=LinkedHashSet<String>()
-        for(a in doc.select("a[href]").take(500)){
-            val href=a.absUrl("href")
-            val uri=runCatching{URI(href)}.getOrNull()?:continue
-            val query=uri.rawQuery.orEmpty()
-            val wrapped=query.split('&').firstOrNull{
-                it.startsWith("uddg=") || it.startsWith("url=")
-            }?.substringAfter('=')
-            val candidate=when{
-                wrapped!=null->runCatching{
-                    URLDecoder.decode(wrapped,"UTF-8")
-                }.getOrNull().orEmpty()
-                else->href
-            }
-            if(isProfileUrl(name,candidate) ||
-                PublicCreatorEvidence.trustedProfileCandidate(name,candidate))
-                results+=candidate
-            if(results.size>=30)break
-        }
-        return results.toList()
+    internal data class ProfileIndexPage(val urls:List<String>,val readable:Boolean)
+    private fun profileQuery(name:String)="\""+name.trim()+"\" model creator performer gravure"
+
+    internal fun profileIndexPage(name:String,html:String):ProfileIndexPage {
+        // Decode organic browser links without visiting the index's redirect.
+        val page=KeywordSources.publicWebPage(html,profileQuery(name),1L)
+        val urls=page.hits.asSequence().map{it.url}
+            .filter{supportedLocator(name,it)}.distinct().take(30).toList()
+        return ProfileIndexPage(urls,page.noMatch||page.hits.isNotEmpty())
     }
 
-    private fun searchProfileCandidates(name:String):List<String>{
-        val query=URLEncoder.encode("\""+name.trim()+"\" model creator performer gravure","UTF-8")
-        val engines=listOf("https://www.bing.com/search?q="+query)
-        val pool=Executors.newFixedThreadPool(1)
-        try{
-            val tasks=engines.map{address->pool.submit<List<String>>{
-                runCatching {
-                    val response=Jsoup.connect(address)
-                        .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
-                        .followRedirects(true).ignoreHttpErrors(true)
-                        .timeout(4_500).maxBodySize(1_500_000).execute()
-                    if(response.statusCode() !in 200..299)emptyList()
-                    else discoveredProfileUrls(name,response.body(),address)
-                }.getOrDefault(emptyList())
-            }}
-            return tasks.flatMap{runCatching{
-                it.get(5,TimeUnit.SECONDS)
-            }.getOrDefault(emptyList())}.distinct().take(30)
-        }finally{pool.shutdownNow()}
-    }
+    private fun searchProfileCandidates(name:String):ProfileIndexPage=runCatching {
+        val query=URLEncoder.encode(profileQuery(name),"UTF-8")
+        val response=Jsoup.connect("https://www.bing.com/search?q="+query)
+            .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
+            .followRedirects(false).ignoreHttpErrors(true)
+            .timeout(4_500).maxBodySize(1_500_001).execute()
+        check(response.statusCode() in 200..299 && response.bodyAsBytes().size<=1_500_000)
+        profileIndexPage(name,response.body())
+    }.getOrElse{ProfileIndexPage(emptyList(),false)}
+
+    internal fun supportedLocator(name:String,address:String):Boolean =
+        !ProviderRetirement.isRetired(address) &&
+            (isProfileUrl(name,address)||PublicCreatorEvidence.isPublisherPage(address))
 
     /** Only official profile patterns grounded in provider documentation are
      * candidates; each must pass HTTP, canonical-path and visible-name checks.
      */
-    data class Lookup(val matches:List<Proof>,val attempted:Int,val completed:Int)
+    data class Lookup(val matches:List<Proof>,val attempted:Int,val completed:Int,
+                      val discoveryReadable:Boolean=true,val unavailable:Int=0){
+        val complete:Boolean get()=discoveryReadable&&unavailable==0&&attempted==completed
+    }
+    private data class ProfileProbe(val proof:Proof?,val reachable:Boolean)
     internal fun choices(proofs:List<Proof>):List<Proof> =
         proofs.sortedWith(compareByDescending<Proof>{it.videoProfile}
             .thenBy{it.provider}.thenBy{it.profileUrl})
@@ -227,15 +210,16 @@ internal object PerformerIdentity {
             "https://watchporn.to/models/$handle/",
             "https://fullporner.com/pornstar/$handle"
         )
+        val discovery=if(selected==null)searchProfileCandidates(needle) else null
+        val indexReadable=discovery?.readable!=false
         val candidates=if(selected!=null)listOf(selected) else
-            known + listOfNotNull(PublicCreatorEvidence.verifiedReference(needle)) +
-                (if(known.isEmpty())emptyList() else discoverCumsProfileUrls(needle,context)) +
-                searchProfileCandidates(needle)
-        val urls=candidates.distinct().filterNot(ProviderRetirement::isRetired)
-            .filter{isProfileUrl(needle,it)||PublicCreatorEvidence.isPublisherPage(it)}
-        if(urls.isEmpty())return Lookup(emptyList(),0,0)
+            listOfNotNull(PublicCreatorEvidence.verifiedReference(needle)) +
+                discovery?.urls.orEmpty() +
+                (if(known.isEmpty())emptyList() else discoverCumsProfileUrls(needle,context)) + known
+        val urls=candidates.distinct().filter{supportedLocator(needle,it)}
+        if(urls.isEmpty())return Lookup(emptyList(),0,0,indexReadable)
         val pool=Executors.newFixedThreadPool(4)
-        val completion=ExecutorCompletionService<Proof?>(pool)
+        val completion=ExecutorCompletionService<ProfileProbe>(pool)
         try{
             for(candidate in urls){
                 completion.submit {
@@ -244,32 +228,46 @@ internal object PerformerIdentity {
                             .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
                             .followRedirects(false).ignoreHttpErrors(true)
                             .apply{SiteSession.cookie(candidate)?.let{header("Cookie",it)}}
-                            .timeout(6_500).maxBodySize(1_800_000).execute()
-                        val doc=if(response.statusCode() in 200..299)
-                            response.parse()
-                        else if(context!=null && SiteSession.bound(context,candidate))
-                            Jsoup.parse(BrowserPageFetch.html(context,candidate),candidate)
-                        else null
-                        if(doc!=null && matchesEvidence(needle,candidate,doc))
-                            Proof(needle,candidate,host(candidate),videoProfile=true)
-                        else if(doc!=null && PublicCreatorEvidence.publishedPerson(
-                                needle,candidate,doc))
-                            Proof(needle,candidate,host(candidate),videoProfile=false)
-                        else null
-                    }.getOrNull()
+                            .timeout(6_500).maxBodySize(1_800_001).execute()
+                        val status=response.statusCode()
+                        val doc=when{
+                            status in 200..299 -> {
+                                check(response.bodyAsBytes().size<=1_800_000)
+                                response.parse()
+                            }
+                            context!=null && SiteSession.bound(context,candidate) ->
+                                Jsoup.parse(BrowserPageFetch.html(context,candidate),candidate)
+                            else -> null
+                        }
+                        if(doc==null)ProfileProbe(null,status==404||status==410)
+                        else if(doc.selectFirst("#b_captcha,#captcha,#challenge-form,form[action*=captcha],input[name=captcha]")!=null)
+                            ProfileProbe(null,false)
+                        else {
+                            val proof=when{
+                                matchesEvidence(needle,candidate,doc) -> Proof(needle,candidate,host(candidate),videoProfile=true)
+                                PublicCreatorEvidence.publishedPerson(needle,candidate,doc) ->
+                                    Proof(needle,candidate,host(candidate),videoProfile=false)
+                                else -> null
+                            }
+                            ProfileProbe(proof,proof!=null||doc.selectFirst("input[type=password]")==null)
+                        }
+                    }.getOrElse{ProfileProbe(null,false)}
                 }
             }
             val deadline=System.nanoTime()+12_000_000_000L
             val matches=mutableListOf<Proof>()
             var completed=0
+            var unavailable=0
             while(completed<urls.size){
                 val remaining=deadline-System.nanoTime()
                 if(remaining<=0L)break
                 val result=completion.poll(remaining,TimeUnit.NANOSECONDS)?:break
-                result.get()?.let{matches.add(it)}
+                val probe=result.get()
+                if(!probe.reachable)unavailable++
+                probe.proof?.let{matches.add(it)}
                 completed++
             }
-            return Lookup(choices(matches),urls.size,completed)
+            return Lookup(choices(matches),urls.size,completed,indexReadable,unavailable)
         }finally{
             pool.shutdownNow()
         }
@@ -278,5 +276,5 @@ internal object PerformerIdentity {
     /** Legacy callers may only accept a unique result. Network completion
      * order is never authority to choose between different people. */
     fun lookup(name:String,context:Context?=null):Proof?=
-        lookupAll(name,context).let{if(it.completed==it.attempted)it.matches.singleOrNull() else null}
+        lookupAll(name,context).let{if(it.complete)it.matches.singleOrNull() else null}
 }

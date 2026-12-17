@@ -145,6 +145,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
             contentDescription="Add a name or profile"
         })
         root.addView(title,ui.lp(a,12))
+        root.addView(label("Find people and follow public profiles."),ui.lp(a,6))
         root.addView(entry)
         root.addView(operation)
         root.addView(selectedAction)
@@ -193,12 +194,16 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
     }
 
     private fun verify(name:String,original:NameWatch?,field:TextView?=null,exact:String?=null){
+        if(exact!=null&&!PerformerIdentity.supportedLocator(name,exact)){
+            note(operation,"Use a supported public profile or publisher page for this name.")
+            return
+        }
         read(operation,"Checking profiles…",{
             PerformerIdentity.lookupAll(name,app,exact)
         }){result->
             fun current()=field==null||alive(field)&&searchQueryKey(field.text.toString())==searchQueryKey(name)
             if(!current())return@read
-            val partial=if(result.completed<result.attempted)" Some checks timed out." else ""
+            val partial=if(result.complete)"" else " Some sources could not be checked."
             fun confirm(proof:PerformerIdentity.Proof){
                 show(root,AlertDialog.Builder(a).setTitle(proof.displayName)
                     .setMessage(proof.profileUrl+"\n\n"+(if(proof.videoProfile)
@@ -226,10 +231,12 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 val labels=result.matches.map{
                     (if(it.videoProfile)"Profile" else "Reference")+" · "+it.provider+"\n"+java.net.URI(it.profileUrl).rawPath
                 }.toTypedArray()
-                dialog.setTitle(if(partial.isEmpty())"Choose a source for "+name else "Available matches · more checks timed out")
+                dialog.setTitle(if(result.complete)"Choose a source for "+name else "Available matches · some checks incomplete")
                     .setItems(labels){_,which->if(current())confirm(result.matches[which])}
             }else{
-                dialog.setMessage("No supported profile confirmed. Title matches do not verify identity."+partial)
+                dialog.setMessage(if(result.complete)
+                    "No supported profile confirmed. Title matches do not verify identity."
+                    else "Not all sources could be checked. Try again or check an exact link.")
                 if(original==null&&PerformerFollowPolicy.canTrackUnverified(name))
                     dialog.setPositiveButton("Save & search titles"){_,_->if(current())save(name,null,null)}
             }

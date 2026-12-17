@@ -6,6 +6,39 @@ import org.junit.Test
 
 /** A name or a video-title hit alone is never existence evidence. */
 class PerformerIdentityTest {
+    @Test fun currentIndexWrapperYieldsOnlyApprovedOrganicProfileCandidates(){
+        val exact="https://en.xchina.co/model/id-aa1234567890.html"
+        val ad="https://en.xchina.co/model/id-aa1234567891.html"
+        val unrelated="https://example.org/model/id-aa1234567892.html"
+        fun wrapper(url:String)="/ck/a?u=a1"+java.util.Base64.getUrlEncoder().encodeToString(
+            url.toByteArray(Charsets.UTF_8)).replace("=","%3D")
+        val response="""
+            <main id="b_results">
+              <div class="b_algo"><h2><a href="${wrapper(exact)}">Profile</a></h2></div>
+              <div class="b_algo b_ad"><h2><a href="${wrapper(ad)}">Sponsored</a></h2></div>
+              <div class="b_algo"><h2><a href="${wrapper(unrelated)}">Other site</a></h2></div>
+            </main>
+        """.trimIndent()
+        val page=PerformerIdentity.profileIndexPage("Jane Example",response)
+        assertTrue(page.readable)
+        assertEquals(listOf(exact),page.urls)
+        assertFalse(PerformerIdentity.matchesEvidence("Jane Example",exact,
+            Jsoup.parse("<h1>Another Person</h1>",exact)))
+    }
+
+    @Test fun unavailableIndexIsNotEvidenceThatThereAreNoProfiles(){
+        val empty=PerformerIdentity.profileIndexPage("Jane Example",
+            """<main id="b_results"><div class="b_no">No results</div></main>""")
+        assertTrue(empty.readable)
+        assertTrue(empty.urls.isEmpty())
+        assertFalse(PerformerIdentity.profileIndexPage("Jane Example","<main></main>").readable)
+        assertTrue(runCatching{PerformerIdentity.profileIndexPage("Jane Example",
+            """<form id="challenge-form"><input name="captcha"></form>""")}.isFailure)
+        assertFalse(PerformerIdentity.Lookup(emptyList(),2,2,unavailable=1).complete)
+        assertFalse(PerformerIdentity.Lookup(emptyList(),0,0,discoveryReadable=false).complete)
+        assertTrue(PerformerIdentity.Lookup(emptyList(),1,1).complete)
+    }
+
     @Test fun competingProfilesAreNotResolvedByNetworkArrivalOrder(){
         val first=PerformerIdentity.Proof("Tina","https://en.xchina.co/model/id-5ff0cb8a616f1.html","xchina.co")
         val alias=first.copy(profileUrl=first.profileUrl.replace("en.",""))
