@@ -433,12 +433,13 @@ internal object NexusProgressiveCanvas {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
             selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,
-            retainedEdit:NexusCanvasOriginal?=null,progress:(String)->Unit){
+            retainedEdit:NexusCanvasOriginal?=null,onSaved:((NexusIntegratedResults.Saved)->Unit)?=null,
+            progress:(String)->Unit){
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
-        if(measurement!=null)require(uri==null&&rect==null&&permit==null&&project==null&&review==null)
+        if(measurement!=null)require(uri==null&&rect==null&&permit==null&&project==null&&review==null&&onSaved==null)
         val oneCopy=measurement!=null||NexusCanvasCapacity.samePrivateVolume(c)
         approved?.let{
             require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null||retainedEdit!=null))
@@ -500,17 +501,14 @@ internal object NexusProgressiveCanvas {
                     val finished=output.isFile&&output.canonicalFile==output&&output.length()==extent
                     val resumable=windows.isFile&&windows.canonicalFile==windows&&windows.length()>0
                     route?.check(c)
-                    if(NexusIntegratedResults.recoverCanvasCapture(c,pin,retained,extent,finished||resumable,signal,project)){
+                    val recovered=NexusIntegratedResults.recoverCanvasResult(c,pin,retained,extent,
+                        finished||resumable,signal,project)
+                    if(recovered!=null||finished){
+                        val exact=recovered?:NexusIntegratedResults.retainProgressiveCanvas(c,pin,output,retained,signal,project)
                         releaseCompletedDraft()
                         retained.optJSONObject("review")?.let{review?.invoke(it)}
                         progress("Recovered the exact retained PNG")
-                        return
-                    }
-                    if(finished){
-                        NexusIntegratedResults.retainCanvas(c,pin,output,retained,signal,project)
-                        releaseCompletedDraft()
-                        retained.optJSONObject("review")?.let{review?.invoke(it)}
-                        progress("Recovered the exact retained PNG")
+                        onSaved?.invoke(exact)
                         return
                     }
                     if(output.exists())require(resumable&&output.canonicalFile==output&&output.isFile&&
@@ -718,7 +716,8 @@ internal object NexusProgressiveCanvas {
                             record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
                             NexusPhoneReview.save(publish,JSONObject().put("schema","nexus.canvas-publication/1")
                                 .put("work",workId).put("bytes",target.length()).put("record",record))
-                            NexusIntegratedResults.retainCanvas(c,pin,target,record,signal,project)
+                            val exact=NexusIntegratedResults.retainProgressiveCanvas(c,pin,target,record,signal,project)
+                            onSaved?.invoke(exact)
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
