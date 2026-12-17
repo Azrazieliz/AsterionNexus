@@ -436,9 +436,13 @@ class LibraryAutomationWorker(
             if (!AutomationStartPolicy.allowsCatalogue(startDecision))
                 return holdForReadiness(startupReadiness, startDecision)
 
-            // This repair and the approved catalogue prepare metadata only.
-            // Neither can authorize reading originals or running a model.
-            StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+            // The one-time legacy requeue updates review state, unlike
+            // metadata reconciliation. Run it only on a ready generation
+            // before counting; explicit Pause/Stop fences the write.
+            if (AutomationStartPolicy.allowsImageAnalysis(startDecision) &&
+                !StandaloneRuntime.registerAutomationWork(generation) {
+                    StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+                }) return Result.success()
             // Start's exact scope and queued intent are already durable. A
             // lengthy cloud metadata scan therefore survives process death,
             // and cannot be mistaken for an analysed image or empty library.
@@ -493,11 +497,12 @@ class LibraryAutomationWorker(
                     prepared = catalogueComplete))
                     return Result.success()
             }
-            // The bundled classifier may have become ready while the
-            // approved metadata pass was running. Refresh its readiness
-            // before reserving resources or entering any image processing.
+            // Review-state repair and its allocation count belong to a
+            // ready pass. If this pass was admitted before model readiness,
+            // keep its metadata checkpoint and retry the same generation.
             if (!AutomationStartPolicy.allowsImageAnalysis(startDecision))
-                StandaloneRuntime.invalidateAutomationReadiness()
+                return holdForReadiness(startupReadiness, startDecision)
+
             val afterCatalogue = StandaloneRuntime.automationReadiness()
             val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
