@@ -16,7 +16,8 @@ class RegistrationMediaTest {
         assertEquals(3,photos.size)
         assertEquals(photos,AlohaSources.all.filter{it.mediaKind==MediaKind.IMAGE})
         for(site in photos){
-            assertEquals(AlohaArea.ADULT,site.area)
+            assertEquals(AlohaArea.ARTWORK,site.area)
+            assertFalse(AlohaSources.by(AlohaArea.ADULT,AlohaArea.VIDEOS,AlohaArea.HENTAI).contains(site))
             assertFalse(site.videoDefault)
             assertFalse(RegistrationMedia.videoWatchAddress(site.url))
             assertFalse(RegistrationMedia.videoWatchAddress(site.url.trimEnd('/')))
@@ -31,7 +32,9 @@ class RegistrationMediaTest {
         val saved=IndexedSource(photos.first().url,"Photos","ADULT",false,"page:6",280L,
             null,8,AdultGalleryActions.INDEX_ADAPTER,false,4L,"ARTWORK")
         assertEquals("Artwork · Image",AdaptiveProviderRouting.registrationLabel(saved))
-        assertEquals("Porn · Image",AdaptiveProviderRouting.registrationLabel(saved.copy(moduleArea="ADULT")))
+        val legacy=saved.copy(moduleArea="ADULT")
+        val normalized=legacy.copy(moduleArea=RegistrationMedia.module(legacy.url,legacy.area,legacy.adapter,legacy.moduleArea))
+        assertEquals("Artwork · Image",AdaptiveProviderRouting.registrationLabel(normalized))
         assertEquals("Porn · Video",AdaptiveProviderRouting.registrationLabel(
             saved.copy(url="https://video.invalid/",adapter="native",moduleArea="ADULT")))
         assertFalse(saved.enabled)
@@ -55,7 +58,7 @@ class RegistrationMediaTest {
         assertFalse(RegistrationMedia.videoPanel(project(custom)))
         val file=wrong.copy(url="https://publisher.invalid/cover%2EJPG",adapter="native")
         assertEquals("ARTWORK",project(file).moduleArea)
-        assertEquals(setOf("ARTWORK","VIDEOS"),RegistrationMedia.cataloguePlacements(setOf("ARTWORK")))
+        assertEquals(setOf("ARTWORK","VIDEOS","ADULT","HENTAI"),RegistrationMedia.cataloguePlacements(setOf("ARTWORK")))
         assertEquals(setOf("VIDEOS"),RegistrationMedia.cataloguePlacements(setOf("VIDEOS")))
 
         val genuine=wrong.copy(url="https://publisher.invalid/videos",adapter="native")
@@ -64,6 +67,36 @@ class RegistrationMediaTest {
         val moved=genuine.copy(moduleArea="ARTWORK")
         assertTrue(RegistrationMedia.videoRecipe(moved))
         assertFalse(RegistrationMedia.videoPanel(moved))
+    }
+
+    @Test fun exclusivePhotoHostsStayOutOfEveryVideoModuleWithoutRewritingHistory(){
+        val videoAreas=listOf("ADULT","VIDEOS","HENTAI")
+        val urls=listOf("https://m.Fr.PornPics.Com./watch/post","https://nl.GirlsTop.info/video/example.mp4",
+            "https://cdn.girlstop.top/photos/example.avif","https://cdn.EROSBERRY.com/videos/post")
+        for(url in urls){
+            assertTrue(url,RegistrationMedia.pictureOnlyPublisher(url))
+            assertTrue(url,RegistrationMedia.pictureResult(url,"video"))
+            assertTrue(url,RegistrationMedia.pictureResult("https://cdn.invalid/file.mp4","video",url))
+            val saved=IndexedSource(url,"Saved pictures","ADULT",true,"same cursor",813L,null,17,"native",false,8L)
+            for(module in videoAreas){
+                assertEquals("ARTWORK",RegistrationMedia.module(url,saved.area,saved.adapter,module))
+                assertFalse(RegistrationMedia.mayPlace(saved,module))
+                assertFalse(RegistrationMedia.mayRegisterWebsite(url,module))
+            }
+            assertTrue(RegistrationMedia.mayPlace(saved,"ARTWORK"))
+            assertTrue(RegistrationMedia.mayRegisterWebsite(url,"ARTWORK"))
+            assertFalse(RegistrationMedia.videoRecipe(saved))
+            assertFalse(RegistrationMedia.videoCatalogue(saved))
+            assertFalse(RegistrationMedia.catalogueRecipe(saved))
+            assertTrue(RegistrationMedia.catalogueRecipe(saved.copy(adapter=AdultGalleryActions.INDEX_ADAPTER)))
+            assertEquals("same cursor",saved.cursor)
+        }
+        for(url in listOf("https://erosberry.com.other.invalid/watch/post","https://notpornpics.com/album",
+            "https://else.invalid/watch/post?label=girlstop.info","https://girlstop.info@else.invalid/")){
+            assertFalse(url,RegistrationMedia.pictureOnlyPublisher(url))
+            assertEquals("ADULT",RegistrationMedia.module(url,"ADULT","native","ADULT"))
+        }
+        assertTrue(RegistrationMedia.mayRegisterWebsite("https://notfans.com/","ADULT"))
     }
 
     @Test fun currentRegistrationFiltersStaleWatchesBeforePaging(){

@@ -141,7 +141,7 @@ object AsterionSearchHub {
             row.optString("thumbnail"),row.optString("filename"),row.optString("detail"),
             row.optString("kind"),row.optString("referer"),names,sources,row.optBoolean("video_evidence"))
     }
-    private fun videoCandidate(hit:Found):Boolean = !RegistrationMedia.pictureResult(hit.url,hit.kind)&&(
+    private fun videoCandidate(hit:Found):Boolean = !RegistrationMedia.pictureResult(hit.url,hit.kind,hit.referer)&&(
         PeerTubeResultPolicy.isVideoWatch(hit.url)&&hit.source=="PeerTube" ||
             SearchRanking.videoDiscoveryCandidate(RankedHit(hit.title,hit.url,hit.source,
                 hit.detail,thumbnail=hit.thumbnail,videoEvidence=hit.videoEvidence)))
@@ -339,7 +339,7 @@ object AsterionSearchHub {
 
     internal fun retainedResult(hit:Found,mode:Int):Found?{
         val url=hit.url
-        if(mode<=2&&RegistrationMedia.pictureResult(url,hit.kind))return null
+        if(mode<=2&&RegistrationMedia.pictureResult(url,hit.kind,hit.referer))return null
         if(!stablePublicLink(url)&&!(mode==3&&publicMagnet(url)))return null
         if(hit.title.isBlank()||!publicText(hit.title)||!publicText(hit.filename)||!publicLabel(hit.source)||
             ProviderRetirement.isRetired(url)||ProviderRetirement.isRetired(hit.referer)||

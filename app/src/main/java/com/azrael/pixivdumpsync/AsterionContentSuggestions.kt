@@ -368,7 +368,8 @@ object AsterionContentSuggestions {
             !(AdaptiveProviderActions.isItem(item.kind)||SourceIndexParser.autoOriginal(item)||
                 IndexedMediaQuality.isMedia(item.url,item.title,item.preview,item.area)))return false
         if((RegistrationMedia.videoArea(mode)||item.kind in setOf("video","provider_video"))&&
-            RegistrationMedia.pictureResult(item.url,item.kind))return false
+            (RegistrationMedia.pictureResult(item.url,item.kind,item.source)||
+                RegistrationMedia.pictureOnlyPublisher(item.referer)))return false
         return true
     }
 

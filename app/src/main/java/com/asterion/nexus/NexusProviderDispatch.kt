@@ -37,7 +37,10 @@ internal object NexusProviderDispatch {
         if(exact!=null){
             // A signed URL with a known file suffix is still a file, even
             // when the public server-side URL-import policy rejects its token.
-            if(actual in setOf("VIDEOS","ADULT","HENTAI"))return Route.WEB_VIDEO
+            if(RegistrationMedia.videoArea(actual)){
+                require(RegistrationMedia.mayUseModule(url,actual)){RegistrationMedia.PICTURE_WEBSITE}
+                return Route.WEB_VIDEO
+            }
             if(actual=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL
             return Route.PUBLIC_FILE
         }
@@ -49,7 +52,10 @@ internal object NexusProviderDispatch {
             RegistrationMedia.PICTURE_WEBSITE
         }
         if(SelectedVideoRouter.isSelectedVideo(actual,url,kind))return Route.NATIVE_VIDEO
-        if(kind=="video"||actual=="VIDEOS")return Route.WEB_VIDEO
+        if(kind=="video"||actual=="VIDEOS"){
+            require(!RegistrationMedia.pictureOnlyPublisher(url)){RegistrationMedia.PICTURE_WEBSITE}
+            return Route.WEB_VIDEO
+        }
         require(actual in ModuleOriginalAgents.MODULES||actual in setOf("KOIKATSU","GALLERY","VIDEO")){"No supported acquisition category"}
         return Route.AUTHORIZED_ITEM
     }

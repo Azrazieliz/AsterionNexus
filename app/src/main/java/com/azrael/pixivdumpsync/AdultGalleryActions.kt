@@ -26,7 +26,7 @@ internal object AdultGalleryActions {
         owns(source) && SiteBackfillProfiles.recognizesGalleryPage(source, target)
 
     private fun site(address: String): AlohaSite =
-        AlohaSources.by(AlohaArea.ADULT).firstOrNull {
+        AlohaSources.by(AlohaArea.ARTWORK).firstOrNull {
             owns(it.url) && SiteControls.key(it.url) == SiteControls.key(address)
         } ?: error("Unknown approved adult photo gallery provider")
 

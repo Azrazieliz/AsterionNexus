@@ -28,6 +28,16 @@ internal object RegistrationMedia {
 
     private val photoHosts = setOf("pornpics.com", "girlstop.info", "erosberry.com")
     fun photoPublisher(url: String): Boolean = key(url) in photoHosts
+    // GirlsTop's published image-original CDN is also picture-only.
+    // Exclusion is broader than a gallery grant: never authorize an alias,
+    // a sibling registration, or a new acquisition through this predicate.
+    private val videoExcludedPhotoHosts = photoHosts + "girlstop.top"
+    fun pictureOnlyPublisher(address:String?):Boolean =
+        address?.let(::webUri)?.let{matchesHost(it,videoExcludedPhotoHosts)}==true
+    fun mayUseModule(address:String,area:String):Boolean =
+        !videoArea(area)||!pictureOnlyPublisher(address)
+    fun mayRegisterWebsite(address:String,area:String):Boolean =
+        mayUseModule(address,area)&&(area!="VIDEOS"||videoWatchAddress(address))
 
     private val cosplayHosts=setOf("buondua.net","buondua.com","everia.club","4khd.com",
         "4kgirl.com","kiutaku.com","cosplaytele.com")
@@ -46,7 +56,7 @@ internal object RegistrationMedia {
      * indices are not photo-only providers. */
     fun pictureWebsiteModule(address:String):String?=webUri(address)?.let(::pictureWebsiteModule)
     private fun pictureWebsiteModule(uri:URI):String?=when{
-        matchesHost(uri,photoHosts)||matchesHost(uri,artworkHosts)->"ARTWORK"
+        matchesHost(uri,videoExcludedPhotoHosts)||matchesHost(uri,artworkHosts)->"ARTWORK"
         matchesHost(uri,cosplayHosts)->"COSPLAY"
         else->null
     }
@@ -58,10 +68,11 @@ internal object RegistrationMedia {
         pictureWebsiteModule(it)==null&&!imageFiles.containsMatchIn(it.path.orEmpty())
     }==true
 
-    /** Typed direct video attachments are still legitimate, even on a
-     * gallery publisher. But an image file under /watch/, an old kind=video
-     * label or a photo post URL is not independent video evidence. */
-    fun pictureResult(address:String,kind:String?=null):Boolean{
+    /** A stale kind or movie suffix cannot override a picture-only publisher
+     * or its exact recorded origin. Other mixed/gallery sites may still
+     * publish legitimate direct video attachments. */
+    fun pictureResult(address:String,kind:String?=null,origin:String?=null):Boolean{
+        if(pictureOnlyPublisher(address)||pictureOnlyPublisher(origin))return true
         val uri=webUri(address)
         val path=uri?.path.orEmpty()
         if(imageFiles.containsMatchIn(path))return true
@@ -73,14 +84,18 @@ internal object RegistrationMedia {
     private val videoAreas=setOf("ADULT","HENTAI","VIDEOS")
     fun videoArea(area:String):Boolean=area in videoAreas
     private val monitorAreas=videoAreas+"CREATORS"
-    fun cataloguePlacements(modules:Set<String>):Set<String> =
-        if(modules.any{it in pictureAreas})modules+"VIDEOS" else modules
+    fun cataloguePlacements(modules:Set<String>):Set<String> = when {
+        "ARTWORK" in modules -> modules+videoAreas
+        modules.any{it in pictureAreas} -> modules+"VIDEOS"
+        else -> modules
+    }
 
     // Display placement is separate from route, receipts and scan grants.
     // Correct only the inappropriate Video shelf; keep all other deliberate
     // assignments. Registered picture routes also catch custom publishers
     // without requiring their domain to be in the built-in list.
     fun module(address:String,recipeArea:String,adapter:String,placement:String):String=when{
+        !mayUseModule(address,placement)->"ARTWORK"
         placement!="VIDEOS"->placement
         adapter==AdultGalleryActions.INDEX_ADAPTER->"ARTWORK"
         recipeArea in pictureAreas&&adapter!=AdaptiveProviderActions.PENDING->recipeArea
@@ -89,7 +104,11 @@ internal object RegistrationMedia {
         }?:placement
     }
     fun mayPlace(site:IndexedSource,target:String):Boolean =
-        target!="VIDEOS"||module(site.url,site.area,site.adapter,target)==target
+        module(site.url,site.area,site.adapter,target)==target
+    // A native photo recipe still legitimately stores ADULT in its DB rows.
+    // Generic/adaptive legacy rows on these hosts may not run that recipe.
+    fun catalogueRecipe(site:IndexedSource):Boolean =
+        site.adapter==AdultGalleryActions.INDEX_ADAPTER||mayUseModule(site.url,site.area)
     fun videoRecipe(site:IndexedSource):Boolean =
         site.area in monitorAreas&&site.adapter in setOf("native","generic")&&
             videoWatchAddress(site.url)
@@ -105,7 +124,7 @@ internal object RegistrationMedia {
             webUri(site.url)?.let{!matchesHost(it,artworkHosts)}==true
 
     fun kind(url: String, area: String): MediaKind? = when {
-        photoPublisher(url) -> MediaKind.IMAGE
+        pictureOnlyPublisher(url) -> MediaKind.IMAGE
         area in videoAreas -> MediaKind.VIDEO
         else -> null // A mixed/artwork module alone is not evidence of media kind.
     }

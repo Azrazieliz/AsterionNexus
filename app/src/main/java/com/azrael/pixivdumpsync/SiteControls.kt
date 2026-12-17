@@ -162,7 +162,9 @@ object SiteControls {
             }
         }
         com.asterion.videoflow.VideoDb(app).use{db->
-            db.listWatches().filter{matches(it.address)}.forEach{db.enableWatch(it.id,active&&!adaptive)}
+            db.listWatches().filter{matches(it.address)}.forEach{
+                db.enableWatch(it.id,active&&!adaptive&&!RegistrationMedia.pictureOnlyPublisher(it.address))
+            }
         }
         CreatorArchiveScheduler.reconcile(app,url)
         DownloadStateSignals.catalogChanged(app)

@@ -13,7 +13,8 @@ class AlohaSourcesTest {
         assertTrue(sites.none{it.area==AlohaArea.REFERENCE ||
             it.area==AlohaArea.STUDY || it.area==AlohaArea.ARTWORK})
         assertEquals(5,AlohaSources.by(AlohaArea.COSPLAY).size)
-        assertEquals(23,AlohaSources.by(AlohaArea.ADULT).size)
+        assertEquals(20,AlohaSources.by(AlohaArea.ADULT).size)
+        assertEquals(3,AlohaSources.by(AlohaArea.ARTWORK).size)
         assertTrue(AlohaSources.by(AlohaArea.VIDEOS).isEmpty())
         assertEquals(3,AlohaSources.by(AlohaArea.TORRENTS).size)
         assertEquals(setOf("onejav.com","sukebei.nyaa.si","xxxclub.to"),

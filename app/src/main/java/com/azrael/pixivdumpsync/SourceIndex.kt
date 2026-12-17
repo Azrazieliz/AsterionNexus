@@ -354,7 +354,7 @@ class SourceIndexDb(context:Context):
             val items=results.asSequence().flatMap{(mode,hits)->
                 hits.mapNotNull{hit->
                     if(Thread.currentThread().isInterrupted)throw InterruptedException()
-                    if(mode<=2&&RegistrationMedia.pictureResult(hit.url,hit.kind))return@mapNotNull null
+                    if(mode<=2&&RegistrationMedia.pictureResult(hit.url,hit.kind,hit.referer))return@mapNotNull null
                     AsterionSearchHub.savedMatch(hit,term,mode,now)?.takeUnless{
                         NexusSourceScope.covered(registered,it.url,it.source,it.referer)
                     }
@@ -424,7 +424,8 @@ class SourceIndexDb(context:Context):
 
     private fun watchedItem(c:android.database.Cursor,seed:DiscoverySeed):IndexedItem?{
         val indexed=discoveryItem(c)
-        if(seed.mode<=2&&RegistrationMedia.pictureResult(indexed.url,indexed.kind))return null
+        if(seed.mode<=2&&(RegistrationMedia.pictureResult(indexed.url,indexed.kind,indexed.source)||
+            RegistrationMedia.pictureOnlyPublisher(indexed.referer)))return null
         // A registered publisher supersedes public guesses, not vice versa.
         if(c.getInt(14)==0)return indexed
         val mode=seed.mode
@@ -504,7 +505,7 @@ class SourceIndexDb(context:Context):
      * inspection never returns. Pending rows have no acquisition authority. */
     internal fun registerPendingAdaptive(url:String,name:String,area:String):IndexedSource{
         require(area in AdaptiveProviderRouting.areas)
-        require(area!="VIDEOS"||RegistrationMedia.videoWatchAddress(url)){RegistrationMedia.PICTURE_WEBSITE}
+        require(RegistrationMedia.mayRegisterWebsite(url,area)){RegistrationMedia.PICTURE_WEBSITE}
         require(!ProviderRetirement.isRetired(url)&&AdaptiveProviderActions.websiteAddress(url)?.toString()==url)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
@@ -992,7 +993,7 @@ class SourceIndexDb(context:Context):
     internal fun sourcesForArea(area:String?):List<IndexedSource>{
         val all=sources()
         if(area==null||area=="ALL")return all
-        return all.filter{it.area==area}
+        return all.filter{it.area==area&&RegistrationMedia.mayUseModule(it.url,area)}
     }
 
     fun update(url:String,cursor:String?,error:String?,count:Int,
@@ -1324,7 +1325,7 @@ class SourceIndexDb(context:Context):
     private val directEligible="""discovery_only=0 AND queued=0 AND area='ARTWORK' AND kind='original'"""
     private fun sourceWindows(details:Boolean,area:String?,visit:(List<String>)->Unit){
         if(!details&&area!=null&&area!="ARTWORK")return
-        val query="SELECT url FROM sources WHERE enabled=1 AND "+
+        val query="SELECT url,area FROM sources WHERE enabled=1 AND "+
             (if(details)"adapter='generic'" else "area='ARTWORK' AND adapter IN ('generic','native')")+
             (if(area!=null)" AND area=?" else "")+" ORDER BY url"
         val batch=ArrayList<String>(48)
@@ -1332,6 +1333,7 @@ class SourceIndexDb(context:Context):
             while(c.moveToNext()){
                 if(Thread.currentThread().isInterrupted)throw InterruptedException("Queue read interrupted")
                 val source=c.getString(0)
+                if(!RegistrationMedia.mayUseModule(source,c.getString(1)))continue
                 if(!SiteControls.explicitlyEnabled(signalContext,source)&&
                     !(details&&SiteControls.backfill(signalContext,source)))continue
                 batch.add(source)
@@ -1548,7 +1550,7 @@ class SourceIndexDb(context:Context):
         where.add("entries.discovery_only=0")
         if(modules!=null){
             require(modules.isNotEmpty())
-            // Include legacy Video assignments that could be relocated to
+            // Include legacy video-module assignments that could relocate to
             // this module, then check the exact registered row before paging.
             val placements=RegistrationMedia.cataloguePlacements(modules)
             where.add(moduleExpression("s")+" IN ("+placements.joinToString(","){"?"}+")")
@@ -1584,7 +1586,8 @@ class SourceIndexDb(context:Context):
                 }
                 if(modules!=null&&module !in modules)continue
                 if((videoOnly||modules!=null&&module=="VIDEOS")&&
-                    (!RegistrationMedia.videoWatchAddress(row.source)||RegistrationMedia.pictureResult(row.url,row.kind)))continue
+                    (!RegistrationMedia.videoWatchAddress(row.source)||
+                        RegistrationMedia.pictureResult(row.url,row.kind,row.referer)))continue
                 if(SearchExactness.catalogueMatches(term,row.title,row.filename,row.creators))out.add(row)
             }
         }
@@ -2250,9 +2253,11 @@ object SourceIndex {
         val now=System.currentTimeMillis()
         // Recover an interrupted first enrollment even if it never reached
         // the request journal. Do not reset a retained retry due time.
-        val registrations=SourceIndexDb(context).use{db->db.sources().filter{
-            it.adapter==AdaptiveProviderActions.PENDING&&!ProviderRetirement.isRetired(it.url)
-        }}
+        val sources=SourceIndexDb(context).use{it.sources()}
+        val held=sources.filterNot(RegistrationMedia::catalogueRecipe).mapTo(HashSet()){it.url}
+        val registrations=sources.filter{
+            it.adapter==AdaptiveProviderActions.PENDING&&it.url !in held&&!ProviderRetirement.isRetired(it.url)
+        }
         val stopped=registrations.filter(PendingAdaptation::stopped).map{it.url}.toSet()
         return synchronized(prefs){
             val missing=registrations.map{it.url}.filterNot{it in stopped||prefs.contains(it)}
@@ -2262,7 +2267,8 @@ object SourceIndex {
                 check(edit.commit()){"Unable to retain adaptation continuation"}
             }
             prefs.all.mapNotNull{(address,value)->
-                if(address in stopped || (!address.startsWith("https://")&&!address.startsWith("http://")))null
+                if(address in stopped || address in held ||
+                    (!address.startsWith("https://")&&!address.startsWith("http://")))null
                 else (value as? Long)?.let{address to it}
             }.filter{(address,stamp)->!dueOnly||checkDue(context,address,stamp)<=now}
                 .sortedWith(compareBy<Pair<String,Long>>{checkDue(context,it.first,it.second)}
@@ -2322,8 +2328,11 @@ object SourceIndex {
                 "https://novelbuddy.com/home","https://novelbuddy.me/home")
             for(site in AlohaSources.all){
                 val ownsFeed=site.host in setOf("onejav.com","sukebei.nyaa.si","xxxclub.to")
-                db.add(site.url,site.name,site.area.name,when {
-                    AdultGalleryActions.owns(site.url) -> AdultGalleryActions.INDEX_ADAPTER
+                // Retain the gallery parser/receipt recipe; its catalogue
+                // placement is independent and now always defaults to Artwork.
+                val photo=AdultGalleryActions.owns(site.url)
+                db.add(site.url,site.name,if(photo) "ADULT" else site.area.name,when {
+                    photo -> AdultGalleryActions.INDEX_ADAPTER
                     ownsFeed || site.host in AlohaSources.alreadyIntegratedHosts -> "native"
                     else -> "generic"
                 })
@@ -2423,7 +2432,7 @@ object SourceIndex {
         // permission to reschedule an infinite catch-up loop.
         return SourceIndexDb(context).use{db->
             val sources=db.sources()
-            sources.any{it.enabled&&it.adapter in catalogAdapters &&
+            sources.any{it.enabled&&it.adapter in catalogAdapters&&RegistrationMedia.catalogueRecipe(it) &&
                 !it.historyComplete&&!it.cursor.isNullOrBlank() && it.error.isNullOrBlank() &&
                 SiteControls.backfill(context,it.url)} ||
                 db.hasPendingDetails()||db.hasPendingDirect()
@@ -2484,7 +2493,8 @@ object SourceIndex {
                 ensure(context)
                 val sites=SourceIndexDb(context).use{db->
                     val all=db.sources().filter{
-                        it.area==area && SourceIndexParser.safe(it.url)
+                        it.area==area && SourceIndexParser.safe(it.url) &&
+                             RegistrationMedia.mayUseModule(it.url,area)
                     }.distinctBy{SiteControls.registrationKey(it.url)}
                     if(area=="COSPLAY")for(site in all){
                         if(site.adapter=="native" &&
@@ -2537,7 +2547,8 @@ object SourceIndex {
     fun refreshSitePreview(context:Context,area:String,address:String,
                            finished:(Boolean)->Unit={}) {
         thread(name="asterion-single-site-preview"){
-            if(ProviderRetirement.isRetired(address) || !AppPower.enabled(context)){ finished(false); return@thread }
+            if(ProviderRetirement.isRetired(address) || !AppPower.enabled(context) ||
+                !RegistrationMedia.mayUseModule(address,area)){ finished(false); return@thread }
             ensure(context)
             val source=SourceIndexDb(context).use{db->
                 val candidates=db.sources().filter{it.area==area}
@@ -2599,7 +2610,7 @@ object SourceIndex {
         if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return false
         val source=SourceIndexDb(app).use{db->db.exactSource(address)}
             ?:return false
-        if(source.adapter==AdaptiveProviderActions.PENDING)return false
+        if(source.adapter==AdaptiveProviderActions.PENDING||!RegistrationMedia.catalogueRecipe(source))return false
         if(!manual && (!source.enabled || source.adapter !in catalogAdapters))return false
         if(!manual){
             // Preserve the targeted nature of a live check. A non-manual
@@ -2680,7 +2691,7 @@ object SourceIndex {
         if(source==null||ProviderRetirement.isRetired(address)){
             finishCheck(context,address,stamp);return
         }
-        if(PendingAdaptation.stopped(source))return
+        if(PendingAdaptation.stopped(source)||!RegistrationMedia.catalogueRecipe(source))return
         if(source.adapter==AdaptiveProviderActions.ADAPTER&&source.historyComplete&&
             requests(context).getLong("adaptation:"+address,-1L)==stamp){
             finishCheck(context,address,stamp);return
@@ -2721,7 +2732,7 @@ object SourceIndex {
                 NameCrawler.due(context,stop)
             }
             val all=SourceIndexDb(context).use{it.sourcesForArea(area).filter{source->
-                source.enabled && source.adapter in catalogAdapters &&
+                source.enabled&&source.adapter in catalogAdapters&&RegistrationMedia.catalogueRecipe(source)&&
                     (SiteControls.sync(context,source.url) ||
                         !source.historyComplete&&SiteControls.backfill(context,source.url))
             }}
@@ -2939,6 +2950,7 @@ object SourceIndex {
             db.exactSource(address)
         }?:error("Site is not registered")
         require(source.adapter in catalogAdapters){"This provider uses a native scanner"}
+        require(RegistrationMedia.catalogueRecipe(source)){RegistrationMedia.PICTURE_WEBSITE}
         try{
             scanOne(context,source,stop,true)
             // Dedicated gallery providers are only indexed here. All their
@@ -3081,6 +3093,7 @@ object SourceIndex {
     private fun scanOne(context:Context,source:IndexedSource,
                         stop:()->Boolean={false},manual:Boolean=false,previewOnly:Boolean=false){
         if(ProviderRetirement.isRetired(source.url))return
+        require(RegistrationMedia.catalogueRecipe(source)){RegistrationMedia.PICTURE_WEBSITE}
         if(!AdultGalleryActions.automaticCatalogAllowed(source.url))
             throw IllegalStateException(AdultGalleryActions.AUTOMATION_RESTRICTED)
         if(source.adapter==AdaptiveProviderActions.PENDING){

@@ -249,7 +249,7 @@ internal object AdaptiveProviderActions {
         require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
         val parsed=requireNotNull(websiteAddress(address)){CLEAN_WEBSITE}
         val seed=parsed.toString()
-        require(area!="VIDEOS"||RegistrationMedia.videoWatchAddress(seed)){RegistrationMedia.PICTURE_WEBSITE}
+        require(RegistrationMedia.mayRegisterWebsite(seed,area)){RegistrationMedia.PICTURE_WEBSITE}
         require(inspectable(seed)){"Choose a website, not a file or restricted address"}
         val choices=registeredChoices(context,seed)
         check(choices.size<=1){AMBIGUOUS_REGISTRATION}

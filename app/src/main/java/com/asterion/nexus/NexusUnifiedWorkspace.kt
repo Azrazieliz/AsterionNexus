@@ -908,7 +908,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 return
             }
             val area=when{
-                AdultGalleryActions.isAlbum(query,query)->"ADULT"
+                AdultGalleryActions.isAlbum(query,query)->"ARTWORK"
                 ApprovedCosplayActions.isApprovedSelection(query)->"COSPLAY"
                 SelectedVideoRouter.isSelectedVideo("VIDEOS",query)->"VIDEOS"
                 else->null
@@ -1348,7 +1348,8 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
 internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     if(reviewCurrentPost)SourceIndexParser.TEMPORARY_ORIGINAL else if(queued)"Already submitted to native engine" else kind,
     providerName?:source,web=url,
-    preview=preview,area=area,kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
+    preview=preview,area=if(com.azrael.pixivdumpsync.RegistrationMedia.mayUseModule(source,area)) area else "ARTWORK",
+    kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
     filename=filename,creators=creators,publisherBook=publisherBook,reviewCurrentPost=reviewCurrentPost)
 
 /** Every candidate either reaches an existing original resolver/queue or reports

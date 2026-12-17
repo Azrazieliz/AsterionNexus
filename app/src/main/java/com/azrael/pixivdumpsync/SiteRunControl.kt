@@ -53,7 +53,7 @@ object SiteRunControl {
         val url=value.substring(split+1)
         if(area !in setOf("ADULT","HENTAI","VIDEOS","CREATORS","COSPLAY",
                 "ASSETS","STUDIO","MMD","LIVE2D","ANIMATION","MODS","BOOKS",
-                "COMICS") || !SourceIndexParser.safe(url))return null
+                "COMICS") || !SourceIndexParser.safe(url) || !RegistrationMedia.mayUseModule(url,area))return null
         return area to url
     }
     @Synchronized private fun requests(context:Context):Set<String> =
@@ -72,8 +72,8 @@ object SiteRunControl {
         check(edit.commit()){"Unable to retain exact manual request"}
     }
     private fun pendingFor(context:Context,url:String):Boolean=
-        requests(context).any{it.substringAfter('\t',"")==key(url)}
-    fun hasPending(context:Context)=requests(context).isNotEmpty()
+        requests(context).any{decode(it)?.second==key(url)}
+    fun hasPending(context:Context)=requests(context).any{decode(it)!=null}
     private fun record(context:Context,url:String,state:String,message:String){
         val id=key(url)
         context.getSharedPreferences(PREFS,0).edit()
@@ -138,7 +138,7 @@ object SiteRunControl {
             area !in setOf("ADULT","HENTAI","VIDEOS","CREATORS","COSPLAY",
                 "ASSETS","STUDIO","MMD","LIVE2D","ANIMATION","MODS",
                 "BOOKS","COMICS") || !SourceIndexParser.safe(address) ||
-            ProviderRetirement.isRetired(address))return false
+            ProviderRetirement.isRetired(address) || !RegistrationMedia.mayUseModule(address,area))return false
         val app=context.applicationContext
         val source=currentSource(app,address,area)
         if(source?.adapter==AdaptiveProviderActions.ADAPTER){

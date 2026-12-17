@@ -123,7 +123,7 @@ internal object NexusOnlineFederationPolicy{
     fun video(row:NexusUnifiedEntry):Boolean {
         // A module is not a MIME type. Keep gallery cards out of video
         // presentation, including retained rows with the old ADULT area.
-        if(RegistrationMedia.pictureResult(row.web.orEmpty(),row.kind))return false
+        if(RegistrationMedia.pictureResult(row.web.orEmpty(),row.kind,row.origin))return false
         if(row.kind=="video"||row.kind=="provider_video")return true
         return row.area in setOf("VIDEOS","ADULT","HENTAI")&&
             RegistrationMedia.pictureWebsiteModule(row.origin)==null
@@ -206,7 +206,7 @@ internal object NexusOnlineFederationPolicy{
 
     fun decode(mode:Int,row:JSONObject):NexusUnifiedEntry?{
         val url=row.optString("url")
-        if(mode<=2&&RegistrationMedia.pictureResult(url,row.optString("kind")))return null
+        if(mode<=2&&RegistrationMedia.pictureResult(url,row.optString("kind"),row.optString("referer")))return null
         if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url)||
             com.azrael.pixivdumpsync.ProviderRetirement.isRetired(row.optString("referer")))return null
         if(!url.startsWith("https://")&&!url.startsWith("magnet:?xt=urn:btih:",true))return null

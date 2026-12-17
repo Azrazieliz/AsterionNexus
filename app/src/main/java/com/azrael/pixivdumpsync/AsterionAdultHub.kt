@@ -31,14 +31,15 @@ object AsterionAdultHub {
         val existing=SourceIndex.status(a,area)
         for(site in approved){
             val host=SiteControls.key(site.url)
-            if(host.isNotBlank() && !ProviderRetirement.isRetired(site.url))results[host]=Site(site.name,site.url,
+            if(host.isNotBlank() && !ProviderRetirement.isRetired(site.url) &&
+                RegistrationMedia.mayUseModule(site.url,area))results[host]=Site(site.name,site.url,
                 SiteRunControl.matchingSource(site.url,area,existing))
         }
         for(site in existing){
             val host=SiteControls.key(site.url)
             if(host.isNotBlank() && host !in results &&
                 host !in setOf("xxxclub.to","onejav.com","sukebei.nyaa.si") &&
-                !ProviderRetirement.isRetired(site.url))
+                !ProviderRetirement.isRetired(site.url) && RegistrationMedia.mayUseModule(site.url,area))
                 results[host]=Site(site.name,site.url,site)
         }
         return results.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER){it.name})
@@ -152,7 +153,7 @@ object AsterionAdultHub {
         val scheduled=java.util.concurrent.atomic.AtomicBoolean()
         fun fingerprint():Int{
             val sources=SourceIndexDb(a).use{db->
-                db.sources().filter{it.area==area}.map{
+                db.sources().filter{it.moduleArea==area&&RegistrationMedia.mayUseModule(it.url,area)}.map{
                     listOf(it.url,it.lastCheck.toString(),
                         it.discovered.toString(),it.error.orEmpty())
                 }

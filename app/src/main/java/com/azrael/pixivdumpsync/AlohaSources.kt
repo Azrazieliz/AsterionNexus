@@ -53,9 +53,9 @@ Jav Guru|https://jav.guru/|ADULT
 Roshy JAV|https://roshy.tv/category/decensored-6/|ADULT
 TaiAV|https://taiav.com/cn/|ADULT
 JAVIDEO|https://javideo.net/en/|ADULT
-PornPics|https://www.pornpics.com/|ADULT
-GirlsTop|https://en.girlstop.info/|ADULT
-ErosBerry|https://erosberry.com/|ADULT
+PornPics|https://www.pornpics.com/|ARTWORK
+GirlsTop|https://en.girlstop.info/|ARTWORK
+ErosBerry|https://erosberry.com/|ARTWORK
 XXXClub|https://xxxclub.to/|TORRENTS
 OneJAV|https://onejav.com/|TORRENTS
 Hentai Bros|https://hentaibros.net/|HENTAI
@@ -133,6 +133,10 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
     }
 
     private fun monitor(a:Activity,site:AlohaSite,status:TextView){
+        if(AdultGalleryActions.owns(site.url)){
+            status.text=AdultGalleryActions.checkNew(a,site.url)
+            return
+        }
         when(site.area){
             AlohaArea.COSPLAY,AlohaArea.ARTWORK->{
                 // Pixiv is an account-specific native engine, not a generic GalleryFlow site.
@@ -154,14 +158,7 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
                     }
                 }
             }
-            AlohaArea.ADULT->{
-                if(AdultGalleryActions.owns(site.url)){
-                    status.text=AdultGalleryActions.checkNew(a,site.url)
-                    return
-                }
-                monitorVideo(a,site,status)
-            }
-            AlohaArea.VIDEOS,AlohaArea.HENTAI->monitorVideo(a,site,status)
+            AlohaArea.ADULT,AlohaArea.VIDEOS,AlohaArea.HENTAI->monitorVideo(a,site,status)
             AlohaArea.ASSETS->{
                 if(site.host=="db.bepis.moe"){
                     a.startActivity(Intent(a,KoikatsuCardActivity::class.java))
