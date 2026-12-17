@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -224,6 +226,9 @@ internal fun <T> NexusAdaptiveGallery(
     val pending=remember(anchorScope,density){mutableStateMapOf<Int,Pair<String,Float>>()}
     var geometryEpoch by remember(anchorScope){mutableIntStateOf(0)}
     var pinching by remember{mutableStateOf(false)}
+    // isScrollInProgress is false during the press/slop interval. Don't
+    // reflow a tile underneath a pending tap or long-press in that interval.
+    var touching by remember{mutableStateOf(false)}
     val layout=remember(plannedKeys,density,geometryEpoch,anchorScope){
         NexusGalleryRows.layout(previous[0],plannedKeys,density){index->
             NexusGalleryRows.known(plannedKeys[index],initialRatio(entries[index]))
@@ -240,10 +245,10 @@ internal fun <T> NexusAdaptiveGallery(
     var anchorOffset by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableIntStateOf(0)}
     val requestAnchorPage by rememberUpdatedState(onMissingAnchor)
     LaunchedEffect(list,layout,anchorScope){
-        snapshotFlow{pending.isNotEmpty()&&!pinching&&!list.isScrollInProgress}.collectLatest{idle->
+        snapshotFlow{pending.isNotEmpty()&&!touching&&!list.isScrollInProgress}.collectLatest{idle->
             if(!idle)return@collectLatest
             kotlinx.coroutines.delay(160L)
-            if(pinching||list.isScrollInProgress)return@collectLatest
+            if(touching||list.isScrollInProgress)return@collectLatest
             val corrected=NexusGalleryRows.measuredLayout(layout,pending.toMap())
             pending.clear()
             if(corrected!==layout){
@@ -261,7 +266,7 @@ internal fun <T> NexusAdaptiveGallery(
     }
     LaunchedEffect(list,rows,keys,entriesComplete,restoreCanPage,anchorScope){
         val prior=anchorKey
-        if(prior!=null&&!list.isScrollInProgress){
+        if(prior!=null&&(!touching||pinching)&&!list.isScrollInProgress){
             val row=NexusGalleryRows.anchorRow(keys,rows,prior)
             if(row>=0){
                 if(row!=list.firstVisibleItemIndex||anchorOffset!=list.firstVisibleItemScrollOffset)
@@ -297,7 +302,7 @@ internal fun <T> NexusAdaptiveGallery(
     LaunchedEffect(list,rows,keys,deviceEdges!=null){
         if(deviceEdges==null)return@LaunchedEffect
         snapshotFlow{
-            if(pinching||list.isScrollInProgress||anchorKey?.let{it !in keys}==true)null
+            if(touching||list.isScrollInProgress||anchorKey?.let{it !in keys}==true)null
             else list.layoutInfo.visibleItemsInfo.mapNotNull{visible->
                 rows.getOrNull(visible.index)?.takeIf{visible.key=="row:"+keys[it.start]}
             }.takeIf{it.isNotEmpty()}?.let{it.first().start to it.last().end-1}
@@ -343,21 +348,29 @@ internal fun <T> NexusAdaptiveGallery(
         val width=maxWidth
         LazyColumn(state=list,modifier=Modifier.fillMaxSize().pointerInput(Unit){
             awaitEachGesture{
+                awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                touching=true
                 var zoom=1f
                 try{
                     do{
-                        val event=awaitPointerEvent()
+                        // Leave single-finger taps and scrolling entirely to
+                        // the child. After a second contact, cancel its press
+                        // and keep both the lift and trailing finger in this
+                        // stream so they cannot activate a newly laid-out tile.
+                        val event=awaitPointerEvent(PointerEventPass.Initial)
                         if(event.changes.count{it.pressed}>=2){
                             pinching=true
-                            zoom*=event.calculateZoom()
+                            val factor=event.calculateZoom()
+                            if(factor.isFinite()&&factor>0f)zoom*=factor
                             if(zoom>=1.24f||zoom<=.81f){
-                                updateDensity((currentDensity+if(zoom>=1.24f)-1 else 1).coerceIn(2,5))
+                                val next=(currentDensity+if(zoom>=1.24f)-1 else 1).coerceIn(2,5)
+                                if(next!=currentDensity)updateDensity(next)
                                 zoom=1f
                             }
-                            event.changes.forEach{it.consume()}
                         }
+                        if(pinching)event.changes.forEach{it.consume()}
                     }while(event.changes.any{it.pressed})
-                }finally{pinching=false}
+                }finally{pinching=false;touching=false}
             }
         },verticalArrangement=Arrangement.spacedBy(1.dp),contentPadding=contentPadding){
             items(count=rows.size,key={index->"row:"+keys[rows[index].start]}){index->

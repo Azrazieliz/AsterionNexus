@@ -721,15 +721,14 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val gestures=Modifier.fillMaxSize()
             .pointerInput(item.key){
                 awaitEachGesture{
-                    awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-                    var ownsTransform=scale>1.01f
-                    var multiTouch=false
+                    val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                    val contact=NexusImageContact(viewConfiguration.touchSlop)
                     do{
                         val event=awaitPointerEvent(PointerEventPass.Initial)
                         val pressed=event.changes.count{it.pressed}
-                        if(pressed>=2)multiTouch=true
-                        ownsTransform=NexusReaderPagePolicy.transformOwnsMotion(ownsTransform,pressed,scale)
-                        if(ownsTransform){
+                        val deltaFromDown=event.changes.firstOrNull{it.id==down.id}
+                            ?.let{it.position-down.position}?:Offset.Zero
+                        if(contact.ownsMotion(pressed,scale,deltaFromDown.x,deltaFromDown.y)){
                             if(pressed>=1){
                                 val zoom=if(pressed>=2)event.calculateZoom() else 1f
                                 val delta=event.calculatePan()
@@ -738,7 +737,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                             }
                             // Once a pinch owns the stream, even its last finger
                             // cannot accidentally page after returning to 1x.
-                            event.changes.filter{multiTouch||it.position!=it.previousPosition}.forEach{it.consume()}
+                            event.changes.forEach{it.consume()}
                         }
                     }while(event.changes.any{it.pressed})
                 }

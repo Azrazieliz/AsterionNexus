@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -886,7 +887,10 @@ private fun NexusHome(
     var toolGroup by remember{mutableStateOf("")}
     var chromeVisible by remember{mutableStateOf(true)}
     var afterMovement by remember{mutableStateOf(false)}
+    // Only the idle timer observes these. Starting a press must not force a
+    // fresh composition of the entire workspace under the user's finger.
     var interaction by remember{mutableIntStateOf(0)}
+    var inContact by remember{mutableStateOf(false)}
     val requestChrome:()->Unit=remember{{
         afterMovement=false;chromeVisible=true;interaction++
     }}
@@ -1037,8 +1041,9 @@ private fun NexusHome(
                 // Only actual content movement can hide the chrome. A
                 // rejected edge drag, zoom or programmatic restore must not
                 // consume the gesture or hide the navigation unexpectedly.
-                if(!compactStart&&!searchOpen&&(kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
-                    (source==NestedScrollSource.UserInput||afterMovement)){
+                if(!compactStart&&!searchOpen&&!showMore&&!showTools&&chromeVisible&&
+                    (kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
+                    source==NestedScrollSource.UserInput){
                     afterMovement=true
                     chromeVisible=false;showMore=false;showTools=false;toolGroup=""
                 }
@@ -1056,11 +1061,17 @@ private fun NexusHome(
     val focused=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val timeout=androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)?:4000L
-    LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,interaction,timeout){
+    LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,timeout){
         if(!compactHome&&chromeVisible&&!showMore&&!showTools&&!showSearch&&focused){
-            kotlinx.coroutines.delay(timeout)
-            afterMovement=false
-            chromeVisible=false
+            snapshotFlow{interaction to inContact}.collectLatest{(epoch,pressed)->
+                if(!pressed){
+                    kotlinx.coroutines.delay(timeout)
+                    if(!inContact&&epoch==interaction&&!showMore&&!showTools){
+                        afterMovement=false
+                        chromeVisible=false
+                    }
+                }
+            }
         }
     }
     // A one-time cue at the first idle hide, not a permanent tutorial,
@@ -1266,45 +1277,60 @@ private fun NexusHome(
             }
         }
     }
-    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible),
+    // Action rows in Astra, Review, Suggestions and Downloads are part of
+    // the workspace, not floating media overlays. Never unmount those rows
+    // when the user scrolls across a button rail, or while a menu is open.
+    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(!librarySearch||chromeVisible)),
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
-            if(!compactStart&&!searchOpen){
+            if(!compactStart&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
                 afterMovement=true
                 chromeVisible=false;showMore=false;showTools=false;toolGroup=""
             }
         }){
     // Measure both pills and content inside the same system/cutout viewport.
     // Original viewer windows remain independently immersive.
-    BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).safeDrawingPadding().nestedScroll(scrollObserver)
-        .pointerInput(showSearch,compactHome){
+    BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).safeDrawingPadding()
+        .pointerInput(section,showSearch,compactHome){
             if(!compactHome&&!showSearch)awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-                if(chromeVisible){interaction++;return@awaitEachGesture}
-                // Start inside the app, not in Android's edge-back strip. Never
-                // take a consumed horizontal page swipe or a two-finger zoom.
-                val fromLeft=down.position.x
-                val edge=minOf(fromLeft,size.width-fromLeft)
-                val swipeZone=!(edge<24.dp.toPx()||edge>56.dp.toPx())
-                val direction=if(fromLeft<size.width/2f)1f else -1f
-                var still=true
-                while(true){
-                    val event=awaitPointerEvent(PointerEventPass.Final)
-                    val point=event.changes.singleOrNull()?:break
-                    if(point.id!=down.id||point.isConsumed)break
-                    val delta=point.position-down.position
-                    if(delta.getDistance()>viewConfiguration.touchSlop)still=false
-                    if(!point.pressed){
-                        // Never double-dispatch an ordinary tap to the chrome
-                        // and an item, nor interpret a cancelled drag as a tap.
-                        if(still&&!down.isConsumed&&event.type==androidx.compose.ui.input.pointer.PointerEventType.Release&&
-                            point.uptimeMillis-down.uptimeMillis in 0L until viewConfiguration.longPressTimeoutMillis)
-                            requestChrome()
-                        break
-                    }
-                    if(!swipeZone&&!still)break
-                    if(kotlin.math.abs(delta.y)>24.dp.toPx())break
-                    if(swipeZone&&direction*delta.x>=48.dp.toPx()){requestChrome();break}
+                inContact=true
+                try{
+                    val startedVisible=chromeVisible
+                    // Final pass lets scroll/pager/AndroidView recognizers get
+                    // first refusal. DOWN alone does not establish drag ownership.
+                    val initial=awaitPointerEvent(PointerEventPass.Final)
+                    val gesture=NexusNavigationGesture(down.position.x,size.width.toFloat(),1.dp.toPx(),
+                        viewConfiguration.touchSlop,viewConfiguration.longPressTimeoutMillis,down.isConsumed)
+                    if(initial.changes.size!=1)gesture.cancel()
+                    do{
+                        val event=awaitPointerEvent(PointerEventPass.Final)
+                        val point=event.changes.singleOrNull()
+                        if(point==null||point.id!=down.id||showMore||showTools||startedVisible!=chromeVisible){
+                            gesture.cancel()
+                        }else{
+                            val delta=point.position-down.position
+                            when(gesture.observe(delta.x,delta.y,point.uptimeMillis-down.uptimeMillis,
+                                point.isConsumed,point.pressed,
+                                event.type==androidx.compose.ui.input.pointer.PointerEventType.Release,
+                                allowInward=!startedVisible)){
+                                NexusNavigationGesture.Action.INWARD->{
+                                    // Cancel a pending tile click only after the
+                                    // child has declined this actual edge drag.
+                                    point.consume()
+                                    requestChrome()
+                                }
+                                NexusNavigationGesture.Action.EMPTY_TAP->{
+                                    if(startedVisible){afterMovement=true;chromeVisible=false}
+                                    else requestChrome()
+                                }
+                                NexusNavigationGesture.Action.NONE->Unit
+                            }
+                        }
+                    }while(event.changes.any{it.pressed})
+                }finally{
+                    inContact=false
+                    interaction++
                 }
             }
         }
@@ -1317,12 +1343,10 @@ private fun NexusHome(
             })
         }}){
         val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
-        val transientBottom=when{
-            compactHome||showSearch||!chromeVisible->0.dp
-            stackedChrome->120.dp
-            else->64.dp
-        }
-        Column(Modifier.fillMaxSize().padding(bottom=transientBottom)){
+        // The bottom pills float. Never change pager size or list constraints
+        // in response to a scroll delta. Only observe the workspace itself:
+        // scrolling a narrow navigation rail must not remove it mid-gesture.
+        Column(Modifier.fillMaxSize().nestedScroll(scrollObserver)){
             if(librarySearch&&showSearch){
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -1336,7 +1360,7 @@ private fun NexusHome(
                         NexusActionMark("Close",MutedColor,18,"Close search")
                     }},modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
                     shape=RoundedCornerShape(15.dp))
-            }else if(librarySearch&&searchSession&&chromeVisible){
+            }else if(librarySearch&&searchSession){
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                     Row(Modifier.weight(1f).heightIn(min=48.dp)
                         .clickable(onClickLabel="Edit folder search"){editingSearch=true}
@@ -1634,7 +1658,7 @@ private fun NexusHome(
     }
 }
 
-internal val LocalNexusChromeVisible=staticCompositionLocalOf{true}
+internal val LocalNexusChromeVisible=compositionLocalOf{true}
 internal val LocalNexusRequestChrome=staticCompositionLocalOf<()->Unit>{{}}
 internal val LocalNexusContentInteraction=staticCompositionLocalOf<()->Unit>{{}}
 
