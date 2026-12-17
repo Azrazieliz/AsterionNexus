@@ -143,4 +143,44 @@ class NexusOnlineFederationPolicyTest{
         assertEquals(2,prior.hits.size)
         assertEquals(3,refreshed.hits.size)
     }
+    @Test fun fourIncompletePagesRetainProvenMatchesAndIndependentContinuation(){
+        val query="Moon study"
+        val proved=NexusUnifiedEntry("Earlier match","","Fixture index",web="https://publisher.example/earlier",
+            area="VIDEOS",kind="video")
+        val routes=(0..3).associateWith{page->listOf(com.azrael.pixivdumpsync.SearchRoutePage(
+            "fixture",true,1,"observed-$page"))}
+        val prior=NexusPublicResults.View(hits=listOf(proved),last=3,more=true,
+            errors=(0..3).associateWith{listOf("A route did not respond")},pages=routes,responded=1,empty=false)
+        val timed=prior.failed(2,"Search deadline reached. Retry this exact page.")
+        assertEquals(prior.hits,timed.hits)
+        assertEquals(prior.last,timed.last)
+        assertEquals(prior.pages,timed.pages)
+        assertEquals(listOf(0,1,2,3),NexusOnlineFederationPolicy.retryPlan(mapOf(0 to timed.errors.keys))[0])
+        assertEquals(4,NexusOnlineFederationPolicy.continuation(true,false,timed.last,timed.more,timed.errors.keys))
+        val retry=JSONObject().put("query",query).put("mode",0).put("page",1).put("searched",1)
+            .put("items",JSONArray().put(JSONObject().put("title","Recovered match")
+                .put("url","https://publisher.example/recovered").put("source","Fixture index")))
+            .put("errors",JSONArray()).put("route_pages",JSONArray().put(JSONObject()
+                .put("id","fixture").put("paged",true).put("count",1).put("fingerprint","observed-1")))
+        val recovered=NexusPublicResults(0,query,timed).apply{accept(retry,1)}.view()
+        assertEquals(setOf(0,2,3),recovered.errors.keys)
+        assertEquals(3,recovered.last)
+        assertTrue(recovered.more)
+        assertEquals(listOf(proved.title,"Recovered match"),recovered.hits.map{it.title})
+        assertEquals(listOf(proved),prior.hits)
+    }
+
+    @Test fun anEmptyIncompleteCategoryOffersExactRetryWithoutInventingMatches(){
+        val state=NexusPublicResults.View().failed(0,"Search deadline reached. Retry this exact page.")
+        assertTrue(state.hits.isEmpty())
+        assertEquals(-1,state.last)
+        assertEquals(listOf(0),NexusOnlineFederationPolicy.retryPlan(mapOf(4 to state.errors.keys))[4])
+        assertNull(NexusOnlineFederationPolicy.continuation(true,false,state.last,state.more,state.errors.keys))
+        assertTrue(NexusOnlineFederationPolicy.showInOverview(0,false,state.more,false,true,true))
+        val hidden=state.failed(0,"https://private.example/item?token=hidden")
+        assertFalse(hidden.errors.toString().contains("https://"))
+        assertFalse(hidden.errors.toString().contains("token="))
+        assertTrue(NexusOnlineFederationPolicy.needsReceiptRetry(false,false,false,"Saved results took too long to read"))
+    }
+
 }

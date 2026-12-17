@@ -1538,7 +1538,8 @@ class SourceIndexDb(context:Context):
      * No publisher access or acquisition is performed by this local query. */
     internal fun nexusCatalogueSlice(term:String,modules:Set<String>?,source:String?,
             after:SourceIndex.NexusCatalogueCursor?,limit:Int,
-            videoOnly:Boolean=false):SourceIndex.NexusCatalogueSlice{
+            videoOnly:Boolean=false,signal:android.os.CancellationSignal?=null):SourceIndex.NexusCatalogueSlice{
+        signal?.throwIfCanceled()
         val pageSize=limit.coerceIn(1,250)
         val scanLimit=2048
         val out=ArrayList<IndexedItem>(pageSize)
@@ -1569,8 +1570,9 @@ class SourceIndexDb(context:Context):
         var inspected=0
         var last:SourceIndex.NexusCatalogueCursor?=null
         var more=false
-        readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+        readableDatabase.rawQuery(sql,args.toTypedArray(),signal).use{c->
             while(c.moveToNext()){
+                signal?.throwIfCanceled()
                 if(Thread.currentThread().isInterrupted)throw InterruptedException("Catalogue query cancelled")
                 if(inspected>=scanLimit||out.size>=pageSize){more=true;break}
                 val row=bookProjection(c,16,discoveryItem(c))
@@ -3236,18 +3238,20 @@ object SourceIndex {
     data class NexusCatalogueCursor(val discoveredAt:Long,val url:String)
     data class NexusCatalogueSlice(val entries:List<IndexedItem>,val next:NexusCatalogueCursor?,val scanned:Int)
     fun nexusCatalogueSlice(context:Context,term:String,area:String,source:String?,
-                            after:NexusCatalogueCursor?,limit:Int=100):NexusCatalogueSlice =
+                            after:NexusCatalogueCursor?,limit:Int=100,
+                            signal:android.os.CancellationSignal?=null):NexusCatalogueSlice =
         SourceIndexDb(context).use{db->
             val modules=area.takeUnless{it=="ALL"}?.let{setOf(it)}
-            db.nexusCatalogueSlice(term.trim().take(180),modules,source,after,limit)
+            db.nexusCatalogueSlice(term.trim().take(180),modules,source,after,limit,signal=signal)
         }
     /** Bound every search and catalogue page to the same live registered
      * placement. Video-only web search excludes picture results in the
      * intentionally mixed Porn website category as well. */
     internal fun retainedWebsiteSlice(context:Context,term:String,modules:Set<String>?,
-            after:NexusCatalogueCursor?,limit:Int,videoOnly:Boolean=false):NexusCatalogueSlice =
+            after:NexusCatalogueCursor?,limit:Int,videoOnly:Boolean=false,
+            signal:android.os.CancellationSignal?=null):NexusCatalogueSlice =
         SourceIndexDb(context).use{db->
-            db.nexusCatalogueSlice(term.trim().take(180),modules,null,after,limit,videoOnly=videoOnly)
+            db.nexusCatalogueSlice(term.trim().take(180),modules,null,after,limit,videoOnly=videoOnly,signal=signal)
         }
     fun nexusPage(context:Context,term:String,area:String?=null,source:String?=null,offset:Int=0,
                   limit:Int=100,unqueuedOnly:Boolean=false):List<IndexedItem> =

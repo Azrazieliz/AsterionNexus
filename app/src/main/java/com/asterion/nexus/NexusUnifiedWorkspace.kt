@@ -514,6 +514,8 @@ private fun NexusPrivateSearch(
         submitted=query;request++
     }
     Column(Modifier.fillMaxSize()){
+        Text("Library · searches connected originals and saved indexes. This query is not sent to public search providers.",
+            color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=3.dp))
         if(visual){
             TextButton(onClick={visual=false}){Text("Back to Library search")}
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),
@@ -641,9 +643,9 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         activeSearch=scope.launch{
             try{
                 if(!current())return@launch
-                val result=runInterruptible(Dispatchers.IO){
+                val result=NexusSearchTasks.publicWeb.await(30_000L){
                     KeywordSources.generalWeb(ctx,request.query,request.first)
-                }
+                }?:throw java.util.concurrent.TimeoutException("Public web page deadline")
                 if(!current())return@launch
                 val before=hits.size
                 hits=request.merge(hits,result)
@@ -659,7 +661,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             catch(_:Exception){
                 if(current()){
                     // Keep the attempted ordinal and all earlier hits on a transport failure.
-                    if(request.first==1L)webAction=request.copy(retry=true)
+                    webAction=request.copy(retry=true)
                     nextPageFailed=true
                     status=when{
                         hits.isEmpty()->"Public web search unavailable"
@@ -1053,16 +1055,17 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     val visibleSelectionId by rememberUpdatedState(selectionId)
     val visibleHits by rememberUpdatedState(shown)
     Column(Modifier.fillMaxSize()){
-        Text(if(onlineMode==8)"Public web · searches an independent general index; no automatic registration or download." else "Search once · sends this query to online providers. Only watched searches repeat.",
+        Text(if(onlineMode==8)"Public web · an independent general index. No automatic registration or download."
+            else "Category providers · searches public provider indexes and saved website catalogues. Library search stays separate.",
             color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
-                placeholder={Text(if(onlineMode==8)"Search public websites" else "Search External or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
+                placeholder={Text(if(onlineMode==8)"Search public websites" else "Search category providers or enter a website",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!loading&&!onlineSearching){focus.clearFocus();submit()}}),
                 trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
                     Box{
-                        NexusFloatingAction("Filter","External search type and filters"){modesOpen=true}
+                        NexusFloatingAction("Filter","Category providers or Public web"){modesOpen=true}
                         DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
                             DropdownMenuItem(text={Text("Watched searches")},onClick={modesOpen=false;manageWatches=true})
                             modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
@@ -1601,7 +1604,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     FeedBatch(page.picks.map{it.suggestionEntry()},emptyList(),page.hasMore,
                         scanned=page.scanned,recommendationNext=page.next)
                 }else{
-                    val page=SourceIndex.nexusCatalogueSlice(app,feedKey.query,feedKey.area,feedKey.source,cursor)
+                    val page=SourceIndex.nexusCatalogueSlice(app,feedKey.query,feedKey.area,feedKey.source,cursor,signal=cancel)
                     check(page.next==null||page.next!=cursor){"Catalogue cursor did not advance"}
                     val sources=if(first||feedKey.source!=null)SourceIndex.status(app,feedKey.area) else previousSources
                     FeedBatch(page.entries.map{it.nexusEntry()},sources,page.next!=null,page.next,page.scanned)
@@ -1665,7 +1668,13 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         refreshingOnline=true
         onlineRefresh=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             try{
-                val report=runInterruptible(Dispatchers.IO){SourceIndex.refreshNexusDiscovery(ctx,selectedArea)}
+                val report=NexusSearchTasks.watched.await(40_000L){
+                    SourceIndex.refreshNexusDiscovery(ctx,selectedArea)
+                }
+                if(report==null){
+                    onlineMessage="Watched search check timed out. Saved results are kept; retry explicitly."
+                    return@launch
+                }
                 onlineMessage=name+" · "+when{
                     report.alreadyRunning->"A catalog refresh is already active"
                     report.checked==0&&report.failed==0->"No watched searches checked"

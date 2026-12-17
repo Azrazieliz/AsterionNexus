@@ -891,7 +891,9 @@ private fun NexusHome(
     // fresh composition of the entire workspace under the user's finger.
     var interaction by remember{mutableIntStateOf(0)}
     var inContact by remember{mutableStateOf(false)}
+    var hideAfterContact by remember{mutableStateOf(false)}
     val requestChrome:()->Unit=remember{{
+        hideAfterContact=false
         afterMovement=false;chromeVisible=true;interaction++
     }}
     val applicationAudio=rememberNexusPlaybackAudio()
@@ -1044,8 +1046,11 @@ private fun NexusHome(
                 if(!compactStart&&!searchOpen&&!showMore&&!showTools&&chromeVisible&&
                     (kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
                     source==NestedScrollSource.UserInput){
-                    afterMovement=true
-                    chromeVisible=false;showMore=false;showTools=false;toolGroup=""
+                    // Keep the same hit targets mounted until the entire
+                    // contact ends. A scroll can begin over a floating control
+                    // before its child recognizer decides ownership.
+                    if(inContact)hideAfterContact=true
+                    else{afterMovement=true;chromeVisible=false}
                 }
                 return Offset.Zero
             }
@@ -1273,8 +1278,8 @@ private fun NexusHome(
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
             if(!compactStart&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
-                afterMovement=true
-                chromeVisible=false;showMore=false;showTools=false;toolGroup=""
+                if(inContact)hideAfterContact=true
+                else{afterMovement=true;chromeVisible=false}
             }
         }){
     // Measure both pills and content inside the same system/cutout viewport.
@@ -1284,6 +1289,8 @@ private fun NexusHome(
             if(!compactHome&&!showSearch)awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 inContact=true
+                hideAfterContact=false
+                var released=false
                 try{
                     val startedVisible=chromeVisible
                     // Final pass lets scroll/pager/AndroidView recognizers get
@@ -1316,9 +1323,15 @@ private fun NexusHome(
                                 NexusNavigationGesture.Action.NONE->Unit
                             }
                         }
+                        if(event.changes.none{it.pressed}&&
+                            event.type==androidx.compose.ui.input.pointer.PointerEventType.Release)released=true
                     }while(event.changes.any{it.pressed})
                 }finally{
                     inContact=false
+                    if(released&&hideAfterContact&&!showMore&&!showTools){
+                        afterMovement=true;chromeVisible=false
+                    }
+                    hideAfterContact=false
                     interaction++
                 }
             }
