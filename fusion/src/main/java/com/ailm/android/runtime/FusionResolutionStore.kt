@@ -84,17 +84,20 @@ internal class FusionResolutionStore(
     } + ") AND (" + NexusArtworkCatalogStore.ELIGIBLE_SCOPE + ")"
 
     fun countAutomationImages(forceAll: Boolean = false, failedOnly: Boolean = false,
-        afterImportedOrder: Long? = null, afterImageId: Int? = null): Int {
+        afterImportedOrder: Long? = null, afterImageId: Int? = null,
+        pass: AutomationSourcePolicy.Cursor? = null): Int {
         val predicate = eligibleAutomationRows(forceAll, failedOnly)
         val joins = if (forceAll && !failedOnly) "" else """
             LEFT JOIN fusion_automation_state s ON s.image_id = i.image_id
             LEFT JOIN ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} fp ON fp.image_id = i.image_id
         """.trimIndent()
         require((afterImportedOrder == null) == (afterImageId == null))
-        val cursor = if (afterImportedOrder == null) "" else
-            " AND i.imported_order>=? AND (i.imported_order>? OR (i.imported_order=? AND i.image_id>?))"
-        val args = if (afterImportedOrder == null) emptyArray() else arrayOf(
-            afterImportedOrder.toString(), afterImportedOrder.toString(), afterImportedOrder.toString(), afterImageId.toString())
+        require(pass == null || afterImportedOrder == null)
+        val position = pass ?: if (afterImportedOrder == null) null else
+            AutomationSourcePolicy.Cursor(AutomationSourcePolicy.Key(afterImportedOrder, requireNotNull(afterImageId)))
+        val suffix = position?.selection()
+        val cursor = if (suffix == null) "" else " AND " + suffix.where
+        val args = suffix?.args ?: emptyArray()
         return database.readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM images i $joins WHERE ($predicate)$cursor",
             args,
@@ -111,6 +114,8 @@ internal class FusionResolutionStore(
         afterImageId: Int,
         limit: Int,
         failedOnly: Boolean = false,
+        independent: AutomationSourcePolicy.Key? = null,
+        independentOnly: Boolean = false,
     ): List<AutomationImageCandidate> {
         val predicate = eligibleAutomationRows(forceAll, failedOnly)
         val joins = if (forceAll && !failedOnly) "" else """
@@ -118,23 +123,20 @@ internal class FusionResolutionStore(
             LEFT JOIN ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} fp ON fp.image_id = i.image_id
         """.trimIndent()
         val bounded = limit.coerceIn(1, 64)
+        val main = AutomationSourcePolicy.Key(afterImportedOrder, afterImageId)
+        val selection = AutomationSourcePolicy.Cursor(main, independent ?: main).selection(independentOnly)
         val sql = """
             SELECT i.image_id, i.imported_order, i.uri
             FROM images i
             $joins
-            WHERE ($predicate)
-                AND i.imported_order >= ?
-                AND (
-                    i.imported_order > ? OR
-                    (i.imported_order = ? AND i.image_id > ?)
-                )
+            WHERE ($predicate) AND ${selection.where}
             ORDER BY i.imported_order ASC, i.image_id ASC
             LIMIT ?
         """.trimIndent()
         return buildList {
             database.readableDatabase.rawQuery(
                 sql,
-                arrayOf(afterImportedOrder.toString(), afterImportedOrder.toString(), afterImportedOrder.toString(), afterImageId.toString(), bounded.toString()),
+                selection.args + bounded.toString(),
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     add(AutomationImageCandidate(

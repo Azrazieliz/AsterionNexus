@@ -1,0 +1,111 @@
+package com.ailm.android.runtime
+
+/** Host → Fusion signal. An unverified original never authorizes inference
+ * or a replacement of prior identity, even when a transport error is nested. */
+class ArtworkOriginalIntegrityException(cause: Throwable? = null) :
+    java.io.IOException("Artwork original integrity mismatch", cause)
+
+/** An unreachable TeraBox host is not evidence about an individual image.
+ * Only actual transport failures enter the alternate keyset. Integrity errors,
+ * missing documents, owner revocation and failures in other providers keep
+ * their ordinary per-original handling. */
+internal object AutomationSourcePolicy {
+    const val DNS = "cloud_dns"
+    const val CONNECTION = "cloud_connection"
+    const val READS = "source_reads"
+    const val INTEGRITY = "original_integrity_mismatch"
+    private const val DOCUMENTS = "content://com.asterion.nexus.terabox.documents/"
+    private const val CLOUD = "(COALESCE(i.uri,'') LIKE '$DOCUMENTS%' OR COALESCE(i.uri,'') LIKE 'terabox:%')"
+    fun isCloud(uri: String): Boolean =
+        uri.startsWith(DOCUMENTS, ignoreCase = true) || uri.startsWith("terabox:", ignoreCase = true)
+
+    fun transportFailure(uri: String, error: Throwable): String? {
+        if (!isCloud(uri)) return null
+        var cause: Throwable? = error
+        repeat(8) {
+            val current = cause ?: return null
+            when (current) {
+                is java.net.UnknownHostException -> return DNS
+                is java.net.ConnectException, is java.net.NoRouteToHostException -> return CONNECTION
+                is SecurityException, is ArtworkOriginalIntegrityException, is java.io.FileNotFoundException,
+                is java.io.InterruptedIOException -> return null
+            }
+            cause = current.cause
+        }
+        return null
+    }
+
+    fun unavailable(code: String): Boolean = code == DNS || code == CONNECTION
+
+    /** This generation's first unread cloud image is never passed by the
+     * main cursor. Independent rows may run ahead during an outage. Keep the
+     * second high-water mark with the same commit, even for force-all runs. */
+    data class Key(val order: Long, val id: Int) : Comparable<Key> {
+        override fun compareTo(other: Key): Int =
+            compareValuesBy(this, other, Key::order, Key::id)
+    }
+    data class Selection(val where: String, val args: Array<String>)
+    data class Cursor(val main: Key, val independent: Key = main) {
+        init { require(independent >= main) }
+
+        fun advance(next: Key, independentOnly: Boolean, cloud: Boolean): Cursor {
+            require(next > main && (cloud || next > independent))
+            if (independentOnly) {
+                require(!cloud)
+                return copy(independent = next)
+            }
+            return Cursor(next, maxOf(independent, next))
+        }
+
+        /** Count and page use precisely the same eligibility suffix.
+         * In a normal pass this is the original single indexed keyset. */
+        fun selection(independentOnly: Boolean = false): Selection {
+            val args = mutableListOf<String>()
+            fun after(position: Key): String {
+                val order = position.order.toString()
+                args.addAll(listOf(order, order, order, position.id.toString()))
+                return "(i.imported_order>=? AND (i.imported_order>? OR (i.imported_order=? AND i.image_id>?)))"
+            }
+            val sql = when {
+                independentOnly -> after(independent) + " AND NOT " + CLOUD
+                independent > main -> after(main) + " AND (" + CLOUD + " OR " + after(independent) + ")"
+                else -> after(main)
+            }
+            return Selection(sql, args.toTypedArray())
+        }
+    }
+
+    fun cursor(checkpoint: Map<String, Any>): Cursor {
+        val main = Key((checkpoint["cursor_order"] as? Number)?.toLong() ?: -1L,
+            (checkpoint["cursor_id"] as? Number)?.toInt() ?: 0)
+        val order = (checkpoint["independent_order"] as? Number)?.toLong()
+        val id = (checkpoint["independent_id"] as? Number)?.toInt()
+        require((order == null) == (id == null))
+        return Cursor(main, if (order != null && id != null) Key(order, id) else main)
+    }
+
+    fun retryDelaySeconds(streak: Int): Long = 30L shl streak.coerceIn(0, 3)
+
+    /** Old requests already sleeping in WorkManager have no typed marker.
+     * Permit the exact legacy source-wait state, not generic "queued". */
+    fun waitingReason(snapshot: Map<String, Any>): String? {
+        if (snapshot["automation_status"] != "queued") return null
+        return when (snapshot["automation_source_wait"]) {
+            DNS -> DNS
+            CONNECTION -> CONNECTION
+            READS -> READS
+            else -> if (snapshot["automation_message"]?.toString()?.startsWith(
+                "Five source reads were deferred. Continuing from the saved checkpoint after backoff.") == true)
+                READS else null
+        }
+    }
+    fun mayRetry(snapshot: Map<String, Any>, saved: Map<String, Any>, expected: Long,
+                 observedUpdate: Long, ownerPaused: Boolean): Boolean =
+        waitingReason(snapshot) != null && observedUpdate > 0L &&
+            snapshot["automation_updated_at_ms"] == observedUpdate &&
+            !ownerPaused && expected >= 0L && snapshot["automation_generation"] == expected &&
+            saved["checkpoint_present"] == true &&
+            ((saved["cursor_id"] as? Number)?.toInt() ?: -1) >= 0 &&
+            saved["force_all"] is Boolean && saved["failed_only"] is Boolean &&
+            !(saved["force_all"] == true && saved["failed_only"] == true)
+}

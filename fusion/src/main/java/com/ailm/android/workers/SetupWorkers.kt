@@ -33,6 +33,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.ailm.android.runtime.AutomationStartPolicy
+import com.ailm.android.runtime.AutomationSourcePolicy
 import com.ailm.android.runtime.StandaloneRuntime
 
 /** Operates independently of the Activity, including while the screen is off. */
@@ -485,10 +486,9 @@ class LibraryAutomationWorker(
                 // retain the incomplete catalogue as a separate dependency.
                 val catalogueComplete = preparation["ok"] == true
                 catalogueContinuation=!catalogueComplete&&preparation["continuation_ready"]==true
-                val remaining = StandaloneRuntime.countAutomationImages(forceAll,
+                val remaining = StandaloneRuntime.countAutomationPass(forceAll,
                     failedOnly = beforeCatalog["failed_only"] == true,
-                    afterImportedOrder = (beforeCatalog["cursor_order"] as? Number)?.toLong() ?: -1L,
-                    afterImageId = (beforeCatalog["cursor_id"] as? Number)?.toInt() ?: 0)
+                    pass = AutomationSourcePolicy.cursor(beforeCatalog))
                 val processed = (current["automation_processed"] as? Number)?.toInt() ?: 0
                 val message = when {
                     !catalogueComplete -> "Catalogue incomplete; independent indexed work continues. " +
@@ -514,8 +514,10 @@ class LibraryAutomationWorker(
             val initial = StandaloneRuntime.automationStatus()
             val checkpoint = StandaloneRuntime.automationCheckpoint()
             val catalogMessage = checkpoint["catalog_message"]?.toString().orEmpty()
-            var cursorOrder = (checkpoint["cursor_order"] as? Number)?.toLong() ?: -1L
-            var cursorId = (checkpoint["cursor_id"] as? Number)?.toInt() ?: 0
+            var pass = AutomationSourcePolicy.cursor(checkpoint)
+            var outage = ""
+            fun nextBatch(limit: Int) = StandaloneRuntime.automationPassBatch(
+                forceAll, pass, limit, independentOnly = outage.isNotEmpty())
             var total = (initial["automation_total"] as? Number)?.toInt() ?: 0
             var processed = (initial["automation_processed"] as? Number)?.toInt() ?: 0
             var failed = (initial["automation_failed"] as? Number)?.toInt() ?: 0
@@ -525,14 +527,18 @@ class LibraryAutomationWorker(
             var lastFailureSignature = ""
             var consecutiveSourceDeferrals = 0
             var lastSourceFailure = ""
-            fun status(label: String, message: String, imageId: Int = 0, saveCursor: Boolean = false) {
+            fun status(label: String, message: String, imageId: Int = 0, saveCursor: Boolean = false,
+                       wait: String = "") {
                 val published = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation,
                     status = label, total = total, processed = processed, failed = failed,
                     review = review, skipped = skipped, currentImageId = imageId,
                     message = if (catalogMessage.isBlank()) message else "$message $catalogMessage",
-                    cursorOrder = if (saveCursor) cursorOrder else null,
-                    cursorImageId = if (saveCursor) cursorId else null,
+                    cursorOrder = if (saveCursor) pass.main.order else null,
+                    cursorImageId = if (saveCursor) pass.main.id else null,
+                    independentOrder = if (saveCursor) pass.independent.order else null,
+                    independentId = if (saveCursor) pass.independent.id else null,
+                    sourceWait = wait,
                 )
                 if (!published) throw CancellationException("Automation control generation changed")
                 // ADB-accessible counters for production APKs where run-as is
@@ -542,7 +548,37 @@ class LibraryAutomationWorker(
                         "deferred=$skipped currentImageId=$imageId cursorSaved=$saveCursor")
             }
 
+            fun waitForSource(reason: String): Result {
+                // A fresh, bounded continuation keeps actual source progress
+                // from accumulating hours of WorkManager failure backoff.
+                // Keep Android's normal backoff for scheduler/worker errors.
+                val previous = inputData.getInt(SOURCE_WAIT_STREAK, 0).coerceIn(0, 3)
+                val transport = AutomationSourcePolicy.unavailable(reason)
+                val streak = if (transport && pass.main == AutomationSourcePolicy.cursor(checkpoint).main)
+                    previous else 0
+                val delay = AutomationSourcePolicy.retryDelaySeconds(streak)
+                val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
+                    .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation,
+                        SOURCE_WAIT_STREAK to if (transport) streak + 1 else 0))
+                    .setInitialDelay(delay, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                if (!StandaloneRuntime.registerAutomationWork(generation) {
+                    WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                        UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next).result.get()
+                }) return Result.success()
+                val reasonText = when (reason) {
+                    AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
+                    AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
+                    else -> "Several originals could not be read."
+                }
+                val retained = if (transport) "Cloud originals remain pending." else "Saved progress is retained."
+                status("queued", "$reasonText $retained Automatic retry in $delay seconds or later.",
+                    wait = reason)
+                return Result.success()
+            }
+
             fun finishRun(): Result {
+                if (outage.isNotEmpty()) return waitForSource(outage)
                 val cataloguePrepared = StandaloneRuntime.automationCheckpoint()["catalog_prepared"] == true
                 if(!cataloguePrepared&&catalogueContinuation){
                     // Continue the exact retained metadata cursor now; a
@@ -592,7 +628,7 @@ class LibraryAutomationWorker(
                 return Result.failure()
             }
 
-            val firstBatch = StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, BATCH_SIZE)
+            val firstBatch = nextBatch(BATCH_SIZE)
             if (firstBatch.isEmpty()) return finishRun()
 
             val foreground = safeForeground(processed, total, "Preparing library automation")
@@ -627,7 +663,12 @@ class LibraryAutomationWorker(
                     probe=probe+mapOf("message" to
                         "Initial source sample unavailable; retained catalogue and per-original recovery continue.")
                 }
-                if (probe["ready"] == true) {
+                val problem = probe["status"]?.toString().orEmpty()
+                if (AutomationSourcePolicy.unavailable(problem)) {
+                    outage = problem
+                    if (nextBatch(1).isEmpty()) return waitForSource(outage)
+                    status("running", "TeraBox is unavailable. Checking other originals; cloud progress kept.")
+                } else if (probe["ready"] == true) {
                     if (!StandaloneRuntime.markAutomationProbeComplete(generation)) return Result.success()
                 } else if (probe["recoverable"] == true) {
                     // A small inaccessible source sample cannot establish that
@@ -650,10 +691,7 @@ class LibraryAutomationWorker(
                 imagesThisWorker < MAX_IMAGES_PER_WORKER &&
                 SystemClock.elapsedRealtime() - startedAt < SOFT_TIME_SLICE_MS
             ) {
-                val batch = StandaloneRuntime.automationImageBatch(
-                    forceAll, cursorOrder, cursorId,
-                    minOf(BATCH_SIZE, MAX_IMAGES_PER_WORKER - imagesThisWorker),
-                )
+                val batch = nextBatch(minOf(BATCH_SIZE, MAX_IMAGES_PER_WORKER - imagesThisWorker))
                 if (batch.isEmpty()) { finished = true; break }
                 for (candidate in batch) {
                     if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) break
@@ -683,6 +721,22 @@ class LibraryAutomationWorker(
                         !StandaloneRuntime.automationRunIsCurrent(generation)) {
                         return Result.success()
                     }
+                    val cloud = AutomationSourcePolicy.isCloud(candidate.uri)
+                    val problem = result["source_failure_code"]?.toString().orEmpty()
+                    if (result["status"] == "source_offline" && AutomationSourcePolicy.unavailable(problem)) {
+                        // A URI could have moved across partitions after the
+                        // query. Re-read it next time, never account it twice.
+                        if (!cloud) return waitForSource(problem)
+                        outage = problem
+                        consecutiveSourceDeferrals = 0
+                        lastSourceFailure = ""
+                        consecutiveFailures = 0
+                        lastFailureSignature = ""
+                        status("running", "TeraBox is unavailable. Checking other originals; cloud progress kept.")
+                        // Re-read independent work by keyset. The failed
+                        // cloud row and all unread siblings remain pending.
+                        break
+                    }
                     val organization = result["organization"] as? Map<*, *>
                     val outcome = AutomationStartPolicy.imageOutcome(result)
                     if (outcome == AutomationStartPolicy.ImageOutcome.INTERRUPTED) {
@@ -700,7 +754,8 @@ class LibraryAutomationWorker(
                             // Missing Knowledge is a deferred decision, not a
                             // network failure and not an organized original.
                             consecutiveSourceDeferrals = when {
-                                provider.isBlank() || failureCode.isBlank() -> 0
+                                provider.isBlank() || failureCode.isBlank() ||
+                                    failureCode == AutomationSourcePolicy.INTEGRITY -> 0
                                 sourceFailure == lastSourceFailure -> consecutiveSourceDeferrals + 1
                                 else -> 1
                             }
@@ -726,16 +781,15 @@ class LibraryAutomationWorker(
                     }
                     processed++
                     imagesThisWorker++
-                    cursorOrder = candidate.importedOrder
-                    cursorId = imageId
+                    pass = pass.advance(AutomationSourcePolicy.Key(candidate.importedOrder, imageId),
+                        independentOnly = outage.isNotEmpty(), cloud = cloud)
                     // Commit progress + cursor after every complete image. Android
                     // process death or worker restart cannot reset the 300K run.
                     status("running", "Attempted $processed / $total; success ${(processed - failed - skipped - review).coerceAtLeast(0)}, failed $failed, review $review, deferred $skipped.", imageId, saveCursor = true)
                     // A shared DocumentsProvider authority can serve multiple
                     // accounts. Never mark an unread sibling file as attempted.
                     if (consecutiveSourceDeferrals >= 5) {
-                        status("queued", "Five source reads were deferred. Continuing from the saved checkpoint after backoff.", imageId)
-                        return Result.retry()
+                        return waitForSource(outage.ifEmpty { AutomationSourcePolicy.READS })
                     }
                     if (consecutiveFailures >= 3) {
                         status("queued", "Three identical failures; continuing from the saved checkpoint after backoff: $lastFailureSignature", imageId)
@@ -763,7 +817,7 @@ class LibraryAutomationWorker(
                     "checkpoint retained for automatic recovery.")
                 return Result.retry()
             }
-            if (!finished && StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, 1).isEmpty()) finished = true
+            if (!finished && nextBatch(1).isEmpty()) finished = true
             if (finished) {
                 setProgress(workDataOf("processed" to processed, "total" to total,
                     "failed" to failed, "review" to review, "skipped" to skipped))
@@ -939,6 +993,46 @@ class LibraryAutomationWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
         }
+        /** Only a source-waiting generation may be woken by this button.
+         * Do not cancel a running pass or call arbitrary Start. The same
+         * exclusive execution gate fences both fresh and pre-upgrade work. */
+        internal suspend fun retrySourceNow(context: Context, expected: Long, observedUpdate: Long): Boolean =
+            StandaloneRuntime.withAutomationAdmission {
+                if (!automationExecutionGate.tryLock()) return@withAutomationAdmission false
+                try {
+                    val snapshot = StandaloneRuntime.automationStatus()
+                    val saved = StandaloneRuntime.automationCheckpoint()
+                    if (!AutomationSourcePolicy.mayRetry(snapshot, saved, expected, observedUpdate,
+                            StandaloneRuntime.automationPauseRequested())) return@withAutomationAdmission false
+                    // Validate both cursors even when the pass was interrupted
+                    // in the first image. No resetting counts, changing scope
+                    // or acknowledging a read by requesting a retry.
+                    AutomationSourcePolicy.cursor(saved)
+                    if (!StandaloneRuntime.registerAutomationWork(expected) {
+                            ensureRecoveryScheduled(context)
+                        }) return@withAutomationAdmission false
+                    val forceAll = saved["force_all"] == true
+                    fun count(key: String) = (snapshot["automation_" + key] as Number).toInt()
+                    val generation = StandaloneRuntime.prepareAutomationRun(
+                        expectedGeneration = expected, resetCheckpoint = false,
+                        forceAll = forceAll, failedOnly = saved["failed_only"] == true,
+                        total = count("total"), processed = count("processed"),
+                        failed = count("failed"), review = count("review"), skipped = count("skipped"),
+                        message = "Rechecking source access. Saved progress retained.",
+                    ) ?: return@withAutomationAdmission false
+                    val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
+                        .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation))
+                        .build()
+                    StandaloneRuntime.registerAutomationWork(generation) {
+                        WorkManager.getInstance(context).enqueueUniqueWork(
+                            UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, next).result.get()
+                    }
+                } finally {
+                    automationExecutionGate.unlock()
+                }
+            }
+
+        private const val SOURCE_WAIT_STREAK = "source_wait_streak"
         private const val DISCOVERY_WORK_NAME = "asterion_library_automation_startup_discovery"
         private val automationExecutionGate = Mutex()
         const val UNIQUE_WORK_NAME = "asterion_library_automation"
