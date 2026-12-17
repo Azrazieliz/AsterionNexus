@@ -115,6 +115,11 @@ class DeviceTransferSimulation:Instrumentation() {
                         com.asterion.nexus.NexusVisualLessonLibraryFixture.run(this,args,::status)
                         "NEXUS_OFFLINE_VISUAL_LIBRARY_PASS"
                     }
+                    setOf("nexus_art_output_fixture","nexus_expected_revision")->{
+                        require(args.getString("nexus_art_output_fixture")=="true"){"Invalid art output fixture selector"}
+                        com.asterion.nexus.NexusArtOutputFixture.run(this,args,::status)
+                        "NEXUS_OFFLINE_ART_OUTPUT_PREVIEW_PASS"
+                    }
                     else->error("Unsupported or mixed isolated fixture arguments")
                 }
                 status(pass)

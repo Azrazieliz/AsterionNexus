@@ -229,7 +229,7 @@ private fun NexusArtOutputPicture(output:NexusImageComparison.Completed,label:St
 
 @Composable
 private fun NexusArtOutputDetail(output:NexusImageComparison.Completed,label:String,dismiss:()->Unit){
-    val preview=output.originalPreview?:return
+    val caption=output.artPreviewCaption()?:return
     Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false,
         dismissOnClickOutside=false,securePolicy=SecureFlagPolicy.SecureOn)){
         Surface(Modifier.fillMaxSize()){
@@ -240,10 +240,7 @@ private fun NexusArtOutputDetail(output:NexusImageComparison.Completed,label:Str
                     TextButton(onClick=dismiss){Text("Back to comparison")}
                 }
                 NexusArtOutputPicture(output,label,Modifier.weight(1f).fillMaxWidth())
-                Text(if(preview.width==output.width&&preview.height==output.height)
-                    "${output.width} × ${output.height} · Verified output"
-                    else "${output.width} × ${output.height} output · Reduced picture preview",
-                    style=MaterialTheme.typography.bodySmall)
+                Text(caption,style=MaterialTheme.typography.bodySmall)
             }
         }
     }

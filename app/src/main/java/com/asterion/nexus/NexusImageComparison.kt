@@ -131,7 +131,18 @@ internal object NexusImageComparison {
     }
 
     internal class Completed(val sha:String,val width:Int,val height:Int,val pixels:IntArray,
-                             val originalPreview:Bitmap?=null)
+                             val originalPreview:Bitmap?=null){
+        fun artPreviewCaption():String?{
+            val preview=originalPreview?:return null
+            return if(preview.width==width&&preview.height==height)
+                "$width × $height · Verified output"
+            else "$width × $height output · Reduced picture preview"
+        }
+    }
+
+    private fun freeOutputMemory():Long=Runtime.getRuntime().let{
+        (it.maxMemory()-(it.totalMemory()-it.freeMemory())).coerceAtLeast(0L)
+    }
     internal fun complete(native:NativePackage,pin:NexusPrivateReviewSource.Binding,instruction:String,
                           seed:String,knowledge:JSONArray=JSONArray()):Completed=
         completeRaster(native,pin,instruction,seed,knowledge,previewOriginal=false)
@@ -148,25 +159,32 @@ internal object NexusImageComparison {
         val q=JSONObject().put("method","nativeInvoke").put("operation","produce/image")
             .put("revision",pin.revision).put("seed",rng).put("inputs",inputs)
         val raw=native.request(q.toString())
-        val vm=Runtime.getRuntime()
-        fun free()=(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())).coerceAtLeast(0L)
-        require(raw.length.toLong()*16L<=free()){"Insufficient working memory to inspect this production response"}
+        require(raw.length.toLong()*16L<=freeOutputMemory()){"Insufficient working memory to inspect this production response"}
         val reply=JSONObject(raw)
         require(reply.getString("revision")==pin.revision&&reply.getString("namespace")==pin.namespace)
         val artifact=reply.getJSONObject("result").getJSONArray("artifacts").rows().single()
         require(artifact.getString("mime")=="image/png")
         val bytes=artifact.optJSONObject("bytes")?.getJSONArray("nativeBytes")?:artifact.getJSONArray("bytes")
-        require(bytes.length()>0&&bytes.length().toLong()<=free()/4){"Insufficient room to reopen the signed PNG"}
+        require(bytes.length()>0&&bytes.length().toLong()<=freeOutputMemory()/4){"Insufficient room to reopen the signed PNG"}
         val png=ByteArray(bytes.length()){i->
             val value=bytes.get(i)
             require((value is Int||value is Long)&&(value as Number).toLong() in 0L..255L)
             (value as Number).toByte()
         }
+        return decodeVerifiedOutput(png,artifact.getString("sha256"),previewOriginal)
+    }
+
+    /** Decode only the verified payload handed off by the pinned producer.
+     * This bounded byte-input seam neither opens nor publishes a result, and
+     * the digest cannot be substituted by a metadata or grid image check. */
+    internal fun decodeVerifiedOutput(png:ByteArray,expectedSha:String,previewOriginal:Boolean):Completed{
         val sha=p.hex(MessageDigest.getInstance("SHA-256").digest(png))
-        require(sha==artifact.getString("sha256"))
+        require(sha==expectedSha){"The verified output changed"}
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeByteArray(png,0,png.size,options)
-        require(options.outWidth>=2&&options.outHeight>=2&&options.outWidth.toLong()*options.outHeight<=free()/16){
+        require(options.outMimeType=="image/png"){"The verified output is not a PNG"}
+        require(options.outWidth>=2&&options.outHeight>=2&&
+            options.outWidth.toLong()*options.outHeight<=freeOutputMemory()/16){
             "Insufficient working memory for this decoded image"
         }
         val bitmap=checkNotNull(BitmapFactory.decodeByteArray(png,0,png.size))
