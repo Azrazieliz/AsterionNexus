@@ -70,6 +70,18 @@ internal object NexusVisualLessonLibraryFixture {
             check(actual.contentEquals(expected))
             val resumed = NexusVisualLessonSource.detail(c, uri, sha, area, stop, retained = true)
             check(resumed.contentEquals(expected))
+            // The inspected viewport is larger than the supervised lesson
+            // lattice and consists of actual 1:1 positions near the edge.
+            val view = checkNotNull(NexusVisualViewportWindow.at(width, height, 320, 256, width, height, 100_000))
+            check(view.width == 320 && view.height == 256 && view.pixels > 8_192)
+            val actualView = NexusVisualLessonSource.viewport(c, preview, view, stop, retained = true)
+            try {
+                check(actualView.width == 320 && actualView.height == 256)
+                check(actualView.getPixel(area.x - view.left, area.y - view.top) == expected.first())
+                check(actualView.getPixel(width - 1 - view.left, height - 1 - view.top) == expected.last())
+                check(actualView.getPixel(0, 0) == 0xffe6c374.toInt())
+            } finally { actualView.recycle() }
+            status("VISUAL_LIBRARY_ORIGINAL_VIEWPORT_NOT_LESSON_GRID_OBSERVED")
             for (other in listOf(NexusLibraryProvider.uriFor(c, sha), NexusLibraryProvider.uriForItem(c, item),
                 uri.buildUpon().appendQueryParameter("location", item.locationId.toString()).build())) {
                 check(!NexusVisualLessonSource.hasRead(c, other))

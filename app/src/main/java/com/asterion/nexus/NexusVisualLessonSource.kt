@@ -92,8 +92,9 @@ internal object NexusVisualLessonSource {
         inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
     }
 
-    fun preview(c: Context, uri: Uri, profile: String, signal: CancellationSignal, fixed: Crop? = null): Preview =
-        read(c, uri, false, signal, Purpose.PICTURE) { fd, sha ->
+    fun preview(c: Context, uri: Uri, profile: String, signal: CancellationSignal,
+                fixed: Crop? = null, retained: Boolean = false): Preview =
+        read(c, uri, retained, signal, Purpose.PICTURE) { fd, sha ->
             require(profile == "E01" || !NexusVisualLessonLibrary.ownsUri(c, uri))
             NexusVisualLessonVault.allowPreview(c, sha, signal)
             val bounds = options().apply { inJustDecodeBounds = true }
@@ -120,6 +121,39 @@ internal object NexusVisualLessonSource {
             require(thumbnail.width in 1..1024 && thumbnail.height in 1..1024)
             Preview(uri, sha, w, h, thumbnail, chosen.width, chosen.height)
         }
+
+    // One foreground detail allocation at a time. Displaying an original
+    // must not contend with multiple cancelled native region decodes.
+    private val viewportDecoder = java.util.concurrent.Semaphore(1, true)
+
+    @Suppress("DEPRECATION")
+    fun viewport(c: Context, source: Preview, window: NexusVisualViewportWindow,
+                 signal: CancellationSignal, retained: Boolean): Bitmap {
+        window.requireInside(source.width, source.height)
+        var pending: Bitmap? = null
+        viewportDecoder.acquire()
+        try {
+            signal.throwIfCanceled()
+            if (window.pixels > NexusDecodeBudget.region().perDecodePixels)
+                throw Problem("Not enough working memory for this original detail.")
+            return read(c, source.uri, retained, signal, Purpose.RECHECK) { fd, sha ->
+                if (sha != source.sha) throw Problem("The original changed. Reopen this picture.")
+                signal.throwIfCanceled()
+                val decoder = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))
+                try {
+                    require(decoder.width == source.width && decoder.height == source.height)
+                    val rect = Rect(window.left, window.top, window.left + window.width, window.top + window.height)
+                    val bitmap = checkNotNull(decoder.decodeRegion(rect, options()))
+                    pending = bitmap
+                    require(bitmap.width == window.width && bitmap.height == window.height)
+                    bitmap
+                } finally { decoder.recycle() }
+            }
+        } catch (failure: Throwable) {
+            pending?.recycle()
+            throw failure
+        } finally { viewportDecoder.release() }
+    }
 
     /** Scoped to one authorized foreground run. Never caches a source file,
      * a permit, or a right to reuse it. Every hit still requires a fresh

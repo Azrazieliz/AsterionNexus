@@ -280,18 +280,17 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     }
 
     fun locate(uri: Uri, libraryLabel: String? = null) {
-        val nativeDetail = digital || NexusVisualLessonLibrary.ownsUri(app, uri)
         work("Opening your picture…") { signal ->
             val (preview, area, detail) = withContext(Dispatchers.IO) {
                 val image = NexusVisualLessonSource.preview(app, uri, mode.code, signal)
-                val region = if (nativeDetail) image.centered(image.width / 2, image.height / 2) else image.grid
+                val region = image.centered(image.width / 2, image.height / 2)
                 Triple(image, region, NexusVisualLessonSource.detail(app, uri, image.sha, region, signal,
-                    retained = false, frame = if (nativeDetail) null else image.frame))
+                    retained = false))
             }
             signal.throwIfCanceled()
             draft.source = preview
             draft.libraryLabel = libraryLabel
-            draft.detail(area, detail, if (nativeDetail) null else preview.frame)
+            draft.detail(area, detail)
             draft.reserved = emptyList(); draft.names = emptyList(); draft.frozen = null
             draft.page = VisualLessonStep.DETAIL
         }
@@ -589,29 +588,30 @@ private fun VisualLessonArea(draft: NexusPersonalVisualDraft, digital: Boolean, 
     val crop = checkNotNull(draft.crop)
     val frame = draft.frame
     val reduced = source.width != crop.width || source.height != crop.height
-    if (frame != null) {
-        Text(frame.summary(crop))
-        NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Whole picture used for this lesson",
-            Modifier.fillMaxWidth())
-        Text("The file stays unchanged. The preview uses its stored orientation.",
-            style = MaterialTheme.typography.bodyMedium)
+    if (!digital) {
+        NexusVisualOriginalPreview(source, crop.takeIf { frame == null }, idle, { choose(it, null) })
+        if (frame != null) {
+            Text(frame.summary(crop))
+        } else {
+            Text("This lesson uses " + crop.width + " × " + crop.height + " original pixels, starting at column " +
+                (crop.x + 1) + ", row " + (crop.y + 1) + "." +
+                (if (reduced) " The rest of the image is not used for this lesson." else ""),
+                style = MaterialTheme.typography.bodyMedium)
+            if (reduced) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((label, dx, dy) in listOf(Triple("Left", -1, 0), Triple("Right", 1, 0),
+                    Triple("Up", 0, -1), Triple("Down", 0, 1))) {
+                    val area = source.frame.move(crop, dx, dy)
+                    TextButton(enabled = idle && area != crop, onClick = { choose(area, null) }) { Text(label) }
+                }
+            }
+        }
     } else {
-        Text(if (digital) "Tap the area to use for colors. The preview uses the file’s stored orientation."
-            else "Tap a place to edit at original resolution. The file stays unchanged.")
+        Text("Tap the area to use for colors. The preview uses the file’s stored orientation.")
         NexusVisualLessonLocator(source, crop) { choose(it, null) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Selected detail", Modifier.width(96.dp))
-            Text(if (digital) "Choose two colors here for your virtual scene. This isn’t camera calibration."
-                else "This lesson uses the selected " + crop.width + " × " + crop.height +
-                    " pixels, starting at column " + (crop.x + 1) + ", row " + (crop.y + 1) + ". The rest of the picture is not used.",
+            Text("Choose two colors here for your virtual scene. This isn’t camera calibration.",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        }
-        if (!digital && reduced) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((label, dx, dy) in listOf(Triple("Left", -1, 0), Triple("Right", 1, 0),
-                Triple("Up", 0, -1), Triple("Down", 0, 1))) {
-                val area = source.frame.move(crop, dx, dy)
-                TextButton(enabled = idle && area != crop, onClick = { choose(area, null) }) { Text(label) }
-            }
         }
     }
     Button(enabled = idle, onClick = { draft.page = VisualLessonStep.EDIT; draft.status = "" }) {
@@ -636,6 +636,10 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
     val bending = draft.bending
     val guide = draft.guide.takeIf { bending }
     val stroke = if (start != null && end != null && start != end) Line(start, end, draft.ink, guide) else null
+    draft.frame?.takeIf { it.width != crop.width || it.height != crop.height }?.let {
+        Text("Edits below use the ${crop.width} × ${crop.height} lesson grid. The original picture stays unchanged.",
+            style = MaterialTheme.typography.bodySmall)
+    }
     val edited = remember(crop, pixels, stroke) {
         try { stroke?.let { NexusVisualLesson.draw(crop, pixels, it) } } catch (_: Problem) { null }
     }
@@ -700,6 +704,10 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
     val pixels = checkNotNull(draft.pixels)
     val saved = draft.saved
     val teaching = remember(lesson, pixels) { lesson.teaching(pixels) }
+    lesson.frame?.takeIf { it.width != lesson.crop.width || it.height != lesson.crop.height }?.let {
+        Text("Before and after show the ${lesson.crop.width} × ${lesson.crop.height} lesson grid, not the original picture.",
+            style = MaterialTheme.typography.bodySmall)
+    }
     if (lesson.light != null) Text("Virtual light · " + if (lesson.light.brighten) "double brightness" else "half brightness",
         style = MaterialTheme.typography.titleMedium)
     else if (lesson.line?.guide != null) Text("Curved line", style = MaterialTheme.typography.titleMedium)
@@ -731,6 +739,8 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
     if (lesson.frame == null && lesson.light == null)
         Text("Original-size detail: " + lesson.crop.width + " × " + lesson.crop.height + " at column " +
             (lesson.crop.x + 1) + ", row " + (lesson.crop.y + 1) + ".", style = MaterialTheme.typography.bodyMedium)
+    if (lesson.profile == NexusVisualIntake.Profile.IMAGE)
+        NexusVisualRetainedOriginal(lesson, draft.source, retained = saved != null, enabled = idle)
     Text("Reserved for later checks: " + lesson.reserved.size)
     lesson.frozen?.let { frozen ->
         Text(if (frozen.previous.isEmpty()) "Includes your frozen comparison."
