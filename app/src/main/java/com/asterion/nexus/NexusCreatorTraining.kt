@@ -65,6 +65,15 @@ internal object NexusCreatorTraining {
         java.lang.reflect.Modifier.isStatic(method.modifiers) && method.returnType == ByteArray::class.java
     } catch (_: ReflectiveOperationException) { false } catch (_: LinkageError) { false }
 
+    /** A Library-scope allowance requires the stored component ABI. The old
+     * in-memory path cannot attest to a retained signed storage envelope. */
+    fun availableLibraryComponent(): Boolean = try {
+        storedAvailable()
+    } catch (_: ReflectiveOperationException) { false }
+      catch (_: LinkageError) { false }
+      catch (_: SecurityException) { false }
+      catch (_: IllegalArgumentException) { false }
+
     fun continuationAvailable(): Boolean = available() && NexusCreatorSequence.available() && storedAvailable()
 
     fun architectureSourceDigest(c:Context,profile:String):String=

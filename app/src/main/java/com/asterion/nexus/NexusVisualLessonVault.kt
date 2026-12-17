@@ -85,6 +85,7 @@ internal object NexusVisualLessonVault {
             row.getJSONArray("lineage").texts().any { it in pins } ||
             (imported != null && listOf("source", "identity", "work").any { row.getString(it) in pins })
         fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
+        if (NexusLibraryLearningApproval.containsAnyTeachingSha(c, held, signal)) deny()
         val store = NexusIntegratedExecutables
         for (mode in NexusVisualIntake.Profile.entries) {
             signal.throwIfCanceled()

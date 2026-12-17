@@ -26,9 +26,10 @@ class NexusLibraryLearningApprovalTest {
         Pin(id, id.toString(16).padStart(64,'a'), bytes, mime, "registered:2:$id:" + "b".repeat(64))
 
     private fun manifest(pins: List<Pin> = listOf(photo(9), photo(7)), profile: Profile = Profile.DRAWING,
-                         windowEnd: Long = end, budget: Long = 128L shl 20) =
+                         windowEnd: Long = end, budget: Long = 128L shl 20,
+                         recipeVersion: String = NexusLibraryLearningApproval.RECIPE_VERSION) =
         Manifest("fac98763-908e-435b-a6fe-f312c66b4bff", profile, "c".repeat(32) + ":7",
-            "d".repeat(64), digest(owner.public.encoded), budget, now, windowEnd, pins)
+            "d".repeat(64), digest(owner.public.encoded), budget, now, windowEnd, pins, recipeVersion)
 
     private fun signature(m: Manifest) = Signature.getInstance("SHA256withECDSA").run {
         initSign(owner.private); update(m.wire()); sign()
@@ -70,12 +71,22 @@ class NexusLibraryLearningApprovalTest {
         assertTrue(scope.verify(owner.public, proof))
         assertFalse(scope.verify(key().public, proof))
         assertFalse(manifest(budget = scope.approvedStorageBytes + 1).verify(owner.public, proof))
+        assertFalse(manifest(recipeVersion = "nexus-library-native-component/2").verify(owner.public, proof))
         assertFalse(manifest(listOf(photo(9), photo(7, bytes = 1201))).verify(owner.public, proof))
         assertThrows(IllegalArgumentException::class.java) {
             Approval.authenticated(scope, "a".repeat(64), owner.public, proof, now)
         }
         assertThrows(NexusLibraryLearningApproval.Unavailable::class.java) {
             Approval.authenticated(scope, address, owner.public, proof, end)
+        }
+    }
+
+    @Test fun anotherRecipeCannotRunEvenAfterAValidSignature() {
+        val scope = manifest(recipeVersion = "nexus-library-native-component/2")
+        val proof = signature(scope)
+        assertTrue(scope.verify(owner.public, proof))
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java) {
+            Approval.authenticated(scope, digest(scope.wire()), owner.public, proof, now)
         }
     }
 

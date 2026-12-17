@@ -100,6 +100,7 @@ internal object NexusCreatorPersonalVault {
     private fun checkPrior(c:Context,train:Set<String>,held:Set<String>,signal:CancellationSignal) {
         require(train.none { it in held })
         (train+held).forEach { hash(it) }
+        if (NexusLibraryLearningApproval.containsAnyTeachingSha(c, held, signal)) conflict()
         val store=NexusIntegratedExecutables
         for(row in listOfNotNull(store.acquisition(c,"E09"),store.operationalJournal(c,"E09"))) {
             val learned=row.optJSONArray("acquiredRoots") ?: continue

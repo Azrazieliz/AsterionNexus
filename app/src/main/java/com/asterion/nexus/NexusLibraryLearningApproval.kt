@@ -3,19 +3,16 @@ package com.asterion.nexus
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.system.Os
-import android.system.OsConstants
-import android.util.AtomicFile
-import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -43,7 +40,9 @@ import kotlin.coroutines.resumeWithException
 internal object NexusLibraryLearningApproval {
     private const val ALIAS = "nexus.owner.library-component-learning.v1"
     private const val SCHEMA = "nexus.owner-library-component-learning/1"
-    private const val DIRECTORY = "owned-library-component-learning-v1"
+    private const val LEDGER = "owned-library-component-learning-v1.sqlite"
+    const val RECIPE_VERSION = "nexus-library-native-component/1"
+    private val RECIPE = Regex("nexus-library-native-component/[1-9][0-9]{0,8}")
     private const val MAX_WIRE_BYTES = 48_000
     private const val REVIEW_WINDOW = 10L * 60 * 1000
     private const val APPROVAL_WINDOW = 30L * 24 * 60 * 60 * 1000
@@ -59,19 +58,24 @@ internal object NexusLibraryLearningApproval {
     class Unavailable(message: String) : IllegalStateException(message)
 
     enum class Profile(val code: String, val label: String, val objective: String, val format: String,
-                       val mime: Set<String>, val maximumSourceBytes: Long) {
+                       val mime: Set<String>, val maximumSourceBytes: Long, val minimumSourceBytes: Long = 1L) {
         DRAWING("E01", "Drawing", "learn from small original-pixel regions", "PNG or JPEG",
             setOf("image/png", "image/jpeg"), 32L shl 20),
         SCENE("E02", "Realistic images", "learn from small original-pixel regions", "PNG or JPEG",
             setOf("image/png", "image/jpeg"), 32L shl 20),
         WRITING("E07", "Writing", "learn what text follows nearby text", "UTF-8 plain text",
-            setOf("text/plain"), 1L shl 20);
+            setOf("text/plain"), 1L shl 20, 32L);
 
         companion object {
             fun parse(code: String): Profile = entries.firstOrNull { it.code == code }
                 ?: throw Unavailable("This tool doesn’t have a Library learning path.")
         }
     }
+
+    /** E07 uses an independent text-custody scheme. Until its held-out
+     * passage commitments are enforced at both boundaries, it must not enter
+     * this new route just because a plain-text component exists. */
+    fun supports(profile: String): Boolean = profile == Profile.DRAWING.code || profile == Profile.SCENE.code
 
     /** Registered location and immutable content, not a URI grant or a provider id. */
     data class Pin(val locationId: Long, val sha256: String, val length: Long, val mime: String,
@@ -116,19 +120,20 @@ internal object NexusLibraryLearningApproval {
         val approvedStorageBytes: Long,
         val approvedAtUtcMs: Long,
         val expiresAtUtcMs: Long,
-        entries: List<Pin>
+        entries: List<Pin>,
+        val recipeVersion: String = RECIPE_VERSION
     ) {
         val sources: List<Pin> = java.util.Collections.unmodifiableList(entries.toList())
         val batchSize get() = BATCH_SIZE
         init {
-            require(UUID.fromString(id).toString() == id && STAMP.matches(registryRevision))
+            require(UUID.fromString(id).toString() == id && STAMP.matches(registryRevision) && RECIPE.matches(recipeVersion))
             pin(filterSha256); pin(ownerSha256)
             NexusCreatorSpans.range(approvedStorageBytes)
             require(approvedAtUtcMs > 0 && Math.addExact(approvedAtUtcMs, APPROVAL_WINDOW) == expiresAtUtcMs)
             require(sources.size in 1..MAX_ORIGINALS && sources.distinctBy { it.sha256 }.size == sources.size)
             require(approvedStorageBytes >= NexusCreatorSpans.MIN_BYTES * ((sources.size + BATCH_SIZE - 1) / BATCH_SIZE))
             require(sources.zipWithNext().all { (left, right) -> left.locationId > right.locationId })
-            require(sources.all { it.mime in profile.mime && it.length <= profile.maximumSourceBytes })
+            require(sources.all { it.mime in profile.mime && it.length in profile.minimumSourceBytes..profile.maximumSourceBytes })
         }
 
         fun current(now: Long) = now in approvedAtUtcMs until expiresAtUtcMs
@@ -139,6 +144,7 @@ internal object NexusLibraryLearningApproval {
                 out.writeUTF(SCHEMA)
                 out.writeUTF(id)
                 out.writeUTF(profile.code)
+                out.writeUTF(recipeVersion)
                 out.writeUTF(registryRevision)
                 out.writeUTF(filterSha256)
                 out.writeUTF(ownerSha256)
@@ -171,6 +177,7 @@ internal object NexusLibraryLearningApproval {
                     require(input.readUTF() == SCHEMA)
                     val id = input.readUTF()
                     val profile = Profile.parse(input.readUTF())
+                    val recipe = input.readUTF()
                     val stamp = input.readUTF()
                     val filter = input.readUTF()
                     val owner = input.readUTF()
@@ -183,7 +190,7 @@ internal object NexusLibraryLearningApproval {
                     val sources = List(count) {
                         Pin(input.readLong(), input.readUTF(), input.readLong(), input.readUTF(), input.readUTF())
                     }
-                    val result = Manifest(id, profile, stamp, filter, owner, maximum, start, expires, sources)
+                    val result = Manifest(id, profile, stamp, filter, owner, maximum, start, expires, sources, recipe)
                     require(input.read() == -1 && bytes.contentEquals(result.wire()))
                     result
                 }
@@ -193,6 +200,7 @@ internal object NexusLibraryLearningApproval {
 
     class Approval private constructor(private val signed: Manifest, val approvalSha256: String) {
         val profile get() = signed.profile.code
+        val recipeVersion get() = signed.recipeVersion
         val approvedStorageBytes get() = signed.approvedStorageBytes
         val approvedAtUtcMs get() = signed.approvedAtUtcMs
         val expiresAtUtcMs get() = signed.expiresAtUtcMs
@@ -213,6 +221,10 @@ internal object NexusLibraryLearningApproval {
             internal fun authenticated(signed: Manifest, address: String, owner: PublicKey,
                                        proof: ByteArray, now: Long): Approval {
                 require(sha(signed.wire()) == address && signed.verify(owner, proof)) { "The phone approval changed." }
+                if (!supports(signed.profile.code))
+                    throw Unavailable("This tool’s independent review material is not yet isolated from Library learning.")
+                if (signed.recipeVersion != RECIPE_VERSION)
+                    throw Unavailable("This Library approval uses an older learning recipe. Review the scope again.")
                 if (!signed.current(now)) throw Unavailable("This Library approval has expired. Review the scope again.")
                 return Approval(signed, address)
             }
@@ -223,6 +235,14 @@ internal object NexusLibraryLearningApproval {
         require(it.length <= 160 && it.none { ch -> ch.isISOControl() })
     }
 
+    private const val LOCAL_ONLY = """l.source_kind<>'cloud-verified' AND l.source_kind NOT LIKE 'nexus-%'
+       AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)
+       AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)
+       AND NOT EXISTS (SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256)"""
+
+    private fun item(row: android.database.Cursor) = NexusRegistry.Item(row.getLong(0), row.getString(1),
+        row.getString(2), row.getString(3), row.getString(4), row.getString(5), row.getLong(6))
+
     /** Preview does not take a permission, read teaching payloads, refresh an
      * account or resolve a mutable filename to an arbitrary cloud equivalent. */
     fun review(c: Context, profile: String, nameContains: String, maxOriginals: Int,
@@ -230,6 +250,7 @@ internal object NexusLibraryLearningApproval {
         require(maxOriginals in 1..MAX_ORIGINALS)
         NexusCreatorSpans.range(approvedStorageBytes)
         val mode = Profile.parse(profile)
+        if (!supports(profile)) throw Unavailable("Library learning for this tool is not available yet.")
         val filter = canonicalFilter(nameContains)
         val registry = NexusRegistry(c.applicationContext)
         signal.throwIfCanceled()
@@ -244,15 +265,11 @@ internal object NexusLibraryLearningApproval {
             val clauses = """
                 SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length
                 FROM locations l JOIN originals o ON o.sha256=l.sha256
-                WHERE o.mime IN ($binds) AND o.byte_length>0 AND o.byte_length<=CAST(? AS INTEGER)
-                  AND instr(l.display_name,?)>0
-                  AND l.source_kind<>'cloud-verified' AND l.source_kind NOT LIKE 'nexus-%'
-                  AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)
-                  AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)
-                  AND NOT EXISTS (SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256)
+                WHERE o.mime IN ($binds) AND o.byte_length BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER)
+                  AND instr(l.display_name,?)>0 AND $LOCAL_ONLY
                 ORDER BY l.id DESC LIMIT ?
             """.trimIndent()
-            val args = (formatArgs + listOf(mode.maximumSourceBytes.toString(), filter,
+            val args = (formatArgs + listOf(mode.minimumSourceBytes.toString(), mode.maximumSourceBytes.toString(), filter,
                 (MAX_CANDIDATES + 1).toString())).toTypedArray()
             val chosen = ArrayList<Preview>(maxOriginals)
             val added = HashSet<String>(maxOriginals)
@@ -265,8 +282,7 @@ internal object NexusLibraryLearningApproval {
                         limited = true
                         break
                     }
-                    val item = NexusRegistry.Item(rows.getLong(0), rows.getString(1), rows.getString(2),
-                        rows.getString(3), rows.getString(4), rows.getString(5), rows.getLong(6))
+                    val item = item(rows)
                     if (item.sha256 in added) continue
                     // No content opened during review. The executing lane must
                     // verify the exact source's full digest and byte length.
@@ -295,14 +311,63 @@ internal object NexusLibraryLearningApproval {
         }
     }
 
+    /** Exact conjunction reapplied at the approval and execution boundaries.
+     * Newly eligible items and unrelated cloud or catalogue writes cannot
+     * replace a reviewed item or invalidate an otherwise identical selection. */
+    private fun exact(c: Context, selected: List<Pin>, signal: CancellationSignal): List<NexusRegistry.Item> {
+        require(selected.size in 1..MAX_ORIGINALS && selected.map { it.locationId }.distinct().size == selected.size)
+        signal.throwIfCanceled()
+        val registry = NexusRegistry(c.applicationContext)
+        val locations = selected.joinToString(",") { "?" }
+        val args = selected.map { it.locationId.toString() }.toTypedArray()
+        val found = HashMap<Long,NexusRegistry.Item>(selected.size)
+        registry.corpusReadDatabase().use { db ->
+            db.rawQuery("""
+                SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length
+                FROM locations l JOIN originals o ON o.sha256=l.sha256
+                WHERE l.id IN ($locations) AND $LOCAL_ONLY
+            """.trimIndent(), args, signal).use { rows ->
+                while (rows.moveToNext()) {
+                    signal.throwIfCanceled()
+                    val current = item(rows)
+                    found[current.locationId] = current
+                }
+            }
+        }
+        return selected.map { pin ->
+            signal.throwIfCanceled()
+            val current = found[pin.locationId]
+                ?: throw Unavailable("An approved original is no longer saved locally. Nothing was substituted.")
+            if (Pin.capture(current) != pin)
+                throw Unavailable("An approved Library original changed. Nothing was substituted.")
+            try { registry.original(current) }
+            catch (_: IOException) {
+                throw Unavailable("An approved original is no longer saved locally. Nothing was substituted.")
+            }
+            current
+        }
+    }
+
     private fun recheck(c: Context, selected: Review, signal: CancellationSignal) {
         if (System.currentTimeMillis() - selected.capturedAtUtcMs !in 0..REVIEW_WINDOW)
             throw Unavailable("This review is out of date. Refresh the Library selection.")
-        val current = review(c, selected.profile.code, selected.nameContains, selected.maximumOriginals,
-            selected.approvedStorageBytes, signal)
-        if (current.registryRevision != selected.registryRevision || current.entries != selected.entries ||
-                current.selectionLimited != selected.selectionLimited)
+        require(supports(selected.profile.code) && selected.entries.size in 1..selected.maximumOriginals &&
+            selected.entries.all { it.pin.mime in selected.profile.mime &&
+                it.pin.length in selected.profile.minimumSourceBytes..selected.profile.maximumSourceBytes &&
+                it.displayName.contains(selected.nameContains) })
+        val current = exact(c, selected.entries.map { it.pin }, signal)
+        if (current.map { it.displayName } != selected.entries.map { it.displayName })
             throw Unavailable("The Library selection changed. Review it again before approving.")
+    }
+
+    /** Resolves only the approved ordinal; validate the descriptor and full
+     * digest in the caller, which must keep checking consent at native commits. */
+    fun requireBatchSources(c: Context, approvalSha256: String, index: Int,
+                            signal: CancellationSignal): List<NexusRegistry.Item> {
+        val scope = requireActive(c, approvalSha256, signal)
+        val sources = exact(c, scope.batch(index), signal)
+        requireActive(c, approvalSha256, signal)
+        return sources
     }
 
     private fun keystore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -381,7 +446,7 @@ internal object NexusLibraryLearningApproval {
             recheck(app, review, signal)
             if (app.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true)
                 throw Unavailable("Set up a phone screen lock to approve Library learning.")
-            if (!NexusCreatorTraining.available())
+            if (!NexusCreatorTraining.availableLibraryComponent())
                 throw Unavailable("Private component learning is unavailable on this installation.")
             val key = ownerKey(true)
             val now = System.currentTimeMillis()
@@ -410,111 +475,165 @@ internal object NexusLibraryLearningApproval {
                 // No provider opens while holding custody. Repeat the exact local
                 // revision check so the signed roster is not installed from stale metadata.
                 recheck(app, review, signal)
+                if (!signed.current(System.currentTimeMillis()))
+                    throw Unavailable("This Library review expired before the approval was saved.")
                 persist(app, address, signed, proof, signal)
             }
             approval
         }
     }
 
-    private fun root(c: Context, create: Boolean = false): File =
-        File(c.noBackupFilesDir.canonicalFile, DIRECTORY).also { dir ->
-            require(dir.canonicalFile == dir)
-            if (create) require(dir.isDirectory || dir.mkdirs() || dir.isDirectory)
-            require(!dir.exists() || Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS))
+    private fun ledger(c: Context, write: Boolean): SQLiteDatabase? {
+        val path = File(c.noBackupFilesDir.canonicalFile, LEDGER)
+        require(path.canonicalFile == path &&
+            (!path.exists() || Files.isRegularFile(path.toPath(), LinkOption.NOFOLLOW_LINKS)))
+        if (!write && !path.exists()) return null
+        val mode = if (write) SQLiteDatabase.CREATE_IF_NECESSARY else SQLiteDatabase.OPEN_READONLY
+        val db = SQLiteDatabase.openDatabase(path.path, null, mode or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+        try {
+            if (write) {
+                db.setForeignKeyConstraintsEnabled(true)
+                db.beginTransaction()
+                try {
+                    if (db.version == 0) {
+                        db.execSQL("""CREATE TABLE scopes (
+                            address TEXT PRIMARY KEY NOT NULL CHECK(length(address)=64),
+                            profile TEXT NOT NULL, recipe TEXT NOT NULL,
+                            opened INTEGER NOT NULL, expires INTEGER NOT NULL CHECK(expires>opened),
+                            withdrawn INTEGER NOT NULL DEFAULT 0 CHECK(withdrawn IN (0,1)),
+                            scope BLOB NOT NULL CHECK(length(scope) BETWEEN 1 AND $MAX_WIRE_BYTES),
+                            owner_proof BLOB NOT NULL CHECK(length(owner_proof) BETWEEN 8 AND 128),
+                            local_proof BLOB NOT NULL CHECK(length(local_proof) BETWEEN 8 AND 128))""")
+                        db.execSQL("CREATE INDEX scopes_current ON scopes(profile,recipe,withdrawn,opened DESC,address DESC)")
+                        // The reverse direction is efficient without dropping
+                        // old, expired or withdrawn exposure evidence.
+                        db.execSQL("""CREATE TABLE teaching (
+                            sha TEXT NOT NULL CHECK(length(sha)=64),
+                            address TEXT NOT NULL REFERENCES scopes(address) ON DELETE RESTRICT,
+                            PRIMARY KEY(sha,address)) WITHOUT ROWID""")
+                        db.version = 1
+                    }
+                    check(db.version == 1) { "Unsupported Library learning receipt storage." }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+            // An interrupted first-time initialization may leave an empty
+            // SQLite file. It cannot grant consent or be mistaken for a row.
+            if (!write && db.version == 0) {
+                db.close()
+                return null
+            }
+            check(db.version == 1) { "Unsupported Library learning receipt storage." }
+            return db
+        } catch (failure: Throwable) {
+            db.close()
+            throw failure
         }
-
-    private fun child(dir: File, name: String): File = File(dir, name).also { f ->
-        require(f.canonicalFile == f && (!f.exists() || Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS)))
     }
 
-    private fun record(dir: File, address: String): AtomicFile {
-        val leaf = pin(address) + ".receipt"
-        val target = child(dir, leaf)
-        child(dir, "$leaf.bak")
-        child(dir, "$leaf.new")
-        return AtomicFile(target)
+    private fun localEnvelope(raw: ByteArray, proof: ByteArray): ByteArray =
+        "nexus.library-consent-ledger/1\n".toByteArray(Charsets.UTF_8) + raw + proof
+
+    private class Saved(val manifest: Manifest, val ownerProof: ByteArray, val withdrawn: Boolean)
+
+    private fun read(row: android.database.Cursor, address: String): Saved {
+        pin(address)
+        val raw = row.getBlob(0)
+        val ownerProof = row.getBlob(1)
+        val localProof = row.getBlob(2)
+        require(sha(raw) == address && ownerProof.size in 8..128 && localProof.size in 8..128)
+        val manifest = Manifest.read(raw)
+        require(row.getString(3) == manifest.profile.code && row.getString(4) == manifest.recipeVersion &&
+            row.getLong(5) == manifest.approvedAtUtcMs && row.getLong(6) == manifest.expiresAtUtcMs)
+        require(Signature.getInstance("SHA256withECDSA").run {
+            initVerify(NexusExecutableKeys.operator()); update(localEnvelope(raw, ownerProof)); verify(localProof)
+        }) { "Saved Library learning receipt authentication changed." }
+        return Saved(manifest, ownerProof, row.getInt(7) != 0)
     }
 
-    private fun revoked(dir: File, address: String) = child(dir, pin(address) + ".withdrawn")
+    private const val COLUMNS = "s.scope,s.owner_proof,s.local_proof,s.profile,s.recipe,s.opened,s.expires,s.withdrawn"
+
+    private fun find(db: SQLiteDatabase, address: String, signal: CancellationSignal): Saved {
+        pin(address)
+        return db.rawQuery("SELECT $COLUMNS FROM scopes s WHERE s.address=?", arrayOf(address), signal).use { row ->
+            if (!row.moveToFirst()) throw Unavailable("This Library approval is not saved on the phone.")
+            read(row, address)
+        }
+    }
 
     private fun persist(c: Context, address: String, signed: Manifest, proof: ByteArray, signal: CancellationSignal) {
-        val dir = root(c, create = true)
-        val file = record(dir, address)
-        val wire = signed.wire()
-        check(!file.baseFile.exists() && !child(dir, "$address.receipt.bak").exists() && !revoked(dir, address).exists())
-        if (NexusPhoneBudget.spendable(dir) < 3L * wire.size + 4096L)
+        val raw = signed.wire()
+        if (NexusPhoneBudget.spendable(c.noBackupFilesDir) < 3L * raw.size + 16_384L)
             throw Unavailable("Not enough private storage to save this Library approval.")
         signal.throwIfCanceled()
-        // The separate owner key authorizes exactly the scope. The established
-        // operator envelope protects private storage; it can’t extend consent.
-        NexusPhoneReview.save(file, JSONObject().put("schema", SCHEMA)
-            .put("scope", Base64.encodeToString(wire, Base64.NO_WRAP))
-            .put("proof", Base64.encodeToString(proof, Base64.NO_WRAP)))
-        val (readback, signature) = read(dir, address)
-        require(readback.wire().contentEquals(wire) && signature.contentEquals(proof))
-    }
-
-    private fun read(dir: File, address: String): Pair<Manifest, ByteArray> {
-        val file = record(dir, address)
-        if (!file.baseFile.exists()) throw Unavailable("This Library approval is not saved on the phone.")
-        // Receipts are immutable. AtomicFile is only used for the initial
-        // rename; withdrawal never rewrites the document another reader verifies.
-        require(file.baseFile.length() in 1..(2L * MAX_WIRE_BYTES + 512L))
-        val row = checkNotNull(NexusPhoneReview.load(file))
-        require(row.keys().asSequence().toSet() == setOf("schema", "scope", "proof") &&
-            row.getString("schema") == SCHEMA)
-        fun bytes(name: String, maximum: Int): ByteArray {
-            val encoded = row.getString(name)
-            require(encoded.length in 1..(2 * maximum))
-            return Base64.decode(encoded, Base64.NO_WRAP).also {
-                require(it.size in 1..maximum && Base64.encodeToString(it, Base64.NO_WRAP) == encoded)
-            }
+        val localProof = NexusExecutableKeys.sign(localEnvelope(raw, proof))
+        checkNotNull(ledger(c, write = true)).use { db ->
+            db.beginTransaction()
+            try {
+                db.insertOrThrow("scopes",null,ContentValues().apply {
+                    put("address",address)
+                    put("profile",signed.profile.code)
+                    put("recipe",signed.recipeVersion)
+                    put("opened",signed.approvedAtUtcMs)
+                    put("expires",signed.expiresAtUtcMs)
+                    put("scope",raw)
+                    put("owner_proof",proof)
+                    put("local_proof",localProof)
+                })
+                for (p in signed.sources) {
+                    signal.throwIfCanceled()
+                    db.insertOrThrow("teaching",null,ContentValues().apply {
+                        put("sha",p.sha256);put("address",address)
+                    })
+                }
+                val reopened = find(db,address,signal)
+                require(!reopened.withdrawn && reopened.manifest.wire().contentEquals(raw) &&
+                    reopened.ownerProof.contentEquals(proof))
+                signal.throwIfCanceled()
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
         }
-        val raw = bytes("scope", MAX_WIRE_BYTES)
-        require(sha(raw) == address)
-        return Manifest.read(raw) to bytes("proof", 128)
     }
 
     fun requireActive(c: Context, approvalSha256: String, signal: CancellationSignal = CancellationSignal()): Approval {
         signal.throwIfCanceled()
-        val dir = root(c)
-        val withdrawn = revoked(dir, approvalSha256)
-        if (withdrawn.exists()) throw Unavailable("Library learning permission was withdrawn.")
-        val (signed, proof) = read(dir, approvalSha256)
-        val active = Approval.authenticated(signed, approvalSha256, ownerKey(false), proof, System.currentTimeMillis())
-        if (withdrawn.exists()) throw Unavailable("Library learning permission was withdrawn.")
-        signal.throwIfCanceled()
-        return active
-    }
-
-    private fun each(dir: File, signal: CancellationSignal, accept: (String) -> Boolean) {
-        if (!dir.exists()) return
-        Files.newDirectoryStream(dir.toPath(), "*.receipt").use { receipts ->
-            for (file in receipts) {
-                signal.throwIfCanceled()
-                val address = pin(file.fileName.toString().removeSuffix(".receipt"))
-                if (!accept(address)) return
-            }
+        val db = ledger(c, write = false)
+            ?: throw Unavailable("This Library approval is not saved on the phone.")
+        db.use {
+            val row = find(it,approvalSha256,signal)
+            if (row.withdrawn) throw Unavailable("Library learning permission was withdrawn.")
+            val value = Approval.authenticated(row.manifest, approvalSha256, ownerKey(false), row.ownerProof,
+                System.currentTimeMillis())
+            // The caller must repeat this check at its application-owned
+            // boundaries around a non-interruptible native slice.
+            val intact = it.rawQuery("SELECT 1 FROM scopes WHERE address=? AND withdrawn=0",
+                arrayOf(approvalSha256),signal).use { current -> current.moveToFirst() }
+            if (!intact) throw Unavailable("Library learning permission was withdrawn.")
+            signal.throwIfCanceled()
+            return value
         }
     }
 
     /** Saved scopes only. This confers no source rights and does not start work. */
     fun active(c: Context, profile: String, signal: CancellationSignal): List<Approval> {
         val mode = Profile.parse(profile)
-        val dir = root(c)
-        val result = ArrayList<Approval>()
-        each(dir, signal) { address ->
-            if (!revoked(dir, address).exists()) {
-                val (body, proof) = read(dir, address)
-                val now = System.currentTimeMillis()
-                if (body.profile == mode && body.current(now)) {
-                    val approval = Approval.authenticated(body, address, ownerKey(false), proof, now)
-                    if (!revoked(dir, address).exists()) result.add(approval)
+        val now = System.currentTimeMillis()
+        val db = ledger(c, write = false) ?: return emptyList()
+        return db.use {
+            db.rawQuery("SELECT $COLUMNS,s.address FROM scopes s " +
+                "WHERE profile=? AND recipe=? AND withdrawn=0 AND opened<=CAST(? AS INTEGER) AND expires>CAST(? AS INTEGER)" +
+                " ORDER BY opened DESC,address DESC", arrayOf(mode.code, RECIPE_VERSION, now.toString(), now.toString()), signal)
+                .use { rows ->
+                    buildList {
+                        while (rows.moveToNext()) {
+                            signal.throwIfCanceled()
+                            val address = rows.getString(8)
+                            val saved = read(rows,address)
+                            add(Approval.authenticated(saved.manifest,address,ownerKey(false),saved.ownerProof,now))
+                        }
+                    }
                 }
-            }
-            true
         }
-        return result.sortedByDescending { it.approvedAtUtcMs }
     }
 
     /** Call under the shared lesson-custody lease for any new held-out enrollment.
@@ -525,30 +644,42 @@ internal object NexusLibraryLearningApproval {
         containsAnyTeachingSha(c, setOf(sha256), signal)
 
     fun containsAnyTeachingSha(c: Context, hashes: Set<String>, signal: CancellationSignal): Boolean {
-        hashes.forEach { pin(it) }
         if (hashes.isEmpty()) return false
-        val dir = root(c)
-        var found = false
-        each(dir, signal) { address ->
-            found = read(dir, address).first.sources.any { it.sha256 in hashes }
-            !found
+        val db = ledger(c, write = false) ?: return false
+        return db.use {
+            hashes.chunked(128).any { slice ->
+                signal.throwIfCanceled()
+                slice.forEach { pin(it) }
+                val binds = slice.joinToString(",") { "?" }
+                it.rawQuery("SELECT $COLUMNS,s.address,t.sha FROM teaching t JOIN scopes s ON s.address=t.address " +
+                    "WHERE t.sha IN ($binds) LIMIT 1",slice.toTypedArray(),signal).use { row ->
+                    if (!row.moveToFirst()) false else {
+                        val saved = read(row,row.getString(8))
+                        require(saved.manifest.sources.any { p -> p.sha256 == row.getString(9) })
+                        true
+                    }
+                }
+            }
         }
-        return found
     }
 
     /** Local denial is permanent for this exact receipt. It cannot authorize
      * another scope, erase exclusion evidence or reinstate a withdrawn job. */
     fun revoke(c: Context, approvalSha256: String, signal: CancellationSignal) =
         NexusLessonCustody.enroll(c, signal) {
-            val dir = root(c)
-            read(dir, approvalSha256)
-            val denial = revoked(dir, approvalSha256)
-            if (!denial.exists()) {
-                signal.throwIfCanceled()
-                if (!denial.createNewFile() && !denial.isFile)
-                    throw Unavailable("Library learning permission could not be withdrawn.")
+            val db = ledger(c, write = true) ?: throw Unavailable("This Library approval is not saved on the phone.")
+            db.use {
+                db.beginTransaction()
+                try {
+                    val current = find(db,approvalSha256,signal)
+                    if (!current.withdrawn) {
+                        signal.throwIfCanceled()
+                        check(db.update("scopes",ContentValues().apply { put("withdrawn",1) },
+                            "address=? AND withdrawn=0",arrayOf(approvalSha256)) == 1)
+                    }
+                    check(find(db,approvalSha256,signal).withdrawn)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
             }
-            val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
-            try { Os.fsync(fd) } finally { Os.close(fd) }
         }
 }
