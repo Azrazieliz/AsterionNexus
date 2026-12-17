@@ -114,7 +114,7 @@ internal object AdaptiveProviderActions {
         !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(address)
 
     fun canRepair(site:IndexedSource):Boolean =
-        site.area in AdaptiveProviderRouting.areas && inspectable(site.url)
+        site.area in AdaptiveProviderRouting.areas&&RegistrationMedia.catalogueRecipe(site)&&inspectable(site.url)
 
     /** Keep private addresses, signed paths and raw transport failures out of
      * cards and notifications. Only known progress and actionable categories
@@ -359,6 +359,7 @@ internal object AdaptiveProviderActions {
     }
 
     private fun nextPage(context:Context,site:IndexedSource,address:String):Enrollment {
+        check(RegistrationMedia.catalogueRecipe(site)){RegistrationMedia.PICTURE_WEBSITE}
         fun active()=!Thread.currentThread().isInterrupted&&AppPower.enabled(context)
         check(active()){"Resume downloads first"}
         check(!site.historyComplete&&(site.cursor?:site.url)==address&&
@@ -382,6 +383,7 @@ internal object AdaptiveProviderActions {
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
              manual: Boolean, previewOnly: Boolean,maxPages:Int=if(manual)8 else 1,
              commitAllowed:()->Boolean={!stop()}) {
+        check(RegistrationMedia.catalogueRecipe(source)){RegistrationMedia.PICTURE_WEBSITE}
         val adapter = AdaptiveGalleryAdapter(context.applicationContext)
         val visited = linkedSetOf<String>()
         val plan=CatalogPass.plan(manual,previewOnly,SiteControls.sync(context,source.url),
@@ -476,8 +478,12 @@ internal object AdaptiveProviderActions {
             val site=(db.exactSource(source)?:db.exactSource(normalized))
                 ?.takeIf{it.adapter==ADAPTER&&!ProviderRetirement.isRetired(it.url)}
                 ?:error("The provider is no longer registered")
-            if(target!=null)check(db.admittedAdaptiveItems(site.url,listOf(target)).singleOrNull()?.area==site.area){
-                "The selected original is not registered in this provider's module"
+            check(RegistrationMedia.catalogueRecipe(site)){RegistrationMedia.PICTURE_WEBSITE}
+            if(target!=null){
+                val selected=db.admittedAdaptiveItems(site.url,listOf(target)).singleOrNull()
+                check(selected?.area==site.area){"The selected original is not registered in this provider's module"}
+                if(selected?.kind==VIDEO)
+                    check(!RegistrationMedia.pictureResult(target,VIDEO,site.url)){RegistrationMedia.PICTURE_WEBSITE}
             }
             site
         }
