@@ -108,7 +108,10 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                                 OutlinedButton(onClick = { reload++ }) { Text("Check again") }
                             }
                             else -> {
-                                Text("Set up File Creator before choosing study originals.")
+                                Text("This study needs a prepared File Creator edition.")
+                                Text(NexusCreatorStudyRoute.inputs(type), style = MaterialTheme.typography.bodyMedium)
+                                if (type != "K06") Text("This study does not need a Motion test.",
+                                    style = MaterialTheme.typography.bodySmall)
                                 NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { verified ->
                                     chosen = NexusPrivateReviewSource.uri(applicationContext, verified.binding)
                                     checking = true

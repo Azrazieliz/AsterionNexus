@@ -22,6 +22,14 @@ class NexusCreatorStudyRouteTest {
         assertTrue(NexusCreatorStudyRoute.inputs("K06").contains("digital"))
     }
 
+    @Test fun onlyGeneralCreatorOffersUnboundStudyBrowsing() {
+        assertTrue(NexusFirstUse.browseCreatorStudies("E09", inLearning = false, hasStudy = false, canOpen = false))
+        assertFalse(NexusFirstUse.browseCreatorStudies("E09", inLearning = false, hasStudy = true, canOpen = false))
+        assertFalse(NexusFirstUse.browseCreatorStudies("E09", inLearning = true, hasStudy = false, canOpen = false))
+        assertFalse(NexusFirstUse.browseCreatorStudies("E09", inLearning = false, hasStudy = false, canOpen = true))
+        assertFalse(NexusFirstUse.browseCreatorStudies("E01", inLearning = false, hasStudy = false, canOpen = false))
+    }
+
     @Test fun noOtherProducerOrTaxonomyCanEnterAStudy() {
         for (other in listOf(pin.copy(profile="E07"), pin.copy(kind="candidate"),
             pin.copy(kind="knowledge", profile="K06"), pin.copy(key=p.digest("other")))) {

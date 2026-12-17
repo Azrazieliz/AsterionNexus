@@ -416,6 +416,19 @@ internal object OfflineRepairSimulation {
                 val page = root()
                 for (other in listOf("Open .asterion file", "Set up Writing for this tool"))
                     check(find(page) { matches(it, other, false) } == null) { "Wrong first-use route for ${entry.code}" }
+                if (entry.code == "E09") {
+                    tap("Browse Knowledge types")
+                    await("New Knowledge")
+                    tap("K03", scroll = true)
+                    await("Create Theme")
+                    await("Three distinct compositions")
+                    await("This study does not need a Motion test.")
+                    val study = root()
+                    check(find(study) { matches(it, "Try a digital motion lesson", false) } == null)
+                    capture("E09-theme-entry")
+                    tap("‹  Workspace")
+                    await(entry.title)
+                }
                 tap(entry.action)
                 // Fresh Writing intentionally opens its real editor first.
                 // It must not be enough to find a generic resume shortcut.
@@ -449,6 +462,6 @@ internal object OfflineRepairSimulation {
         Entry("E06", "Voice", "Learn Voice from recordings", "Choose signed study sheet"),
         Entry("E07", "Writing", "Write or choose learning examples", "Write examples here"),
         Entry("E08", "Identification", "Choose an image and mark observations", "Choose a picture"),
-        Entry("E09", "File Creator", "Choose Creator lessons", "Teach digital motion")
+        Entry("E09", "File Creator", "Learn File Creator", "Try a digital motion lesson")
     )
 }

@@ -39,6 +39,11 @@ internal object NexusFirstUse {
 
     fun offerWriting(state:State)=state.needsWriting && state.pending
 
+    /** Browsing unbound output types never opens or changes an edition.
+     * An already chosen study stays in its own exact preparation flow. */
+    fun browseCreatorStudies(profile:String, inLearning:Boolean, hasStudy:Boolean, canOpen:Boolean) =
+        profile == "E09" && !inLearning && !hasStudy && !canOpen
+
     data class Tool(val title:String,val activity:Class<out Activity>)
     fun anotherTool(profile:String):Tool?=when(profile){
         "E03"->Tool("Reconstruct from calibrated views",NexusStereoActivity::class.java)
@@ -55,7 +60,7 @@ internal object NexusFirstUse {
         "E06"->"Learn Voice from recordings"
         "E07"->"Write or choose learning examples"
         "E08"->"Choose an image and mark observations"
-        "E09"->"Choose Creator lessons"
+        "E09"->"Learn File Creator"
         else->"Learn from approved originals"
     }
 
@@ -69,7 +74,7 @@ internal object NexusFirstUse {
         "E06" -> Guide("Start with a signed Voice sheet and its matching speech and singing recordings.", "Produce a voice performance")
         "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")
         "E08" -> Guide("Choose a picture and mark the observations you want to teach.", "Inspect an image")
-        "E09" -> Guide("Four consecutive frames, a stereo WAV and a separate original to set aside, or an approved Creator lesson set.", "Create Knowledge")
+        "E09" -> Guide("Choose a Knowledge type to see what it uses. Motion is one type, not a setup step for the others.", "Create Knowledge")
         else -> error("Unknown integrated intelligence")
     }
 
@@ -115,8 +120,8 @@ internal fun NexusFirstUsePanel(
     val guide = NexusFirstUse.guide(profile)
     // A typed Creator study already has its output choice. Its verified
     // callback continues in place rather than asking for that choice twice.
-    val directTarget=NexusFirstUse.directTarget(profile)
-        .takeUnless { profile=="E09" && activity is NexusKnowledgeCreationActivity }
+    val hasCreatorStudy = profile == "E09" && activity is NexusKnowledgeCreationActivity
+    val directTarget=NexusFirstUse.directTarget(profile).takeUnless { hasCreatorStudy }
     var epoch by remember(profile) { mutableIntStateOf(0) }
     var saved by remember(profile) { mutableStateOf<NexusFirstUse.State?>(null) }
     var unavailable by remember(profile) { mutableStateOf(false) }
@@ -200,7 +205,7 @@ internal fun NexusFirstUsePanel(
         val fresh=phoneIntake&&!observed.edition&&!observed.pending&&!observed.trial&&observed.learning==null
         Text(if(fresh)"Start with originals you have permission to use. Learning stays on this phone."
             else observed.summary,style=MaterialTheme.typography.bodyMedium)
-        if (!inLearning && !observed.edition && !observed.pending && !observed.trial)
+        if (!inLearning && !hasCreatorStudy && !observed.edition && !observed.pending && !observed.trial)
             Text(guide.inputs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (NexusFirstUse.offerWriting(observed)) {
             OutlinedButton(enabled = free, onClick = { learn("E07") }) {
@@ -213,6 +218,12 @@ internal fun NexusFirstUsePanel(
     } else LinearProgressIndicator(Modifier.fillMaxWidth())
 
     if (compatible == false) Text("This build lacks the required local learning runtime. Use a compatible Nexus build to train. Existing retained results remain separate.")
+    val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
+    if (browseCreator) {
+        Button(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = {
+            activity.startActivity(Intent(activity, NexusKnowledgeCreationActivity::class.java).putExtra("project", project))
+        }) { Text("Browse Knowledge types") }
+    }
     if (active != null) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
@@ -235,12 +246,15 @@ internal fun NexusFirstUsePanel(
         }) { Text("Review learned trial") }
     } else if (!inLearning && !needsPreparation && observed?.learning != "running" &&
         (observed != null || unavailable)) {
-        Button(onClick = { learn(profile) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
-            Text(when {
-                observed?.interrupted == true -> "Resume learning"
-                compatible == false -> "Learning and recovery"
-                else -> NexusFirstUse.learningLabel(profile)
-            })
+        val label = when {
+            observed?.interrupted == true -> "Resume learning"
+            compatible == false -> "Learning and recovery"
+            else -> NexusFirstUse.learningLabel(profile)
+        }
+        if (browseCreator) OutlinedButton(onClick = { learn(profile) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
+            Text(label)
+        } else Button(onClick = { learn(profile) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
+            Text(label)
         }
     }
     if (!inLearning || canOpen || hasTrial || needsPreparation || unavailable)
