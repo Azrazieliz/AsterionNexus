@@ -1108,6 +1108,12 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     NexusOnlineFederation(onlineQuery,onlineMode,onlineSession,onlineLaunch,onlineStop,
                         onLaunchConsumed={onlineLaunch=false},onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh,
                         watchRevision=watchRevision,onRoute=onRoute,
+                        onPublicWeb={id,category,query->
+                            if(!loading&&!onlineSearching&&onlineSession==id&&onlineMode==category&&
+                                onlineQuery==query&&term.trim()==query&&AsterionSearchHub.watchable(query)){
+                                onlineMode=8;invalidateSearch();submit()
+                            }
+                        },
                         isCurrent={id,category->onlineSession==id&&onlineMode==category&&onlineQuery==term.trim()})
                 }
             }

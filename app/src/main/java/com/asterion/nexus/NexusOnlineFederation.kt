@@ -92,6 +92,27 @@ internal object NexusOnlineFederationPolicy{
         return (last+1).takeUnless{it in failed}
     }
 
+    /** A category can prove a next page even if every card on the
+     * previous page was filtered out or merged into a different category.
+     * Don't start an unissued search or revive a stopped one in the batch. */
+    fun missingRowNext(visible:Int,stopped:Boolean,restored:Boolean,busy:Boolean,
+        last:Int,more:Boolean,failed:Set<Int>):Int?{
+        if(visible!=0||stopped||last<0)return null
+        return continuation(restored,busy,last,more,failed)
+    }
+
+    /** Short reason for the recovery sheet. Never echo a URL or query here. */
+    fun failureHint(problems:List<String>):String {
+        val notes=problems.map{it.lowercase(java.util.Locale.ROOT)}
+        return when{
+            notes.any{"unknownhostexception" in it||"unable to resolve host" in it||
+                "no address associated with hostname" in it}->"Address lookup failed"
+            notes.any{"timed out" in it||"timeout" in it||"deadline" in it}->"Provider timed out"
+            notes.any{"no provider responded" in it}->"No provider responded"
+            else->"Incomplete"
+        }
+    }
+
     /** Limit retries to the affected category and page. A partial page
      * can contain successful routes; their receipts must survive the retry. */
     fun retryPlan(failures:Map<Int,Set<Int>>):Map<Int,List<Int>> =
@@ -420,7 +441,8 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
 @Composable
 internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew:Boolean,stopEpoch:Int,
     onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit,watchRevision:Int=0,
-    onRoute:(String)->Unit,isCurrent:(String,Int)->Boolean){
+    onRoute:(String)->Unit,onPublicWeb:((String,Int,String)->Unit)?=null,
+    isCurrent:(String,Int)->Boolean){
     val activity=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val notifyBusy by rememberUpdatedState(onBusy)
@@ -467,6 +489,13 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val retryPlan=NexusOnlineFederationPolicy.retryPlan(scopedPublic.filter{it.restored&&!it.busy}
         .associate{it.mode to it.errors.keys})
     val failedPages=retryPlan.values.sumOf{it.size}
+    val hiddenNext=scopedPublic.mapNotNull{group->
+        NexusOnlineFederationPolicy.missingRowNext(union[group.mode].orEmpty().size,
+            group.stopped,group.restored,group.busy,group.last,group.more,group.errors.keys)
+            ?.let{page->group to page}
+    }
+    val localNext=includesRetained&&retainedRows.isEmpty()&&!websites.busy&&
+        (retainedInterrupted||websites.more)
     val summary=buildList<String>{
         if(coverageFailures>0)add(if(coverageFailures==1)"1 online category incomplete"
             else "$coverageFailures online categories incomplete")
@@ -517,7 +546,9 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             Column(Modifier.weight(1f)){
                 Text(when{
                     resultCount==0&&searching->"Looking for matches…"
-                    resultCount==0&&summary.isNotEmpty()->"No matches in available results"
+                    resultCount==0&&coverageFailures>0&&scopedPublic.all{it.responded==0&&it.errors.isNotEmpty()}->
+                        "Online search unavailable"
+                    resultCount==0&&summary.isNotEmpty()->"Search incomplete"
                     resultCount==0->"No matches on these pages"
                     resultCount==1->"1 result"
                     else->"$resultCount results"
@@ -528,12 +559,52 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             }
             TextButton(onClick={showSources=true}){Text("Sources")}
         }
-        if(failedPages>0)TextButton(onClick={
-            for(group in scopedPublic)retryPlan[group.mode]?.let{group.retry(it)}
-        }){Text(if(failedPages==1)"Retry 1 incomplete online page" else "Retry $failedPages incomplete online pages")}
         NexusOriginalNotice(admission,NexusOriginalAdmission.Surface.Search,onRoute,admissionId)
         LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
+            // Recovery belongs in the scrolling results, not in fixed chrome
+            // that can push the whole results area off a short screen.
+            if(failedPages>0||hiddenNext.isNotEmpty()||localNext)item(
+                key="search-recovery",span=StaggeredGridItemSpan.FullLine){
+                Column(Modifier.fillMaxWidth().padding(horizontal=8.dp)){
+                    if(hiddenNext.isNotEmpty()){
+                        TextButton(onClick={
+                            if(isCurrent(session,mode))for((group,page) in hiddenNext){
+                                if(!group.stopped&&group.continuation==page)group.advance()
+                            }
+                        }){
+                            Text(if(hiddenNext.size==1)"More "+NexusOnlineFederationPolicy.label(
+                                hiddenNext.first().first.mode).lowercase()+" results"
+                                else "Continue "+hiddenNext.size+" categories with more pages")
+                        }
+                    }
+                    if(localNext)TextButton(onClick={
+                        if(isCurrent(session,mode)&&!websites.busy)websites.load()
+                    }){Text(if(retainedInterrupted)"Resume local search" else "More local matches")}
+                    if(failedPages>0){
+                        if(resultCount==0&&!searching){
+                            if(onPublicWeb!=null&&!busy&&AsterionSearchHub.watchable(query)){
+                                TextButton(onClick={if(isCurrent(session,mode))onPublicWeb(session,mode,query)}){
+                                    Text("Search Public web once")
+                                }
+                                Text("Sends this search to a separate web index. No watch or download.",
+                                    color=NexusVisual.muted,fontSize=12.sp)
+                            }
+                            for(group in scopedPublic){
+                                val first=retryPlan[group.mode]?.firstOrNull()?:continue
+                                val hint=NexusOnlineFederationPolicy.failureHint(group.errors[first].orEmpty())
+                                TextButton(onClick={showSources=true;details=group}){
+                                    Text(NexusOnlineFederationPolicy.label(group.mode)+" · "+hint+" · Details")
+                                }
+                            }
+                        }
+                        TextButton(onClick={
+                            if(isCurrent(session,mode))for(group in scopedPublic)
+                                retryPlan[group.mode]?.let{group.retry(it)}
+                        }){Text(if(failedPages==1)"Retry 1 incomplete online page" else "Retry $failedPages incomplete online pages")}
+                    }
+                }
+            }
             if(retainedRows.isNotEmpty()){
                 item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
                     Text("Connected websites · local index",modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
@@ -545,7 +616,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     TextButton(onClick={websites.load()},enabled=!websites.busy){Text(if(websites.problem.isNotBlank())"Retry catalogue page" else "More connected website results")}
                 }
             }
-            if(resultCount==0&&!searching)item(
+            if(resultCount==0&&!searching&&failedPages==0&&hiddenNext.isEmpty()&&!localNext)item(
                 key="all-categories-empty",span=StaggeredGridItemSpan.FullLine){
                 Text(when{
                     retainedInterrupted||stopped>0||receiptErrors>0->"Open Sources to resume or restore your search."
