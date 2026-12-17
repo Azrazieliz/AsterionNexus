@@ -719,9 +719,15 @@ internal fun NexusCloudMediaPane(
         if (!busy && hasMore && rows.isEmpty() && folders.isEmpty()) prefetch(0, 0, 1)
     }
 
-        val folderTools=selectedKeys.isEmpty()&&accounts.isNotEmpty()&&LocalNexusChromeVisible.current
+        // Keep a finger on the same row when a scroll hides the floating
+        // controls. Media stays edge-to-edge. Account/retry buttons must
+        // remain reachable independently of the overlay's visibility.
+        val canFloat=selectedKeys.isEmpty()&&accounts.isNotEmpty()
+        val folderTools=canFloat&&LocalNexusChromeVisible.current
+        val hasQueueAction=failedQueue!=null||preparingQueue!=null
+        val statusInset=if(!canFloat||hasQueueAction)0.dp else if(failed)152.dp else 104.dp
         Box(Modifier.fillMaxSize()){
-        Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
+        Column(Modifier.fillMaxSize().padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)){
             if(selectedKeys.isNotEmpty()){
                 val exact=selectedItems.size==selectedKeys.size
                 val organize=NexusSelectionAction("Organize",exact&&browse.available&&
@@ -781,7 +787,7 @@ internal fun NexusCloudMediaPane(
             }
             if(selected.isNotEmpty() && (path=="/" || failed)){
                 val affected=selected.filter{it.scope in directory.errors || it.scope in directory.refreshErrors}
-                FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp).padding(end=statusInset),
                     horizontalArrangement=Arrangement.SpaceBetween){
                     Text(when{
                         failed&&folderHasContent->"Saved files · folder incomplete"
@@ -1037,7 +1043,7 @@ internal fun NexusCloudMediaPane(
                     Box{
                         var folderMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
-                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                        NexusAnchoredMenu(expanded=folderMenu,onDismissRequest={folderMenu=false},title="Folder path and actions"){
                             if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
                             DropdownMenuItem(text={Text("Root")},onClick={
                                 folderMenu=false;navigate("/",accountScope)
@@ -1090,7 +1096,7 @@ internal fun NexusCloudMediaPane(
                     if(browse.available&&selected.isNotEmpty())Box{
                         var mediaMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
-                        DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
+                        NexusAnchoredMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false},title="Folder presentation"){
                             DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
                                 onClick={mediaMenu=false;filterDialog=true})
                             if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={

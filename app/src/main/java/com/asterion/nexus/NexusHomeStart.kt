@@ -12,7 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -200,7 +202,13 @@ internal fun NexusHomeDock(library: () -> Unit, organising: () -> Unit,
 private fun HomeDestination(label: String, icon: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val tint = if (active) NexusVisual.accent else NexusVisual.silver
     Column(modifier.heightIn(min = 50.dp).semantics {
-        if (active) stateDescription = "Selected · open sections"
+        if (active) {
+            stateDescription = "Selected"
+            customActions = listOf(CustomAccessibilityAction("Open Library sections") {
+                onClick()
+                true
+            })
+        }
     }.selectable(selected = active, onClick = onClick, role = Role.Tab)
         .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

@@ -390,7 +390,7 @@ internal fun NexusDeviceFolders(
                         Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
                     NexusActionMark("Chevron",NexusVisual.silver,18,"Device folders and actions")
                 }
-                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                NexusAnchoredMenu(expanded=menu,onDismissRequest={menu=false},title="Device folders and actions"){
                     DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;connect()})
                     if(tree!=null&&history.isNotEmpty()){
                         DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
@@ -763,7 +763,7 @@ internal fun NexusDeviceFolders(
                 },modifier=Modifier.heightIn(min=48.dp)){Text("Select")}
                 Box{
                     NexusFloatingAction("Filter","Folder filter and order"){viewMenu=true}
-                    DropdownMenu(expanded=viewMenu,onDismissRequest={viewMenu=false}){
+                    NexusAnchoredMenu(expanded=viewMenu,onDismissRequest={viewMenu=false},title="Folder filter and order"){
                         if(span!=null&&span.through>0)Text(
                             "${span.before+1}–${span.through} of ${span.matching}"+if(span.complete)"" else "+",
                             Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=12.sp,color=NexusVisual.muted)

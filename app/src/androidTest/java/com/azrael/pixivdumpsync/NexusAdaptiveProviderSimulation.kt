@@ -511,7 +511,7 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.moveRegisteredWebsite(seed,"AUDIO")==1)
                 val moved=db.sources().single{it.url==seed}
                 check(moved.moduleArea=="AUDIO"&&moved.area=="BOOKS"&&moved.historyEpoch==existing.historyEpoch)
-                check("AUDIO" in SourceIndex.adaptiveAreas(context))
+                check("AUDIO" in SourceIndex.websiteModuleAreas(context))
                 check(SourceIndex.status(context,"AUDIO").single{it.url==seed}.area=="BOOKS")
                 check(runCatching{AdaptiveProviderActions.resumeWebsite(context,existing)}.isFailure)
                 check(db.admittedAdaptiveItems(seed,listOf(original)).single().area=="BOOKS")

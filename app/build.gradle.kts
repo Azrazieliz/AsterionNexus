@@ -81,8 +81,8 @@ android {
         if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_first_files", "nexus_sentencepiece").filter { it != "nexus_sentencepiece" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
-        versionCode = 10009
-        versionName = "0.1.8"
+        versionCode = 10010
+        versionName = "0.1.9"
         val revision = providers.environmentVariable("GITHUB_SHA").orNull
         resValue("string", "nexus_source_revision", revision?.takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown")
 
@@ -338,6 +338,7 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("dev.ffmpegkit-maintained:yt-dlp-android:2.0.2")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
 
