@@ -1991,122 +1991,145 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     }
     val problem=if(refusedPaste)"Paste one complete address up to 4,096 characters. The previous address was not selected."
         else if(attempted&&website==null)route.issue else null
+    val showModules=choosing&&needsModule&&!submitting&&receipt==null&&nativeReview==null&&
+        checkingKey==null&&moduleChoices.isNotEmpty()
+    val linkFormScroll=rememberScrollState()
+    fun closeLinkPage(){
+        if(submitting)return
+        if(showModules)choosing=false else onCancel()
+    }
     AlertDialog(
-        onDismissRequest={if(!submitting)onCancel()},
-        title={Text(if(receipt!=null||nativeReview!=null)"Selected item" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
+        onDismissRequest=::closeLinkPage,
+        title={Text(when{
+            showModules->"Choose a module"
+            receipt!=null||nativeReview!=null->"Selected item"
+            website!=null||checkingKey!=null->"Index a website"
+            else->"Add a link"
+        })},
         text={
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
-                if(receipt==null&&nativeReview==null)Text(when{
-                    checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
-                    website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
-                    route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires TeraBox and an authorized Android VPN."
-                    route.route==NexusSelectedLink.Route.NATIVE->"Use this provider’s original download route. This does not enable automatic sync."
-                    route.route==NexusSelectedLink.Route.DIRECT_VIDEO->"Download the selected video using an authorized VPN or configured proxy."
-                    else->"Paste an HTTPS item, website or supported torrent link."
-                },color=MutedColor,fontSize=13.sp)
-                if(receipt!=null)Text(
-                    (if(submitting)"Confirming job " else if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
-                        ". Open Downloads to see this job and its outcome.",
-                    modifier=Modifier.padding(top=10.dp)
-                ) else if(nativeReview!=null){
-                    Text(nativeResult?:submitProblem?:
-                        "The previous request could not be confirmed after reopening. Check its status before trying again. Nexus did not submit it again.")
-                }else if(checkingKey==null){
-                    OutlinedTextField(
-                        value=url,onValueChange={
-                            refusedPaste=it.length>4096
-                            if(!refusedPaste){url=it;draft.address=it}
-                            submitProblem=null;attempted=false;requirement=null;accessNeeded=false
-                        },enabled=!submitting,
-                        singleLine=true,label={Text("Item or website link")},isError=problem!=null,
-                        modifier=Modifier.fillMaxWidth().padding(top=14.dp),
-                        shape=RoundedCornerShape(12.dp)
-                    )
-                    if(profile!=null){
-                        val pin=owner
-                        Text(if(profile.pixiv&&pin==null)"Connect Pixiv to save this artist."
-                            else profile.title+" · saving adds no new automatic checks or downloads.",
-                            style=MaterialTheme.typography.bodySmall)
-                        TextButton(enabled=!submitting&&(!profile.pixiv||pin!=null),onClick={
-                            submitting=true;submitProblem=null;nativeAction=if(profile.pixiv)"PIXIV" else "X"
-                            jobScope.launch{
-                                try{
-                                    nativeResult=withContext(Dispatchers.IO){
-                                        NexusSharedLink.save(app,selected,profile,pin)
-                                    }
-                                }catch(stop:kotlinx.coroutines.CancellationException){throw stop}
-                                catch(_:Exception){submitProblem="Could not confirm this profile. Check its source before retrying."}
-                                finally{submitting=false}
+            // Keep the choices in the same measured dialog viewport, not a
+            // separately focused menu window anchored beside the keyboard.
+            // Switching pages does not save/register the selected address.
+            if(showModules){
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
+                    moduleChoices.forEach{(area,label)->
+                        DropdownMenuItem(
+                            text={Text(label)},
+                            trailingIcon=if(area==selectedModule){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                            onClick={module=area;choosing=false;submitProblem=null}
+                        )
+                    }
+                }
+            }else{
+                val linkFocus=androidx.compose.ui.platform.LocalFocusManager.current
+                Column(Modifier.fillMaxWidth().verticalScroll(linkFormScroll)){
+                    if(receipt==null&&nativeReview==null)Text(when{
+                        checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
+                        website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
+                        route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires TeraBox and an authorized Android VPN."
+                        route.route==NexusSelectedLink.Route.NATIVE->"Use this provider’s original download route. This does not enable automatic sync."
+                        route.route==NexusSelectedLink.Route.DIRECT_VIDEO->"Download the selected video using an authorized VPN or configured proxy."
+                        else->"Paste an HTTPS item, website or supported torrent link."
+                    },color=MutedColor,fontSize=13.sp)
+                    if(receipt!=null)Text(
+                        (if(submitting)"Confirming job " else if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
+                            ". Open Downloads to see this job and its outcome.",
+                        modifier=Modifier.padding(top=10.dp)
+                    ) else if(nativeReview!=null){
+                        Text(nativeResult?:submitProblem?:
+                            "The previous request could not be confirmed after reopening. Check its status before trying again. Nexus did not submit it again.")
+                    }else if(checkingKey==null){
+                        OutlinedTextField(
+                            value=url,onValueChange={
+                                refusedPaste=it.length>4096
+                                if(!refusedPaste){url=it;draft.address=it}
+                                submitProblem=null;attempted=false;requirement=null;accessNeeded=false
+                            },enabled=!submitting,
+                            singleLine=true,label={Text("Item or website link")},isError=problem!=null,
+                            modifier=Modifier.fillMaxWidth().padding(top=14.dp),
+                            shape=RoundedCornerShape(12.dp)
+                        )
+                        if(profile!=null){
+                            val pin=owner
+                            Text(if(profile.pixiv&&pin==null)"Connect Pixiv to save this artist."
+                                else profile.title+" · saving adds no new automatic checks or downloads.",
+                                style=MaterialTheme.typography.bodySmall)
+                            TextButton(enabled=!submitting&&(!profile.pixiv||pin!=null),onClick={
+                                submitting=true;submitProblem=null;nativeAction=if(profile.pixiv)"PIXIV" else "X"
+                                jobScope.launch{
+                                    try{
+                                        nativeResult=withContext(Dispatchers.IO){
+                                            NexusSharedLink.save(app,selected,profile,pin)
+                                        }
+                                    }catch(stop:kotlinx.coroutines.CancellationException){throw stop}
+                                    catch(_:Exception){submitProblem="Could not confirm this profile. Check its source before retrying."}
+                                    finally{submitting=false}
+                                }
+                            }){Text("Save profile without syncing")}
+                        }
+                        if(registerable!=null&&route.route!=NexusSelectedLink.Route.UNSUPPORTED){
+                            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                FilterChip(selected=!index,enabled=!submitting,onClick={
+                                    if(index){index=false;module=null;choosing=false;submitProblem=null}
+                                },
+                                    label={Text("This item")})
+                                FilterChip(selected=index,enabled=!submitting,onClick={
+                                    if(!index){index=true;module=null;choosing=false;submitProblem=null}
+                                },
+                                    label={Text("Index website")})
                             }
-                        }){Text("Save profile without syncing")}
-                    }
-                    if(registerable!=null&&route.route!=NexusSelectedLink.Route.UNSUPPORTED){
-                        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            FilterChip(selected=!index,enabled=!submitting,onClick={
-                                if(index){index=false;module=null;choosing=false;submitProblem=null}
-                            },
-                                label={Text("This item")})
-                            FilterChip(selected=index,enabled=!submitting,onClick={
-                                if(!index){index=true;module=null;choosing=false;submitProblem=null}
-                            },
-                                label={Text("Index website")})
                         }
-                    }
-                    if(!index&&route.area!=null)Text("Module: "+(AdaptiveProviderRouting.modules[route.area]?:route.area),
-                        fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
-                    if(needsModule){
-                        if(!index&&route.name?.endsWith(".pdf",true)==true&&
-                            "BOOKS" in moduleChoices&&"COMICS" in moduleChoices){
-                            Text("For this PDF, choose Books for a text EPUB or Comics for an illustrated ZIP.",
-                                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(top=8.dp))
-                        }
-                        if(website?.endsWith(".")==true)Text("The address ends in a period. Check that the page path is correct.",
-                            color=MutedColor,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
-                        Box(Modifier.fillMaxWidth().padding(top=8.dp)){
-                            OutlinedButton(enabled=!submitting,onClick={choosing=true},modifier=Modifier.fillMaxWidth()){
+                        if(!index&&route.area!=null)Text("Module: "+(AdaptiveProviderRouting.modules[route.area]?:route.area),
+                            fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
+                        if(needsModule){
+                            if(!index&&route.name?.endsWith(".pdf",true)==true&&
+                                "BOOKS" in moduleChoices&&"COMICS" in moduleChoices){
+                                Text("For this PDF, choose Books for a text EPUB or Comics for an illustrated ZIP.",
+                                    style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(top=8.dp))
+                            }
+                            if(website?.endsWith(".")==true)Text("The address ends in a period. Check that the page path is correct.",
+                                color=MutedColor,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
+                            OutlinedButton(enabled=!submitting&&moduleChoices.isNotEmpty(),onClick={
+                                linkFocus.clearFocus()
+                                choosing=true
+                            },modifier=Modifier.fillMaxWidth().padding(top=8.dp)){
                                 Text(selectedModule?.let{moduleChoices[it]}?:"Choose a module")
                             }
-                            DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}){
-                                moduleChoices.forEach{(area,label)->
-                                    DropdownMenuItem(text={Text(label)},onClick={
-                                        module=area;choosing=false;submitProblem=null
-                                    })
-                                }
-                            }
                         }
                     }
-                }
-                if(receipt==null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
-                if(nativeReview==null)submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                if(receipt==null&&nativeReview==null&&!index){
-                    val issue=requirement
-                    if(accessNeeded)TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
-                    if(issue?.needsNetwork==true)TextButton(enabled=!submitting,onClick={
-                        NexusNetworkRouteDialog.show(activity,com.asterion.videoflow.NetworkRoute.siteKey(selected))
-                    }){Text("Network route")}
-                    if(issue==NexusDownloadRequirement.POWER)
-                        TextButton(enabled=!submitting&&!changingPower,onClick={resumePower=true}){
-                            Text(if(changingPower)"Resuming…" else "Resume acquisition")
-                        }
-                    if(issue==NexusDownloadRequirement.FOLDER)
-                        TextButton(enabled=!submitting,onClick={
-                            jobScope.launch{
-                                val account=try{withContext(Dispatchers.IO){NexusCloudPublication.publicationScope(app)}}
-                                catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-                                catch(_:Exception){""}
-                                if(account.isBlank())accessSheet=true
-                                else NexusPublicationFolders.showMappings(activity,account)
+                    if(receipt==null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
+                    if(nativeReview==null)submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                    if(receipt==null&&nativeReview==null&&!index){
+                        val issue=requirement
+                        if(accessNeeded)TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
+                        if(issue?.needsNetwork==true)TextButton(enabled=!submitting,onClick={
+                            NexusNetworkRouteDialog.show(activity,com.asterion.videoflow.NetworkRoute.siteKey(selected))
+                        }){Text("Network route")}
+                        if(issue==NexusDownloadRequirement.POWER)
+                            TextButton(enabled=!submitting&&!changingPower,onClick={resumePower=true}){
+                                Text(if(changingPower)"Resuming…" else "Resume acquisition")
                             }
-                        }){Text("Download destinations")}
+                        if(issue==NexusDownloadRequirement.FOLDER)
+                            TextButton(enabled=!submitting,onClick={
+                                jobScope.launch{
+                                    val account=try{withContext(Dispatchers.IO){NexusCloudPublication.publicationScope(app)}}
+                                    catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                                    catch(_:Exception){""}
+                                    if(account.isBlank())accessSheet=true
+                                    else NexusPublicationFolders.showMappings(activity,account)
+                                }
+                            }){Text("Download destinations")}
+                    }
+                    if(accessReady&&receipt==null&&nativeReview==null&&!index&&!submitting)
+                        Text("Review your selection and tap Acquire when ready.",style=MaterialTheme.typography.bodySmall)
+                    if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
+                        modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
                 }
-                if(accessReady&&receipt==null&&nativeReview==null&&!index&&!submitting)
-                    Text("Review your selection and tap Acquire when ready.",style=MaterialTheme.typography.bodySmall)
-                if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
-                    modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
             }
         },
         confirmButton={
-            if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
+            if(showModules)Unit
+            else if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
             else if(nativeReview!=null)TextButton(onClick={
                 val host=activity as? NexusPremiumHomeActivity
                 onCancel()
@@ -2181,8 +2204,8 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 }
             }){Text(if(submitting)"Submitting…" else if(route.kind=="torrent")"Choose files" else "Acquire")}
         },
-        dismissButton={TextButton(enabled=!submitting,onClick=onCancel){
-            Text(if(receipt==null&&nativeReview==null)"Cancel" else "Close")
+        dismissButton={TextButton(enabled=!submitting,onClick=::closeLinkPage){
+            Text(if(showModules)"Back" else if(receipt==null&&nativeReview==null)"Cancel" else "Close")
         }}
     )
 }
