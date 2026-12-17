@@ -9,6 +9,7 @@ import android.os.CancellationSignal
 import android.system.Os
 import android.system.StructStat
 import org.json.JSONObject
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Random
 import java.util.UUID
@@ -25,6 +26,19 @@ internal object NexusLibraryLearningExecution {
     private val p = NexusCorpusProtocol
     private const val VERSION = "nexus-library-native-component/1"
     private const val SIDE = 8
+    private const val MAX_IMAGE_PIXELS = 128_000_000L
+
+    private class ImageProblem(val explanation: String) : IllegalArgumentException(explanation)
+
+    private fun unsuitableImage(item: NexusRegistry.Item, position: Int, total: Int,
+                                reason: String): NexusLibraryLearningApproval.Unavailable {
+        val label = item.displayName.substringAfterLast('/').substringAfterLast('\\')
+            .filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
+            .trim().take(100).ifBlank { "unnamed picture" }
+        return NexusLibraryLearningApproval.Unavailable(
+            "Original $position of $total ($label) $reason. Uncheck it in the Library review, then review and approve the updated selection. No new learning slice was saved."
+        )
+    }
 
     data class Checkpoint(val job: String, val requestSha256: String, val checkpointSha256: String,
                           val step: Int, val steps: Int) {
@@ -81,11 +95,13 @@ internal object NexusLibraryLearningExecution {
         val (id, binding) = identity(active.profile, approvalSha256)
         val draft = java.io.File(c.noBackupFilesDir.canonicalFile, "nexus-creator-drafts/$id")
         require(draft.canonicalFile == draft)
-        if (!draft.exists()) return null
-        return NexusCreatorDrafts(c, id).exclusive {
-            val result = checkpoint(c, active, id, binding, signal)
-            scope(c, approvalSha256, signal)
-            result
+        return NexusIntegratedExecutables.learningLease(c, active.profile) {
+            if (!draft.exists()) return@learningLease null
+            NexusCreatorDrafts(c, id).exclusive {
+                val result = checkpoint(c, active, id, binding, signal)
+                scope(c, approvalSha256, signal)
+                result
+            }
         }
     }
 
@@ -146,11 +162,27 @@ internal object NexusLibraryLearningExecution {
                         val pin = approved.sources[i]
                         course.add(pin.sha256) { count, emit ->
                             val uri = NexusLibraryProvider.uriForLocalReceipt(c, original)
-                            val samples = NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.PICTURE) { fd, receipt ->
-                                require(receipt.location == pin.locationId && receipt.sha == pin.sha256 &&
-                                    receipt.length == pin.length && receipt.mime == pin.mime &&
-                                    receipt.source == original.sourceKind && receipt.account == original.accountKey)
-                                pixels(fd, count, signal)
+                            val samples = try {
+                                NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.PICTURE) { fd, receipt ->
+                                    require(receipt.location == pin.locationId && receipt.sha == pin.sha256 &&
+                                        receipt.length == pin.length && receipt.mime == pin.mime &&
+                                        receipt.source == original.sourceKind && receipt.account == original.accountKey)
+                                    pixels(fd, count, signal)
+                                }
+                            } catch (problem: ImageProblem) {
+                                signal.throwIfCanceled()
+                                throw unsuitableImage(original, i + 1, items.size, problem.explanation)
+                            } catch (problem: NexusVisualLesson.Problem) {
+                                signal.throwIfCanceled()
+                                // Report allowlisted reasons only. A raw provider/decoder exception
+                                // can contain a path or other details outside the reviewed roster.
+                                val reason = when (problem.message) {
+                                    "Choose a PNG at least 16 pixels per side within the supported canvas size." ->
+                                        "has dimensions outside the supported PNG range"
+                                    "Choose a still picture, not an animation." -> "is animated, not a still image"
+                                    else -> "couldn’t be read as an unchanged supported still PNG or JPEG"
+                                }
+                                throw unsuitableImage(original, i + 1, items.size, reason)
                             }
                             scope(c, approvalSha256, signal)
                             samples.forEachIndexed { at, art ->
@@ -188,7 +220,7 @@ internal object NexusLibraryLearningExecution {
     /** Bounded native-resolution windows distributed in original coordinates.
      * Each window is direct observed detail, not a crop chosen for the user or a dense full-image model. */
     internal fun tiles(width: Int, height: Int, count: Int): List<List<Int>> {
-        require(width >= SIDE && height >= SIDE && width.toLong() * height <= 128_000_000L &&
+        require(width >= SIDE && height >= SIDE && width.toLong() * height <= MAX_IMAGE_PIXELS &&
             count in 1..NexusCreatorCurriculum.STEPS)
         val columns = ceil(sqrt(count.toDouble() * width / height)).toInt().coerceIn(1, count)
         val rows = (count + columns - 1) / columns
@@ -202,26 +234,41 @@ internal object NexusLibraryLearningExecution {
         }
     }
 
+    private inline fun <T : Any> decode(action: () -> T?): T = try {
+        action() ?: throw ImageProblem("couldn’t be decoded")
+    } catch (problem: ImageProblem) {
+        throw problem
+    } catch (_: IOException) {
+        throw ImageProblem("couldn’t be decoded")
+    } catch (_: IllegalArgumentException) {
+        throw ImageProblem("couldn’t be decoded")
+    }
+
     @Suppress("DEPRECATION")
     private fun pixels(fd: java.io.FileDescriptor, count: Int, signal: CancellationSignal): List<IntArray> {
-        val decoder = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))
+        val decoder = decode { BitmapRegionDecoder.newInstance(fd, false) }
         return try {
+            if (decoder.width < SIDE || decoder.height < SIDE)
+                throw ImageProblem("is smaller than the ${SIDE}×${SIDE} original-pixel window")
+            if (decoder.width.toLong() * decoder.height > MAX_IMAGE_PIXELS)
+                throw ImageProblem("exceeds the supported image dimensions")
             tiles(decoder.width, decoder.height, count).map { (left, top, right, bottom) ->
                 signal.throwIfCanceled()
-                val bitmap = checkNotNull(decoder.decodeRegion(Rect(left, top, right, bottom),
-                    BitmapFactory.Options().apply {
+                val bitmap = decode {
+                    decoder.decodeRegion(Rect(left, top, right, bottom), BitmapFactory.Options().apply {
                         inScaled = false
                         inSampleSize = 1
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                         inPremultiplied = false
-                    }))
+                    })
+                }
                 try {
-                    require(bitmap.width == SIDE && bitmap.height == SIDE)
+                    if (bitmap.width != SIDE || bitmap.height != SIDE)
+                        throw ImageProblem("couldn’t be decoded at its original resolution")
                     IntArray(SIDE * SIDE).also { pixels ->
                         bitmap.getPixels(pixels, 0, SIDE, 0, 0, SIDE, SIDE)
-                        require(pixels.all { it ushr 24 == 255 }) {
-                            "This visual component needs opaque image regions. No selected original was skipped."
-                        }
+                        if (pixels.any { it ushr 24 != 255 })
+                            throw ImageProblem("has transparency in a sampled region, which this lesson doesn’t support")
                     }
                 } finally { bitmap.recycle() }
             }
