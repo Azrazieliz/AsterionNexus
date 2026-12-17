@@ -1991,11 +1991,39 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     }
     val problem=if(refusedPaste)"Paste one complete address up to 4,096 characters. The previous address was not selected."
         else if(attempted&&website==null)route.issue else null
+    val showModules=choosing&&needsModule&&!submitting&&receipt==null&&nativeReview==null&&
+        checkingKey==null&&moduleChoices.isNotEmpty()
+    val linkFormScroll=rememberScrollState()
+    fun closeLinkPage(){
+        if(submitting)return
+        if(showModules)choosing=false else onCancel()
+    }
     AlertDialog(
-        onDismissRequest={if(!submitting)onCancel()},
-        title={Text(if(receipt!=null||nativeReview!=null)"Selected item" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
-        text={
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
+        onDismissRequest=::closeLinkPage,
+        title={Text(when{
+            showModules->"Choose a module"
+            receipt!=null||nativeReview!=null->"Selected item"
+            website!=null||checkingKey!=null->"Index a website"
+            else->"Add a link"
+        })},
+        text=dialogBody@{
+            // Keep the choices in the same measured dialog viewport, not a
+            // separately focused menu window anchored beside the keyboard.
+            // Switching pages does not save/register the selected address.
+            if(showModules){
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
+                    moduleChoices.forEach{(area,label)->
+                        DropdownMenuItem(
+                            text={Text(label)},
+                            trailingIcon=if(area==selectedModule){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                            onClick={module=area;choosing=false;submitProblem=null}
+                        )
+                    }
+                }
+                return@dialogBody
+            }
+            val linkFocus=androidx.compose.ui.platform.LocalFocusManager.current
+            Column(Modifier.fillMaxWidth().verticalScroll(linkFormScroll)){
                 if(receipt==null&&nativeReview==null)Text(when{
                     checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
                     website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
@@ -2062,17 +2090,11 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                         }
                         if(website?.endsWith(".")==true)Text("The address ends in a period. Check that the page path is correct.",
                             color=MutedColor,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
-                        Box(Modifier.fillMaxWidth().padding(top=8.dp)){
-                            OutlinedButton(enabled=!submitting,onClick={choosing=true},modifier=Modifier.fillMaxWidth()){
-                                Text(selectedModule?.let{moduleChoices[it]}?:"Choose a module")
-                            }
-                            DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}){
-                                moduleChoices.forEach{(area,label)->
-                                    DropdownMenuItem(text={Text(label)},onClick={
-                                        module=area;choosing=false;submitProblem=null
-                                    })
-                                }
-                            }
+                        OutlinedButton(enabled=!submitting&&moduleChoices.isNotEmpty(),onClick={
+                            linkFocus.clearFocus()
+                            choosing=true
+                        },modifier=Modifier.fillMaxWidth().padding(top=8.dp)){
+                            Text(selectedModule?.let{moduleChoices[it]}?:"Choose a module")
                         }
                     }
                 }
@@ -2106,7 +2128,8 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
             }
         },
         confirmButton={
-            if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
+            if(showModules)Unit
+            else if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
             else if(nativeReview!=null)TextButton(onClick={
                 val host=activity as? NexusPremiumHomeActivity
                 onCancel()
@@ -2181,8 +2204,8 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 }
             }){Text(if(submitting)"Submitting…" else if(route.kind=="torrent")"Choose files" else "Acquire")}
         },
-        dismissButton={TextButton(enabled=!submitting,onClick=onCancel){
-            Text(if(receipt==null&&nativeReview==null)"Cancel" else "Close")
+        dismissButton={TextButton(enabled=!submitting,onClick=::closeLinkPage){
+            Text(if(showModules)"Back" else if(receipt==null&&nativeReview==null)"Cancel" else "Close")
         }}
     )
 }
