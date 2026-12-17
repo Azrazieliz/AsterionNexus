@@ -33,6 +33,7 @@ class DeviceTransferSimulation:Instrumentation() {
     // Instrumentation.onCreate is a no-op: explicitly start the runner thread.
     // Otherwise onStart is never invoked, `am instrument -w` hangs until
     // the CI timeout, and no native/Python transfer is actually tested.
+    private var offlineRepairs:Bundle?=null
     private var cacheRestart=false
     private var liveAdaptive=false
     private var archiveFixture=false
@@ -42,6 +43,14 @@ class DeviceTransferSimulation:Instrumentation() {
     private var creatorFixture=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
+        // A missing/invalid companion argument must never fall through into
+        // the general downloader simulation (or any of its live branches).
+        if(arguments!=null && (arguments.containsKey("nexus_offline_repairs") ||
+            arguments.containsKey("nexus_expected_revision"))){
+            offlineRepairs=Bundle(arguments)
+            start()
+            return
+        }
         cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
         liveAdaptive=arguments?.getString("nexus_live_adaptive")=="true"
         archiveFixture=arguments?.getString("nexus_archive_fixture")=="true"
@@ -71,6 +80,14 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        offlineRepairs?.let { args ->
+            try {
+                OfflineRepairSimulation.run(this,args,::status)
+                status(OfflineRepairSimulation.PASS)
+                finish(0,Bundle().apply{putString("result",OfflineRepairSimulation.PASS)})
+            } catch(t:Throwable) { reportFailure(t) }
+            return
+        }
         if(creatorFixture){
             try{
                 com.asterion.nexus.NexusCreatorInstrumentedTest.verify(this,::status)

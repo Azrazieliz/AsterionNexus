@@ -11,6 +11,8 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.os.BatteryManager
 import android.os.SystemClock
+import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.VideoWatchCommands
 import com.azrael.galleryflow.SelectedPageTransfer
 import com.azrael.galleryflow.GalleryRangePin
 import com.azrael.galleryflow.GalleryRangePolicy
@@ -150,13 +152,123 @@ internal object AcquisitionRecoverySimulation {
             check(!db.completed(manual,marker,"stale")&&db.working(replacement))
         }
     }
+    /** A separate private root per case, including on failure. No worker,
+     * service, publisher, sign-in or remote readback is started here. */
+    internal fun offlineRepairs(instrumentation:Instrumentation){
+        fun isolated(run:(IsolatedContext)->Unit){
+            val context=IsolatedContext(instrumentation.targetContext)
+            try{run(context)}finally{context.dispose()}
+        }
+        isolated(::sourcePlacement)
+        isolated(::readerGeneration)
+        isolated(::renewalRecovery)
+        isolated(SavedOwnerUpgradeSimulation::run)
+        isolated(::savedReceiptRecovery)
+        isolated(::galleryReceiptRecovery)
+        isolated(com.asterion.nexus.NexusDirectBookReceiptFixture::run)
+    }
+
+    /** Retain legacy registrations even when the monitor should no longer
+     * render them. The destination panel and the sync recipe need not agree. */
+    private fun sourcePlacement(context:IsolatedContext){
+        val photos=AlohaSources.all.filter{it.name in setOf("ErosBerry","GirlsTop","PornPics")}
+        check(photos.size==3)
+        val custom="https://feeds.example.org/drawings"
+        val moved="https://feeds.example.org/moved"
+        val listing="https://feeds.example.org/regular"
+        val alias="https://feeds.example.org:443/regular"
+        val legacy=photos.map{it.url}+custom
+        SourceIndexDb(context).use{sources->
+            for(site in photos)sources.add(site.url,site.name,"ADULT",AdultGalleryActions.INDEX_ADAPTER)
+            sources.add(custom,"Drawings","ARTWORK",AdaptiveProviderActions.ADAPTER)
+            sources.add(moved,"Moved","VIDEOS","native")
+            sources.writableDatabase.execSQL("UPDATE sources SET module_area='VIDEOS',enabled=0,"+
+                "cursor='kept',last_check=41,history_epoch=7")
+            sources.writableDatabase.execSQL("UPDATE sources SET module_area='ARTWORK' WHERE url=?",arrayOf(moved))
+        }
+        VideoDb(context).use{videos->
+            for(address in legacy+moved){
+                videos.writableDatabase.execSQL("INSERT INTO watches(address,label,enabled,last_check,cursor,revision) "+
+                    "VALUES(?,'Legacy',0,41,'kept',hex(randomblob(16)))",arrayOf(address))
+            }
+            val saved=VideoWatchCommands.save(context,videos,listing,"Regular",monitor=false)
+            check(!saved.enabled&&saved.address==listing)
+            check(VideoWatchCommands.save(context,videos,alias,"Again",monitor=false)==saved)
+        }
+        // Cold reads, not the values the registration call just returned.
+        SourceIndexDb(context).use{sources->
+            check(sources.sources().size==legacy.size+2)
+            check(sources.matchingRegistrations(alias).single().url==listing)
+            for(address in legacy){
+                val site=checkNotNull(sources.exactSource(address))
+                check(site.moduleArea=="ARTWORK"&&!site.enabled&&site.cursor=="kept"&&
+                    site.historyEpoch==7L&&site.lastCheck==41L&&!RegistrationMedia.videoRecipe(site))
+            }
+        }
+        VideoDb(context).use{videos->
+            check(videos.watchPage(0L,1,videoPanel=true).single().address==listing)
+            check(videos.watchPage(0L,25,videoPanel=true).map{it.address}==listOf(listing))
+            check(videos.watchPage(0L,25).map{it.address}==listOf(moved,listing))
+            for(address in legacy+moved){
+                val row=checkNotNull(videos.watchAt(address))
+                check(!row.enabled&&row.cursor=="kept"&&row.lastCheck==41L)
+            }
+            check(videos.watchAt(alias)==null&&videos.listVideos().isEmpty())
+        }
+    }
+
+    /** Exercise the outbox side of a verified renewal, not a substitute for
+     * TeraBox accepting a login. Equal names/bytes do not widen its scope. */
+    private fun renewalRecovery(context:IsolatedContext){
+        val owner=UUID.randomUUID().toString()
+        val other=UUID.randomUUID().toString()
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,"e".repeat(64))
+        val rejected=checkNotNull(NduTeraboxClient.SessionRejected(-6).message)
+        val retained=NduCloudQueue(context).use{queue->
+            for(folder in 1L..5L)queue.enqueueScoped("images","Same.png",uri,owner,"/Folder $folder",folder)
+            queue.enqueueScoped("images","Same.png",uri,other,"/Folder 1",1L)
+            val batch=queue.nextBatchScoped(owner,10,true)
+            check(batch.size==5)
+            for(job in batch)when(job.destinationFolderId){
+                2L->queue.failed(job,rejected,Long.MAX_VALUE)
+                3L->queue.failed(job,"TeraBox chunk integrity mismatch")
+                else->queue.failed(job,rejected)
+            }
+            queue.failed(queue.nextBatchScoped(other,10,true).single(),rejected)
+            check(queue.nexusPublications().all{it.retryAt>0L&&it.attempts==1})
+            // Hold the retry clocks in this disposable DB. A long pause
+            // between the cold opens must not age out a sibling's backoff.
+            queue.writableDatabase.execSQL("UPDATE jobs SET retry_after=?",arrayOf(Long.MAX_VALUE))
+            fun at(id:Long)=queue.nexusPublications().single{it.folderId==id&&it.scope==owner}
+            check(queue.command(at(4L),NduCloudQueue.PublicationAction.PAUSE))
+            check(queue.command(at(5L),NduCloudQueue.PublicationAction.CANCEL))
+            check(NexusPublicationIssue.needsReconnect(at(1L).error))
+            check(queue.nextBatchScoped(owner,10,true).isEmpty())
+            queue.nexusPublications().associateBy{it.ledgerId}
+        }
+        NduCloudQueue(context).use{queue->
+            check(queue.sessionRestored(owner)==2&&queue.sessionRestored(owner)==0)
+        }
+        NduCloudQueue(context).use{queue->
+            val rows=queue.nexusPublications()
+            check(rows.size==6&&retained.size==rows.size)
+            for(row in rows){
+                val old=retained.getValue(row.ledgerId)
+                if(old.scope!=owner||(old.folderId!=1L&&old.folderId!=2L))check(row==old)
+                else{
+                    check(row.revision>old.revision)
+                    check(row==old.copy(error=null,retryAt=old.providerHold,revision=row.revision))
+                }
+            }
+            val ready=queue.nextBatchScoped(owner,10,true).single()
+            check(ready.destinationFolderId==1L&&ready.destination=="/Folder 1"&&ready.attempts==1)
+            check(rows.single{it.folderId==2L}.providerHold==Long.MAX_VALUE)
+            check(queue.nextBatchScoped(other,10,true).isEmpty())
+        }
+        check(!NduSettings.enabled(context)&&NduSettings.oneOffEpoch(context)==0L)
+    }
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
-        val books=IsolatedContext(instrumentation.targetContext)
-        try{com.asterion.nexus.NexusDirectBookReceiptFixture.run(books)}finally{books.dispose()}
-        val reader=IsolatedContext(instrumentation.targetContext)
-        try{readerGeneration(reader)}finally{reader.dispose()}
-        val upgrade=IsolatedContext(instrumentation.targetContext)
-        try{SavedOwnerUpgradeSimulation.run(upgrade)}finally{upgrade.dispose()}
+        offlineRepairs(instrumentation)
         val context=IsolatedContext(instrumentation.targetContext)
         try{
             batteryAndIncidentHold(context)
@@ -167,8 +279,6 @@ internal object AcquisitionRecoverySimulation {
             selectedQueues(context)
             episodeQueue(context)
             missingVideoEvidence(context)
-            savedReceiptRecovery(context)
-            galleryReceiptRecovery(context)
             directProjection(context)
             selectedAttemptRecovery(context)
             galleryShortResume(context)
