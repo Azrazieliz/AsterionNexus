@@ -79,9 +79,9 @@ class NexusArrangementActivity:ComponentActivity(){
                     if(full)"Search and bar memory are available together or separately." else "Use the general edition for whole-form search and bar memory.")
                 Text(if(showDetails)
                     "Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning."
-                else "Describe the sound and what you want to hear. For several parts, describe each on its own line.")
+                else "Describe what you want to hear. Nexus uses your words for one short section with the current timing. Sound options lets you add more sections.")
                 val idle=job==null&&!retaking
-                if(brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
+                if(showDetails&&brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
                     brief="Soft felt piano over brushed drums"
                     score=if(permit==null)"D minor, bass pulse and a rising piano line"
                         else "Low piano pulse\nHigh reply | Brushes answer\nLow piano pulse"
@@ -106,8 +106,10 @@ class NexusArrangementActivity:ComponentActivity(){
                     }
                     Text("$help Each score choice: up to ${layout.phraseBytes} UTF-8 bytes.",style=MaterialTheme.typography.bodySmall)
                 }
-                OutlinedTextField(score,{score=it},enabled=idle,minLines=3,
-                    label={Text(if(simpleTask)"What happens in each part?" else "Score sections")})
+                if(showDetails)OutlinedTextField(score,{score=it},enabled=idle,minLines=3,
+                    label={Text(if(simpleTask)"Score sections (optional)" else "Score sections")},
+                    supportingText=if(simpleTask){{Text("Leave blank for one section from your brief.")}}else null)
+                else if(score.isNotBlank())Text("Using your saved or edited score. Open Sound options to review it.")
                 if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
                     Text(if(details)"Hide sound options" else "Sound options")
                 }
@@ -134,27 +136,47 @@ class NexusArrangementActivity:ComponentActivity(){
                     OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
                 }
                 val approved=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
-                val plan=remember(snapshot,brief,score,tempo,beats,bars,approved,barMemory,permit){
-                    NexusSoundEstimate.preview(snapshot,brief,score,tempo,beats,bars,approved,barMemory,permit!=null)
+                val taskScore=remember(simpleTask,brief,score){NexusSoundEstimate.taskScore(simpleTask,brief,score)}
+                val plan=remember(snapshot,brief,taskScore,tempo,beats,bars,approved,barMemory,permit){
+                    NexusSoundEstimate.preview(snapshot,brief,taskScore.score,tempo,beats,bars,approved,barMemory,permit!=null)
                 }
-                if(inspecting)Text("Reading this edition’s clock and limits…")
+                val preflightProblem=taskScore.problem?:plan.problem
+                if(inspecting)Text(if(simpleTask)"Checking this Sound edition…" else "Reading this edition’s clock and limits…")
                 if(notice.isNotEmpty())Text(notice)
                 if(showDetails&&plan.summary.isNotEmpty())Text(plan.summary)
-                plan.problem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                preflightProblem?.let{problem->
+                    Text(if(!showDetails&&taskScore.fromBrief&&(problem.startsWith("Shorten the sound brief")||
+                        problem.startsWith("Section 1: keep each choice")))
+                        "This description is too long for one section. Shorten it or add a shorter score in Sound options."
+                    else problem,color=MaterialTheme.colorScheme.error)
+                }
                 if(showDetails)Text("Keep all settings, including the WAV limit, unchanged to resume. Available space is checked again before writing.",
                     style=MaterialTheme.typography.bodySmall)
                 if(!inspecting&&idle&&(showDetails||notice.isNotEmpty()))TextButton(onClick={inspection++}){
                     Text(if(simpleTask)"Check again" else "Refresh limits and free space")
                 }
-                if(idle)Button(enabled=!inspecting&&plan.problem==null&&approved!=null&&brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
+                if(idle)Button(enabled=!inspecting&&preflightProblem==null&&approved!=null&&brief.isNotBlank()&&
+                    taskScore.score.isNotBlank()&&seed.isNotBlank()&&(!taskScore.fromBrief||snapshot!=null),onClick={
+                    if(job!=null||retaking)return@Button
+                    // Bind the exact brief and the same resolved score that
+                    // passed preflight, without changing any renderer gate.
+                    val direction=brief.trim()
+                    val lines=NexusSoundEstimate.lines(taskScore.score)
+                    val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
+                    val fixedSeed=seed
+                    val artist=chosen
+                    val useSearch=search
+                    val useBarMemory=barMemory
+                    val limit=requireNotNull(approved) shl 20
                     val signal=CancellationSignal()
-                    job=signal;completed=null;status="Opening the acquired Sound edition"
+                    job=signal;completed=null
+                    status=if(simpleTask)"Preparing your sound…" else "Opening the acquired Sound edition"
                     scope.launch{
                         try{
-                            val lines=NexusSoundEstimate.lines(score)
-                            val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
                             val saved=withContext(Dispatchers.IO){
-                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project"),permit=permit,barMemory=barMemory){step->
+                                NexusArrangement.run(applicationContext,pin,direction,lines,options[0],options[1],options[2],
+                                    fixedSeed,artist,signal,useSearch,limit,project=intent.getStringExtra("project"),
+                                    permit=permit,barMemory=useBarMemory){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
