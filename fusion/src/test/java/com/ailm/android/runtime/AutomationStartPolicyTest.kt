@@ -4,6 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AutomationStartPolicyTest {
+    @Test fun modelPreparationDoesNotBlockMetadataOrAuthorizeAnalysis() {
+        for (decision in AutomationStartPolicy.Decision.entries) {
+            assertEquals(decision in setOf(AutomationStartPolicy.Decision.RUN,
+                AutomationStartPolicy.Decision.WAIT_FOR_MODEL), AutomationStartPolicy.allowsCatalogue(decision))
+            assertEquals(decision == AutomationStartPolicy.Decision.RUN,
+                AutomationStartPolicy.allowsImageAnalysis(decision))
+            assertEquals(decision in setOf(AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE,
+                AutomationStartPolicy.Decision.WAIT_FOR_MODEL), AutomationStartPolicy.isDeferred(decision))
+        }
+    }
+
     private fun saved(cursor: Int = 0, forceAll: Boolean = false, failedOnly: Boolean = false) =
         mapOf<String, Any>("checkpoint_present" to true, "cursor_id" to cursor,
             "force_all" to forceAll, "failed_only" to failedOnly)
