@@ -96,6 +96,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     }
     var withdraw by remember(profile) { mutableStateOf<String?>(null) }
     var requestedStart by remember(profile) { mutableStateOf<String?>(null) }
+    var preferApproval by remember(profile) { mutableStateOf<String?>(null) }
     var running by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var runJob by remember(profile) { mutableStateOf<Job?>(null) }
     var runStatus by remember(profile) { mutableStateOf("") }
@@ -138,8 +139,8 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     }
     BackHandler { exit() }
 
-    LaunchedEffect(resumed, profile, refreshVersion) {
-        if (!resumed) return@LaunchedEffect
+    LaunchedEffect(resumed, profile, refreshVersion, signal == null) {
+        if (!resumed || signal != null) return@LaunchedEffect
         val read = CancellationSignal()
         reads[0] = read
         try {
@@ -148,8 +149,15 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
             }
             approvals = saved
             loadError = false
-            if (saved.none { it.approvalSha256 == selected })
-                selected = saved.firstOrNull()?.approvalSha256
+            val preferred = preferApproval ?: selected
+            selected = saved.firstOrNull { it.approvalSha256 == preferred }?.approvalSha256
+                ?: saved.firstOrNull()?.approvalSha256
+            if (saved.any { it.approvalSha256 == preferApproval }) preferApproval = null
+            val automatic = requestedStart
+            if (automatic != null && saved.none { it.approvalSha256 == automatic }) {
+                requestedStart = null
+                notice = "This approval wasn’t available to start. Refresh or review the scope again."
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: OperationCanceledException) {
@@ -401,6 +409,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                                     !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
                                     throw OperationCanceledException()
                             }
+                            preferApproval = approved.approvalSha256
                             selected = approved.approvalSha256
                             review = null
                             check.throwIfCanceled()
@@ -436,6 +445,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                                 NexusLibraryLearningApproval.revoke(app, id, CancellationSignal())
                             }
                         }
+                        if (preferApproval == id) preferApproval = null
                         notice = "Library learning approval withdrawn."
                         progress = null
                     }
