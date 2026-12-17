@@ -4,6 +4,16 @@ package com.ailm.android.runtime
 internal object AutomationStartPolicy {
     enum class Decision { RUN, WAIT_FOR_KNOWLEDGE, WAIT_FOR_MODEL, BLOCKED }
 
+    /** Catalogue reconciliation is metadata-only. A pending classifier must
+     * not block it, but a Knowledge migration still owns the underlying data. */
+    fun allowsCatalogue(decision: Decision): Boolean =
+        decision == Decision.RUN || decision == Decision.WAIT_FOR_MODEL
+
+    fun allowsImageAnalysis(decision: Decision): Boolean = decision == Decision.RUN
+
+    fun isDeferred(decision: Decision): Boolean =
+        decision == Decision.WAIT_FOR_KNOWLEDGE || decision == Decision.WAIT_FOR_MODEL
+
     /** A persisted Start is not evidence that Android still has its worker.
      * Absence must be observed positively; slow/failed scheduler reads never
      * authorize a second run. Keep both the owner scope and cursor intact. */

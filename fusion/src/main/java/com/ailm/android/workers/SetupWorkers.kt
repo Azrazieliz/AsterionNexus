@@ -405,48 +405,44 @@ class LibraryAutomationWorker(
             if (!StandaloneRuntime.automationRunIsCurrent(generation))
                 return Result.success()
             val forceAll = inputData.getBoolean(FORCE_ALL_KEY, false)
-            // The existing Knowledge snapshot/reconciliation may still be
-            // running at startup. This is NOT a failed analysis and must not
-            // reserve the native models or schedule an error/recovery cycle.
-            // WorkManager retries the SAME request without advancing its
-            // durable image cursor. A permanent migration error still follows
-            // the normal explicit failed path below.
+            fun holdForReadiness(readiness: Map<String, Any>, decision: AutomationStartPolicy.Decision): Result {
+                val current = StandaloneRuntime.automationStatus()
+                val retry = AutomationStartPolicy.isDeferred(decision)
+                val message = when (decision) {
+                    AutomationStartPolicy.Decision.WAIT_FOR_MODEL ->
+                        if (current["automation_catalog_prepared"] == true)
+                            "Catalogue ready. Waiting for the verified visual model; no image attempted."
+                        else
+                            "Catalogue progress retained. Waiting for the verified visual model; no image attempted."
+                    AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE ->
+                        "Waiting for safe Knowledge reconciliation. Saved progress retained."
+                    else -> readiness["message"]?.toString().orEmpty()
+                        .ifBlank { "Required analysis dependency unavailable." }
+                }
+                if (!StandaloneRuntime.updateAutomationStatus(
+                    expectedGeneration = generation, status = if (retry) "queued" else "failed",
+                    total = (current["automation_total"] as? Number)?.toInt() ?: 0,
+                    processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
+                    failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
+                    review = (current["automation_review"] as? Number)?.toInt() ?: 0,
+                    skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
+                    message = message,
+                )) return Result.success()
+                return if (retry) Result.retry() else Result.failure()
+            }
             val startupReadiness = StandaloneRuntime.automationReadiness()
-            val startDecision=AutomationStartPolicy.decide(startupReadiness)
-            if(startDecision in setOf(AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE,AutomationStartPolicy.Decision.WAIT_FOR_MODEL)){
-                val current = StandaloneRuntime.automationStatus()
-                if (!StandaloneRuntime.updateAutomationStatus(
-                    expectedGeneration = generation,
-                    status = "queued",
-                    total = (current["automation_total"] as? Number)?.toInt() ?: 0,
-                    processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                    failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
-                    review = (current["automation_review"] as? Number)?.toInt() ?: 0,
-                    skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
-                    message = if(startDecision==AutomationStartPolicy.Decision.WAIT_FOR_MODEL)
-                        "Waiting for bundled visual model verification; no image attempted."
-                    else "Waiting for safe Knowledge reconciliation; automation will resume automatically. No images failed.",
-                )) return Result.success()
-                return Result.retry()
-            }
+            val startDecision = AutomationStartPolicy.decide(startupReadiness)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            if (startDecision == AutomationStartPolicy.Decision.BLOCKED) {
-                val current = StandaloneRuntime.automationStatus()
-                if (!StandaloneRuntime.updateAutomationStatus(
-                    expectedGeneration = generation, status = "failed",
-                    total = (current["automation_total"] as? Number)?.toInt() ?: 0,
-                    processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                    failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
-                    review = (current["automation_review"] as? Number)?.toInt() ?: 0,
-                    skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
-                    message = startupReadiness["message"]?.toString().orEmpty()
-                        .ifBlank { "Required analysis dependency unavailable." },
-                )) return Result.success()
-                return Result.failure()
-            }
-            // Only a ready worker prepares the catalogue. A recovered legacy
-            // row must be eligible before the post-intake count is saved.
-            StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+            if (!AutomationStartPolicy.allowsCatalogue(startDecision))
+                return holdForReadiness(startupReadiness, startDecision)
+
+            // The one-time legacy requeue updates review state, unlike
+            // metadata reconciliation. Run it only on a ready generation
+            // before counting; explicit Pause/Stop fences the write.
+            if (AutomationStartPolicy.allowsImageAnalysis(startDecision) &&
+                !StandaloneRuntime.registerAutomationWork(generation) {
+                    StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+                }) return Result.success()
             // Start's exact scope and queued intent are already durable. A
             // lengthy cloud metadata scan therefore survives process death,
             // and cannot be mistaken for an analysed image or empty library.
@@ -491,7 +487,7 @@ class LibraryAutomationWorker(
                     pass = AutomationSourcePolicy.cursor(beforeCatalog))
                 val processed = (current["automation_processed"] as? Number)?.toInt() ?: 0
                 val message = when {
-                    !catalogueComplete -> "Catalogue incomplete; independent indexed work continues. " +
+                    !catalogueComplete -> "Catalogue incomplete; saved indexed artwork remains eligible. " +
                         preparation["message"]?.toString().orEmpty().ifBlank { "Metadata source unavailable." }
                     ((preparation["conflicts"] as? Number)?.toInt() ?: 0) > 0 -> preparation["message"]?.toString().orEmpty()
                     else -> ""
@@ -501,6 +497,18 @@ class LibraryAutomationWorker(
                     prepared = catalogueComplete))
                     return Result.success()
             }
+            // Review-state repair and its allocation count belong to a
+            // ready pass. If this pass was admitted before model readiness,
+            // keep its metadata checkpoint and retry the same generation.
+            if (!AutomationStartPolicy.allowsImageAnalysis(startDecision))
+                return holdForReadiness(startupReadiness, startDecision)
+
+            val afterCatalogue = StandaloneRuntime.automationReadiness()
+            val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
+            if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
+            if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision))
+                return holdForReadiness(afterCatalogue, imageDecision)
+
             StandaloneRuntime.resetActiveAutomationInferenceCancellation()
             // The generic queue can hold >2.8 GiB of reservations while OCR
             // needs another 232 MiB. Do not let it compete with this workflow.
@@ -622,11 +630,9 @@ class LibraryAutomationWorker(
             }
 
             val readiness = StandaloneRuntime.automationReadiness()
-            if (readiness["ready"] != true) {
-                status("failed", readiness["message"]?.toString().orEmpty()
-                    .ifBlank { "Automation model readiness failed." })
-                return Result.failure()
-            }
+            val laterDecision = AutomationStartPolicy.decide(readiness)
+            if (!AutomationStartPolicy.allowsImageAnalysis(laterDecision))
+                return holdForReadiness(readiness, laterDecision)
 
             val firstBatch = nextBatch(BATCH_SIZE)
             if (firstBatch.isEmpty()) return finishRun()
