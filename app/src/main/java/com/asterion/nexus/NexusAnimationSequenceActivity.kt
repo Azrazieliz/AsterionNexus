@@ -26,7 +26,7 @@ import kotlinx.coroutines.*
  * cannot confer approval, restore a render, or replace a missing plan. */
 internal class NexusDirectorEditMemory:ViewModel(){
     data class Edit(val take:E04Take,val base:String?,val retained:Boolean,val selected:Int,
-                    val target:String?,val repair:E04Repair?,val lens:Boolean){
+                    val target:String?,val repair:E04Repair?,val lens:Boolean,val nameEdited:Boolean=false){
         fun applies(open:E04Take,original:String?,ready:Boolean):Boolean{
             if(base!=original||retained!=ready||take.project!=open.project||selected !in take.shots.indices)return false
             if(base==null)return !ready&&take.parent==null&&take.brief==null&&target==null&&repair==null
@@ -35,6 +35,22 @@ internal class NexusDirectorEditMemory:ViewModel(){
         }
     }
     var pending:Edit?=null
+}
+
+/** An optional display title, never a project grant, production route, or
+ * substitute for an authored shot. Bind the exact existing local record. */
+internal object NexusDirectorTaskTitle {
+    data class Source(val project:String,val name:String)
+
+    fun find(project:String,records:List<Pair<String,String>>):Source? =
+        if(project.isBlank())null
+        else records.singleOrNull{(id,_)->id==project}
+            ?.takeIf{(_,name)->name.isNotBlank()}?.let{(id,name)->Source(id,name)}
+
+    fun forDraft(take:E04Take,source:Source?,ordinary:Boolean,original:String?,nameEdited:Boolean):Source? =
+        source?.takeIf{ordinary&&original==null&&!nameEdited&&take.name.isEmpty()&&
+            take.parent==null&&take.brief==null&&take.reviseOnly==null&&
+            take.project.isNotBlank()&&it.project==take.project&&it.name.isNotBlank()}
 }
 
 /** An editing mode of the opener's exact E04 edition. No new runtime or
@@ -55,6 +71,20 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val simpleTask=permit==null&&intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
         var details by rememberSaveable { mutableStateOf(false) }
         val showDetails=!simpleTask||details
+        fun readTitle()=NexusDirectorTaskTitle.find(project,NexusControlAnimation.projects(account))
+        val savedProjectTitle by produceState<NexusDirectorTaskTitle.Source?>(null,simpleTask,project){
+            if(simpleTask&&project.isNotBlank())try{value=withContext(Dispatchers.IO){readTitle()}}
+            catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){value=null}
+        }
+        fun checkTitle(chosen:NexusDirectorTaskTitle.Source?,signal:CancellationSignal?=null){
+            if(chosen==null)return
+            signal?.throwIfCanceled()
+            val current=try{readTitle()}catch(cancel:CancellationException){throw cancel}
+                catch(_:Exception){error("Couldn’t recheck the project name. Enter a sequence name or reopen Animation.")}
+            require(current==chosen){"The saved project name changed. Enter a sequence name or reopen Animation."}
+            signal?.throwIfCanceled()
+        }
         val memory=remember(pin,project,permit){
             ViewModelProvider(this@NexusAnimationSequenceActivity)["director:"+pin.sha+":"+project+":"+permit,
                 NexusDirectorEditMemory::class.java]
@@ -67,6 +97,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         fun fresh()=if(permit==null)E04Take(project)else E04Take(project,seed="0")
         var take by remember{mutableStateOf(fresh())}
         var original by remember{mutableStateOf<String?>(null)}
+        var nameEdited by remember{mutableStateOf(false)}
+        val projectTitle=NexusDirectorTaskTitle.forDraft(take,savedProjectTitle,simpleTask,original,nameEdited)
         var selected by remember{mutableIntStateOf(0)}
         var after by remember{mutableStateOf<NexusAnimationTakes.Cursor?>(null)}
         var more by remember{mutableStateOf(false)}
@@ -102,7 +134,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
             val lock=if(state.locked)null else saved.reviseOnly
             // A diagnostic may suggest a cut, never release a protected edit.
             val index=saved.shots.indexOfFirst{it.id==(lock?:focus)}.coerceAtLeast(0)
-            take=saved;selected=index;target=lock;original=key;savedState=state
+            take=saved;selected=index;target=lock;original=key;savedState=state;nameEdited=false
             repair=if(lock==null)null else saved.repair
             restorePlan=key;restoreShot=saved.shots[index].id
             status=if(state==TakeState.UNAVAILABLE)"Opened the plan only. The original result is unavailable."
@@ -113,7 +145,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         SideEffect{
             if(launched&&!busy&&job==null){
                 memory.pending=if(restorePlan!=original.orEmpty())null
-                    else NexusDirectorEditMemory.Edit(take,original,ready,selected,target,repair,lens)
+                    else NexusDirectorEditMemory.Edit(take,original,ready,selected,target,repair,lens,nameEdited)
             }
         }
         fun open(key:String){
@@ -145,7 +177,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         (savedState!=TakeState.UNAVAILABLE||pending.target==null)){
                         val edited=pending.take!=take||pending.repair!=repair
                         take=pending.take;selected=pending.selected;target=pending.target
-                        repair=pending.repair;lens=pending.lens
+                        repair=pending.repair;lens=pending.lens;nameEdited=pending.nameEdited
                         if(edited)
                             status="Restored your edits on this screen. Save a draft to keep them after closing."
                     }
@@ -175,7 +207,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     TextButton(onClick={finish()}){Text("‹  Animation")}
                     Spacer(Modifier.weight(1f))
                     TextButton(enabled=idle,onClick={
-                        selected=0;take=fresh();original=null;savedState=TakeState.PLAN;target=null;repair=null;lens=false;status=""
+                        selected=0;take=fresh();original=null;savedState=TakeState.PLAN;target=null;repair=null;lens=false
+                        nameEdited=false;status=""
                         restorePlan="";restoreShot=""
                     }){Text("New sequence")}
                 }
@@ -247,7 +280,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     }
                     TextButton(enabled=idle,onClick={target=null;repair=null}){Text("Allow unrestricted edits")}
                 }
-                OutlinedTextField(take.name,{take=take.copy(name=it)},Modifier.fillMaxWidth(),enabled=global,singleLine=true,label={Text("Sequence name")})
+                OutlinedTextField(projectTitle?.name?:take.name,{nameEdited=true;take=take.copy(name=it)},
+                    Modifier.fillMaxWidth(),enabled=global,singleLine=true,label={Text("Sequence name")})
+                if(projectTitle!=null)Text("Using this project's saved name for the new sequence. You can change it.",
+                    style=MaterialTheme.typography.bodySmall)
                 Text("Shot list",style=MaterialTheme.typography.titleMedium)
                 val shotStrip=rememberLazyListState()
                 LaunchedEffect(selected,shot.id){
@@ -342,7 +378,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     repair!=initialRepair||!saved&&take.reviseOnly!=target)){
                     take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null,
                         repair=if(target==null)null else repair)
-                }else take
+                }else if(projectTitle!=null)take.copy(name=projectTitle.name) else take
                 val bracket=remember(edit,pin,drawingRoute){drawingRoute&&NexusDirectorReview.bracket(pin,edit)}
                 val gate=remember(edit,pin,bracket){if(bracket)null else NexusDirectorReview.gate(pin,edit)}
                 val plan=remember(edit){if(edit===take)takeDigest else NexusCorpusProtocol.digest(edit.json())}
@@ -394,6 +430,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     scope.launch{
                         try{
                             val (key,state)=withContext(Dispatchers.IO){
+                                checkTitle(projectTitle)
                                 val base=store.base(account,pin)
                                 val key=store.save(base,edit)
                                 key to store.state(account,pin,base,key)
@@ -422,6 +459,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         try{
                             var gaps=""
                             val key=withContext(Dispatchers.IO){
+                                checkTitle(projectTitle,signal)
                                 NexusAnimationSequence.run(account,pin,edit,signal,decision,permit,preview,
                                     onSaved={stored->scope.launch{
                                         if(job===signal){restorePlan=stored;restoreShot=shot.id}
