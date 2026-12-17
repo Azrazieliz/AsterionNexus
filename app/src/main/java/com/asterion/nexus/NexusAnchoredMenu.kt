@@ -52,12 +52,13 @@ internal data class NexusMenuFrame(val visible: IntRect, val margin: Int) : Popu
         anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
         popupContentSize: IntSize
     ): IntOffset {
-        val left = visible.left + horizontal
-        val top = visible.top + vertical
-        // Popup windowSize can exclude the top inset without telling us its
-        // origin. Do not subtract the status bar twice in split-screen.
-        val right = left + minOf(availableWidth, windowSize.width)
-        val bottom = top + minOf(availableHeight, windowSize.height)
+        // Intersect coordinate bounds, not lengths. Adding windowSize to a
+        // nonzero left/top extended a small popup window behind its right or
+        // bottom edge after IME, split-window or inset changes.
+        val left = (visible.left + horizontal).coerceIn(0, windowSize.width.coerceAtLeast(0))
+        val top = (visible.top + vertical).coerceIn(0, windowSize.height.coerceAtLeast(0))
+        val right = (visible.right - horizontal).coerceIn(left, windowSize.width.coerceAtLeast(left))
+        val bottom = (visible.bottom - vertical).coerceIn(top, windowSize.height.coerceAtLeast(top))
         val w = popupContentSize.width
         val h = popupContentSize.height
         val start = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.left else anchorBounds.right - w

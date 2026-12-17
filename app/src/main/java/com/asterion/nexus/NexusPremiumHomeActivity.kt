@@ -1224,10 +1224,12 @@ private fun NexusHome(
     }
     @Composable fun SectionMenu(target:String){
         NexusAnchoredMenu(expanded=showMore,onDismissRequest={showMore=false},title="$target sections"){
-            contexts.getValue(target).forEach{choice->
+            val menuChoices=if(target=="Library")NexusLibraryNavigationMenu.choices else contexts.getValue(target)
+            menuChoices.forEach{choice->
                 val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
                 // Only the two Library destinations belong here. Keep the durable Folders route key.
-                val label=when(choice){"Folders"->"Library";"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                val label=if(target=="Library")NexusLibraryNavigationMenu.label(choice) else
+                    when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                 DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
                     trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
                     onClick={showMore=false;select(target,choice)})
