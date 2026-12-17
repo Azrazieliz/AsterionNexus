@@ -1,0 +1,188 @@
+diff --git a/native/src/initial_library_acquisition.rs b/native/src/initial_library_acquisition.rs
+--- a/native/src/initial_library_acquisition.rs
++++ b/native/src/initial_library_acquisition.rs
+@@ -191,3 +191,74 @@
+         },
+     }
+ }
++
++#[cfg(test)]
++mod tests{
++    use super::*;
++    use owned_training::tests::{acquisition_fixture,parse,Parents};
++
++    /// Real immutable tensor/AdamW writes and native reopen, using a neutral
++    /// small graph rather than owner media. 37 independent observations cross
++    /// the old 16-original limit and two distinct custody-window partitions.
++    fn finish(window:u64)->Result<Value>{
++        let directory=tempfile::tempdir()?;
++        let (mut program,graphs,mut inputs)=acquisition_fixture(4);
++        for (name,row) in program["parameters"].as_object_mut().ok_or("E_FIXTURE: owned parameter declarations")?{
++            let shape=row["shape"].clone();
++            *row=json!({"shape":shape,"dtype":"f32le","trainable":true,
++                "initializer":{"kind":"constant","value":if name=="weight"{0.25}else{0.1}}});
++        }
++        let count=37u64;
++        program["policy"]["maximumStepsPerCall"]=json!(16);
++        inputs["recipe"]["stepsPerCheckpoint"]=json!(16);
++        inputs["recipe"]["steps"]=json!(count);
++        inputs["samples"]=json!([]);
++        let pin="a".repeat(64);inputs["revision"]=json!(pin);
++        let cancel=AtomicBool::new(false);
++        let mut start=0u64;
++        while start<count{
++            let mut host=Budget::new(Limits::default(),&cancel);
++            let store=Storage::open(directory.path(),32<<20,(!inputs["checkpoint"].is_null())
++                .then_some(&inputs["checkpoint"]),&mut host)?;
++            store.admit_metadata(1<<20)?;
++            store.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20)?;
++            if start>0{verify_retained_checkpoint(directory.path(),&inputs["checkpoint"],&mut host)?;}
++            let last=(start+window).min(count);
++            let rows=(start..last).map(|at|{
++                let root=format!("{:064x}",at+1);
++                (("actual-fit".to_owned(),at),Arc::new(json!({"partition":"construction","corpus":"actual-corpus",
++                    "ordinal":at,"evidence":[root],"fields":{
++                        "input":{"shape":[1,1],"dtype":"f32le","values":[(at%7+1)as f32/4.0]},
++                        "target":{"shape":[1,1],"dtype":"f32le","values":[1.25+(at%3)as f32/8.0]}
++                    }})))
++            }).collect::<BTreeMap<_,_>>();
++            let bank=SampleBatch{identity:json!({"scopeSha256":pin}),counts:BTreeMap::from([("actual-fit".into(),count)]),rows};
++            let slice=AcquisitionSlice::admit_library(&inputs["recipe"],&inputs["checkpoint"],
++                last-start,&pin,json!({"fixture":true}))?;
++            let mut numeric=Numeric::new(16<<20,1<<29);
++            let outcome=owned_training::acquire_windowed(&program,&graphs,&inputs,&Parents,
++                &mut numeric,&cancel,&parse,Some(&store),&bank,&slice)?;
++            store.verify_result(&outcome,&mut host)?;
++            slice.verify_result(&outcome)?;
++            assert_eq!(outcome["last"]["sample"],last-1);
++            assert_eq!(outcome["last"]["evidence"],json!([format!("{last:064x}")]));
++            assert_eq!(outcome["checkpoint"]["cursors"]["actual-fit"],last);
++            verify_retained_checkpoint(directory.path(),&outcome["checkpoint"],&mut host)?;
++            inputs["checkpoint"]=outcome["checkpoint"].clone();
++            start=last;
++        }
++        for state in inputs["checkpoint"]["parameters"].as_object().unwrap().values(){
++            assert_eq!(state["step"],count);
++            assert_eq!(state["acquisition"]["rollingEvidence"]["updates"],count);
++            for slot in ["tensor","first","second"]{
++                assert!(state[slot]["sha256"].as_str().is_some());
++                assert!(state[slot]["nativeSpans"].as_array().is_some_and(|spans|!spans.is_empty()));
++            }
++        }
++        Ok(inputs["checkpoint"].take())
++    }
++    #[test]
++    fn native_library_windows_beyond_sixteen_preserve_weights_moments_and_exact_lineage(){
++        assert_eq!(finish(16).unwrap(),finish(7).unwrap());
++    }
++}
+diff --git a/native/src/initial_library_proof.rs b/native/src/initial_library_proof.rs
+--- a/native/src/initial_library_proof.rs
++++ b/native/src/initial_library_proof.rs
+@@ -130,15 +130,16 @@
+         let task=if self.profile=="E01"{"drawing.srgb-flow"}else{"scene.linear-radiance-flow"};
+         if arch["profile"]!=self.profile||arch["source"]["approvalBinding"]!=self.approval||
+             arch["source"]["task"]!=task||plan["steps"]!=self.count||
+-            positive(plan,"checkpoint_every")?>WINDOW||plan["device"]!="cpu"||
++            positive(plan,"checkpoint_every")?>WINDOW||plan["device"]!="cpu"||plan.get("acceleration").is_some()||
+             plan["stages"].as_array().is_none_or(|rows|rows.len()!=1||rows[0]["entry"]!=task||
+                 rows[0]["corpus"]!="local"||rows[0]["weight"]!=1){
+             return Err("E_PERMISSION: exact fixed private visual acquisition recipe required".into());
+         }
+         // Match the existing private acquisition trust seam: no owner file
+         // can supply pretrained parameters or invent old optimizer history.
+-        for row in arch["parameters"].as_object().ok_or("E_TYPE: Library parameter declarations")?.values(){
++        for (name,row) in arch["parameters"].as_object().ok_or("E_TYPE: Library parameter declarations")?{
+             b.branch()?;
++            if !wire_ascii(name){return Err("E_TYPE: exact ASCII Library parameter identity".into());}
+             exact(row,&["shape","dtype","trainable","initializer"])?;
+             if row["trainable"]!=true||row["initializer"]["kind"]=="owned-parent"{
+                 return Err("E_PERMISSION: Library continuation cannot import arbitrary initial state".into());
+@@ -255,9 +256,31 @@
+     Ok(Prior{digest:sha(raw),lineage,ordinal,checkpoint})
+ }
+ 
+-/// JSON values in the optimizer checkpoint are native canonical numbers and
+-/// strings. The verifier takes the same canonical bytes on either side of JNI.
++fn wire_ascii(value:&str)->bool{
++    !value.is_empty()&&value.bytes().all(|v|matches!(v,b' '..=b'~'))
++}
++
++/// The portable descriptor carries no floating values or text normalization.
++/// Actual FP32/FP64 parameters and moments are opened from authenticated spans.
++/// Keep the JSON hash identical on both sides of JNI without a lossy number
++/// reformat or Android JSONObject's optional slash escaping.
+ pub(super) fn checkpoint_digest(checkpoint:&Value,b:&mut Budget<'_>)->Result<String>{
++    fn exact_descriptor(row:&Value,b:&mut Budget<'_>)->Result<()>{
++        b.branch()?;
++        match row{
++            Value::Null|Value::Bool(_)=>{},
++            Value::Number(value) if value.is_i64()||value.is_u64()=>{},
++            Value::String(value) if wire_ascii(value)=>{},
++            Value::Array(values)=>for value in values{exact_descriptor(value,b)?;},
++            Value::Object(entries)=>for (name,value) in entries{
++                if !wire_ascii(name){return Err("E_TYPE: exact ASCII Library descriptor keys".into());}
++                exact_descriptor(value,b)?;
++            },
++            _=>return Err("E_TYPE: unsupported Library descriptor representation".into()),
++        }
++        Ok(())
++    }
++    exact_descriptor(checkpoint,b)?;
+     canonical_sha(checkpoint,b)
+ }
+ fn canonical_sha(value:&Value,b:&mut Budget<'_>)->Result<String>{
+@@ -330,6 +353,28 @@
+         raw
+     }
+     #[test]
++    fn decodes_kotlin_contract_golden_odd_merkle_leaf(){
++        // Independently generated BE UTF-8 dummy data from the pinned Nexus
++        // witness. There is deliberately no signature and no public entry can
++        // consume this fixture as an authenticated owner approval.
++        let golden:Value=serde_json::from_str(include_str!("initial_library_wire_v1_golden.json")).unwrap();
++        let decode=|field:&str|golden[field].as_str().unwrap().as_bytes().chunks_exact(2)
++            .map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
++        let owner="2".repeat(64);let approval=decode("ownerAuthorityHex");
++        let leaf=decode("leafHex");
++        assert_eq!(golden["ownerAuthoritySha256"],sha(&approval));
++        assert_eq!(golden["leafSha256"],sha(&leaf));
++        let capsule=serde_json::to_vec(&json!({"schema":CAPSULE,
++            "job":"12d452cd-0000-4000-8000-000000000001","profile":"E01",
++            "ownerSha256":owner,"approvalSha256":golden["ownerAuthoritySha256"],"manifestSha256":golden["root"],
++            "recipeSha256":"5".repeat(64),"eligibleCount":golden["eligibleCount"],"maximumStorageBytes":134217728})).unwrap();
++        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
++        let scope=Scope::open(&capsule,&approval,&owner,1760000060001,134217728,&mut b).unwrap();
++        let records=roster_leaf(&scope,2,&leaf,&golden["siblings"],&mut b).unwrap();
++        assert_eq!(records.iter().map(|row|row.ordinal).collect::<Vec<_>>(),vec![129,130]);
++        assert!(roster_leaf(&scope,1,&leaf,&golden["siblings"],&mut b).is_err());
++    }
++    #[test]
+     fn exact_owner_roster_leaf_and_contiguous_observation_are_independently_bound(){
+         let id="12d452cd-0000-4000-8000-000000000001";
+         let owner="2".repeat(64);let signer="3".repeat(64);
+diff --git a/native/src/initial_library_wire_v1_golden.json b/native/src/initial_library_wire_v1_golden.json
+new file mode 100644
+--- /dev/null
++++ b/native/src/initial_library_wire_v1_golden.json
+@@ -0,0 +1,20 @@
++{
++  "schema": "nexus.whole-library-wire-golden/1",
++  "note": "Synthetic structural fixture. The authority bytes are deliberately unsigned; this data alone is not consent or executable evidence.",
++  "ownerAuthoritySha256": "8de9c4b74ec99c1fb66f90674d7f7b1a9619a9bc8a1b3eba5a94553c922c72e0",
++  "manifestHex": "0000001c6e657875732e77686f6c652d6c6962726172792d726f737465722f31000000266e657875732d77686f6c652d6c6962726172792d76697375616c2d636f6d706f6e656e742f310000002439353432326564632d323730362d346266632d613464612d36313661373962303137323500000003453031000000403131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313100000000000001c800000199c82cc00000000000000000820000000000043143000000000000000100000000000000020000000000000003000000000000000400000000000000050000000008000000000000400000004033613566623663323730346630383761373066333336623236616663623639393465333365376537363839363735643533353963306536393535326166633430",
++  "ownerAuthorityHex": "000000236e657875732e77686f6c652d6c6962726172792d6f776e65722d636f6e73656e742f31000001550000001c6e657875732e77686f6c652d6c6962726172792d726f737465722f31000000266e657875732d77686f6c652d6c6962726172792d76697375616c2d636f6d706f6e656e742f310000002439353432326564632d323730362d346266632d613464612d36313661373962303137323500000003453031000000403131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313131313100000000000001c800000199c82cc00000000000000000820000000000043143000000000000000100000000000000020000000000000003000000000000000400000000000000050000000008000000000000400000004033613566623663323730346630383761373066333336623236616663623639393465333365376537363839363735643533353963306536393535326166633430000000403232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323200000199c82daa600000019a62ac7260",
++  "eligibleCount": 130,
++  "leafIndex": 2,
++  "leafHex": "000000226e657875732e77686f6c652d6c6962726172792d726f737465722f6c6561662d76310000002439353432326564632d323730362d346266632d613464612d36313661373962303137323500000000000000020000000200000000000000810000000000000183000000406161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161383100000000000008810000000a696d6167652f6a70656700000051726567697374657265643a323a3338373a616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616138310000000fc3897461676520f09f8ea82031323900000000000000820000000000000186000000406161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161383200000000000008820000000a696d6167652f6a70656700000051726567697374657265643a323a3339303a616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616138320000000fc3897461676520f09f8ea820313330",
++  "leafSha256": "5693e87be1657f2fbe0a667b8611e9c53940e4be28cd5b07fadcab9dfab2e34f",
++  "root": "3a5fb6c2704f087a70f336b26afcb6994e33e7e7689675d5359c0e69552afc40",
++  "siblings": [
++    {
++      "level": 1,
++      "position": 0,
++      "digest": "bdfaf36be6ed2c01bacf8ea6da81c2faf63e246513bef2b4400b83c5a89f25ab"
++    }
++  ],
++  "manifestHeaderSha256": "1f63ee33128c69efb07c622cd60568dfa26878f667a785e5319ca879187be9f1"
++}
