@@ -1,0 +1,72 @@
+diff --git a/native/android/src/org/asterion/runtime/InitialAcquisition.java b/native/android/src/org/asterion/runtime/InitialAcquisition.java
+--- a/native/android/src/org/asterion/runtime/InitialAcquisition.java
++++ b/native/android/src/org/asterion/runtime/InitialAcquisition.java
+@@ -57,9 +57,17 @@
+     /** This identifies the implementation, not an owner grant or a signed
+      * optimizer checkpoint. The host must also verify both exact entry points. */
+     public static String wholeLibraryVisualComponentSchema() {
+-        return "nexus-whole-library-visual-component/1";
++        return linkedWholeLibraryVisualComponentSchema();
+     }
+ 
++    /** Readiness requires the matching mapped native revision. New callers
++     * must reflect this distinct name, never the older Java-only marker.
++     * This carries no owner, source, resource or learning authority. */
++    public static String linkedWholeLibraryVisualComponentSchema() {
++        System.loadLibrary("asterion_store");
++        return wholeLibraryVisualComponentSchema0();
++    }
++
+     /** Dispatch one contiguous visual Library window after the trusted host
+      * has checked its live consent, immutable Merkle roster and exact current
+      * checkpoint. Neither signature is acceptance or publication authority. */
+@@ -519,6 +527,7 @@
+     private static native byte[] advance0(byte[] request, byte[] previous, byte[] keyDigest)
+             throws IOException;
+     private static native byte[] expand0(byte[] proposal, byte[] plan) throws IOException;
++    private static native String wholeLibraryVisualComponentSchema0();
+     private static native byte[] libraryVisual0(byte[] scope, byte[] recipe, byte[] page, byte[] previous,
+             byte[] approval, byte[] leaf, byte[] siblings, byte[] ownerDigest, byte[] signerDigest,
+             byte[] path, long maximumBytes, boolean verify) throws IOException;
+diff --git a/native/src/initial_library_acquisition.rs b/native/src/initial_library_acquisition.rs
+--- a/native/src/initial_library_acquisition.rs
++++ b/native/src/initial_library_acquisition.rs
+@@ -9,7 +9,7 @@
+     native_session::acquisition_storage::{Storage,verify_retained_checkpoint},
+     owned_training::{self,AcquisitionSlice,SampleBatch},
+ };
+-use jni::{objects::{JByteArray,JClass},sys::{jboolean,jbyteArray,jlong},JNIEnv};
++use jni::{objects::{JByteArray,JClass},sys::{jboolean,jbyteArray,jlong,jstring},JNIEnv};
+ use std::{collections::BTreeMap,panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,atomic::AtomicBool}};
+ 
+ fn clock()->Result<u64>{
+@@ -217,7 +217,17 @@
+     host::encode_json(&receipt,length,cancel)
+ }
+ 
++// A pure linked-version handshake. Do not initialize a host, open a
++// journal, touch owner keys, grant resources or dispatch numerical work.
+ #[no_mangle]
++pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_wholeLibraryVisualComponentSchema0(
++    env:JNIEnv,_:JClass,
++)->jstring{
++    env.new_string(library_proof::RECIPE).map(|name|name.into_raw())
++        .unwrap_or(std::ptr::null_mut())
++}
++
++#[no_mangle]
+ pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_libraryVisual0(
+     mut env:JNIEnv,_:JClass,scope:JByteArray,recipe:JByteArray,page:JByteArray,previous:JByteArray,
+     approval:JByteArray,leaf:JByteArray,siblings:JByteArray,owner:JByteArray,signer:JByteArray,
+diff --git a/native/src/initial_library_proof.rs b/native/src/initial_library_proof.rs
+--- a/native/src/initial_library_proof.rs
++++ b/native/src/initial_library_proof.rs
+@@ -8,7 +8,7 @@
+ use sha2::{Digest as Hash,Sha256};
+ use std::collections::BTreeSet;
+ 
+-const RECIPE:&str="nexus-whole-library-visual-component/1";
++pub(super) const RECIPE:&str="nexus-whole-library-visual-component/1";
+ const CAPSULE:&str="asterion.library-component-acquisition/1";
+ const PAGE:&str="nexus.library-native-page/1";
+ const LEAF:&str="nexus.whole-library-roster/leaf-v1";
