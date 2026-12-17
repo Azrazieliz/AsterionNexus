@@ -965,6 +965,10 @@ private fun NexusHome(
     val librarySearch=cloudContent||section=="Library:DeviceFolders"
     val episodeContext=section=="EpisodeAssembly"
     val compactHome=section=="Home"
+    // The Library is a file picker, not an immersive viewer. Keep its basic
+    // controls fixed outside the scrolling content and sized before touch.
+    val fixedLibraryChrome=cloudContent
+    val immersiveChrome=!compactHome&&!fixedLibraryChrome
     val destination=NexusNavigationFrame.destination(section)
     val hasSearchAction=destination=="Library"&&section!="Library:Search"||destination=="Downloading"&&section!="Search"
     val context=NexusNavigationFrame.visibleChoice(section)
@@ -1036,14 +1040,14 @@ private fun NexusHome(
         }
     }
     val searchOpen by rememberUpdatedState(showSearch)
-    val compactStart by rememberUpdatedState(compactHome)
+    val immersiveWorkspace by rememberUpdatedState(immersiveChrome)
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
                 // Only actual content movement can hide the chrome. A
                 // rejected edge drag, zoom or programmatic restore must not
                 // consume the gesture or hide the navigation unexpectedly.
-                if(!compactStart&&!searchOpen&&!showMore&&!showTools&&chromeVisible&&
+                if(immersiveWorkspace&&!searchOpen&&!showMore&&!showTools&&chromeVisible&&
                     (kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
                     source==NestedScrollSource.UserInput){
                     // Keep the same hit targets mounted until the entire
@@ -1067,7 +1071,7 @@ private fun NexusHome(
     val timeout=androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)?:4000L
     LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,timeout){
-        if(!compactHome&&chromeVisible&&!showMore&&!showTools&&!showSearch&&focused){
+        if(immersiveChrome&&chromeVisible&&!showMore&&!showTools&&!showSearch&&focused){
             snapshotFlow{interaction to inContact}.collectLatest{(epoch,pressed)->
                 if(!pressed){
                     kotlinx.coroutines.delay(timeout)
@@ -1081,8 +1085,8 @@ private fun NexusHome(
     }
     // A one-time cue at the first idle hide, not a permanent tutorial,
     // header or bottom strip. Never interrupt a scroll, dialog or text entry.
-    LaunchedEffect(compactHome,chromeVisible,focused,showSearch){
-        if(!compactHome&&focused&&!showSearch&&!chromeVisible&&!afterMovement&&
+    LaunchedEffect(immersiveChrome,chromeVisible,focused,showSearch){
+        if(immersiveChrome&&focused&&!showSearch&&!chromeVisible&&!afterMovement&&
             !navigationPrefs.getBoolean("navigation_reveal_shown_v1",false)){
             navigationPrefs.edit().putBoolean("navigation_reveal_shown_v1",true).apply()
             android.widget.Toast.makeText(activity,
@@ -1274,10 +1278,10 @@ private fun NexusHome(
     // Action rows in Astra, Review, Suggestions and Downloads are part of
     // the workspace, not floating media overlays. Never unmount those rows
     // when the user scrolls across a button rail, or while a menu is open.
-    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(!librarySearch||chromeVisible)),
+    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(!librarySearch||fixedLibraryChrome||chromeVisible)),
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
-            if(!compactStart&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
+            if(immersiveWorkspace&&!searchOpen&&!showMore&&!showTools&&chromeVisible){
                 if(inContact)hideAfterContact=true
                 else{afterMovement=true;chromeVisible=false}
             }
@@ -1285,8 +1289,8 @@ private fun NexusHome(
     // Measure both pills and content inside the same system/cutout viewport.
     // Original viewer windows remain independently immersive.
     BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).safeDrawingPadding()
-        .pointerInput(section,showSearch,compactHome){
-            if(!compactHome&&!showSearch)awaitEachGesture{
+        .pointerInput(section,showSearch,immersiveChrome){
+            if(immersiveChrome&&!showSearch)awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 inContact=true
                 hideAfterContact=false
@@ -1345,9 +1349,8 @@ private fun NexusHome(
             })
         }}){
         val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
-        // The bottom pills float. Never change pager size or list constraints
-        // in response to a scroll delta. Only observe the workspace itself:
-        // scrolling a narrow navigation rail must not remove it mid-gesture.
+        // In immersive workspaces the pills float, without resizing content
+        // during a gesture. Library instead reserves a permanent bottom row.
         Column(Modifier.fillMaxSize().nestedScroll(scrollObserver)){
             if(librarySearch&&showSearch){
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
@@ -1648,11 +1651,25 @@ private fun NexusHome(
                 downloads={select("Downloading","Transfers")},
                 astra={select("Astra","Executables")},
                 libraryMenu={SectionMenu("Library")})
+            if(fixedLibraryChrome&&!showSearch){
+                if(stackedChrome){
+                    Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        Box(Modifier.align(Alignment.End)){ContextActions()}
+                        DestinationNavigation()
+                    }
+                }else{
+                    Row(Modifier.fillMaxWidth().padding(8.dp),horizontalArrangement=Arrangement.SpaceBetween,
+                        verticalAlignment=Alignment.CenterVertically){
+                        DestinationNavigation()
+                        ContextActions()
+                    }
+                }
+            }
         }
-        AnimatedVisibility(visible=!compactHome&&!showSearch&&chromeVisible,
+        AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible,
             modifier=Modifier.align(Alignment.BottomStart).padding(8.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){DestinationNavigation()}
-        AnimatedVisibility(visible=!compactHome&&!showSearch&&chromeVisible&&destination!="Astra",
+        AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible&&destination!="Astra",
             modifier=Modifier.align(Alignment.BottomEnd)
                 .padding(start=8.dp,end=8.dp,bottom=if(stackedChrome)64.dp else 8.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){ContextActions()}
