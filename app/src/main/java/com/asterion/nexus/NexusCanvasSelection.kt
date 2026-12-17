@@ -70,7 +70,8 @@ private fun loadCanvasTile(source:NexusCanvasOriginal,window:NexusCanvasCrop.Win
 }
 
 @Composable internal fun NexusCanvasSelection(source:NexusCanvasOriginal,area:NexusCanvasCrop?,text:String,
-                                             enabled:Boolean,whole:Boolean,locked:Boolean=false,change:(String)->Unit){
+                                             enabled:Boolean,whole:Boolean,locked:Boolean=false,
+                                             technical:Boolean=true,change:(String)->Unit){
     key(source.sha){
         var draw by rememberSaveable{mutableStateOf(true)}
         var numeric by rememberSaveable{mutableStateOf(false)}
@@ -200,11 +201,11 @@ private fun loadCanvasTile(source:NexusCanvasOriginal,window:NexusCanvasCrop.Win
         Text(description,style=MaterialTheme.typography.bodyMedium)
         if(enabled&&!locked){
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
-                TextButton(onClick={numeric=!numeric}){Text(if(numeric)"Hide coordinates" else "Exact pixels")}
+                if(technical) TextButton(onClick={numeric=!numeric}){Text(if(numeric)"Hide coordinates" else "Exact pixels")}
                 if(whole)TextButton(onClick={change("0 0 ${source.width} ${source.height}")}){Text("Whole image")}
                 if(text.isNotBlank())TextButton(onClick={change("")}){Text("Clear area")}
             }
-            if(numeric){
+            if(numeric&&technical){
                 OutlinedTextField(text,{change(it.take(96))},Modifier.fillMaxWidth(),singleLine=true,
                     isError=text.isNotBlank()&&area==null,label={Text("Left  top  right  bottom")},
                     supportingText={Text("Pixels from the top left. Right and bottom edges are exclusive.")})

@@ -267,6 +267,9 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var retaking by remember(pin.sha){mutableStateOf(false)}
     val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
     val measured=permit!=null
+    val simpleTask = !measured && activity.intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+    var details by remember { mutableStateOf(false) }
+    val showDetails = !simpleTask || details
     var phraseSequence by remember(pin,permit){mutableStateOf(false)}
     var seed by remember{mutableStateOf(if(measured)"0" else "1")}
     var listening by remember{mutableStateOf(false)}
@@ -312,26 +315,31 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     val idle=active==null&&!planning&&!retaking
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
-        Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
-        Text("Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces.")
+        Text(if(simpleTask)"Create a voice performance" else "Voice phrases",style=MaterialTheme.typography.headlineSmall)
+        Text(if(showDetails)
+            "Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces."
+        else "Enter the words you want spoken. Add a new line for another phrase.")
+        if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
+            Text(if(details)"Hide voice options" else "Voice options")
+        }
         if(inspecting)Text("Reading the edition’s voice inventory…")
         if(inspectNotice.isNotEmpty()){
             Text(inspectNotice)
             TextButton(enabled=idle&&!inspecting,onClick={refreshed++}){Text("Check the inventory again")}
         }
-        NexusVoiceInventoryPanel(inventory,idle,measured){line->
+        if(showDetails)NexusVoiceInventoryPanel(inventory,idle,measured){line->
             script=NexusVoiceScore.insert(script,line,measured,phraseSequence)
             suggested=null
             status="Phrase inserted. Review the draft before rendering."
         }
         if(!measured)NexusAssetBriefPanel(activity,pin,idle,allowScopedVoice=true,voiceBusyChanged={retaking=it})
-        Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
+        if(showDetails)Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{next->
             if(next.length<=131072){script=next;suggested=null}
             else status="That text exceeds this workspace’s allowance. Your earlier draft was kept."
         },enabled=idle,singleLine=measured&&!phraseSequence,minLines=if(phraseSequence)2 else if(measured)1 else 4,
-            label={Text(if(phraseSequence)"One or two phrases" else if(measured)"One phrase" else "Phrases")})
+            label={Text(if(simpleTask)"Words to speak" else if(phraseSequence)"One or two phrases" else if(measured)"One phrase" else "Phrases")})
         if(phraseSequence)OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Between lines · 0–5000 milliseconds")})
         if(!measured){
             val signedBytes=inventory?.textBytes
@@ -363,22 +371,26 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                     TextButton(onClick={suggested=null}){Text("Keep my text")}
                 }
             }
-            OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
-            OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+            if(showDetails) {
+                OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
+                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
+            }
         }
-        if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
-        for(row in characters)Row{
+        if(showDetails&&knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
+        for(row in characters.takeIf{showDetails}.orEmpty())Row{
             Checkbox(chosen===row,{chosen=if(it)row else null},enabled=idle)
             Text(NexusVisualKnowledge.label(row))
         }
-        Row{
+        if(showDetails)Row{
             Checkbox(listening,{listening=it},enabled=idle)
             Text("Save the intended words privately for one listener transcription. Up to 2,048 normalized characters. Only the WAV is exported.")
         }
-        Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
+        if(showDetails)Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
         val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
-        OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
-        Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
+        if(showDetails) {
+            OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
+            Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
+        }
         val pause=gap.toIntOrNull()?.takeIf{it in 0..5000}
         if(pause==null)Text("Use a pause from 0 to 5,000 milliseconds.",color=MaterialTheme.colorScheme.error)
         if(limit==null)Text("Use a WAV limit from 1 to 4,096 MiB.",color=MaterialTheme.colorScheme.error)
@@ -397,7 +409,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             }
         }
         forecast?.let{result->
-            if(result.text.isNotBlank())Text(result.text)
+            if(showDetails&&result.text.isNotBlank())Text(result.text)
             result.issue?.let{Text(it,color=MaterialTheme.colorScheme.error)}
         }
         val fits=!needsCheck||forecast?.let{it.issue==null}==true
@@ -417,7 +429,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                 catch(_:LinkageError){status="The native Voice runtime is unavailable."}
                 finally{active=null}
             }
-        }){Text(if(inventory==null)"Reopen saved performance" else "Render or resume phrases")}
+        }){Text(if(inventory==null)"Reopen saved performance" else if(simpleTask)"Create voice" else "Render or resume phrases")}
         else if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop and keep progress")}
         Text(status)
         completed?.let{saved->

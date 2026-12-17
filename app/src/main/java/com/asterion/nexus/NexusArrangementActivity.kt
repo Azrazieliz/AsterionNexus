@@ -32,6 +32,9 @@ class NexusArrangementActivity:ComponentActivity(){
         var beats by remember{mutableStateOf("4")}
         var bars by remember{mutableStateOf("1")}
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val simpleTask = permit == null && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
+        var details by remember { mutableStateOf(false) }
+        val showDetails = !simpleTask || details
         var seed by remember{mutableStateOf(if(permit==null)"1" else "0")}
         var status by remember{mutableStateOf("")}
         var chosen by remember{mutableStateOf<JSONObject?>(null)}
@@ -70,11 +73,13 @@ class NexusArrangementActivity:ComponentActivity(){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
-                Text("Arrange a score",style=MaterialTheme.typography.headlineSmall)
+                Text(if(simpleTask)"Create sound" else "Arrange a score",style=MaterialTheme.typography.headlineSmall)
                 val full=snapshot?.fullArrangement==true
                 if(permit!=null)Text("Reviewed route · fixed seed 0 and pinned Knowledge. Use distinct phrases, fixed ends and a middle section with alternatives. The ending may reprise the opening. "+
                     if(full)"Search and bar memory are available together or separately." else "Use the general edition for whole-form search and bar memory.")
-                Text("Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning.")
+                Text(if(showDetails)
+                    "Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning."
+                else "Describe the sound and what you want to hear. For several parts, describe each on its own line.")
                 val idle=job==null&&!retaking
                 if(brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
                     brief="Soft felt piano over brushed drums"
@@ -91,7 +96,7 @@ class NexusArrangementActivity:ComponentActivity(){
                         }else status="Your current draft is not blank. It was kept."
                     },allowScopedSound=true,soundBusyChanged={retaking=it})
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief")})
-                snapshot?.layout?.let{layout->
+                if(showDetails)snapshot?.layout?.let{layout->
                     val used=NexusCorpusProtocol.utf8(brief.trim()).size
                     val floor=layout.briefFloor
                     val help=when{
@@ -101,38 +106,46 @@ class NexusArrangementActivity:ComponentActivity(){
                     }
                     Text("$help Each score choice: up to ${layout.phraseBytes} UTF-8 bytes.",style=MaterialTheme.typography.bodySmall)
                 }
-                OutlinedTextField(score,{score=it},enabled=idle,minLines=3,label={Text("Score sections")})
-                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    OutlinedTextField(tempo,{tempo=it},Modifier.weight(1f),enabled=idle,label={Text("BPM")})
-                    OutlinedTextField(beats,{beats=it},Modifier.weight(1f),enabled=idle,label={Text("Beats")})
-                    OutlinedTextField(bars,{bars=it},Modifier.weight(1f),enabled=idle,label={Text("Bars each")})
+                OutlinedTextField(score,{score=it},enabled=idle,minLines=3,
+                    label={Text(if(simpleTask)"What happens in each part?" else "Score sections")})
+                if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
+                    Text(if(details)"Hide sound options" else "Sound options")
                 }
-                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
-                if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
-                for(a in artists)Row{
-                    Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
-                    Text(NexusVisualKnowledge.label(a))
+                if(showDetails) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        OutlinedTextField(tempo,{tempo=it},Modifier.weight(1f),enabled=idle,label={Text("BPM")})
+                        OutlinedTextField(beats,{beats=it},Modifier.weight(1f),enabled=idle,label={Text("Beats")})
+                        OutlinedTextField(bars,{bars=it},Modifier.weight(1f),enabled=idle,label={Text("Bars each")})
+                    }
+                    OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
+                    if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
+                    for(a in artists)Row{
+                        Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
+                        Text(NexusVisualKnowledge.label(a))
+                    }
+                    if(permit==null||full)Row{
+                        Checkbox(search,{search=it},enabled=idle)
+                        Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
+                    }
+                    if(permit==null||full)Row{
+                        Checkbox(barMemory,{barMemory=it},enabled=idle)
+                        Text("Follow the previous bar · use 2 or more bars per section. Compare two generated continuations at matching beats and keep the closer rhythm only if tone and the join hold up. Short tails and section reprises use one pass.")
+                    }
+                    OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
                 }
-                if(permit==null||full)Row{
-                    Checkbox(search,{search=it},enabled=idle)
-                    Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
-                }
-                if(permit==null||full)Row{
-                    Checkbox(barMemory,{barMemory=it},enabled=idle)
-                    Text("Follow the previous bar · use 2 or more bars per section. Compare two generated continuations at matching beats and keep the closer rhythm only if tone and the join hold up. Short tails and section reprises use one pass.")
-                }
-                OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
                 val approved=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
                 val plan=remember(snapshot,brief,score,tempo,beats,bars,approved,barMemory,permit){
                     NexusSoundEstimate.preview(snapshot,brief,score,tempo,beats,bars,approved,barMemory,permit!=null)
                 }
                 if(inspecting)Text("Reading this edition’s clock and limits…")
                 if(notice.isNotEmpty())Text(notice)
-                if(plan.summary.isNotEmpty())Text(plan.summary)
+                if(showDetails&&plan.summary.isNotEmpty())Text(plan.summary)
                 plan.problem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                Text("Keep all settings, including the WAV limit, unchanged to resume. Available space is checked again before writing.",
+                if(showDetails)Text("Keep all settings, including the WAV limit, unchanged to resume. Available space is checked again before writing.",
                     style=MaterialTheme.typography.bodySmall)
-                if(!inspecting&&idle)TextButton(onClick={inspection++}){Text("Refresh limits and free space")}
+                if(!inspecting&&idle&&(showDetails||notice.isNotEmpty()))TextButton(onClick={inspection++}){
+                    Text(if(simpleTask)"Check again" else "Refresh limits and free space")
+                }
                 if(idle)Button(enabled=!inspecting&&plan.problem==null&&approved!=null&&brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
                     val signal=CancellationSignal()
                     job=signal;completed=null;status="Opening the acquired Sound edition"
@@ -152,7 +165,7 @@ class NexusArrangementActivity:ComponentActivity(){
                         catch(_:LinkageError){status="Native runtime unavailable"}
                         finally{job=null}
                     }
-                }){Text("Generate or resume")}
+                }){Text(if(simpleTask)"Create sound" else "Generate or resume")}
                 else if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 Text(status)
                 completed?.let{saved->

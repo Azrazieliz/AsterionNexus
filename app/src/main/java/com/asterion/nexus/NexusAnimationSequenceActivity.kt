@@ -52,6 +52,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val account=applicationContext
         val store=NexusAnimationTakes
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val simpleTask=permit==null&&intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+        var details by rememberSaveable { mutableStateOf(false) }
+        val showDetails=!simpleTask||details
         val memory=remember(pin,project,permit){
             ViewModelProvider(this@NexusAnimationSequenceActivity)["director:"+pin.sha+":"+project+":"+permit,
                 NexusDirectorEditMemory::class.java]
@@ -176,7 +179,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         restorePlan="";restoreShot=""
                     }){Text("New sequence")}
                 }
-                Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
+                Text(if(simpleTask)"Create an animation" else "Direct a sequence",style=MaterialTheme.typography.headlineSmall)
                 if(permit==null)NexusAssetBriefPanel(this@NexusAnimationSequenceActivity,pin,idle,
                     useDirection=if(canChange&&shot.instruction.isBlank()){
                         {direction:String->update(shot.copy(instruction=direction))}
@@ -253,7 +256,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 LazyRow(state=shotStrip,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     itemsIndexed(take.shots,key={_,row->row.id}){i,row->
                         FilterChip(selected==i,{selected=i;if(original==takeDigest)restoreShot=row.id},
-                            label={Text("${i+1}    ${row.frames} fr")},enabled=idle)
+                            label={Text(if(showDetails)"${i+1}    ${row.frames} fr" else "Shot ${i+1}")},enabled=idle)
                     }
                     item{
                         TextButton(enabled=global&&(!drawingRoute||shot.keyIn==null),onClick={take=take.copy(shots=take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
@@ -262,13 +265,17 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 OutlinedTextField(shot.instruction,{update(shot.copy(instruction=it))},Modifier.fillMaxWidth(),enabled=canChange,
                     minLines=2,label={Text("Shot ${selected+1} · subject and movement")})
                 val frames=take.shots.sumOf{it.frames.toLong()}
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
+                    Text(if(details)"Hide animation options" else "Animation options")
+                }
+                if(showDetails)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     OutlinedTextField(shot.frames.takeIf{it>0}?.toString().orEmpty(),{update(shot.copy(frames=it.toIntOrNull()?.coerceAtLeast(0)?:0))},
                         Modifier.weight(1f),enabled=global,singleLine=true,label={Text("Frames")})
                     OutlinedTextField(take.fps.takeIf{it>0}?.toString().orEmpty(),{take=take.copy(fps=it.toIntOrNull()?.coerceAtLeast(0)?:0)},
                         Modifier.weight(1f),enabled=global,singleLine=true,label={Text("FPS · all shots")})
                 }
-                if(take.fps>0)Text("$frames frames  ·  "+String.format("%.2f seconds",frames.toDouble()/take.fps))
+                if(take.fps>0)Text((if(showDetails)"$frames frames  ·  " else "")+
+                    String.format("%.2f seconds",frames.toDouble()/take.fps))
                 Row(Modifier.horizontalScroll(rememberScrollState())){
                     fun move(to:Int){val items=take.shots.toMutableList();items.add(to,items.removeAt(selected));take=take.copy(shots=items);selected=to}
                     TextButton(enabled=global&&selected>0,onClick={move(selected-1)}){Text("Earlier")}
@@ -276,9 +283,11 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     TextButton(enabled=global&&take.shots.size>1,onClick={
                         val next=take.shots.filterNot{it.id==shot.id};selected=minOf(selected,next.lastIndex);take=take.copy(shots=next)
                     }){Text("Remove shot")}
-                    TextButton(enabled=canChange&&(!drawingRoute||shot.keyIn==null),onClick={lens=!lens}){Text(if(lens)"Hide camera" else "Camera path")}
+                    if(showDetails)TextButton(enabled=canChange&&(!drawingRoute||shot.keyIn==null),onClick={lens=!lens}){
+                        Text(if(lens)"Hide camera" else "Camera path")
+                    }
                 }
-                if(permit==null||drawingRoute&&take.shots.size==1)key(shot.id,original){
+                if(showDetails&&(permit==null||drawingRoute&&take.shots.size==1))key(shot.id,original){
                     var keyframes by remember{mutableStateOf(false)}
                     TextButton(onClick={keyframes=!keyframes},enabled=canChange){
                         Text(if(keyframes)"Hide artwork" else if(shot.keyIn==null)"Set keyframes" else "Edit keyframes")
@@ -310,21 +319,23 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         }
                     }
                 }
-                if(permit==null)key(shot.id,original){
+                if(showDetails&&permit==null)key(shot.id,original){
                     AnimationWritingEditor(take,selected,canChange,::update)
                     AnimationStageEditor(take,selected,canChange,::update)
                 }
-                if(lens&&(!drawingRoute||shot.keyIn==null))key(shot.id,original){AnimationCameraEditor(shot,canChange,permit==null,::update)}
+                if(showDetails&&lens&&(!drawingRoute||shot.keyIn==null))key(shot.id,original){AnimationCameraEditor(shot,canChange,permit==null,::update)}
                 HorizontalDivider()
-                if(permit==null){
+                if(showDetails&&permit==null){
                     key(take.sequence,original){
                         AnimationContinuityEditor(take,global){take=it}
                         AnimationSoundEditor(take,selected,global){take=it}
                     }
                 }
-                if(take.cues.isEmpty())Text("Output: silent APNG at the learned grid.")
-                else Text("Output: silent APNG and a timed QuickTime movie with lossless PNG pictures and stereo 16-bit PCM. The mix is anchored to the picture clock. Engine support needs checking.")
-                Text("Camera and timing checks do not qualify staging, identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
+                if(showDetails) {
+                    if(take.cues.isEmpty())Text("Output: silent APNG at the learned grid.")
+                    else Text("Output: silent APNG and a timed QuickTime movie with lossless PNG pictures and stereo 16-bit PCM. The mix is anchored to the picture clock. Engine support needs checking.")
+                    Text("Camera and timing checks do not qualify staging, identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
+                } else Text(if(take.cues.isEmpty())"This animation is silent." else "This animation includes sound.")
                 val prior=original
                 val saved=ready
                 val edit=if(prior!=null&&(takeDigest!=prior||
@@ -342,14 +353,16 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     else "For this custom take use the general Director.")
                 if(!retained&&permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
-                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, drawing guidance, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
+                    Text(if(simpleTask&&!showDetails)"Use this exact draft. Its quality has not been independently reviewed."
+                    else "Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, drawing guidance, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
                 }
                 val issue=remember(edit,permit,bracket){
                     val missing=edit.shots.indexOfFirst{it.instruction.isBlank()||it.frames<1}
                     val still=edit.shots.indexOfFirst{it.from==it.to}
                     when{
                         edit.name.isBlank()->"Enter a sequence name."
-                        missing>=0->"Add a direction and a positive frame count to shot "+(missing+1)+"."
+                        missing>=0->if(simpleTask&&edit.shots[missing].frames>0)"Describe shot "+(missing+1)+"."
+                            else "Add a direction and a positive frame count to shot "+(missing+1)+"."
                         edit.fps !in 1..65535->"Enter a frame rate from 1 to 65535."
                         permit!=null&&!bracket&&still>=0->"Open Camera path on shot "+(still+1)+" and change the ending position for this reviewed route."
                         permit!=null&&!bracket&&(edit.seed!="0"||edit.shots.any{'/' in it.instruction})->
@@ -430,7 +443,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         finally{job=null;after=null;version++}
                     }
                 }
-                if(mayDraft){
+                if(mayDraft&&showDetails){
                     val previous=retainedPrefix
                     HorizontalDivider()
                     Text("Picture draft · shot "+(selected+1),style=MaterialTheme.typography.titleMedium)
@@ -459,7 +472,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     Text(if(savedState==TakeState.UNAVAILABLE)"Review recovery options" else "Play or export this take")
                 }
                 else Button(enabled=idle&&gate==consent&&complete,onClick={render(null)}){
-                    Text(if(interrupted)"Verify and finish publication" else if(retainedPrefix!=null)"Finish full sequence against draft" else "Generate or resume")
+                    Text(if(interrupted)"Verify and finish publication" else if(retainedPrefix!=null)
+                        "Finish full sequence against draft" else if(simpleTask)"Create animation" else "Generate or resume")
                 }
                 TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))}){Text("Results and export")}
             }

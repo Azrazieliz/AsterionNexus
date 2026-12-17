@@ -6,6 +6,7 @@ import android.os.CancellationSignal
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,8 @@ import kotlinx.coroutines.withContext
 /** The starting point for the nine existing workspaces. Nothing in this
  * description can authorize learning, claim competence or choose an edition. */
 internal object NexusFirstUse {
+    const val SIMPLE_TASK = "com.asterion.nexus.simple-create-task"
+
     /** These existing forms verify and own their own private sessions.
      * E09 needs its derivative chooser, not an implicit fixed profile. */
     fun directTarget(profile:String):Class<out Activity>?=when(profile){
@@ -111,6 +114,7 @@ internal fun NexusFirstUsePanel(
     idle: Boolean,
     inLearning: Boolean,
     completed: Int = 0,
+    ordinary: Boolean = false,
     open: (NexusIntegratedExecutables.Revision) -> Unit
 ) {
     val activity = LocalContext.current as Activity
@@ -129,6 +133,7 @@ internal fun NexusFirstUsePanel(
     var active by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember(profile) { mutableStateOf("") }
     var advanced by remember(profile, inLearning) { mutableStateOf(false) }
+    var expertOpen by rememberSaveable(profile, project) { mutableStateOf(false) }
     LaunchedEffect(completed) { problem = "" }
     DisposableEffect(lifecycle, profile, project) {
         val observer = LifecycleEventObserver { _, event ->
@@ -153,7 +158,7 @@ internal fun NexusFirstUsePanel(
         catch (_: Exception) { saved = null; unavailable = true }
         catch (_: LinkageError) { saved = null; unavailable = true }
     }
-    fun verify(selectedForm:Class<out Activity>?) {
+    fun verify(selectedForm:Class<out Activity>?, simpleTask: Boolean = false) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
         active = signal
@@ -181,7 +186,8 @@ internal fun NexusFirstUsePanel(
                     if (selectedForm!=null) {
                         activity.startActivity(Intent(activity,selectedForm)
                             .setData(NexusPrivateReviewSource.uri(activity, revision.binding))
-                            .putExtra("project", project))
+                            .putExtra("project", project)
+                            .putExtra(NexusFirstUse.SIMPLE_TASK, simpleTask))
                     } else open(revision)
                 }
             } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
@@ -201,6 +207,52 @@ internal fun NexusFirstUsePanel(
     val canOpen = observed?.edition == true || (observed?.pending == true && !observed.needsWriting)
     val hasTrial = observed?.trial == true
     val needsPreparation = observed?.pending == true
+    val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
+    if (ordinary && !inLearning && !hasCreatorStudy) {
+        Text(guide.output, style = MaterialTheme.typography.bodyMedium)
+        if (unavailable) {
+            Text("Couldn’t check your saved edition. Try again.")
+            TextButton(onClick = { epoch++ }, enabled = free) { Text("Retry") }
+        } else if (active == null && observed != null && !browseCreator && !canOpen) {
+            Text(if (hasTrial) "Your new work hasn’t been approved for creating yet."
+            else "This tool doesn’t have a ready edition on this phone yet.")
+        }
+        if (active != null || (observed == null && !unavailable)) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        Button(
+            enabled = free && (canOpen || browseCreator),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                if (browseCreator) {
+                    activity.startActivity(Intent(activity, NexusKnowledgeCreationActivity::class.java)
+                        .putExtra("project", project).putExtra(NexusFirstUse.SIMPLE_TASK, true))
+                } else {
+                    verify(directTarget, simpleTask = true)
+                }
+            }
+        ) { Text("Create") }
+        if (active != null) {
+            TextButton(onClick = { active?.cancel() }) { Text("Cancel opening") }
+        }
+        if (problem.isNotEmpty()) {
+            Text("Couldn’t open this tool. Check its saved work before trying again.",
+                color = MaterialTheme.colorScheme.error)
+        }
+        // Whole-Library training is not a synonym for the old small image
+        // study or signed expert intake. Keep those existing flows explicitly
+        // available below; do not show a Start action without a real runner.
+        Text("Train from Library isn’t available for this tool in this version.",
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { expertOpen = !expertOpen }, enabled = free) {
+            Text(if (expertOpen) "Hide advanced options" else "Advanced options")
+        }
+        if (!expertOpen) return
+        HorizontalDivider()
+        if (profile == "E08") TextButton(onClick = {
+            activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
+        }, enabled = free) { Text("Review reference pairs") }
+    }
     if (observed != null) {
         val fresh=phoneIntake&&!observed.edition&&!observed.pending&&!observed.trial&&observed.learning==null
         Text(if(fresh)"Start with originals you have permission to use. Learning stays on this phone."
@@ -218,7 +270,6 @@ internal fun NexusFirstUsePanel(
     } else LinearProgressIndicator(Modifier.fillMaxWidth())
 
     if (compatible == false) Text("This build lacks the required local learning runtime. Use a compatible Nexus build to train. Existing retained results remain separate.")
-    val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
     if (browseCreator) {
         Button(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = {
             activity.startActivity(Intent(activity, NexusKnowledgeCreationActivity::class.java).putExtra("project", project))
