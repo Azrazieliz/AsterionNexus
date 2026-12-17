@@ -653,7 +653,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,
     feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?){
     val context=LocalContext.current.applicationContext
-    var reload by remember(item.key){mutableIntStateOf(0)}
+    var reload by remember(item.key,item.uri){mutableIntStateOf(0)}
+    var recovery by remember(item.key,item.uri){mutableStateOf(false)}
     // Keep the first authorized revision across Retry and viewport changes.
     val originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}
     // Showing a contextual row or metadata must not reopen the remote
@@ -669,13 +670,21 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage).also{active=it}
+                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery).also{active=it}
             })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
-        catch(failure:Exception){value=ImageOpen.Failed(
-            if(failure is ImageDecoder.DecodeException)"Original image format could not be opened"
-            else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
+        catch(failure:Exception){
+            val canRecover=originalPin.hasBoundChecksum() &&
+                (failure is NexusCloudReadback.ChecksumMismatch || failure is NexusCloudReadback.Incomplete)
+            val message=when {
+                recovery && canRecover -> "Still unverified. Reopen the folder to check for changes."
+                canRecover -> "The original could not be verified. Retry in parts."
+                failure is ImageDecoder.DecodeException -> "Original image format could not be opened"
+                else -> failure.message.orEmpty().ifBlank{"Original image is unavailable"}
+            }
+            value=ImageOpen.Failed(message,canRecover && !recovery)
+        }
         catch(_:OutOfMemoryError){value=ImageOpen.Failed("Image could not be decoded with available memory")}
         finally{
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO){
@@ -841,10 +850,12 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                                 Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
                                     color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,maxLines=2,
                                     overflow=TextOverflow.Ellipsis)
-                                Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=13.sp,
-                                    maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=13.sp)
                             }
-                            TextButton(onClick={reload++}){Text("Retry original")}
+                            val parts=(opened as ImageOpen.Failed).byParts
+                            TextButton(onClick={recovery=parts;reload++}){
+                                Text(if(parts)"Retry in parts" else "Retry original")
+                            }
                         }
                     }else if(preview!=null&&!NexusFileDetails.sheetOpen(item.uri)){
                         Text("Preview only",Modifier.align(Alignment.TopStart).background(NexusVisual.panel).padding(6.dp),
@@ -897,7 +908,7 @@ private fun BoxScope.VisibleFeedback(viewport:IntSize,slice:NexusImageRegion.Sli
 private sealed interface ImageOpen {
     data object Loading:ImageOpen
     data class Ready(val decoded:NexusOriginalImage.Decoded):ImageOpen
-    data class Failed(val message:String):ImageOpen
+    data class Failed(val message:String,val byParts:Boolean=false):ImageOpen
 }
 
 internal object NexusOriginalImage {
@@ -920,12 +931,13 @@ internal object NexusOriginalImage {
     }
     private val openDecoders=java.util.concurrent.Semaphore(2,true)
     fun decode(context:android.content.Context,uri:Uri,viewport:IntSize,
-               pin:NexusViewerOriginalPin=NexusViewerOriginalPin(),deviceImage:NexusObservedDeviceImage?=null):Decoded{
+               pin:NexusViewerOriginalPin=NexusViewerOriginalPin(),deviceImage:NexusObservedDeviceImage?=null,
+               recovery:Boolean=false):Decoded{
         openDecoders.acquire()
-        try{return open(context,uri,viewport,pin,deviceImage)}finally{openDecoders.release()}
+        try{return open(context,uri,viewport,pin,deviceImage,recovery)}finally{openDecoders.release()}
     }
     private fun open(context:android.content.Context,uri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
-                     deviceImage:NexusObservedDeviceImage?):Decoded{
+                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean):Decoded{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
             fun confirm(){
@@ -952,33 +964,20 @@ internal object NexusOriginalImage {
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
             client.requireScope(scope)
-            val row=client.fileDetails(path)
+            val row=client.selectedFileDetails(path)
             client.requireScope(scope)
             return pin.bind(scope,path,hint,requested,row)
         }
         val selected=current()
         val revision=selected.revision
         fun confirm(){current()}
+        val sourceReader=NexusVerifiedImageSource(context,client,selected)
         fun stage(complete:Boolean=false):Decoded{
-            val digest=java.security.MessageDigest.getInstance("MD5")
             var acquired:FgRounderOriginalPreviews.OriginalSourceLease?=null
             try{
-                val original=if(complete)client.openCompleteVerificationStream(path,revision)
-                    else client.openRangeStream(path,0L,revision.size,revision)
-                val lease=original.use{input->
-                    val checked=object:java.security.DigestInputStream(input,digest){
-                        override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
-                            client.requireScope(scope)
-                            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
-                            val n=super.read(bytes,offset,length)
-                            if(n==0&&length>0)throw IOException("Original image read stalled")
-                            return n
-                        }
-                    }
+                val lease=sourceReader.open(complete,byParts=recovery,confirm=::confirm).use{checked->
                     FgRounderOriginalPreviews.stageOriginal(context,checked,revision.size).also{acquired=it}
                 }
-                selected.verifyDigest(digest.digest())
-                confirm()
                 val decoded=decode(lease.source(),viewport)
                 client.requireScope(scope)
                 // The retained bounded private source is now independent of
@@ -993,6 +992,8 @@ internal object NexusOriginalImage {
             }
         }
         val bounded=revision.size<=FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        // A manual segmented pass never triggers another automatic full read.
+        if(recovery && bounded && selected.hasChecksum)return stage()
         if(bounded&&selected.hasChecksum)return NexusCloudReadback.retryFresh(
             allowed=true,stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode

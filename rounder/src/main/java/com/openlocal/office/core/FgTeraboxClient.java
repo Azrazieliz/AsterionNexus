@@ -1713,8 +1713,22 @@ public final class FgTeraboxClient {
         }
     }
 
+    /** Explicit image recovery only. Require a checksum-bearing revision
+     * and a fresh exact 206, with no reuse of the failed full-body route. */
+    public byte[] readOriginalVerificationRange(FgCloudRevision.Selection selected,long offset,int requested)throws Exception{
+        if(selected==null||selected.md5==null||selected.size<=0L||
+           selected.size>FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES)
+            throw new IllegalArgumentException("Expected a bounded selected image");
+        return readRange(selected.path,offset,requested,selected.size,selected,null,true);
+    }
+
     private byte[] readRange(String path,long offset,int requested,long expectedLength,
                              FgCloudRevision.Selection revision,IndexedRange indexed)throws Exception{
+        return readRange(path,offset,requested,expectedLength,revision,indexed,false);
+    }
+
+    private byte[] readRange(String path,long offset,int requested,long expectedLength,
+                             FgCloudRevision.Selection revision,IndexedRange indexed,boolean recovery)throws Exception{
         if(offset<0||requested<1||requested>2*1024*1024||offset>Long.MAX_VALUE-requested||
             expectedLength< -1L||(expectedLength>=0&&offset+requested>expectedLength)||
             (revision!=null&&expectedLength!=revision.size))
@@ -1724,7 +1738,7 @@ public final class FgTeraboxClient {
         long requestedEnd=offset+requested-1L;
         for(int attempt=0;attempt<2;attempt++){
             if(!scope.isEmpty())requireScope(scope);
-            URL url=indexed==null?new URL(liveLink(safe,revision,false)):indexed.live(indexed.current==null);
+            URL url=indexed==null?new URL(liveLink(safe,revision,recovery)):indexed.live(indexed.current==null);
             for(int redirect=0;redirect<7;redirect++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
                 if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
@@ -1737,6 +1751,8 @@ public final class FgTeraboxClient {
                 if(indexed!=null){
                     String validator=indexed.lease.condition(indexed.origin(url));
                     if(validator!=null)c.setRequestProperty("If-Match",validator);
+                }
+                if(indexed!=null||recovery){
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control","no-cache, no-transform");
                 }
@@ -1775,6 +1791,8 @@ public final class FgTeraboxClient {
                         else {indexed.current=null;indexed.verifiedRoute=null;}
                         break;
                     }
+                    if(recovery&&status!=206)
+                        throw new IOException("TeraBox did not provide the requested original range");
                     if(indexed!=null&&status==200&&(requested!=expectedLength||c.getContentLengthLong()!=expectedLength))
                         throw new IOException("Indexed range was not honored");
                     if(status!=206 && !(status==200&&offset==0))
@@ -1839,6 +1857,7 @@ public final class FgTeraboxClient {
                             throw new IOException("Cloud range ended prematurely");
                         if(expectedLength>=0&&bytes.size()!=requested)
                             throw new IOException("Pinned original range incomplete");
+                        if(recovery&&in.read()!=-1)throw new IOException("Original range contains extra bytes");
                         if(!scope.isEmpty())requireScope(scope);
                         return bytes.toByteArray();
                     }

@@ -47,7 +47,7 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
             client.requireScope(scope)
-            val row=client.fileDetails(path)
+            val row=client.selectedFileDetails(path)
             client.requireScope(scope)
             return pin.bind(scope,path,hinted,requested,row)
         }
@@ -62,30 +62,15 @@ object NexusCloudIdentity{
             }
         }
         checkBinding()
-        val digest=MessageDigest.getInstance("MD5")
-        return object:java.io.FilterInputStream(client.openVerificationStream(path,remote.bytes,revision)){
-            private var received=0L
-            private var verified=false
-            private val single=ByteArray(1)
-            override fun read():Int=if(read(single,0,1)<0)-1 else single[0].toInt() and 255
-            override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
-                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
-                client.requireScope(scope)
-                val n=super.read(bytes,offset,length)
-                if(n==0&&length>0)throw IOException("Original analysis read stalled")
-                if(n>0){
-                    received+=n
-                    if(received>remote.bytes)throw IOException("Original size changed")
-                    digest.update(bytes,offset,n)
-                }else if(n<0&&!verified){
-                    if(received!=remote.bytes||(remote.md5.isNotEmpty()&&hex(digest.digest())!=remote.md5))
-                        throw IOException("Original integrity mismatch")
-                    current()
-                    checkBinding()
-                    verified=true
-                }
-                return n
-            }
+        // The worker writes to a new disposable stage and consumes it only
+        // after successful EOF. A fresh complete response avoids sharing a
+        // truncated range route with the gallery. Never append a retry to
+        // this stream or misreport an integrity error as a network outage.
+        val whole=bound.hasChecksum &&
+            revision.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        return NexusVerifiedImageSource(context,client,bound).open(whole,analysis=true){
+            current()
+            checkBinding()
         }
     }
 
@@ -167,7 +152,7 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             client.requireScope(file.scope)
-            val row=client.fileDetails(file.path)
+            val row=client.selectedFileDetails(file.path)
             client.requireScope(file.scope)
             return pin.bind(file.scope,file.path,file.size,requested,row)
         }
