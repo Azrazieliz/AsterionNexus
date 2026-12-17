@@ -23,6 +23,36 @@ class AutomationSourcePolicyTest {
         assertEquals(null, policy.transportFailure(source.replace("documents/", "documents.other/"), UnknownHostException()))
     }
 
+    @Test fun timedOutCloudMetadataKeepsTheExactRetryableCheckpoint() {
+        val timeout = java.net.SocketTimeoutException("neutral metadata deadline")
+        val problem = requireNotNull(policy.transportFailure(source, IOException(timeout)))
+        assertEquals(policy.CONNECTION, problem)
+        assertTrue(policy.unavailable(problem))
+        assertEquals(policy.CONNECTION, policy.waitingReason(mapOf(
+            "automation_status" to "queued", "automation_source_wait" to problem)))
+        assertEquals(null, policy.transportFailure("content://other/doc", timeout))
+    }
+
+    @Test fun timeoutDoesNotOverrideNestedIntegrityAccessOrStop() {
+        val timeout = java.net.SocketTimeoutException("neutral metadata deadline")
+        val refused = listOf(
+            ArtworkOriginalIntegrityException(timeout),
+            SecurityException("revoked", timeout),
+            java.io.FileNotFoundException("selected original unavailable").apply { initCause(timeout) },
+            java.nio.file.AccessDeniedException("neutral-original").apply { initCause(timeout) },
+            java.io.InterruptedIOException("stopped").apply { initCause(timeout) },
+            java.util.concurrent.CancellationException("cancelled").apply { initCause(timeout) }
+        )
+        for (error in refused)
+            assertEquals(null, policy.transportFailure(source, IOException(error)))
+        for (error in listOf(ArtworkOriginalIntegrityException(), SecurityException("revoked"),
+                java.io.InterruptedIOException("stopped"))) {
+            val wrapper = java.net.SocketTimeoutException("misleading deadline wrapper")
+            wrapper.initCause(IOException(error))
+            assertEquals(null, policy.transportFailure(source, wrapper))
+        }
+    }
+
     @Test fun interruptedPassKeepsBothPositionsEvenWithEqualImportClocks() {
         val old = mapOf<String, Any>("cursor_order" to 15L, "cursor_id" to 4)
         val current = policy.cursor(old)

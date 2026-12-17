@@ -20,19 +20,29 @@ internal object AutomationSourcePolicy {
         uri.startsWith(DOCUMENTS, ignoreCase = true) || uri.startsWith("terabox:", ignoreCase = true)
 
     fun transportFailure(uri: String, error: Throwable): String? {
-        if (!isCloud(uri)) return null
+        if (!isCloud(uri) || Thread.currentThread().isInterrupted) return null
         var cause: Throwable? = error
+        var transport: String? = null
         repeat(8) {
-            val current = cause ?: return null
+            val current = cause ?: return transport
             when (current) {
-                is java.net.UnknownHostException -> return DNS
-                is java.net.ConnectException, is java.net.NoRouteToHostException -> return CONNECTION
+                is java.net.UnknownHostException -> if (transport == null) transport = DNS
+                // SocketTimeoutException extends InterruptedIOException, but
+                // is a connection timeout rather than an owner/OS stop.
+                is java.net.SocketTimeoutException, is java.net.ConnectException,
+                is java.net.NoRouteToHostException -> if (transport == null) transport = CONNECTION
+                // Keep scanning past a timeout candidate. An authoritative
+                // source refusal anywhere in the observed chain wins.
                 is SecurityException, is ArtworkOriginalIntegrityException, is java.io.FileNotFoundException,
-                is java.io.InterruptedIOException -> return null
+                is java.nio.file.AccessDeniedException, is java.nio.file.NoSuchFileException,
+                is javax.net.ssl.SSLHandshakeException, is javax.net.ssl.SSLPeerUnverifiedException,
+                is InterruptedException, is java.io.InterruptedIOException,
+                is java.util.concurrent.CancellationException -> return null
             }
             cause = current.cause
         }
-        return null
+        // A deeper or cyclic chain could conceal a source refusal.
+        return transport.takeIf { cause == null }
     }
 
     fun unavailable(code: String): Boolean = code == DNS || code == CONNECTION
