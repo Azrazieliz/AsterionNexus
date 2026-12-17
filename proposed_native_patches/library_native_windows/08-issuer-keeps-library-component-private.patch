@@ -1,0 +1,94 @@
+diff --git a/native/src/bootstrap_component_admission.rs b/native/src/bootstrap_component_admission.rs
+--- a/native/src/bootstrap_component_admission.rs
++++ b/native/src/bootstrap_component_admission.rs
+@@ -1081,21 +1081,50 @@
+     Ok(())
+ }
+ 
++// The compact Library optimizer has a separate authenticated authority and
++// evidence representation. Even valid stored tensors are not a complete
++// derivative curriculum, and shape compatibility cannot create a missing role.
++fn require_full_curriculum_domain(request:&Value,proof:&Value,b:&mut Budget<'_>)->Result<()> {
++    b.check()?;
++    let library="asterion.library-component-acquisition/1";
++    let checkpoint=&proof["checkpoint"];
++    let refuse=|| "E_INCOMPLETE: private Library visual component is not a full executable curriculum";
++    if request["schema"]==library||proof["schema"]==library||
++        checkpoint.get("libraryEvidenceScope").is_some(){
++        return Err(refuse().into());
++    }
++    if let Some(parameters)=checkpoint["parameters"].as_object(){
++        for value in parameters.values(){
++            b.charge(1,0)?;
++            if value["acquisition"].get("rollingEvidence").is_some(){
++                return Err(refuse().into());
++            }
++        }
++    }
++    Ok(())
++}
++
+ pub(super) fn admit(request: &Value, proof: &Value, b: &mut Budget<'_>) -> Result<()> {
++    require_full_curriculum_domain(request,proof,b)?;
+     let checked = super::admit(request, b)?;
+     super::storage::check_catalog(proof, request)?;
+-    admit_checked(request, proof, b, &checked.recipe)
++    admit_full(request, proof, b, &checked.recipe)
+ }
+ 
+ /// Internal assembly boundary. The caller retains the exact V2 proof after
+ /// the ordinary authenticated stored-page / catalog checks. Never concatenate
+ /// separate optimizer receipts. A successful check is not independent release.
+ pub(super) fn admit_checked(
+     request: &Value,
+     proof: &Value,
+     b: &mut Budget<'_>,
+     recipe: &Value,
+ ) -> Result<()> {
++    require_full_curriculum_domain(request,proof,b)?;
++    admit_full(request,proof,b,recipe)
++}
++
++fn admit_full(request:&Value,proof:&Value,b:&mut Budget<'_>,recipe:&Value)->Result<()> {
+     b.check()?;
+     let arch = &request["proposal"]["architecture"];
+     let source = &arch["source"];
+diff --git a/native/src/initial_library_acquisition.rs b/native/src/initial_library_acquisition.rs
+--- a/native/src/initial_library_acquisition.rs
++++ b/native/src/initial_library_acquisition.rs
+@@ -469,7 +469,34 @@
+         }
++        let original:Value=serde_json::from_slice(&current)?;
++        assert_eq!(original["lastOrdinal"],FIXTURE_COUNT);
++        assert!(invoke(&current,b"",true)?.is_empty());
++        // The real completed stored optimizer above is useful as a component,
++        // not an issuer input. Exercise the same gate called by real lowering
++        // and by exact pre-checked curriculum assembly.
++        let issuer_request=json!({"schema":"asterion.library-component-acquisition/1",
++            "profile":"E01","job":job,"proposal":serde_json::from_slice::<Value>(&recipe)?});
++        let mut issuer_budget=Budget::new(Limits::default(),&cancel);
++        let rejection=super::super::bootstrap_component_admission::admit(&issuer_request,&original,&mut issuer_budget)
++            .expect_err("a real completed Library optimizer is not an issuer-ready course");
++        assert!(rejection.to_string().contains("private Library visual component"));
++
++        // An older-looking outer schema cannot translate compact lineage.
++        // Leave the actual bank, all native spans, and each true optimizer
++        // clock intact. Strip only the obvious top-level marker to make sure
++        // the per-parameter rolling evidence independently prevents aliasing.
++        let mut disguised_request=issuer_request.clone();
++        disguised_request["schema"]=json!(super::super::storage::DOMAIN);
++        let mut disguised=original.clone();
++        disguised["schema"]=json!(super::super::storage::RECEIPT);
++        disguised["checkpoint"].as_object_mut().unwrap().remove("libraryEvidenceScope");
++        let rejection=super::super::bootstrap_component_admission::admit_checked(
++            &disguised_request,&disguised,&mut issuer_budget,&Value::Null)
++            .expect_err("prechecked assembly must not accept relabeled compact lineage");
++        assert!(rejection.to_string().contains("private Library visual component"));
++        assert!(invoke(&current,b"",true)?.is_empty()); // Rejection preserves the real component.
++
+         // Keep real span digests. Even a host-witnessed malformed descriptor
+         // must never be treated as a verified optimizer from this recipe.
+-        let original:Value=serde_json::from_slice(&current)?;
+         let wrong=|slot:&str|->Result<Vec<u8>>{
+             let mut altered=original.clone();
+             if slot=="missing"{

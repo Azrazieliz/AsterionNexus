@@ -55,6 +55,11 @@ internal object NexusWholeLibraryReviewPresentation {
         project.isNullOrEmpty() && NexusLibraryLearningApproval.supports(profile) &&
             scopeReady(profile) && driverReady(profile)
 
+    fun completedComponent(run:NexusWholeLibraryLearningController.Snapshot,approvalSha256:String,eligibleCount:Long):Boolean =
+        run.phase==NexusWholeLibraryLearningController.Phase.COMPLETE &&
+            run.approvalSha256==approvalSha256 && eligibleCount>0 &&
+            run.eligibleOriginals==eligibleCount && run.verifiedOriginals==eligibleCount
+
     /** No manual parameter and no input count/file-size cap. The retained
      * learning allowance is derived from actual spendable device storage,
      * leaving half the unreserved space for reads and other work. */
@@ -69,7 +74,9 @@ internal object NexusWholeLibraryReviewPresentation {
 private enum class LibraryReviewWork { OPEN, INVENTORY, APPROVE, WITHDRAW }
 
 @Composable
-internal fun NexusWholeLibraryReviewPage(host:Activity,profile:String,onExit:()->Unit) {
+internal fun NexusWholeLibraryReviewPage(
+    host:Activity,profile:String,onFullVisualLesson:()->Unit,onExit:()->Unit
+) {
     val app=host.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -304,6 +311,13 @@ internal fun NexusWholeLibraryReviewPage(host:Activity,profile:String,onExit:()-
                     },enabled=canAct,modifier=Modifier.fillMaxWidth()) {
                         Text(if(run.verifiedOriginals>0L&&run.approvalSha256==current.approvalSha256)
                             "Resume learning" else "Start learning")
+                    }
+                }
+                if(NexusWholeLibraryReviewPresentation.completedComponent(run,current.approvalSha256,current.eligibleCount)) {
+                    Text("This Library study saved a private component, not an image edition. " +
+                        "The complete image lesson uses its own separately approved examples.")
+                    Button(onClick=onFullVisualLesson,enabled=canAct,modifier=Modifier.fillMaxWidth()) {
+                        Text("Open the complete image lesson")
                     }
                 }
                 TextButton(onClick={confirmWithdraw=current.approvalSha256},enabled=canAct) { Text("Withdraw permission") }

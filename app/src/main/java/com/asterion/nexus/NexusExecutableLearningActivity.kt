@@ -45,6 +45,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 val protect: (Uri) -> Unit = { protected.add(it) }
                 var privateStudy by rememberSaveable(profile) { mutableStateOf(false) }
                 var wholeLibraryReview by rememberSaveable(profile) { mutableStateOf(false) }
+                var completeImageLesson by rememberSaveable(profile) { mutableStateOf(false) }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
                 if(intent.getBooleanExtra(PRODUCTION,false)){
@@ -58,7 +59,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         }
                     }
                 } else if (wholeLibraryAvailable && wholeLibraryReview) {
-                    NexusWholeLibraryReviewPage(this@NexusExecutableLearningActivity,profile) { wholeLibraryReview=false }
+                    NexusWholeLibraryReviewPage(this@NexusExecutableLearningActivity,profile,
+                        onFullVisualLesson={wholeLibraryReview=false;completeImageLesson=true},
+                        onExit={wholeLibraryReview=false})
                 } else if (privateStudyAvailable && privateStudy) {
                     NexusLibraryLearningPage(this@NexusExecutableLearningActivity,profile) { privateStudy=false }
                 } else if (writing != null && writing.open.value) {
@@ -75,10 +78,13 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
-                        if(wholeLibraryAvailable) {
+                        if(wholeLibraryAvailable && !completeImageLesson) {
                             Button(onClick={wholeLibraryReview=true},modifier=Modifier.fillMaxWidth()) {
                                 Text("Train from Library")
                             }
+                        }
+                        if(completeImageLesson) {
+                            TextButton(onClick={completeImageLesson=false}) { Text("Show all learning options") }
                         }
                         val next: @Composable () -> Unit = {
                             NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
@@ -89,7 +95,10 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                     .putExtra("title", NexusInitialBaselines.profiles.getValue(profile)))
                             }
                         }
-                        if(completion>0)next()
+                        // A completed component is not a completed full-lesson state.
+                        // Present the existing exact edition/reopening action first if one exists.
+                        val nextFirst=completion>0 || completeImageLesson
+                        if(nextFirst)next()
                         when (profile) {
                             "E01", "E02" -> NexusVisualIntakeUi(profile, protect, ::completed)
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect, ::completed)
@@ -99,7 +108,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             "E08" -> NexusRecognitionIntakeUi(protect, ::completed)
                             "E09" -> NexusCreatorIntakeUi(protect, ::completed)
                         }
-                        if(completion==0)next()
+                        if(!nextFirst)next()
                         HorizontalDivider()
                         OutlinedButton(onClick={advanced=!advanced}){
                             Text(if(advanced)"Hide advanced options" else "Advanced options")
