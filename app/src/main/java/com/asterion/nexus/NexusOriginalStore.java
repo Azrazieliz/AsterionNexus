@@ -530,7 +530,21 @@ public final class NexusOriginalStore {
      * predecessor is copied, synced and independently hashed before any
      * atomic replacement. A wrong candidate never changes the original. */
     public static Recovery recoverExact(InputStream input,File root,long length,String expectedSha)throws IOException{
-        if(input==null||root==null||length<=0||expectedSha==null||!expectedSha.matches("[0-9a-f]{64}"))
+        return recoverExact(input,root,length,expectedSha,commit->commit.run(()->true));
+    }
+    @FunctionalInterface interface RecoveryBoundary { Recovery publish(RecoveryCommit commit)throws IOException; }
+    @FunctionalInterface interface RecoveryCommit { Recovery run(java.util.function.BooleanSupplier active)throws IOException; }
+
+    private static void recoveryAuthorized(java.util.function.BooleanSupplier active)throws IOException{
+        if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())
+            throw new InterruptedIOException("Recovery permission changed; original retained");
+    }
+
+    /** The caller can hold the exact registry selection across publication.
+     * Authenticate the candidate before taking registry or original locks. */
+    static Recovery recoverExact(InputStream input,File root,long length,String expectedSha,
+                                 RecoveryBoundary boundary)throws IOException{
+        if(input==null||root==null||boundary==null||length<=0||expectedSha==null||!expectedSha.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Verified recovery identity required");
         File staging=new File(root,"staging"), originals=new File(root,"originals");
         directory(staging);directory(originals);
@@ -538,9 +552,13 @@ public final class NexusOriginalStore {
         try{
             copy(input,candidate,length);
             if(!matches(candidate,length,expectedSha))throw new IOException("Recovery copy does not match expected SHA-256");
-            return locked(root,expectedSha,()->{
+            return boundary.publish(active->locked(root,expectedSha,()->{
+                recoveryAuthorized(active);
                 File target=new File(originals,expectedSha);
-                if(matches(target,length,expectedSha))return new Recovery(target,null,null,true);
+                if(matches(target,length,expectedSha)){
+                    recoveryAuthorized(active);
+                    return new Recovery(target,null,null,true);
+                }
                 File recovery=new File(root,"recovery");directory(recovery);
                 File incident=Files.createTempDirectory(recovery.toPath(),expectedSha+"-").toFile();
                 File damaged=null;
@@ -563,12 +581,13 @@ public final class NexusOriginalStore {
                 }else journal.setProperty("predecessor","MISSING");
                 File receipt=new File(incident,"receipt.properties");
                 journal.setProperty("state","PREPARED");writeJournal(receipt,journal);
+                recoveryAuthorized(active);
                 try{Files.move(candidate.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
                 catch(AtomicMoveNotSupportedException e){throw new IOException("Atomic repair unavailable; original retained",e);}
                 if(!matches(target,length,expectedSha))throw new IOException("Restored original failed readback; predecessor retained");
                 journal.setProperty("state","VERIFIED");writeJournal(receipt,journal);
                 return new Recovery(target,damaged,receipt,false);
-            });
+            }));
         }finally{Files.deleteIfExists(candidate.toPath());}
     }
     private static void copy(InputStream input,File target,long exact)throws IOException{
