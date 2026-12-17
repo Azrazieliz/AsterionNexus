@@ -130,8 +130,18 @@ internal object NexusImageComparison {
         }
     }
 
-    internal class Completed(val sha:String,val width:Int,val height:Int,val pixels:IntArray)
-    internal fun complete(native:NativePackage,pin:NexusPrivateReviewSource.Binding,instruction:String,seed:String,knowledge:JSONArray=JSONArray()):Completed{
+    internal class Completed(val sha:String,val width:Int,val height:Int,val pixels:IntArray,
+                             val originalPreview:Bitmap?=null)
+    internal fun complete(native:NativePackage,pin:NexusPrivateReviewSource.Binding,instruction:String,
+                          seed:String,knowledge:JSONArray=JSONArray()):Completed=
+        completeRaster(native,pin,instruction,seed,knowledge,previewOriginal=false)
+
+    internal fun completeForArt(native:NativePackage,pin:NexusPrivateReviewSource.Binding,
+                                instruction:String,seed:String):Completed=
+        completeRaster(native,pin,instruction,seed,JSONArray(),previewOriginal=true)
+
+    private fun completeRaster(native:NativePackage,pin:NexusPrivateReviewSource.Binding,
+                               instruction:String,seed:String,knowledge:JSONArray,previewOriginal:Boolean):Completed{
         val rng=JSONArray((0 until 32).map{seed.substring(it*2,it*2+2).toInt(16)})
         val inputs=JSONObject().put("instruction",instruction).put("revision",pin.revision).put("seed",rng)
         if(knowledge.length()>0)inputs.put("visualKnowledge",knowledge)
@@ -160,12 +170,25 @@ internal object NexusImageComparison {
             "Insufficient working memory for this decoded image"
         }
         val bitmap=checkNotNull(BitmapFactory.decodeByteArray(png,0,png.size))
-        val values=IntArray(1024)
+        var originalPreview:Bitmap?=null
         try{
+            val values=IntArray(1024)
             val small=Bitmap.createScaledBitmap(bitmap,32,32,true)
             try{small.getPixels(values,0,32,0,0,32,32)}finally{if(small!==bitmap)small.recycle()}
-        }finally{bitmap.recycle()}
-        return Completed(sha,options.outWidth,options.outHeight,values)
+            // Preference display derives directly from the verified PNG,
+            // never from the square measurement above. Independent
+            // evaluation takes no additional display allocation.
+            if(previewOriginal){
+                val fit=NexusArtPreviewExtent.fit(bitmap.width,bitmap.height,
+                    NexusDecodeBudget.region().perDecodePixels/2)
+                if(fit!=null){
+                    originalPreview=try{
+                        Bitmap.createScaledBitmap(bitmap,fit.width,fit.height,true)
+                    }catch(_:OutOfMemoryError){null}
+                }
+            }
+            return Completed(sha,options.outWidth,options.outHeight,values,originalPreview)
+        }finally{if(originalPreview!==bitmap)bitmap.recycle()}
     }
     private fun render(native:NativePackage,pin:NexusPrivateReviewSource.Binding,case:JSONObject,seed:String,knowledge:JSONArray):JSONObject{
         val image=complete(native,pin,case.getString("brief"),seed,knowledge)

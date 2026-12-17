@@ -1,19 +1,25 @@
 package com.asterion.nexus
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.CancellationSignal
 import android.util.AtomicFile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.*
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
@@ -85,11 +91,13 @@ internal object NexusArtComparison {
         NexusNativeHost.initialize(c)
         NativePackage.openEmbedded(store.file(c,pin),options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)
+            val samples=ArrayList<NexusImageComparison.Completed>(2)
+            var shown=false
             try{
                 val seeds=List(2){p.digest(UUID.randomUUID().toString())}
-                val samples=seeds.map{seed->
+                for(seed in seeds){
                     signal.throwIfCanceled()
-                    NexusImageComparison.complete(native,pin,brief,seed)
+                    samples.add(NexusImageComparison.completeForArt(native,pin,brief,seed))
                 }
                 val family=p.digest(brief.lowercase().replace(Regex("\\s+")," "))
                 val pair=JSONObject().put("family",family).put("revision",pin.revision).put("producer",pin.sha)
@@ -101,8 +109,12 @@ internal object NexusArtComparison {
                 require(receipt.getString("schema")=="asterion.art-contrast/1"&&receipt.getString("revision")==pin.revision&&
                     receipt.getString("criterion")==criterion&&receipt.getBoolean("personal")==(uri==null)&&
                     !receipt.getBoolean("independentQualification")&&!receipt.getBoolean("published"))
-                Trial(pin,samples,pair,receipt,if(uri==null)p.digest(bank)else null)
-            }finally{signal.setOnCancelListener(null)}
+                signal.throwIfCanceled()
+                Trial(pin,samples,pair,receipt,if(uri==null)p.digest(bank)else null).also{shown=true}
+            }finally{
+                signal.setOnCancelListener(null)
+                if(!shown)samples.forEach{it.originalPreview?.recycle()}
+            }
         }
     }
 
@@ -136,6 +148,7 @@ internal fun NexusArtComparisonUi(profile:String){
     var trial by remember(profile){mutableStateOf<NexusArtComparison.Trial?>(null)}
     var active by remember(profile){mutableStateOf<CancellationSignal?>(null)}
     var reveal by remember(profile){mutableStateOf(false)}
+    var inspecting by remember(trial){mutableStateOf<Int?>(null)}
     var message by remember(profile){mutableStateOf("")}
     DisposableEffect(profile){onDispose{active?.cancel()}}
     fun run(block:suspend (CancellationSignal)->Unit){
@@ -155,9 +168,9 @@ internal fun NexusArtComparisonUi(profile:String){
         reveal=uri!=null
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)draw(uri)}
-    TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide preference preview" else "Compare small image previews")}
+    TextButton(onClick={expanded=!expanded;inspecting=null}){Text(if(expanded)"Hide art preferences" else "Art preferences")}
     if(!expanded)return
-    Text("Optional: compare two small previews to teach Nexus your preferences. These are not finished images. Your choice stays on this phone.")
+    Text("Optional: compare two outputs and save your preference on this phone. The 32 × 32 scoring sample is separate from the pictures shown.")
     val fits=brief.toByteArray(Charsets.UTF_8).size<=46
     OutlinedTextField(brief,{brief=it;trial=null},label={Text("Short prompt")},enabled=active==null,
         isError=!fits,supportingText=if(fits)null else {{Text("Shorten the prompt for this preview.")}})
@@ -167,16 +180,27 @@ internal fun NexusArtComparisonUi(profile:String){
     OutlinedButton(enabled=ready,onClick={picker.launch(arrayOf("application/json"))}){Text("Compare with signed reviewer bank")}
     if(active!=null)TextButton(onClick={active?.cancel()}){Text("Cancel comparison")}
     trial?.let{t->
-        Row{
+        val visiblePair=t.samples.all{it.originalPreview!=null}
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
             t.samples.forEachIndexed{i,s->
-                val image=remember(s){Bitmap.createBitmap(s.pixels,32,32,Bitmap.Config.ARGB_8888).asImageBitmap()}
-                Image(image,if(i==0)"Left result" else "Right result",Modifier.weight(1f).aspectRatio(1f))
+                val label=if(i==0)"Left" else "Right"
+                Column(Modifier.weight(1f)){
+                    Text(label,style=MaterialTheme.typography.titleSmall)
+                    NexusArtOutputPicture(s,label,Modifier.fillMaxWidth().height(132.dp))
+                    Text("${s.width} × ${s.height} output",style=MaterialTheme.typography.bodySmall)
+                    if(s.originalPreview!=null)TextButton(onClick={inspecting=i}){Text("Inspect $label")}
+                }
             }
         }
+        inspecting?.let{i->
+            NexusArtOutputDetail(t.samples[i],if(i==0)"Left output" else "Right output"){inspecting=null}
+        }
+        if(!visiblePair)Text("Not enough working memory to show both outputs. Generate a new pair before saving a preference.",
+            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
         if(!reveal){
             Row{
                 for(choice in listOf("left","tie","right")){
-                    TextButton(enabled=active==null&&t.prediction.getInt("groups")<48,onClick={run{signal->
+                    TextButton(enabled=active==null&&visiblePair&&t.prediction.getInt("groups")<48,onClick={run{signal->
                         withContext(Dispatchers.IO){NexusArtComparison.record(c,t,choice,signal)}
                         reveal=true;message="Saved for future personal comparisons."
                     }}){Text("Save $choice")}
@@ -192,4 +216,35 @@ internal fun NexusArtComparisonUi(profile:String){
         }
     }
     if(message.isNotEmpty())Text(message)
+}
+
+@Composable
+private fun NexusArtOutputPicture(output:NexusImageComparison.Completed,label:String,modifier:Modifier){
+    val preview=output.originalPreview
+    val backdrop=modifier.background(MaterialTheme.colorScheme.surfaceContainer)
+    if(preview==null)Box(backdrop,contentAlignment=Alignment.Center){
+        Text("Preview unavailable",style=MaterialTheme.typography.bodySmall)
+    }else Image(remember(preview){preview.asImageBitmap()},label,backdrop,contentScale=ContentScale.Fit)
+}
+
+@Composable
+private fun NexusArtOutputDetail(output:NexusImageComparison.Completed,label:String,dismiss:()->Unit){
+    val preview=output.originalPreview?:return
+    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false,
+        dismissOnClickOutside=false,securePolicy=SecureFlagPolicy.SecureOn)){
+        Surface(Modifier.fillMaxSize()){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
+                verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(label,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                    TextButton(onClick=dismiss){Text("Back to comparison")}
+                }
+                NexusArtOutputPicture(output,label,Modifier.weight(1f).fillMaxWidth())
+                Text(if(preview.width==output.width&&preview.height==output.height)
+                    "${output.width} × ${output.height} · Verified output"
+                    else "${output.width} × ${output.height} output · Reduced picture preview",
+                    style=MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }
