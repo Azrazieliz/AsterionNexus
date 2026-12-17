@@ -24,6 +24,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.AutomationStartPolicy
+import com.ailm.android.runtime.AutomationSourcePolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -155,6 +156,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val running=status in setOf("queued","running","pausing")
     val paused=status in setOf("paused","stopped","interrupted")
     val generation=info["automation_generation"] as? Long
+    val waitingSource=AutomationSourcePolicy.waitingReason(info)
+    val observedUpdate=info["automation_updated_at_ms"] as? Long
     var restoreWorker by remember(status,generation){mutableStateOf(false)}
     val latestInfo by rememberUpdatedState(info)
     LaunchedEffect(vm,status,generation){
@@ -210,9 +213,13 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text(if(restoreWorker)"Artwork run interrupted" else AutomationStartPolicy.terminalTitle(info) ?: when(status){
-                        null->"Artwork automation"
+                        null->"Checking artwork automation"
                         "running"->"Organising artwork"
-                        "queued"->"Processing queued"
+                        "queued"->when(waitingSource){
+                            AutomationSourcePolicy.DNS,AutomationSourcePolicy.CONNECTION->"Waiting for TeraBox"
+                            AutomationSourcePolicy.READS->"Waiting for originals"
+                            else->"Processing queued"
+                        }
                         "pausing"->"Finishing current file"
                         "paused"->"Processing paused"
                         "failed","blocked"->"Needs attention"
@@ -228,8 +235,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
-                        if(!running&&ready&&count("failed")>0)
-                            DropdownMenuItem(text={Text("Retry failed files")},onClick={menu=false;start(true)})
+                        if(!running&&ready&&(failed>0||deferred>0))
+                            DropdownMenuItem(text={Text("Retry failed or unavailable files")},onClick={menu=false;start(true)})
                         DropdownMenuItem(text={Text("Artwork folders")},onClick={menu=false;onRoute("Core:FolderBrowser")})
                         DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
                         DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
@@ -251,11 +258,17 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
                 if(restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
                 else if(running)Button(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
+                else if(status==null)TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
                 else Button(onClick={
                     if(paused)vm.resumeLibraryAutomation(context) else start()
                 }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue artwork" else "Organise artwork")}
                 TextButton(onClick={onRoute("Review")}){
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
+                }
+            }
+            if(waitingSource!=null&&!restoreWorker&&generation!=null&&observedUpdate!=null){
+                TextButton(onClick={vm.retryAutomationSource(context,generation,observedUpdate)}){
+                    Text("Retry source access now")
                 }
             }
             if(!running&&!ready&&!waitingForSetup&&status!=null)
@@ -265,7 +278,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
            }
           }
         }
-        if(current>0&&running&&!restoreWorker)item{
+        if(current>0&&running&&!restoreWorker&&waitingSource==null)item{
             val row by produceState<Map<String,Any>?>(null,current){
                 value=withContext(Dispatchers.IO){runCatching{StandaloneRuntime.searchByImageId(current)}.getOrNull()}
             }

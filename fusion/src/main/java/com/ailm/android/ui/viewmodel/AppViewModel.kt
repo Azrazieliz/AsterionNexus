@@ -1120,9 +1120,13 @@ class AppViewModel : ViewModel() {
         if(!heartbeatActive.compareAndSet(false,true))return
         runIoAction {
             try {
-            if (!aiSnapshotMutex.tryLock()) return@runIoAction
-            try {
+            // A full model/Knowledge snapshot can take minutes on a large
+            // library. The generation/time merge already rejects old results.
+            // Publish queue state before waiting for model readiness.
             val status = StandaloneRuntime.automationStatus()
+            _uiState.update { state ->
+                state.copy(aiOverview = AutomationSnapshotPolicy.merge(state.aiOverview, status))
+            }
             // The verified-backup / FTS repair job runs after startup.
             // Refresh readiness while Organize is visible so its button
             // enables once migration succeeds (or shows the real blocker).
@@ -1141,8 +1145,6 @@ class AppViewModel : ViewModel() {
                     aiOverview = AutomationSnapshotPolicy.merge(_uiState.value.aiOverview, status + readiness),
                 )
             }
-            } finally { aiSnapshotMutex.unlock() }
-            if (aiSnapshotPending.getAndSet(false)) refreshLocalAiStateInternal()
             } finally { heartbeatActive.set(false) }
         }
     }
@@ -1229,6 +1231,20 @@ class AppViewModel : ViewModel() {
                     }) return@withAutomationAdmission
                     _uiState.update { it.copy(errorMessage = null) }
                 }
+            } finally {
+                automationStartActive.set(false)
+                refreshAutomationHeartbeat()
+            }
+        }
+    }
+
+    internal fun retryAutomationSource(context: Context, generation: Long, observedUpdate: Long) {
+        val app = context.applicationContext
+        if (!automationStartActive.compareAndSet(false, true)) return
+        runIoAction {
+            try {
+                if (LibraryAutomationWorker.retrySourceNow(app, generation, observedUpdate))
+                    _uiState.update { it.copy(errorMessage = null) }
             } finally {
                 automationStartActive.set(false)
                 refreshAutomationHeartbeat()

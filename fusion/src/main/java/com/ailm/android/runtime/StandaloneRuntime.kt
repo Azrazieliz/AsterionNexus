@@ -125,6 +125,9 @@ object StandaloneRuntime {
     private const val AUTOMATION_LEGACY_REVIEW_REPAIR_V1_KEY = "legacy_review_repair_v1_done"
     private const val AUTOMATION_CURSOR_ORDER_KEY = "cursor_imported_order"
     private const val AUTOMATION_CURSOR_IMAGE_KEY = "cursor_image_id"
+    private const val AUTOMATION_INDEPENDENT_ORDER_KEY = "independent_order"
+    private const val AUTOMATION_INDEPENDENT_ID_KEY = "independent_id"
+    private const val AUTOMATION_SOURCE_WAIT_KEY = "source_wait"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
     private const val AUTOMATION_CATALOG_PREPARED_KEY = "catalog_prepared"
     private const val AUTOMATION_CATALOG_ATTEMPTED_KEY = "catalog_attempted"
@@ -2228,13 +2231,23 @@ object StandaloneRuntime {
         if (sourceStage != null && stagedRemote == null) {
             val provider = Uri.parse(source?.uri.orEmpty()).authority.orEmpty().ifBlank { "local_file" }
             val errorCode = sourceStage.errorCode.ifBlank { "source_staging_failed" }
-            val message = "Image source unavailable (provider=$provider, code=$errorCode). " +
+            // A confirmed network outage says nothing about this artwork.
+            // Keep the exact original pending, without inserting a bogus Review
+            // decision or altering any prior recognition / approval.
+            if (generation != null && payload["automation_generation"] == generation &&
+                AutomationSourcePolicy.unavailable(errorCode)) return mapOf(
+                "ok" to false, "status" to "source_offline", "source_failure_code" to errorCode,
+                "source_provider" to provider, "automation_skipped" to 1)
+            val message = if (errorCode == AutomationSourcePolicy.INTEGRITY)
+                "The original did not match its saved fingerprint. No analysis or move was performed."
+            else "Image source unavailable (provider=$provider, code=$errorCode). " +
                 "Original retained for retry; no inference or organization attempted."
             commitAutomationResult(generation) {
                 if(!admission.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
                 resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
                     ReviewProcessing.revision(imageId,admission),emptySet(),
-                    mapOf("source_open" to ReviewProcessing.stage(errorCode)),"Original unavailable for analysis."))
+                    mapOf("source_open" to ReviewProcessing.stage(errorCode)),
+                    if (errorCode == AutomationSourcePolicy.INTEGRITY) message else "Original unavailable for analysis."))
                 resolutionStore.markAutomationState(
                     imageId = imageId, state = "retry_required",
                     pipelineComplete = false, organizationComplete = false,
@@ -3716,6 +3729,19 @@ object StandaloneRuntime {
         return resolutionStore.automationImageBatch(forceAll, afterImportedOrder, afterImageId, limit, retryingFailedImages())
     }
 
+    internal fun countAutomationPass(forceAll: Boolean, failedOnly: Boolean,
+                                     pass: AutomationSourcePolicy.Cursor): Int {
+        ensureInitialized()
+        return resolutionStore.countAutomationImages(forceAll, failedOnly, pass = pass)
+    }
+
+    internal fun automationPassBatch(forceAll: Boolean, pass: AutomationSourcePolicy.Cursor,
+                                     limit: Int, independentOnly: Boolean): List<AutomationImageCandidate> {
+        ensureInitialized()
+        return resolutionStore.automationImageBatch(forceAll, pass.main.order, pass.main.id, limit,
+            retryingFailedImages(), pass.independent, independentOnly)
+    }
+
     private fun retryingFailedImages(): Boolean =
         appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).getBoolean("failed_only", false)
 
@@ -3727,6 +3753,9 @@ object StandaloneRuntime {
                 .edit()
                 .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
                 .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
+                .remove(AUTOMATION_INDEPENDENT_ORDER_KEY)
+                .remove(AUTOMATION_INDEPENDENT_ID_KEY)
+                .remove(AUTOMATION_SOURCE_WAIT_KEY)
                 .putBoolean(AUTOMATION_PROBED_KEY, false)
                 .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
                 .putBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false)
@@ -3773,6 +3802,10 @@ object StandaloneRuntime {
             "checkpoint_present" to prefs.contains(AUTOMATION_CURSOR_IMAGE_KEY),
             "cursor_order" to prefs.getLong(AUTOMATION_CURSOR_ORDER_KEY, -1L),
             "cursor_id" to prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY, 0),
+            "independent_order" to prefs.getLong(AUTOMATION_INDEPENDENT_ORDER_KEY,
+                prefs.getLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)),
+            "independent_id" to prefs.getInt(AUTOMATION_INDEPENDENT_ID_KEY,
+                prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)),
             "probed" to prefs.getBoolean(AUTOMATION_PROBED_KEY, false),
             "catalog_prepared" to prefs.getBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false),
             "catalog_attempted" to prefs.getBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false),
@@ -3995,6 +4028,9 @@ object StandaloneRuntime {
             }
             staging?.file?.delete()
             lastProbeStatus = staging?.errorCode?.ifBlank { "unreadable" } ?: "unreadable"
+            // Never make 16 attempts against a known-unreachable cloud host.
+            // This probe did not process an image; no cursor is consumed.
+            if (AutomationSourcePolicy.unavailable(lastProbeStatus)) break
         }
         if (probeImageId <= 0) {
             return mapOf(
@@ -4053,6 +4089,7 @@ object StandaloneRuntime {
         appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
             .putLong(AUTOMATION_GENERATION_KEY, state.generation)
             .putString(AUTOMATION_STATUS_KEY, state.status)
+            .remove(AUTOMATION_SOURCE_WAIT_KEY)
             .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
             .putString(AUTOMATION_MESSAGE_KEY, message ?: when (state.status) {
                 "paused" -> "Paused; current image checkpoint retained."
@@ -4086,6 +4123,8 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_REVIEW_KEY, review.coerceAtLeast(0))
                 .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
             if (resetCheckpoint) editor
+                .remove(AUTOMATION_INDEPENDENT_ORDER_KEY)
+                .remove(AUTOMATION_INDEPENDENT_ID_KEY)
                 .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
                 .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
                 .putBoolean(AUTOMATION_PROBED_KEY, false)
@@ -4159,6 +4198,7 @@ object StandaloneRuntime {
             "automation_review" to integer(AUTOMATION_REVIEW_KEY),
             "automation_skipped" to integer(AUTOMATION_SKIPPED_KEY),
             "automation_current_image_id" to integer(AUTOMATION_CURRENT_IMAGE_KEY),
+            "automation_source_wait" to string(AUTOMATION_SOURCE_WAIT_KEY),
             "automation_message" to string(AUTOMATION_MESSAGE_KEY),
             "automation_updated_at_ms" to long(AUTOMATION_UPDATED_AT_KEY),
             "automation_catalog_prepared" to (snapshot[AUTOMATION_CATALOG_PREPARED_KEY] == true),
@@ -4183,6 +4223,9 @@ object StandaloneRuntime {
         cursorOrder: Long? = null,
         cursorImageId: Int? = null,
         expectedGeneration: Long,
+        independentOrder: Long? = null,
+        independentId: Int? = null,
+        sourceWait: String = "",
     ): Boolean {
         ensureInitialized()
         return automationRuns.publish(expectedGeneration, status) { state ->
@@ -4198,8 +4241,12 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
                 .putInt(AUTOMATION_CURRENT_IMAGE_KEY, currentImageId.coerceAtLeast(0))
                 .putString(AUTOMATION_MESSAGE_KEY, message)
+                .putString(AUTOMATION_SOURCE_WAIT_KEY, sourceWait)
                 .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
             if (cursorOrder != null && cursorImageId != null) {
+                require((independentOrder == null) == (independentId == null))
+                editor.putLong(AUTOMATION_INDEPENDENT_ORDER_KEY, independentOrder ?: cursorOrder)
+                    .putInt(AUTOMATION_INDEPENDENT_ID_KEY, independentId ?: cursorImageId)
                 // Durable per-image cursor prevents losing progress on abrupt process death.
                 check(editor.putLong(AUTOMATION_CURSOR_ORDER_KEY, cursorOrder)
                     .putInt(AUTOMATION_CURSOR_IMAGE_KEY, cursorImageId).commit()) {
@@ -7813,12 +7860,13 @@ object StandaloneRuntime {
         } catch (error: java.io.IOException) {
             failed(when {
                 Thread.currentThread().isInterrupted -> "interrupted"
+                error is ArtworkOriginalIntegrityException -> AutomationSourcePolicy.INTEGRITY
                 error.message == "source_exceeds_safe_stage_limit" -> "source_exceeds_256mib_staging_cap"
                 error.message == "provider_zero_length_read" -> "provider_zero_length_read"
-                else -> "provider_io_failure"
+                else -> AutomationSourcePolicy.transportFailure(sourceUri, error) ?: "provider_io_failure"
             }, error)
         } catch (error: Exception) {
-            failed("provider_open_or_copy_failure", error)
+            failed(AutomationSourcePolicy.transportFailure(sourceUri, error) ?: "provider_open_or_copy_failure", error)
         }
     }
 
