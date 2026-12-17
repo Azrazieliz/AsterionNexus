@@ -9,6 +9,9 @@ import android.system.OsConstants
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -39,6 +42,9 @@ internal object NexusExecutableKeys {
         }
         return checkNotNull(store().getCertificate(OPERATOR)).publicKey
     }
+    internal fun existingOperator():PublicKey =
+        store().getCertificate(OPERATOR)?.publicKey ?: error("The existing operator proof key is unavailable")
+
     fun sign(bytes: ByteArray): ByteArray {
         operator()
         return Signature.getInstance("SHA256withECDSA").run {
@@ -61,16 +67,22 @@ internal object NexusExecutableKeys {
         require(hex.length % 2 == 0 && hex.length <= 2048 && hex.all { it in "0123456789abcdef" })
         return ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
-    private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "nexus-integrated-keys").also {
-        require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
+    private fun root(c:Context,create:Boolean=true)=File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-keys").also {
+        require(it.canonicalFile==it && (it.isDirectory || create&&(it.mkdirs()||it.isDirectory)))
     }
-    @Synchronized private fun seed(c: Context, independent:Boolean=false): Pair<String, ByteArray> {
+    @Synchronized private fun seed(c:Context,independent:Boolean=false,create:Boolean=true):Pair<String,ByteArray> {
         val alias=if(independent)"nexus.independent.wrapper.v1" else WRAPPING
-        val file = AtomicFile(File(root(c), if(independent)"independent.json" else "signer.json"))
-        if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) {
-            val row = file.openRead().use {
-                require(it.channel.size() in 1..4096)
-                JSONObject(it.readBytes().toString(Charsets.UTF_8))
+        val file=AtomicFile(File(root(c,create),if(independent)"independent.json" else "signer.json"))
+        fun readRetained(handle:FileInputStream):JSONObject=handle.use {
+            require(it.channel.size() in 1..4096)
+            JSONObject(it.readBytes().toString(Charsets.UTF_8))
+        }
+        if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists()) {
+            val primary=file.baseFile
+            val row=if(create)readRetained(file.openRead()) else {
+                require(primary.canonicalFile==primary && Files.isRegularFile(primary.toPath(),LinkOption.NOFOLLOW_LINKS) &&
+                    listOf(".bak",".new").none { File(primary.path+it).exists() })
+                readRetained(FileInputStream(primary))
             }
             val public = row.getString("publicKey")
             require(row.getString("schema") == "nexus.integrated-signer/1" && p.sha.matches(public))
@@ -79,7 +91,7 @@ internal object NexusExecutableKeys {
             cipher.updateAAD(p.utf8(public))
             return public to cipher.doFinal(decode(row.getString("encryptedSeed"))).also { require(it.size == 32) }
         }
-        check(!store().containsAlias(alias)){"Protected signing material is missing; existing identities were preserved"}
+        check(create&&!store().containsAlias(alias)){"Protected signing material is missing; existing identities were preserved"}
         val pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
         val encoded = pair.private.encoded
         val public = pair.public.encoded
@@ -106,6 +118,14 @@ internal object NexusExecutableKeys {
     fun publicKey(c: Context): String = seed(c).let { (public, raw) -> raw.fill(0); public }
     fun <T> withSigner(c: Context, action: (File) -> T): T = withKey(c,false,action)
     fun evaluatorKey(c:Context):String=seed(c,true).let{(key,raw)->raw.fill(0);require(key!=publicKey(c));key}
+    /** Read-only identity confirmation. No provider, signer port, key
+     * enrollment or AtomicFile recovery. Private bytes never leave this scope. */
+    internal fun existingEvaluatorKey(c:Context):String {
+        val review=seed(c,true,create=false).let { (key,raw)->raw.fill(0);key }
+        val producer=seed(c,false,create=false).let { (key,raw)->raw.fill(0);key }
+        require(review!=producer) {"A producer cannot be the independent evaluator"}
+        return review
+    }
     // The evaluator has no arbitrary sign operation or caller-supplied callback.
     fun observe(c:Context,request:JSONObject,signal:android.os.CancellationSignal):JSONObject{
         require(request.getString("operation")=="phoneReview")

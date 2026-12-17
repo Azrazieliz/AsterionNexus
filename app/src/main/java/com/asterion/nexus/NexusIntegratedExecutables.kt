@@ -119,6 +119,22 @@ internal object NexusIntegratedExecutables {
     fun evaluatorTrust(c:Context,profile:String):JSONObject?=
         state(slot(c,profile),profile).optJSONObject("competenceAuthorities")?.let(p::copy)
 
+    /** Existing Writing review authority only. Do not initialize a missing
+     * producer state or restore/write a pending control file from this read. */
+    internal fun existingWritingEvaluatorTrust(c:Context):JSONObject? {
+        val root=File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-executables")
+        val dir=File(root,"E07")
+        val file=File(dir,"identity.json")
+        if(!file.exists())return null
+        require(root.canonicalFile==root&&dir.canonicalFile==dir&&file.canonicalFile==file&&
+            Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+            listOf(".bak",".new").none { File(file.path+it).exists() })
+        return file.inputStream().use { NexusIntegratedControl.read(it) }.also {
+            require(it.getString("schema")=="nexus.integrated-executable/1"&&it.getString("profile")=="E07"&&
+                p.uuid.matches(it.getString("identity")))
+        }.optJSONObject("competenceAuthorities")?.let(p::copy)
+    }
+
     fun evaluator(c:Context,profile:String,issuer:String,publicKey:String,revoke:Boolean=false)=locked(c,profile){dir->
         require(p.uuid.matches(issuer)&&p.sha.matches(publicKey)&&publicKey.any{it!='0'})
         val s=state(dir,profile);require(issuer!=s.getString("identity")){"The producer cannot be its own evaluator"}

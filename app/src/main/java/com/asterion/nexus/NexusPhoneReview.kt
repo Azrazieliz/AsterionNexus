@@ -310,14 +310,77 @@ internal object NexusPhoneReview {
     internal fun load(file:AtomicFile):JSONObject?{
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
         val bytes=file.openRead().use{require(it.channel.size() in 1..(9*MIB));it.readBytes()}
+        return signedControl(bytes,keys::operator)
+    }
+
+    private fun signedControl(bytes:ByteArray,operator:()->java.security.PublicKey):JSONObject {
         val split=bytes.indexOf(10.toByte())
         require(split in 1..256)
         val proof=Base64.decode(bytes.copyOfRange(0,split),Base64.NO_WRAP)
         require(Signature.getInstance("SHA256withECDSA").run{
-            initVerify(keys.operator());update(bytes,split+1,bytes.size-split-1);verify(proof)
+            initVerify(operator());update(bytes,split+1,bytes.size-split-1);verify(proof)
         }){"Campaign authorization changed"}
         return JSONObject(String(bytes,split+1,bytes.size-split-1,Charsets.UTF_8))
     }
+
+    internal data class WritingReservationAuthority(
+        val key:String,val namespace:String,val allocation:String,val seal:NexusReviewEnvelope.OpaqueReservation
+    )
+
+    /** Only the existing prospectively reserved E07 authority may constrain
+     * Writing Library preparation. No observe(), enrollment, native action,
+     * draft parsing, raw evidence, implicit restore or signing capability. */
+    internal fun writingReservationAuthority(c:Context,candidate:String,signal:CancellationSignal):WritingReservationAuthority {
+        require(p.sha.matches(candidate)&&candidate.any{it!='0'})
+        signal.throwIfCanceled()
+        val root=File(c.noBackupFilesDir.canonicalFile,"independent-review")
+        require(root.canonicalFile==root&&root.isDirectory)
+        val control=File(root,candidate+".grant")
+        val key=keys.existingEvaluatorKey(c)
+        val namespace=issuer(key)
+        fun requireEnrolled() {
+            val trust=checkNotNull(store.existingWritingEvaluatorTrust(c)) {
+                "Enroll an independent Writing evaluator before preparing Library text."
+            }
+            val accepted=trust.getJSONObject("trustedKeys").optJSONArray(namespace)
+            val revoked=trust.getJSONArray("revokedKeys")
+            require(accepted!=null&&(0 until accepted.length()).any { accepted.getString(it)==key }&&
+                (0 until revoked.length()).none { revoked.getString(it)==key }) {
+                "The independent Writing evaluator is unavailable or revoked."
+            }
+        }
+        fun read():JSONObject {
+            signal.throwIfCanceled()
+            require(control.canonicalFile==control&&java.nio.file.Files.isRegularFile(
+                control.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)&&
+                listOf(".bak",".new").none { File(control.path+it).exists() })
+            val body=control.inputStream().use {
+                val n=it.channel.size()
+                require(n in 1..65536L)
+                val bytes=ByteArray(n.toInt())
+                java.io.DataInputStream(it).readFully(bytes)
+                require(it.read()==-1)
+                signedControl(bytes,keys::existingOperator)
+            }
+            require(body.getString("schema")=="nexus.phone-qualification/1"&&body.getString("reviewProfile")=="E07"&&
+                body.getString("phase")=="reserved"&&body.get("reservedOnly")==true&&!body.has("request")&&
+                !body.has("withdrawal")&&!body.has("reviewDigest")) {
+                "Only a prospectively sealed Writing reservation can bind this Library scope."
+            }
+            return body
+        }
+        requireEnrolled()
+        val original=read()
+        val allocation=original.getString("allocation")
+        require(p.sha.matches(allocation)&&allocation.any{it!='0'})
+        val seal=NexusReviewEnvelope.verifyPublishedReservation(AtomicFile(control),
+            original.getJSONObject("sealedRequest"),signal)
+        require(seal.candidate==candidate&&p.same(original,read()))
+        requireEnrolled()
+        signal.throwIfCanceled()
+        return WritingReservationAuthority(key,namespace,allocation,seal)
+    }
+
     private fun loadGrant(file:AtomicFile,signal:CancellationSignal?=null):JSONObject?=
         load(file)?.let{state->
             // An authenticated, unused withdrawal needs no reconstruction.
