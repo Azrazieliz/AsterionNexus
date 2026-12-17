@@ -260,13 +260,16 @@ internal object OfflineRepairSimulation {
         }
 
         fun home() {
+            // The selected Library tab is visible but Android omits its default
+            // accessibility click. Signed release smoke verifies actual touch separately.
+            await("Library")
             listOf("Search Library", "Add a link", "TeraBox", "On this phone",
-                "Library", "Organising", "Downloads", "Astra", "File actions for $ART").forEach {
+                "Organising", "Downloads", "Astra", "File actions for $ART").forEach {
                 await(it, button = true)
             }
             // All primary actions must coexist without scrolling the dashboard.
             val shown = root()
-            for (label in listOf("Search Library", "On this phone", "Downloads", "Astra", "File actions for $ART"))
+            for (label in listOf("Library", "Search Library", "On this phone", "Downloads", "Astra", "File actions for $ART"))
                 check(find(shown) { matches(it, label, false) } != null) { "Cut off Home action: $label" }
         }
 
