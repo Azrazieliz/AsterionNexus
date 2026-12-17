@@ -263,6 +263,10 @@ internal object NexusWholeLibraryApproval {
     fun revokeLibrary(c:Context,address:String,signal:CancellationSignal) =
         NexusLessonCustody.enroll(c,signal) { roster.withdraw(c,address,signal) }
 
+    /** Count only exact restorations that subsequently reached verified preparation. */
+    fun restoredSources(c:Context,address:String,signal:CancellationSignal):Long =
+        roster.restored(c,requireLibraryActive(c,address,signal).authority.manifest,signal)
+
     fun exclusions(c:Context,address:String,signal:CancellationSignal):Map<NexusWholeLibraryRoster.Exclusion,Long> =
         roster.excluded(c,requireLibraryActive(c,address,signal).authority.manifest,signal)
 

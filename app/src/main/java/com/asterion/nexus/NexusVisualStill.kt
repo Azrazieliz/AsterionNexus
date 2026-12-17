@@ -15,6 +15,7 @@ import java.util.zip.CRC32
  * inflate or observe the pixels of an independent reference here. */
 internal object NexusVisualStill {
     enum class Purpose { PICTURE, RESERVE, RECHECK }
+    const val MIN_ENCODED_BYTES = 8L
 
     private fun invalid(): Nothing =
         throw Problem("Choose a complete still PNG with no extra data after the picture.")
@@ -42,7 +43,7 @@ internal object NexusVisualStill {
                 return n
             }
         }
-        if (size < 8) invalid()
+        if (size < MIN_ENCODED_BYTES) invalid()
         try {
             DataInputStream(BufferedInputStream(DigestInputStream(source, hash), 128 * 1024)).use { input ->
                 val scratch = ByteArray(32 * 1024)

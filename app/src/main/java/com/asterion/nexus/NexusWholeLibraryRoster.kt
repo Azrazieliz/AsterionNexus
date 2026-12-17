@@ -27,6 +27,8 @@ internal object NexusWholeLibraryRoster {
     private const val WITHDRAWN = 3
     private const val DRAFT_TTL = 24L * 60L * 60L * 1000L
     private const val METADATA_RESERVE = 256L * 1024
+    // Metadata capture rule only. Do not silently resume an older byte-capped preview.
+    private const val LOCAL_CAPTURE_VERSION = "whole-library-local-still-stream/2"
     private const val REVIEW_RESUME = 20L * 60L * 1000L
     private val capturing = AtomicBoolean()
     private val w = NexusWholeLibraryWire
@@ -50,11 +52,12 @@ internal object NexusWholeLibraryRoster {
         try {
             if (write) {
                 db.setForeignKeyConstraintsEnabled(true)
-                if (db.version < 2) {
+                if (db.version < 3) {
                     db.beginTransaction()
                     try {
                         if (db.version == 0) install(db)
                         if (db.version == 1) installScans(db)
+                        if (db.version == 2) installAvailabilityAudit(db)
                         db.setTransactionSuccessful()
                     } finally { db.endTransaction() }
                 }
@@ -63,7 +66,7 @@ internal object NexusWholeLibraryRoster {
                 db.close()
                 return null
             }
-            check(db.version == 2 || (!write && db.version == 1)) { "Unsupported Library roster storage version." }
+            check(db.version == 3 || (!write && db.version in 1..2)) { "Unsupported Library roster storage version." }
             return db
         } catch (failure: Throwable) {
             db.close()
@@ -117,6 +120,19 @@ internal object NexusWholeLibraryRoster {
         db.version=2
     }
 
+    /** Existing signatures and exposures are unchanged. Only better
+     * availability evidence for the same signed ordinal gets a new row. */
+    private fun installAvailabilityAudit(db:SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE availability_rechecks (
+            roster TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            sha TEXT NOT NULL CHECK(length(sha)=64),
+            disposition TEXT NOT NULL, observed_at INTEGER NOT NULL CHECK(observed_at>0),
+            PRIMARY KEY(roster,ordinal),
+            FOREIGN KEY(roster,ordinal) REFERENCES decisions(roster,ordinal) ON DELETE RESTRICT
+        ) WITHOUT ROWID""")
+        db.version=3
+    }
+
     private fun <T> captureLease(c:Context,signal:CancellationSignal,body:()->T):T {
         signal.throwIfCanceled()
         if(!capturing.compareAndSet(false,true))
@@ -165,6 +181,17 @@ internal object NexusWholeLibraryRoster {
 
     private data class Candidate(val item: NexusRegistry.Item, val omission: NexusWholeLibraryWire.Omission?)
 
+    internal enum class DispositionTransition { SAME, RETAIN_EXPOSURE, RECORD_RECHECK, REFUSE }
+
+    internal fun transition(prior:String,rechecked:String):DispositionTransition = when {
+        prior==rechecked -> DispositionTransition.SAME
+        prior=="EXPOSED" -> DispositionTransition.RETAIN_EXPOSURE
+        prior==Exclusion.LOCAL_ORIGINAL_CHANGED_OR_UNAVAILABLE.name &&
+            rechecked in setOf("EXPOSED",Exclusion.PROTECTED_COMPARISON.name,Exclusion.UNSUPPORTED_IMAGE.name) ->
+            DispositionTransition.RECORD_RECHECK
+        else -> DispositionTransition.REFUSE
+    }
+
     private fun candidate(rows: Cursor): Candidate {
         val name = rows.getString(2)
         val state = rows.getInt(7)
@@ -204,7 +231,7 @@ internal object NexusWholeLibraryRoster {
               AND ((r.state=0 AND r.begun>=CAST(? AS INTEGER)) OR
                    (r.state=1 AND r.begun>=CAST(? AS INTEGER)))
             ORDER BY r.begun DESC,r.id LIMIT 1
-        """.trimIndent(),arrayOf(w.RECIPE,frontier,highWater.toString(),maximum.toString(),profile,
+        """.trimIndent(),arrayOf(LOCAL_CAPTURE_VERSION,frontier,highWater.toString(),maximum.toString(),profile,
             now.toString(),partialCutoff.toString(),cutoff.toString()),signal).use { row ->
             if(!row.moveToFirst())null else {
                 val id=rosterId(row.getString(0))
@@ -237,7 +264,7 @@ internal object NexusWholeLibraryRoster {
                 put("id",id);put("profile",profile);put("state",BUILDING);put("begun",now)
             })
             db.insertOrThrow("roster_scans",null,values(scan).apply {
-                put("roster",id);put("recipe",w.RECIPE);put("frontier",frontier)
+                put("roster",id);put("recipe",LOCAL_CAPTURE_VERSION);put("frontier",frontier)
                 put("high_water",highWater);put("budget",maximum)
             })
             Stage(id,scan,null)
@@ -274,6 +301,9 @@ internal object NexusWholeLibraryRoster {
                 } else {
                     val typed=mode.mime.sorted()
                     val binds=typed.joinToString(",") { "?" }
+                    // Encoded originals are fingerprinted incrementally from the installed
+                    // local descriptor and decoded in bounded original-resolution windows.
+                    // The legacy guided group's byte cap is not a whole-Library eligibility rule.
                     val sql="""
                         SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length,
                         CASE
@@ -282,7 +312,7 @@ internal object NexusWholeLibraryRoster {
                           WHEN l.source_kind LIKE 'nexus-%'
                             OR EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)
                             OR EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256) THEN 2
-                          WHEN o.mime NOT IN ($binds) OR o.byte_length NOT BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER) THEN 3
+                          WHEN o.mime NOT IN ($binds) OR o.byte_length<CAST(? AS INTEGER) THEN 3
                           WHEN EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256) THEN 4
                           ELSE 0 END
                         FROM locations l LEFT JOIN originals o ON o.sha256=l.sha256
@@ -293,7 +323,7 @@ internal object NexusWholeLibraryRoster {
                     while(!cursor.exhausted) {
                         enough(c,signal)
                         checkSnapshot(prior,source)
-                        val args=(typed+listOf(mode.minimumSourceBytes.toString(),mode.maximumSourceBytes.toString(),
+                        val args=(typed+listOf(NexusVisualStill.MIN_ENCODED_BYTES.toString(),
                             cursor.afterLocation.toString(),highest.toString(),SCAN.toString())).toTypedArray()
                         val batch=source.rawQuery(sql,args,signal).use { rows ->
                             buildList { while(rows.moveToNext()) {
@@ -643,10 +673,24 @@ internal object NexusWholeLibraryRoster {
                     }
                     val state=status?.name?:"EXPOSED"
                     if(prior!=null) {
-                        require(prior.second==row.pin.sha256 && (prior.first==state || prior.first=="EXPOSED")) {
-                            "This exact Library original already has a retained exclusion."
+                        require(prior.second==row.pin.sha256)
+                        when(transition(prior.first,state)) {
+                            DispositionTransition.SAME,DispositionTransition.RETAIN_EXPOSURE -> Unit
+                            DispositionTransition.RECORD_RECHECK -> {
+                                // Keep the prior unavailable event. Successful exposure is
+                                // possible only after exact approved-row and byte preparation
+                                // succeeds again, never by choosing another edition/location.
+                                db.insertOrThrow("availability_rechecks",null,ContentValues().apply {
+                                    put("roster",manifest.id);put("ordinal",row.ordinal);put("sha",row.pin.sha256)
+                                    put("disposition",state);put("observed_at",System.currentTimeMillis())
+                                })
+                                check(db.update("decisions",ContentValues().apply { put("disposition",state) },
+                                    "roster=? AND ordinal=CAST(? AS INTEGER) AND sha=? AND disposition=?",
+                                    arrayOf(manifest.id,row.ordinal.toString(),row.pin.sha256,prior.first))==1)
+                            }
+                            DispositionTransition.REFUSE ->
+                                throw IllegalStateException("This exact Library original already has a retained exclusion.")
                         }
-                        // A later unavailable source cannot erase former teaching.
                         continue
                     }
                     db.insertOrThrow("decisions",null,ContentValues().apply {
@@ -674,6 +718,14 @@ internal object NexusWholeLibraryRoster {
             }
         }
     }
+
+    fun restored(c:Context,manifest:NexusWholeLibraryWire.Manifest,signal:CancellationSignal):Long =
+        checkNotNull(database(c,false)).use { db ->
+            if(db.version<3)0L else db.rawQuery("SELECT COUNT(*) FROM availability_rechecks "+
+                "WHERE roster=? AND disposition='EXPOSED'",arrayOf(manifest.id),signal).use { rows ->
+                require(rows.moveToFirst());rows.getLong(0)
+            }
+        }
 
     fun excluded(c:Context,manifest:NexusWholeLibraryWire.Manifest,signal:CancellationSignal):Map<Exclusion,Long> =
         checkNotNull(database(c,false)).use { db ->
