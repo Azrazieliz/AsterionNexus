@@ -1,0 +1,74 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NexusWholeLibraryLearningFrontierTest {
+    private val none = "0".repeat(64)
+    private fun digest(i: Long) = i.toString(16).padStart(64,'0')
+    private fun scope(count: Long) = NexusWholeLibraryLearningFrontier.Scope(
+        digest(1),digest(2),"E01",digest(3),count,64L shl 20,
+        "4aed5843-b916-4884-a8b8-7258391c29c1",digest(4))
+    private fun observations(first: Long,last: Long) = (first..last).map { ordinal ->
+        NexusWholeLibraryLearningFrontier.Observation(ordinal,ordinal,digest(ordinal+10),digest(ordinal+100),4096)
+    }
+    private fun checkpoint(page: NexusWholeLibraryLearningFrontier.Page) = JSONObject()
+        .put("step",page.last).put("parameters",JSONObject().put("fixture",digest(page.last+7)))
+    private fun receipt(page: NexusWholeLibraryLearningFrontier.Page): JSONObject = JSONObject()
+        .put("schema",NexusWholeLibraryLearningFrontier.ABI).put("scopeSha256",page.scope.digest)
+        .put("approvalSha256",page.scope.approvalSha256).put("manifestSha256",page.scope.manifestSha256)
+         .put("profile",page.scope.profile).put("recipeSha256",page.scope.recipeSha256)
+        .put("ownerSha256",page.scope.ownerSha256).put("job",page.scope.job)
+        .put("eligibleCount",page.scope.eligibleCount).put("maximumStorageBytes",page.scope.maximumStorageBytes)
+        .put("firstOrdinal",page.first).put("lastOrdinal",page.last)
+        .put("priorReceiptSha256",page.previous?.receiptSha256 ?: none)
+        .put("pageSha256",page.digest).put("lineageSha256",page.lineage)
+        .put("optimizerStep",page.last).put("checkpoint",checkpoint(page))
+        .put("optimizerSha256",NexusCorpusProtocol.digest(checkpoint(page)))
+        .put("finiteOptimizerMovement",true).put("acquisitionPerformed",true)
+        .put("qualified",false).put("activated",false)
+
+    @Test fun wholeScopeHasNoSixteenOriginalCeilingAndFinishesOnlyAtItsHorizon() {
+        val scope = scope(33)
+        var current: NexusWholeLibraryLearningFrontier.Checkpoint? = null
+        for ((first,last) in listOf(1L to 16L,17L to 32L,33L to 33L)) {
+            val page = NexusWholeLibraryLearningFrontier.Page(scope,current,observations(first,last))
+            current = NexusWholeLibraryLearningFrontier.transition(page,receipt(page))
+            assertEquals(last,current.optimizerStep)
+            assertEquals(last == 33L,current.complete)
+        }
+        assertTrue(checkNotNull(current).complete)
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusWholeLibraryLearningFrontier.Page(scope,current,observations(34,34))
+        }
+    }
+
+    @Test fun journalCannotAcceptScopeSubstitutionOrResetAfterProcessRestart() {
+        val scope = scope(100_000)
+        val first = NexusWholeLibraryLearningFrontier.Page(scope,null,observations(1,16))
+        val current = NexusWholeLibraryLearningFrontier.transition(first,receipt(first))
+        val next = NexusWholeLibraryLearningFrontier.Page(scope,current,observations(17,21))
+        assertFalse(current.complete)
+        for (tampered in listOf(receipt(next).put("priorReceiptSha256",none),
+            receipt(next).put("optimizerStep",5), receipt(next).put("optimizerSha256",current.optimizerSha256),
+            receipt(next).put("pageSha256",first.digest), receipt(next).put("acquisitionPerformed",false),
+            receipt(next).put("qualified",true))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                NexusWholeLibraryLearningFrontier.transition(next,tampered)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusWholeLibraryLearningFrontier.Page(scope.copy(manifestSha256=digest(99)),current,observations(17,21))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusWholeLibraryLearningFrontier.Page(scope,current,observations(18,21))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusWholeLibraryLearningFrontier.Page(scope,current,observations(17,33))
+        }
+    }
+}
