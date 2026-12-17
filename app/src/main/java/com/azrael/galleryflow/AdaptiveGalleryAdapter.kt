@@ -1,6 +1,7 @@
 package com.azrael.galleryflow
 
 import android.content.Context
+import com.azrael.pixivdumpsync.RegistrationMedia
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -67,7 +68,10 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val registered=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
             db.exactSource(canonical)?.takeIf{it.adapter=="adaptive"}?.area
         }
-        val area=requestedArea?:registered
+        val area=requestedArea?:registered?:if(RegistrationMedia.pictureOnlyPublisher(canonical)) "ARTWORK" else null
+        check(listOfNotNull(registered,area).all{RegistrationMedia.mayUseModule(canonical,it)}){
+            RegistrationMedia.PICTURE_WEBSITE
+        }
         val engine=engine(canonical,checkpoint,area)
         progress(if (snapshot == null) "Discovering publisher structure" else "Checking saved provider procedure")
         val address = page ?: canonical
@@ -123,18 +127,23 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
                 db.adaptiveSelectionRecipe(registered,gallery.canonicalUrl))
         }
         val area=registration.area
+        check(RegistrationMedia.catalogueRecipe(registration)){RegistrationMedia.PICTURE_WEBSITE}
         if(admitted!=null)check(admitted.area==area){"Original does not belong to this provider module"}
         check(AdaptiveProviderUrl.sameProvider(snapshot.seed,gallery.canonicalUrl)){"Selection left the registered provider"}
         val engine=engine(snapshot.seed,SyncControl::checkpoint,area)
         // A provisional kind never grants authority or vetoes another
         // original kind in the explicitly selected module. Prefer exact
         // retained evidence, then the corroborated provider recipe bank.
+        val imagePublisher=RegistrationMedia.pictureOnlyPublisher(snapshot.seed)||
+            RegistrationMedia.pictureOnlyPublisher(gallery.canonicalUrl)
         val eligible=(listOfNotNull(pinned)+snapshot.candidates()).distinct().filter{
-            com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,it.kind,it.fileArea)
+            (!imagePublisher||it.kind!=MediaKind.VIDEO)&&
+                com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,it.kind,it.fileArea)
         }
         check(eligible.isNotEmpty()){"No saved extraction procedure for the selected content module"}
         val album = engine.album(snapshot.seed, gallery.canonicalUrl,eligible)
-        check(com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,album.recipe.kind,album.recipe.fileArea)){
+        check((!imagePublisher||album.recipe.kind!=MediaKind.VIDEO)&&
+            com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,album.recipe.kind,album.recipe.fileArea)){
             "Selected original is outside the registered module"
         }
         if(!SyncControl.checkpoint())throw SyncCancelledException()
