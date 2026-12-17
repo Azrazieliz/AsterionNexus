@@ -1635,10 +1635,27 @@ internal object NexusIntegratedExecutables {
             }
         }
         catch(_:LinkageError){/* A current revision still must pass native admission below. */}
+        currentGeneralEdition(c,profile,signal)?.let{return it}
+        pending?.let{throw it}
+        return recoverSignedEdition(c,profile,signal)
+    }
+
+    /** Explicitly reopen an already saved image edition, never prepare pending
+     * learning or a candidate. Current routing wins; fallback uses the same
+     * signed recovery admission as ordinary reconciliation. */
+    internal fun reopenSavedImageEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
+        require(profile=="E01" || profile=="E02")
+        signal.throwIfCanceled()
+        return currentGeneralEdition(c,profile,signal) ?: recoverSignedEdition(c,profile,signal)
+    }
+
+    private fun currentGeneralEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
         val head=try{current(c,profile,signal)}
         catch(_:NoIntactEdition){null /* Recover through existing authenticated originals below. */}
-        if(head!=null)return generalUse(c,head,signal)
-        pending?.let{throw it}
+        return head?.let { generalUse(c,it,signal) }
+    }
+
+    private fun recoverSignedEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
         for (edition in NexusExecutablePack.installed(c)) {
             signal.throwIfCanceled()
             val entry = edition.files.singleOrNull { it.profile == profile } ?: continue

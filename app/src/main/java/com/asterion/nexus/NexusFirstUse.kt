@@ -43,8 +43,16 @@ internal object NexusFirstUse {
     fun offerWriting(state:State)=state.needsWriting && state.pending
 
     internal enum class ImageAction { CREATE, PREPARE, WRITING, REVIEW, LEARN, RESUME, CHECK }
+    internal enum class ImageOpen { SAVED_EDITION, PREPARE_LESSON }
+
+    internal fun hasSavedImageEdition(saved:State?,retainedSignedEdition:Boolean):Boolean =
+        saved?.edition==true || retainedSignedEdition
+
+    internal fun <T> openImage(mode:ImageOpen?,reopenSaved:()->T,reconcile:()->T):T =
+        if(mode==ImageOpen.SAVED_EDITION)reopenSaved() else reconcile()
+
     internal fun imageAction(saved:State,compatible:Boolean?,recoverable:Boolean=false)=when{
-        saved.edition||recoverable->ImageAction.CREATE
+        hasSavedImageEdition(saved,recoverable)->ImageAction.CREATE
         saved.trial->ImageAction.REVIEW
         saved.pending&&saved.needsWriting->ImageAction.WRITING
         saved.pending->ImageAction.PREPARE
@@ -165,7 +173,7 @@ internal fun NexusFirstUsePanel(
                 val known=NexusIntegratedExecutables.firstUse(app,profile)
                 // The integrated roster alone misses retained signed packs
                 // and first editions. This hint never installs or trusts one.
-                val existing=if(imageTool&&ordinary&&!known.edition)
+                val existing=if(imageTool&&(ordinary||inLearning)&&!known.edition)
                     NexusAstraExecutables.index(app,profile).files.isNotEmpty()
                 else false
                 Triple(known,NexusFirstUse.canLearn(profile),existing)
@@ -178,7 +186,7 @@ internal fun NexusFirstUsePanel(
         catch (_: Exception) { saved = null; savedImageEdition = false; unavailable = true }
         catch (_: LinkageError) { saved = null; savedImageEdition = false; unavailable = true }
     }
-    fun verify(selectedForm:Class<out Activity>?, simpleTask: Boolean = false) {
+    fun verify(selectedForm:Class<out Activity>?,simpleTask:Boolean=false,imageOpen:NexusFirstUse.ImageOpen?=null) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
         active = signal
@@ -188,7 +196,9 @@ internal fun NexusFirstUsePanel(
                 val revision = withContext(Dispatchers.IO) {
                     // Reconcile inspects the active edition and resolves
                     // generalUse, never the isolated measured producer.
-                    NexusIntegratedExecutables.reconcile(app, profile, signal)?.also { chosen ->
+                    NexusFirstUse.openImage(imageOpen,
+                        reopenSaved={NexusIntegratedExecutables.reopenSavedImageEdition(app,profile,signal)},
+                        reconcile={NexusIntegratedExecutables.reconcile(app,profile,signal)})?.also { chosen ->
                         if (selectedForm!=null) NexusMeasuredProduction.current(app, chosen.binding, null)
                     }
                 }
@@ -196,6 +206,8 @@ internal fun NexusFirstUsePanel(
                 if (active !== signal || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
                 if (revision == null) {
                     problem = when {
+                        imageOpen==NexusFirstUse.ImageOpen.SAVED_EDITION->
+                            "No saved image edition passed reopening. Your lesson, if saved, is unchanged."
                         saved?.pending == true && saved?.needsWriting == true ->
                             "The lesson is saved. Set up Writing, then prepare this tool again."
                         saved?.pending == true -> "The saved lesson couldn’t open. Recheck preparation in Advanced. Don’t repeat learning."
@@ -262,7 +274,8 @@ internal fun NexusFirstUsePanel(
             Text(hint,style=MaterialTheme.typography.bodySmall)
             if(label!=null)Button(enabled=free,modifier=Modifier.fillMaxWidth(),onClick={
                 when(next){
-                    NexusFirstUse.ImageAction.CREATE,NexusFirstUse.ImageAction.PREPARE->verify(directTarget,simpleTask=true)
+                    NexusFirstUse.ImageAction.CREATE->verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.SAVED_EDITION)
+                    NexusFirstUse.ImageAction.PREPARE->verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.PREPARE_LESSON)
                     NexusFirstUse.ImageAction.WRITING->learn("E07")
                     NexusFirstUse.ImageAction.REVIEW->activity.startActivity(
                         NexusExecutableResultsActivity.learning(activity,profile,project))
@@ -270,6 +283,8 @@ internal fun NexusFirstUsePanel(
                     NexusFirstUse.ImageAction.CHECK->Unit
                 }
             }){Text(label)}
+            if(next==NexusFirstUse.ImageAction.CREATE && observed.pending)
+                TextButton(onClick={learn(profile)},enabled=free){Text("Open the newer lesson")}
         }
         if(problem.isNotEmpty())Text(problem,color=MaterialTheme.colorScheme.error)
         TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))},
@@ -349,13 +364,26 @@ internal fun NexusFirstUsePanel(
     if (active != null) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
-    } else if (canOpen) {
-        Button(onClick = { verify(directTarget,simpleTask=inLearning&&imageTool) },
-            enabled = free, modifier = Modifier.fillMaxWidth()) {
-            Text(if(imageTool&&inLearning) {
-                if(observed?.edition==true)"Create an image" else "Prepare saved lesson and create"
-            } else if (observed?.edition == true) guide.output else "Prepare saved lesson and open")
+    } else if (canOpen || (inLearning&&imageTool&&savedImageEdition)) {
+        val existingImage=inLearning&&imageTool&&NexusFirstUse.hasSavedImageEdition(observed,savedImageEdition)
+        Button(onClick={
+            val mode=when {
+                existingImage->NexusFirstUse.ImageOpen.SAVED_EDITION
+                inLearning&&imageTool->NexusFirstUse.ImageOpen.PREPARE_LESSON
+                else->null
+            }
+            verify(directTarget,simpleTask=inLearning&&imageTool,imageOpen=mode)
+        },enabled=free,modifier=Modifier.fillMaxWidth()) {
+            Text(if(imageTool&&inLearning)when {
+                observed?.edition==true->"Create an image"
+                existingImage->"Open saved image edition"
+                else->"Prepare saved lesson and create"
+            } else if(observed?.edition==true) guide.output else "Prepare saved lesson and open")
         }
+        if(existingImage && observed?.pending==true && !observed.needsWriting)
+            TextButton(onClick={verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.PREPARE_LESSON)},enabled=free) {
+                Text("Prepare the newer lesson")
+            }
         if(!inLearning && observed?.edition == true)
             NexusFirstUse.anotherTool(profile)?.let{tool->
                 OutlinedButton(onClick={verify(tool.activity)},enabled=free,modifier=Modifier.fillMaxWidth()){
