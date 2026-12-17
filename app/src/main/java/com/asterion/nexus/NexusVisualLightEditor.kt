@@ -62,8 +62,13 @@ internal fun NexusVisualLightEditor(draft: NexusPersonalVisualDraft, idle: Boole
         }
     }
     if (lesson != null) {
+        Text("Virtual exposures · ${crop.width} × ${crop.height} lesson grid",
+            style = MaterialTheme.typography.bodySmall)
         NexusVisualLessonPair(crop, lesson.pair)
     } else {
+        Text(if (canPlace) "Virtual panel · ${crop.width} × ${crop.height} lesson grid"
+             else "Palette detail · ${crop.width} × ${crop.height} original pixels",
+            style = MaterialTheme.typography.bodySmall)
         val label = when {
             sky == null -> "Select the background color"
             lamp == null -> "Select the light color"
@@ -91,7 +96,7 @@ internal fun NexusVisualLightEditor(draft: NexusPersonalVisualDraft, idle: Boole
         }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Change detail") }
+        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Inspect or move palette") }
         if (sky != null) TextButton(onClick = {
             draft.ambient = null; draft.lamp = null; draft.from = null; draft.to = null
             draft.brighten = null; draft.status = ""

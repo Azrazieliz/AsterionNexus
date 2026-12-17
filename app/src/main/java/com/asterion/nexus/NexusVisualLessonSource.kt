@@ -96,33 +96,74 @@ internal object NexusVisualLessonSource {
 
     fun preview(c: Context, uri: Uri, profile: String, signal: CancellationSignal,
                 fixed: Crop? = null, retained: Boolean = false): Preview =
-        read(c, uri, retained, signal, Purpose.PICTURE) { fd, sha ->
-            require(profile == "E01" || !NexusVisualLessonLibrary.ownsUri(c, uri))
-            NexusVisualLessonVault.allowPreview(c, sha, signal)
-            val bounds = options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFileDescriptor(fd, null, bounds)
-            val w = bounds.outWidth
-            val h = bounds.outHeight
-            if (bounds.outMimeType !in setOf("image/png", "image/jpeg") || w < 16 || h < 16 ||
-                w.toLong() * h > Int.MAX_VALUE / 4L)
-                throw Problem("Choose a readable PNG or JPEG with at least 16 pixels on each side.")
-            val source = if (fixed != null || NexusIntegratedExecutables.operationalJournal(c, profile) == null) null
-                else NexusCreatorTraining.architectureSource(c, profile).getJSONObject("proposal")
-                    .getJSONObject("architecture").getJSONObject("source")
-            val prior = source?.getJSONObject("imageProfile")?.getJSONArray("extent")
-            val locked = source != null && (source.has("nativeEvolution") ||
-                NexusIntegratedExecutables.expansion(c, profile) != null ||
-                NexusIntegratedExecutables.interventionSelection(c, profile) != null ||
-                NexusIntegratedExecutables.focus(c, profile) != null)
-            val chosen = fixed ?: NexusVisualFrame(w, h).grid(prior?.getInt(1) ?: 16, prior?.getInt(0) ?: 16, locked)
-            chosen.check(w, h)
-            val sample = options().apply {
-                while (maxOf(w, h) / inSampleSize > 768) inSampleSize *= 2
-            }
-            val thumbnail = checkNotNull(BitmapFactory.decodeFileDescriptor(fd, null, sample))
-            require(thumbnail.width in 1..1024 && thumbnail.height in 1..1024)
-            Preview(uri, sha, w, h, thumbnail, chosen.width, chosen.height)
+        withPreview(c, uri, profile, signal, fixed, retained) { _, preview -> preview }
+
+    class Opened(val preview: Preview, val crop: Crop, val pixels: IntArray)
+
+    /** First picture view and native center tile share one authenticated FD
+     * and one full fingerprint. Nothing is shown before the read boundary
+     * rechecks the exact registration/grant and held file. */
+    @Suppress("DEPRECATION")
+    fun openCentered(c: Context, uri: Uri, profile: String, signal: CancellationSignal,
+                     fixed: Crop? = null): Opened =
+        withPreview(c, uri, profile, signal, fixed, retained = false) { fd, preview ->
+            signal.throwIfCanceled()
+            val crop = preview.centered(preview.width / 2, preview.height / 2)
+            val reader = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))
+            try {
+                require(reader.width == preview.width && reader.height == preview.height)
+                val pixels = IntArray(crop.width * crop.height)
+                decodePixels(reader, crop.x, crop.y, crop.width, crop.height, pixels, signal)
+                Opened(preview, crop, pixels)
+            } finally { reader.recycle() }
         }
+
+    private fun <T> withPreview(c: Context, uri: Uri, profile: String, signal: CancellationSignal,
+                                fixed: Crop?, retained: Boolean, use: (FileDescriptor, Preview) -> T): T {
+        var pending: Bitmap? = null
+        try {
+            return read(c, uri, retained, signal, Purpose.PICTURE) { fd, sha ->
+                require(profile == "E01" || !NexusVisualLessonLibrary.ownsUri(c, uri))
+                NexusVisualLessonVault.allowPreview(c, sha, signal)
+                val bounds = options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFileDescriptor(fd, null, bounds)
+                val w = bounds.outWidth
+                val h = bounds.outHeight
+                if (bounds.outMimeType !in setOf("image/png", "image/jpeg") || w < 16 || h < 16 ||
+                    w.toLong() * h > Int.MAX_VALUE / 4L)
+                    throw Problem("Choose a readable PNG or JPEG with at least 16 pixels on each side.")
+                val source = if (fixed != null || NexusIntegratedExecutables.operationalJournal(c, profile) == null) null
+                    else NexusCreatorTraining.architectureSource(c, profile).getJSONObject("proposal")
+                        .getJSONObject("architecture").getJSONObject("source")
+                val prior = source?.getJSONObject("imageProfile")?.getJSONArray("extent")
+                val locked = source != null && (source.has("nativeEvolution") ||
+                    NexusIntegratedExecutables.expansion(c, profile) != null ||
+                    NexusIntegratedExecutables.interventionSelection(c, profile) != null ||
+                    NexusIntegratedExecutables.focus(c, profile) != null)
+                val chosen = fixed ?: NexusVisualFrame(w, h).grid(prior?.getInt(1) ?: 16, prior?.getInt(0) ?: 16, locked)
+                chosen.check(w, h)
+                val sample = options().apply {
+                    while (maxOf(w, h) / inSampleSize > 768) inSampleSize *= 2
+                }
+                val thumbnail = checkNotNull(BitmapFactory.decodeFileDescriptor(fd, null, sample))
+                pending = thumbnail
+                require(thumbnail.width in 1..1024 && thumbnail.height in 1..1024)
+                signal.throwIfCanceled()
+                use(fd, Preview(uri, sha, w, h, thumbnail, chosen.width, chosen.height))
+            }.also { pending = null }
+        } finally { pending?.recycle() }
+    }
+
+    private fun decodePixels(reader: BitmapRegionDecoder, x: Int, y: Int, w: Int, h: Int,
+                             into: IntArray, signal: CancellationSignal) {
+        signal.throwIfCanceled()
+        val bitmap = checkNotNull(reader.decodeRegion(Rect(x, y, x + w, y + h),
+            options().apply { inPremultiplied = false }))
+        try {
+            require(bitmap.width == w && bitmap.height == h)
+            bitmap.getPixels(into, 0, w, 0, 0, w, h)
+        } finally { bitmap.recycle() }
+    }
 
     // One foreground detail allocation at a time. Displaying an original
     // must not contend with multiple cancelled native region decodes.
@@ -181,15 +222,8 @@ internal object NexusVisualLessonSource {
         val region = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))
         try {
             crop.check(region.width, region.height)
-            fun decode(x: Int, y: Int, w: Int, h: Int, into: IntArray) {
-                signal.throwIfCanceled()
-                val bitmap = checkNotNull(region.decodeRegion(Rect(x, y, x + w, y + h),
-                    options().apply { inPremultiplied = false }))
-                try {
-                    require(bitmap.width == w && bitmap.height == h)
-                    bitmap.getPixels(into, 0, w, 0, 0, w, h)
-                } finally { bitmap.recycle() }
-            }
+            fun decode(x: Int, y: Int, w: Int, h: Int, into: IntArray) =
+                decodePixels(region, x, y, w, h, into, signal)
             if (frame == null) {
                 IntArray(crop.width * crop.height).also { decode(crop.x, crop.y, crop.width, crop.height, it) }
             } else {

@@ -62,6 +62,12 @@ internal object NexusVisualLessonLibraryFixture {
         val uri = NexusLibraryProvider.uriForLocalReceipt(c, item)
         val stop = CancellationSignal()
         check(NexusVisualLessonSource.hasRead(c, uri))
+        val first = NexusVisualLessonSource.openCentered(c, uri, "E01", stop, area)
+        try {
+            check(first.preview.sha == sha && first.crop == first.preview.centered(width / 2, height / 2))
+            check(first.pixels.size == area.width * area.height && first.pixels.all { it == 0xffe6c374.toInt() })
+            status("VISUAL_LIBRARY_FIRST_OVERVIEW_AND_CENTER_SHARE_EXACT_SOURCE")
+        } finally { first.preview.thumbnail.recycle() }
         val preview = NexusVisualLessonSource.preview(c, uri, "E01", stop, area)
         try {
             check(preview.sha == sha && preview.width == width && preview.height == height)
