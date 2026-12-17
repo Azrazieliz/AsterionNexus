@@ -68,6 +68,39 @@ class GeneralPublicWebSearchTest {
         assertNull(more.after(KeywordSources.publicWebPage(hit(earlier),query,more.first)))
     }
 
+    @Test fun typedPublicSearchPreservesDistinctPublisherDestinationsOnPageAndRetry(){
+        val query="aurora field guides"
+        val bare="https://publisher.example/guide"
+        val www="https://www.publisher.example/guide"
+        val slash="https://publisher.example/guide/"
+        val ordered="$bare?language=en&view=atlas"
+        val reordered="$bare?view=atlas&language=en"
+        val notes="$bare#notes"
+        val exact=listOf(bare,www,slash,ordered,reordered,notes)
+        fun hit(url:String)="<li class='b_algo'><h2><a href='${url.replace("&","&amp;")}'>Aurora guide</a></h2></li>"
+        fun next(first:Long)="<a class='sb_pagN' href='?q=aurora+field+guides&amp;first=$first'>Next</a>"
+        fun fetch(action:NexusPublicWebAction,body:String)=KeywordSources.readGeneralWeb(action.query,action.first){address,rss->
+            assertFalse(rss)
+            assertEquals("https://www.bing.com/search?q=aurora+field+guides&adlt=strict&count=30&first=${action.first}",address)
+            body
+        }
+        val start=NexusPublicWebAction(query,8)
+        assertTrue(start.matches("  $query  ",8,8))
+        val first=fetch(start,listOf(bare,www,slash,ordered,bare).joinToString("",transform=::hit)+next(11))
+        val initial=start.merge(emptyList(),first)
+        assertEquals(exact.take(4),initial.map{it.web})
+        val more=checkNotNull(start.after(first))
+        assertEquals(11L,more.first)
+        val ambiguous=fetch(more,hit(reordered)+next(21)+next(23))
+        val retry=checkNotNull(more.after(ambiguous))
+        assertTrue(retry.retry)
+        assertEquals(11L,retry.first)
+        val updated=more.merge(initial,ambiguous)
+        val corrected=retry.merge(updated,fetch(retry,hit(ordered)+hit(reordered)+hit(notes)))
+        assertEquals(exact,corrected.map{it.web})
+        assertTrue(corrected.all{it.kind=="public_web"&&KeywordSources.generalPublisherUrl(it.web.orEmpty())==it.web})
+    }
+
     @Test fun firstPageFallbackIsRetryableButNeverInventsASecondPage(){
         val start=NexusPublicWebAction("open source",3)
         val rss=KeywordSources.GeneralWebPage(

@@ -581,7 +581,11 @@ object KeywordSources {
         return organicLinks(doc,base,rss)
     }
 
-    internal fun publicPageKey(url:String):String=SearchRanking.discoveryKey(url)
+    // Public webpages are not download candidates. Their exact destination
+    // is their identity: www and a bare host may differ, a slash may select
+    // a separate resource, and a publisher may interpret query order.
+    // URLs here were already checked, with any tracker wrapper unwrapped.
+    internal fun publicPageKey(url:String):String=url
 
     private fun organicLinks(doc:Document,base:String,rss:Boolean):List<RankedHit>{
         val hits=linkedMapOf<String,RankedHit>()
