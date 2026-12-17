@@ -37,12 +37,14 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         // screen. A continued Activity keeps its existing editor state.
         if(savedInstanceState==null && !intent.getBooleanExtra(PRODUCTION,false))writing?.open?.value=true
         val project = intent.getStringExtra("project")
-        val libraryAvailable = NexusLibraryLearningPresentation.supports(profile, project)
+        val privateStudyAvailable=NexusLibraryLearningPresentation.supports(profile,project)
+        val wholeLibraryAvailable=NexusWholeLibraryReviewPresentation.supported(profile,project)
         setContent {
             NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
-                var libraryLearning by rememberSaveable(profile) { mutableStateOf(false) }
+                var privateStudy by rememberSaveable(profile) { mutableStateOf(false) }
+                var wholeLibraryReview by rememberSaveable(profile) { mutableStateOf(false) }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
                 if(intent.getBooleanExtra(PRODUCTION,false)){
@@ -55,23 +57,15 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,intent.getStringExtra("project")))}){Text("Open Results")}
                         }
                     }
-                } else if (libraryAvailable && libraryLearning) {
-                    NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile) { libraryLearning = false }
+                } else if (wholeLibraryAvailable && wholeLibraryReview) {
+                    NexusWholeLibraryReviewPage(this@NexusExecutableLearningActivity,profile) { wholeLibraryReview=false }
+                } else if (privateStudyAvailable && privateStudy) {
+                    NexusLibraryLearningPage(this@NexusExecutableLearningActivity,profile) { privateStudy=false }
                 } else if (writing != null && writing.open.value) {
-                    val original: @Composable () -> Unit = {
-                        NexusFirstWritingPage(protect, retained = writing) { result ->
-                            writing.open.value = false
-                            if (result != null) completed()
-                        }
+                    NexusFirstWritingPage(protect,retained=writing) { result ->
+                        writing.open.value=false
+                        if(result!=null)completed()
                     }
-                    if (libraryAvailable) {
-                        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                                NexusLibraryLearningEntry { libraryLearning = true }
-                            }
-                            Box(Modifier.weight(1f)) { original() }
-                        }
-                    } else original()
                 } else Surface(Modifier.fillMaxSize()) {
                     var advanced by rememberSaveable(profile){mutableStateOf(false)}
                     val scroll = rememberScrollState()
@@ -81,7 +75,11 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
-                        if (libraryAvailable) NexusLibraryLearningEntry { libraryLearning = true }
+                        if(wholeLibraryAvailable) {
+                            Button(onClick={wholeLibraryReview=true},modifier=Modifier.fillMaxWidth()) {
+                                Text("Train from Library")
+                            }
+                        }
                         val next: @Composable () -> Unit = {
                             NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
                                 val host = this@NexusExecutableLearningActivity
@@ -107,6 +105,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             Text(if(advanced)"Hide advanced options" else "Advanced options")
                         }
                         if(advanced){
+                            if(privateStudyAvailable) {
+                                OutlinedButton(onClick={privateStudy=true}) { Text("Private visual study") }
+                            }
                             NexusEditionBudgetUi(profile)
                             if(profile!="E07"&&NexusIntegratedExecutables.scopedCapability(profile)!=null)
                                 NexusScopedOperationsUi(profile)

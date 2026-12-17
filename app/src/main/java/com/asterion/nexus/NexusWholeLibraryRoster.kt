@@ -271,6 +271,37 @@ internal object NexusWholeLibraryRoster {
         }
     }
 
+    /** Read a pending review's original allowance without creating approval.
+     * A changed Library/frontier/budget rule must form a fresh review. */
+    fun resumableBudget(c:Context,profile:String,signal:CancellationSignal):Long? {
+        require(NexusLibraryLearningApproval.supports(profile))
+        val db=database(c,false)?:return null
+        return db.use {
+            if(it.version<2)return@use null
+            NexusRegistry(c.applicationContext).corpusReadDatabase().use { source ->
+                val prior=frontier(source)
+                val high=source.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null,signal).use { rows ->
+                    require(rows.moveToFirst());rows.getLong(0)
+                }
+                checkSnapshot(prior,source)
+                val now=System.currentTimeMillis()
+                val remaining=it.rawQuery("""
+                    SELECT s.budget FROM roster_scans s JOIN rosters r ON r.id=s.roster
+                    WHERE s.recipe=? AND s.frontier=? AND s.high_water=CAST(? AS INTEGER)
+                      AND r.profile=? AND r.begun<=CAST(? AS INTEGER)
+                      AND ((r.state=0 AND r.begun>=CAST(? AS INTEGER)) OR
+                           (r.state=1 AND r.begun>=CAST(? AS INTEGER)))
+                    ORDER BY r.begun DESC,r.id LIMIT 1
+                """.trimIndent(),
+                    arrayOf(LOCAL_CAPTURE_VERSION,prior,high.toString(),profile,now.toString(),
+                        (now-DRAFT_TTL).coerceAtLeast(0L).toString(),(now-REVIEW_RESUME).coerceAtLeast(0L).toString()),signal)
+                    .use { rows -> if(rows.moveToFirst())NexusCreatorSpans.range(rows.getLong(0)) else null }
+                checkSnapshot(prior,source)
+                remaining
+            }
+        }
+    }
+
     /** No original bytes or network opens. Progress commits with source rows
      * under an immutable high-water and exact inventory frontier. On an
      * interruption, a matching new review continues from the last commit.

@@ -93,6 +93,9 @@ internal object NexusWholeLibraryApproval {
           catch (_:SecurityException) { false }
     }
 
+    fun resumableReviewBudget(c:Context,profile:String,signal:CancellationSignal):Long? =
+        roster.resumableBudget(c,profile,signal)
+
     fun reviewLibrary(c:Context,profile:String,approvedStorageBytes:Long,signal:CancellationSignal,
                       progress:(Long)->Unit):LibraryReview =
         LibraryReview(roster.capture(c,profile,approvedStorageBytes,signal,progress))
