@@ -334,10 +334,37 @@ internal object NexusIntegratedResults {
         val id=if(record.has("canvasWork"))canvasId(pin,record)else UUID.randomUUID().toString()
         retainStream(c,pin,source,record,"png","image/png",canvasTitle(record),signal,id,project)
     }
+    private fun canvasCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
+                              project:String?):Pair<Saved,File>{
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath(pin.profile).appendPath(canvasId(pin,record)).appendPath("output-0.png").build()
+        return resolve(c,uri).also{(saved,_)->
+            require(saved.sha==record.getString("encodedSha256")&&saved.bytes==extent&&
+                saved.namespace==pin.namespace&&saved.producer==pin.sha&&saved.revision==pin.revision&&
+                saved.project==project.orEmpty()&&saved.mime=="image/png"){"The produced image receipt changed"}
+        }
+    }
+
+    /** Return the one PNG just published, not the most recent image in its
+     * project. retainCanvas has already checked the complete byte digest. */
+    fun retainProgressiveCanvas(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,
+                                record:JSONObject,signal:CancellationSignal,project:String?):Saved{
+        canvasId(pin,record)
+        require(record.optString("productionProject")==project.orEmpty())
+        signal.throwIfCanceled()
+        val extent=source.length()
+        retainCanvas(c,pin,source,record,signal,project)
+        return canvasCapture(c,pin,record,extent,project).first
+    }
+
+    fun recoverCanvasCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
+                             canReassemble:Boolean,signal:CancellationSignal,project:String?):Boolean=
+        recoverCanvasResult(c,pin,record,extent,canReassemble,signal,project)!=null
+
     /** Recover only the exact private PNG and receipt. No new visual
      * operation, scene observation or automatic publishing is inferred. */
-    fun recoverCanvasCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
-                             canReassemble:Boolean,signal:CancellationSignal,project:String?):Boolean{
+    fun recoverCanvasResult(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
+                            canReassemble:Boolean,signal:CancellationSignal,project:String?):Saved?{
         val id=canvasId(pin,record)
         require(extent in 1..streamLimit(pin.profile,"image/png",record)&&
             record.optString("productionProject")==project.orEmpty())
@@ -352,13 +379,13 @@ internal object NexusIntegratedResults {
             require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
             val receipt=JSONObject(meta.readText())
             require(p.same(receipt.getJSONObject("nativeResult"),record))
-            val saved=readFiles(receipt,id).single()
-            require(saved.sha==sha&&saved.bytes==extent&&saved.file=="output-0.png"&&saved.namespace==pin.namespace&&
-                saved.producer==pin.sha&&saved.revision==pin.revision&&saved.project==project.orEmpty())
-            verify(resolve(c,uri(c,saved)).second,saved,signal)
-            return true
+            val expected=readFiles(receipt,id).single()
+            val (saved,file)=canvasCapture(c,pin,record,extent,project)
+            require(saved==expected)
+            verify(file,saved,signal)
+            return saved
         }
-        if(!stage.exists())return false
+        if(!stage.exists())return null
         require(stage.canonicalFile==stage&&stage.isDirectory&&
             stage.list()?.all{it=="output-0.png"||it=="receipt.pending"}==true)
         val target=File(stage,"output-0.png")
@@ -368,7 +395,7 @@ internal object NexusIntegratedResults {
             verify(target,saved,signal)
             signal.throwIfCanceled()
             publishStreamReceipt(c,pin,stage,id,target,record,saved.name,saved.mime,sha,project)
-            return true
+            return canvasCapture(c,pin,record,extent,project).first
         }
         require(canReassemble){"The staged Canvas PNG is incomplete. Its window journal was kept."}
         // Only a never-published, incomplete fallback copy can be retired.
@@ -377,7 +404,7 @@ internal object NexusIntegratedResults {
         val pending=File(stage,"receipt.pending")
         require(!pending.exists()||pending.canonicalFile==pending&&pending.isFile&&pending.delete())
         require(stage.delete())
-        return false
+        return null
     }
     private fun streamLimit(profile:String,mime:String,record:JSONObject):Long{
         if(profile in setOf("E01","E02")&&mime=="image/png"&&record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("maximumPngBytes")){

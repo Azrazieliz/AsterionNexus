@@ -42,6 +42,17 @@ internal object NexusFirstUse {
 
     fun offerWriting(state:State)=state.needsWriting && state.pending
 
+    internal enum class ImageAction { CREATE, PREPARE, WRITING, REVIEW, LEARN, RESUME, CHECK }
+    internal fun imageAction(saved:State,compatible:Boolean?,recoverable:Boolean=false)=when{
+        saved.edition||recoverable->ImageAction.CREATE
+        saved.trial->ImageAction.REVIEW
+        saved.pending&&saved.needsWriting->ImageAction.WRITING
+        saved.pending->ImageAction.PREPARE
+        compatible!=true||saved.learning=="running"->ImageAction.CHECK
+        saved.interrupted->ImageAction.RESUME
+        else->ImageAction.LEARN
+    }
+
     /** Browsing unbound output types never opens or changes an edition.
      * An already chosen study stays in its own exact preparation flow. */
     fun browseCreatorStudies(profile:String, inLearning:Boolean, hasStudy:Boolean, canOpen:Boolean) =
@@ -69,7 +80,7 @@ internal object NexusFirstUse {
 
     data class Guide(val inputs: String, val output: String)
     fun guide(profile: String): Guide = when (profile) {
-        "E01" -> Guide("Choose an original picture, draw a line on a detail, and set aside separate pictures for checking the result.", "Draw or revise an image")
+        "E01" -> Guide("Choose a picture you can use and mark what to learn. Keep separate pictures for checking the result.", "Draw or revise an image")
         "E02" -> Guide("Try a synthetic lighting lesson, or import signed views with measured camera and exposure data.", "Make a realistic image")
         "E03" -> Guide("Choose the signed geometry study with its measured surface, reference and texture.", "Build a 3D model")
         "E04" -> Guide("Choose the signed animation study with its eight-frame clip and timing notes.", "Direct an animated shot")
@@ -122,6 +133,7 @@ internal fun NexusFirstUsePanel(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val guide = NexusFirstUse.guide(profile)
+    val imageTool = profile in setOf("E01","E02")
     // A typed Creator study already has its output choice. Its verified
     // callback continues in place rather than asking for that choice twice.
     val hasCreatorStudy = profile == "E09" && activity is NexusKnowledgeCreationActivity
@@ -130,6 +142,7 @@ internal fun NexusFirstUsePanel(
     var saved by remember(profile) { mutableStateOf<NexusFirstUse.State?>(null) }
     var unavailable by remember(profile) { mutableStateOf(false) }
     var compatible by remember(profile) { mutableStateOf<Boolean?>(null) }
+    var savedImageEdition by remember(profile) { mutableStateOf(false) }
     var active by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember(profile) { mutableStateOf("") }
     var advanced by remember(profile, inLearning) { mutableStateOf(false) }
@@ -148,15 +161,22 @@ internal fun NexusFirstUsePanel(
     }
     LaunchedEffect(profile, epoch, completed, NexusPhoneBudget.version(profile), NexusPhoneBudget.version("E07")) {
         try {
-                val state = withContext(Dispatchers.IO) {
-                NexusIntegratedExecutables.firstUse(app, profile) to NexusFirstUse.canLearn(profile)
+            val (state,canLearn,imageEdition) = withContext(Dispatchers.IO) {
+                val known=NexusIntegratedExecutables.firstUse(app,profile)
+                // The integrated roster alone misses retained signed packs
+                // and first editions. This hint never installs or trusts one.
+                val existing=if(imageTool&&ordinary&&!known.edition)
+                    NexusAstraExecutables.index(app,profile).files.isNotEmpty()
+                else false
+                Triple(known,NexusFirstUse.canLearn(profile),existing)
             }
-            saved = state.first
-            compatible = state.second
+            saved = state
+            compatible = canLearn
+            savedImageEdition = imageEdition
             unavailable = false
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { saved = null; unavailable = true }
-        catch (_: LinkageError) { saved = null; unavailable = true }
+        catch (_: Exception) { saved = null; savedImageEdition = false; unavailable = true }
+        catch (_: LinkageError) { saved = null; savedImageEdition = false; unavailable = true }
     }
     fun verify(selectedForm:Class<out Activity>?, simpleTask: Boolean = false) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
@@ -208,7 +228,58 @@ internal fun NexusFirstUsePanel(
     val hasTrial = observed?.trial == true
     val needsPreparation = observed?.pending == true
     val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
-    if (ordinary && !inLearning && !hasCreatorStudy) {
+    if (ordinary && !inLearning && imageTool) {
+        Text("Make an image", style = MaterialTheme.typography.bodyMedium)
+        if (unavailable) {
+            Text("Couldn’t check your saved image edition.")
+            TextButton(onClick={epoch++},enabled=free){Text("Try again")}
+        } else if (active != null || observed == null || compatible == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(active!=null)TextButton(onClick={active?.cancel()}){Text("Cancel opening")}
+        } else {
+            val next=NexusFirstUse.imageAction(observed,compatible,savedImageEdition)
+            val label=when(next){
+                NexusFirstUse.ImageAction.CREATE->if(observed.edition)"Create" else "Open saved image edition"
+                NexusFirstUse.ImageAction.PREPARE->"Prepare saved lesson and create"
+                NexusFirstUse.ImageAction.WRITING->"Set up Writing for image requests"
+                NexusFirstUse.ImageAction.REVIEW->"Review the image trial"
+                NexusFirstUse.ImageAction.LEARN->if(profile=="E01")"Choose learning images" else "Start a lighting lesson"
+                NexusFirstUse.ImageAction.RESUME->"Resume the image lesson"
+                NexusFirstUse.ImageAction.CHECK->null
+            }
+            val hint=when(next){
+                NexusFirstUse.ImageAction.CREATE->if(observed.edition)
+                    "Describe one image. Size and other controls are optional."
+                    else "Nexus will verify the saved edition before opening the canvas."
+                NexusFirstUse.ImageAction.PREPARE->"Your lesson is saved. Prepare its image edition without repeating learning."
+                NexusFirstUse.ImageAction.WRITING->"Your image lesson is saved. Nexus needs Writing once to understand image descriptions. Return here after setup."
+                NexusFirstUse.ImageAction.REVIEW->"This trial is not approved to create images. Open its saved review."
+                NexusFirstUse.ImageAction.LEARN,NexusFirstUse.ImageAction.RESUME->
+                    "There’s no ready image edition yet. Learn from originals you approve on this phone."
+                NexusFirstUse.ImageAction.CHECK->if(observed.learning=="running")
+                    "Your image lesson is still running." else "This build can’t start an image lesson."
+            }
+            Text(hint,style=MaterialTheme.typography.bodySmall)
+            if(label!=null)Button(enabled=free,modifier=Modifier.fillMaxWidth(),onClick={
+                when(next){
+                    NexusFirstUse.ImageAction.CREATE,NexusFirstUse.ImageAction.PREPARE->verify(directTarget,simpleTask=true)
+                    NexusFirstUse.ImageAction.WRITING->learn("E07")
+                    NexusFirstUse.ImageAction.REVIEW->activity.startActivity(
+                        NexusExecutableResultsActivity.learning(activity,profile,project))
+                    NexusFirstUse.ImageAction.LEARN,NexusFirstUse.ImageAction.RESUME->learn(profile)
+                    NexusFirstUse.ImageAction.CHECK->Unit
+                }
+            }){Text(label)}
+        }
+        if(problem.isNotEmpty())Text(problem,color=MaterialTheme.colorScheme.error)
+        TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))},
+            enabled=free){Text("Saved images")}
+        TextButton(onClick={expertOpen=!expertOpen},enabled=free){
+            Text(if(expertOpen)"Hide advanced options" else "Advanced options")
+        }
+        if(!expertOpen)return
+        HorizontalDivider()
+    } else if (ordinary && !inLearning && !hasCreatorStudy) {
         Text(guide.output, style = MaterialTheme.typography.bodyMedium)
         if (unavailable) {
             Text("Couldn’t check your saved edition. Try again.")
@@ -279,8 +350,11 @@ internal fun NexusFirstUsePanel(
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
     } else if (canOpen) {
-        Button(onClick = { verify(directTarget) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
-            Text(if (observed?.edition == true) guide.output else "Prepare saved lesson and open")
+        Button(onClick = { verify(directTarget,simpleTask=inLearning&&imageTool) },
+            enabled = free, modifier = Modifier.fillMaxWidth()) {
+            Text(if(imageTool&&inLearning) {
+                if(observed?.edition==true)"Create an image" else "Prepare saved lesson and create"
+            } else if (observed?.edition == true) guide.output else "Prepare saved lesson and open")
         }
         if(!inLearning && observed?.edition == true)
             NexusFirstUse.anotherTool(profile)?.let{tool->

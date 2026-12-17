@@ -26,6 +26,7 @@ internal class NexusCanvasDraft:androidx.lifecycle.ViewModel(){
     val selected=mutableStateOf(emptyList<JSONObject>())
     val privateEdit=mutableStateOf<String?>(null)
     val signedCrop=mutableStateOf<NexusCanvasCrop?>(null)
+    val output=mutableStateOf<NexusIntegratedResults.Saved?>(null)
 }
 
 class NexusCanvasActivity:ComponentActivity(){
@@ -70,7 +71,10 @@ class NexusCanvasActivity:ComponentActivity(){
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var grid by remember(pin.sha){mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
         var intake by remember{mutableStateOf<CancellationSignal?>(null)}
-        val idle=job==null&&intake==null
+        var openingOutput by remember{mutableStateOf<CancellationSignal?>(null)}
+        var savedImage by draft.output
+        val project=intent.getStringExtra("project")
+        val idle=job==null&&intake==null&&openingOutput==null
         var knowledgeError by remember{mutableStateOf(false)}
         val oneCopy=remember{NexusCanvasCapacity.samePrivateVolume(applicationContext)}
         val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
@@ -79,7 +83,7 @@ class NexusCanvasActivity:ComponentActivity(){
         val plan=if(extended)grid?.let{tile->runCatching{
             NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),editing)
         }.getOrNull()}else null
-        DisposableEffect(Unit){onDispose{intake?.cancel();job?.cancel()}}
+        DisposableEffect(Unit){onDispose{intake?.cancel();job?.cancel();openingOutput?.cancel()}}
         LaunchedEffect(pin.sha){
             if(permit==null)try{
                 available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
@@ -118,6 +122,32 @@ class NexusCanvasActivity:ComponentActivity(){
                         else "Could not retain this original. Check access, available storage and native still-image support."
                 }catch(_:OutOfMemoryError){status="Not enough space in memory to open the image. Try again later."}
                 finally{intake=null}
+            }
+        }
+        fun openThisImage(image:NexusIntegratedResults.Saved){
+            if(!idle||openingOutput!=null||savedImage!=image)return
+            val signal=CancellationSignal()
+            openingOutput=signal
+            scope.launch{
+                try{
+                    val uri=withContext(Dispatchers.IO){
+                        val app=applicationContext
+                        val address=NexusIntegratedResults.uri(app,image)
+                        val (retained,file)=NexusIntegratedResults.resolve(app,address)
+                        require(retained==image&&image.profile==pin.profile&&image.revision==pin.revision&&
+                            image.namespace==pin.namespace&&image.producer==pin.sha&&
+                            image.project==project.orEmpty()&&image.mime=="image/png")
+                        NexusIntegratedResults.verify(file,retained,signal)
+                        address
+                    }
+                    signal.throwIfCanceled()
+                    if(openingOutput===signal&&savedImage==image&&
+                        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                        NexusFileOpen.open(this@NexusCanvasActivity,uri,image.mime,image.name+".png")
+                }catch(cancel:CancellationException){throw cancel}
+                catch(_:Exception){status=if(signal.isCanceled)"Stopped opening the image. Your saved work is unchanged."
+                    else "This exact image could not be opened. Check Saved images; no other output was opened."}
+                finally{if(openingOutput===signal)openingOutput=null}
             }
         }
         LaunchedEffect(Unit){sourceKey?.let{bind(null,it)}}
@@ -239,12 +269,14 @@ class NexusCanvasActivity:ComponentActivity(){
                 if(idle)Button(enabled=validArea&&validDimensions!=null&&enoughPixels&&brief.isNotBlank()&&seed.isNotBlank()&&(!extended||plan!=null),onClick={
                     val signal=CancellationSignal()
                     job=signal;status="Opening the signed image intelligence"
+                    savedImage=null
                     val original=source
                     val captured=area
                     val direction=brief
                     val chosen=selected.toList()
                     val fixedSeed=seed
                     var findings=""
+                    var produced:NexusIntegratedResults.Saved?=null
                     scope.launch{
                         try{
                             val rect=captured?.let{Rect(it.left,it.top,it.right,it.bottom)}
@@ -252,11 +284,15 @@ class NexusCanvasActivity:ComponentActivity(){
                             val w=width.toInt();val h=height.toInt()
                             NexusCanvasCapacity.pixels(w,h)
                             withContext(Dispatchers.IO){
-                                NexusProgressiveCanvas.run(applicationContext,pin,direction,w,h,fixedSeed,chosen,null,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan,project=intent.getStringExtra("project"),permit=permit,retainedEdit=original){step->
+                                NexusProgressiveCanvas.run(applicationContext,pin,direction,w,h,fixedSeed,chosen,null,rect,signal,
+                                    review={findings=NexusSceneGoals.summary(it)},approved=plan,project=project,permit=permit,
+                                    retainedEdit=original,onSaved={produced=it}){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
-                            status="PNG retained. $findings"
+                            signal.throwIfCanceled()
+                            savedImage=checkNotNull(produced){"The image receipt was not reopened"}
+                            status=if(simpleTask)"Image saved privately on this phone." else "PNG retained. $findings"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else e.message?:"Canvas incomplete"}
                         catch(_:LinkageError){status="Native runtime unavailable"}
@@ -273,8 +309,19 @@ class NexusCanvasActivity:ComponentActivity(){
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 }
-                Text(status)
-                TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,pin.profile,intent.getStringExtra("project").orEmpty()))}){Text("Open results and export")}
+                if(openingOutput!=null){
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton(onClick={openingOutput?.cancel()}){Text("Stop opening image")}
+                }
+                if(status.isNotBlank())Text(status)
+                savedImage?.let{image->
+                    Button(enabled=idle,onClick={openThisImage(image)}){Text("Open this image")}
+                    NexusResultPreview(image)
+                    TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.focus(
+                        this@NexusCanvasActivity,NexusResultIndex.media(image)))}){Text("Export or review this image")}
+                }
+                TextButton(enabled=idle,onClick={startActivity(NexusExecutableResultsActivity.intent(
+                    this@NexusCanvasActivity,pin.profile,project.orEmpty()))}){Text("Saved images")}
             }
         }
     }
