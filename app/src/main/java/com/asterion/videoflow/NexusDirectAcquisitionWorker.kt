@@ -300,13 +300,18 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         internal fun submit(context:Context,address:String,job:UUID=UUID.randomUUID()):UUID{
             NexusDownloadRecovery.power(context)
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
+            // Fail before allocating a sealed job if this new transfer
+            // cannot use the saved egress. This performs no DNS or HTTP.
+            NetworkRoute.acquisitionRoute(context,address)
             val destination=NexusCloudPublication.directDestination(context)
             val sealed=DirectRetryVault.protect(DirectSubmission(job,address,destination).encode())
             return enqueue(context,address,sealed,job,job,destination!=null)
         }
         internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
             NexusDownloadRecovery.power(context)
-            val value=SelectedPageTransfer.request(context,address,area).encoded()
+            val selected=SelectedPageTransfer.request(context,address,area)
+            NetworkRoute.acquisitionVpn(context,selected.address)
+            val value=selected.encoded()
             return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job,true)
         }
         /** No manager-id surrogate: an attachment has one sealed request
