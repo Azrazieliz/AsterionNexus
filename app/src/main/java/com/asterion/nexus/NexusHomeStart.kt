@@ -9,6 +9,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +46,7 @@ internal fun NexusHomeStart(
     resume: (NexusRegistry.Continuation, Boolean) -> Unit,
     openRecent: (NexusRegistry.Item, NexusCopyChoice) -> Unit,
 ) {
+    var expandContinue by rememberSaveable { mutableStateOf(false) }
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Nexus", Modifier.weight(1f).semantics { heading() },
@@ -74,8 +79,10 @@ internal fun NexusHomeStart(
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Continue", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                if (continuing.isNotEmpty())
-                    TextButton(onClick = { route("Collections") }) { Text("History") }
+                if (continuing.size > 2)
+                    TextButton(onClick = { expandContinue = !expandContinue }) {
+                        Text(if (expandContinue) "Show less" else "Show more")
+                    }
             }
             if (opening || (checking && continuing.isEmpty() && issue == null)) {
                 Text(if (opening) "Checking original…" else "Checking history…",
@@ -88,7 +95,8 @@ internal fun NexusHomeStart(
             }
             if (continuing.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    continuing.take(2).forEach { (entry, video) ->
+                    val rows = if (expandContinue) continuing else continuing.take(2)
+                    rows.forEach { (entry, video) ->
                         val marker = NexusMediaCaption.resumePosition(video, entry.position(), entry.total())
                         HomeStartFileRow(entry.name(), if (video) "video" else "book",
                             listOfNotNull(if (video) "Watching" else "Reading", marker).joinToString(" · "),

@@ -266,11 +266,11 @@ internal object NetworkRoute {
     }
     fun acquisitionRoute(context:Context,publisher:String,selected:String=publisher):Route{
         val requested=requestedAcquisitionRoute(context,publisher,selected)
-        if(requested.mode=="vpn")activeVpnNetwork(context,NexusDownloadRequirement.ROUTE)
+        if(requested.mode=="vpn")activeVpnNetwork(context)
         return requested
     }
-    fun activeVpnNetwork(context:Context):android.net.Network=activeVpnNetwork(context,NexusDownloadRequirement.VPN)
-    private fun activeVpnNetwork(context:Context,requirement:NexusDownloadRequirement):android.net.Network{
+    fun activeVpnNetwork(context:Context):android.net.Network{
+        val requirement=NexusDownloadRequirement.VPN
         val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
             ?:throw NexusDownloadBlocked(requirement)
         val network=cm.activeNetwork?:throw NexusDownloadBlocked(requirement)
@@ -278,9 +278,14 @@ internal object NetworkRoute {
             throw NexusDownloadBlocked(requirement)
         return network
     }
+    internal fun requireVpnTransport(route:Route){
+        // A per-site explicit proxy is not interchangeable with the VPN
+        // used by transports that must control Android DNS and range reads.
+        if(acquisitionMode(route.mode) in setOf("http","socks5"))
+            throw NexusDownloadBlocked(NexusDownloadRequirement.VPN_ONLY_TRANSPORT)
+    }
     fun acquisitionVpn(context:Context,publisher:String,selected:String=publisher):android.net.Network{
-        if(requestedAcquisitionRoute(context,publisher,selected).mode!="vpn")
-            throw NexusDownloadBlocked(NexusDownloadRequirement.VPN)
+        requireVpnTransport(requestedAcquisitionRoute(context,publisher,selected))
         return activeVpnNetwork(context)
     }
     /** A multi-request original transfer owns one concrete route. Redirects,
@@ -291,9 +296,14 @@ internal object NetworkRoute {
             private val publisher:String,private val selected:String,
             private val route:Route,private val vpn:android.net.Network?){
         fun checkCurrent(){
-            if(acquisitionRoute(context,publisher,selected)!=route||
-                vpn!=null&&activeVpnNetwork(context)!=vpn)
+            if(requestedAcquisitionRoute(context,publisher,selected)!=route)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+            if(vpn!=null){
+                val now=try{activeVpnNetwork(context)}catch(lost:NexusDownloadBlocked){
+                    throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)
+                }
+                if(now!=vpn)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+            }
         }
         fun open(address:String):HttpURLConnection{
             checkCurrent()

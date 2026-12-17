@@ -24,6 +24,17 @@ class NetworkRouteTest {
         assertEquals("http",NetworkRoute.acquisitionMode("http"))
         assertEquals("socks5",NetworkRoute.acquisitionMode("socks5"))
     }
+    @Test fun vpnOnlyTransportsNeverSilentlyReplaceSavedProxy(){
+        for(mode in listOf("direct","vpn"))
+            NetworkRoute.requireVpnTransport(NetworkRoute.Route(mode))
+        for(mode in listOf("http","socks5")){
+            val proxy=NetworkRoute.validatedRoute(mode,"proxy.example",8080)
+            val blocked=assertThrows(com.asterion.nexus.NexusDownloadBlocked::class.java){
+                NetworkRoute.requireVpnTransport(proxy)
+            }
+            assertEquals(com.asterion.nexus.NexusDownloadRequirement.VPN_ONLY_TRANSPORT,blocked.requirement)
+        }
+    }
     @Test fun diagnosticNeverTestsAnotherProxyModeHostOrPort(){
         val saved=NetworkRoute.Route("http","proxy.example",8080)
         assertEquals(saved,NetworkRoute.diagnosticRoute(saved,saved))

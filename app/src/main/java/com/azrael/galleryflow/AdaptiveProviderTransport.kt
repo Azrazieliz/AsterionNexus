@@ -324,7 +324,7 @@ internal class AdaptiveProviderTransport(
                 val network=when{
                     transfer||route?.mode=="vpn"->NetworkRoute.acquisitionVpn(context,provider,current.toString())
                     route?.mode in setOf("http","socks5")->throw com.asterion.nexus.NexusDownloadBlocked(
-                        com.asterion.nexus.NexusDownloadRequirement.VPN)
+                        com.asterion.nexus.NexusDownloadRequirement.VPN_ONLY_TRANSPORT)
                     NetworkRoute.isVpnActive(context)->NetworkRoute.activeVpnNetwork(context)
                     else->null
                 }

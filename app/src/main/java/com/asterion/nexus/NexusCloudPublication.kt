@@ -410,9 +410,9 @@ object NexusCloudPublication {
         return registry.reserveGalleryRoute(source,category,scope,folder)
     }
 
-    /** Check the pinned account and folder only when new publisher bytes
-     * are actually required. Retained originals can be recovered offline. */
-    internal fun requireGalleryTransfer(context:Context,route:NexusRegistry.GalleryRoute?):NduSettings.UploadAccount?{
+    /** Local authorization only; a transport-verified receipt can finish
+     * staging even if the pinned cloud folder cannot be reached right now. */
+    internal fun requireGalleryAccount(context:Context,route:NexusRegistry.GalleryRoute?):NduSettings.UploadAccount?{
         if(route==null){
             if(uploadScope(context)==null)
                 throw GalleryDestinationDeferred("Connect TeraBox before retrieving missing legacy originals")
@@ -420,6 +420,23 @@ object NexusCloudPublication {
         }
         val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==route.accountScope}
             ?:throw GalleryDestinationDeferred("The reserved TeraBox account is unavailable")
+        if(!NduSettings.stillAuthorized(context,account))
+            throw GalleryDestinationDeferred("The reserved TeraBox account changed during transfer preparation")
+        return account
+    }
+
+    /** Existing callers preparing new bytes must verify the live folder. */
+    internal fun requireGalleryTransfer(context:Context,route:NexusRegistry.GalleryRoute?):NduSettings.UploadAccount?{
+        val account=requireGalleryAccount(context,route)
+        if(route!=null)requireGalleryFolder(context,route,checkNotNull(account))
+        return account
+    }
+
+    /** Verify only the already pinned account/category/folder; never route a
+     * resumed selection to a new folder because its old one is unavailable. */
+    internal fun requireGalleryFolder(context:Context,route:NexusRegistry.GalleryRoute,account:NduSettings.UploadAccount){
+        if(account.scope!=route.accountScope||!NduSettings.stillAuthorized(context,account))
+            throw GalleryDestinationDeferred("The reserved TeraBox account changed during transfer preparation")
         val key=route.accountScope+":"+route.category
         try{
             synchronized(galleryFolderLocks[(key.hashCode() and Int.MAX_VALUE)%galleryFolderLocks.size]){
@@ -438,7 +455,6 @@ object NexusCloudPublication {
         }
         if(!NduSettings.stillAuthorized(context,account))
             throw GalleryDestinationDeferred("The reserved TeraBox account changed during transfer preparation")
-        return account
     }
 
     /** Existing adaptive obligations were staged under kyora. Keep that
