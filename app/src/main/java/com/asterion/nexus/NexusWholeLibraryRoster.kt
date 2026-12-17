@@ -640,7 +640,9 @@ internal object NexusWholeLibraryRoster {
         val local=row.getBlob(2)
         require(raw.size in 1..4096 && owner.size in 8..128 && local.size in 8..128 && w.digest(raw)==address)
         check(Signature.getInstance("SHA256withECDSA").run {
-            initVerify(NexusExecutableKeys.operator());update(signedBytes(raw,owner));verify(local)
+            val key = NexusExecutableKeys.existingOperator()
+                ?: throw NexusLibraryLearningApproval.Unavailable("This phone’s original Library session verifier is unavailable.")
+            initVerify(key);update(signedBytes(raw,owner));verify(local)
         }) { "Saved Library learning receipt authentication changed." }
         return Proof(NexusWholeLibraryWire.Authority.read(raw),owner)
     }

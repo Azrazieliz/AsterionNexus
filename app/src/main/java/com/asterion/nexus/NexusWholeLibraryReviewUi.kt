@@ -26,6 +26,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,13 +93,17 @@ internal fun NexusWholeLibraryReviewPage(
     var worker by remember(profile) { mutableStateOf<Job?>(null) }
     var promptOwnsFocus by remember(profile) { mutableStateOf(false) }
     var opened by remember(profile) { mutableStateOf(false) }
+    var resumeEpoch by remember(owner) { mutableLongStateOf(0L) }
+    var approvedReadEpoch by remember(owner,profile) { mutableLongStateOf(-1L) }
+    var attemptedEpoch by remember(owner,profile) { mutableLongStateOf(-1L) }
     var review by remember(profile) { mutableStateOf<NexusWholeLibraryApproval.LibraryReview?>(null) }
     var approvals by remember(profile) { mutableStateOf(emptyList<NexusWholeLibraryApproval.LibraryApproval>()) }
     var selected by rememberSaveable(profile) { mutableStateOf<String?>(null) }
     var message by remember(profile) { mutableStateOf<String?>(null) }
     var confirmWithdraw by remember(profile) { mutableStateOf<String?>(null) }
     var showSaved by rememberSaveable(profile) { mutableStateOf(false) }
-    val current=approvals.firstOrNull { it.approvalSha256==selected }
+    val visibleApprovals=if(approvedReadEpoch==resumeEpoch)approvals else emptyList()
+    val current=visibleApprovals.firstOrNull { it.approvalSha256==selected }
     val available=NexusWholeLibraryReviewPresentation.supported(profile,null)
     val running=run.isWorking
     val canAct=available && resumed && operation==null && !running
@@ -114,6 +119,7 @@ internal fun NexusWholeLibraryReviewPage(
         val observer=LifecycleEventObserver { _,event ->
             when(event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    if(!resumed)resumeEpoch++
                     resumed=true
                     controller.foreground(true)
                 }
@@ -190,24 +196,55 @@ internal fun NexusWholeLibraryReviewPage(
         }
     }
 
-    LaunchedEffect(profile,resumed,available) {
-        if(!available||!resumed||opened||operation!=null)return@LaunchedEffect
-        opened=true
+    fun openSaved(prepareIfEmpty:Boolean) {
         action(LibraryReviewWork.OPEN) { stop ->
-            val saved=withContext(Dispatchers.IO) { approvalApi.activeLibrary(app,profile,stop) }
+            val checkEpoch=resumeEpoch
+            attemptedEpoch=checkEpoch
+            val restored=selected
+            val (saved,pointer)=withContext(Dispatchers.IO) {
+                val active=approvalApi.activeLibrary(app,profile,stop)
+                active to NexusWholeLibraryResumeSelection.read(app,profile,stop)
+            }
             stop.throwIfCanceled()
+            opened=true
             approvals=saved
-            val match=saved.firstOrNull { it.approvalSha256==selected } ?: saved.firstOrNull()
-            if(match!=null) {
-                selected=match.approvalSha256
-                controller.inspect(match.approvalSha256)
-            } else {
+            approvedReadEpoch=checkEpoch
+            val target=NexusWholeLibraryResumeSelection.choose(saved.map { it.approvalSha256 },restored,pointer)
+            selected=target.address
+            if(target.lastUnavailable)
+                message="The last selected approval isn’t active or could not be verified. No other session was started."
+            // Read only: a process restart never replays the old Start.
+            if(target.address!=null)controller.inspect(target.address)
+            else if(saved.isEmpty()&&prepareIfEmpty&&!target.lastUnavailable&&review==null) {
                 val exact=collectLocalRoster(stop)
                 stop.throwIfCanceled()
                 review=exact
             }
         }
     }
+
+    LaunchedEffect(profile,resumed,resumeEpoch,available,operation,running) {
+        if(!available||!resumed||operation!=null||running||attemptedEpoch==resumeEpoch)return@LaunchedEffect
+        // At most one automatic approval/progress read per visible entry.
+        // On return after JNI leave/cancel, wait for that worker to release
+        // custody before reading the exact signed CURRENT again.
+        openSaved(prepareIfEmpty=!opened)
+    }
+
+    fun selectSaved(exact:String,start:Boolean) {
+        action(LibraryReviewWork.OPEN) { stop ->
+            withContext(Dispatchers.IO) { NexusWholeLibraryResumeSelection.remember(app,profile,exact,stop) }
+            stop.throwIfCanceled()
+            selected=exact
+            if(start) {
+                if(!controller.start(exact)) message="Couldn’t open this exact session. Check its saved progress first."
+            } else controller.inspect(exact)
+        }
+    }
+
+    fun savedLabel(saved:NexusWholeLibraryApproval.LibraryApproval):String =
+        number.format(saved.eligibleCount)+" originals · "+java.text.DateFormat.getDateTimeInstance()
+            .format(java.util.Date(saved.approvedAtUtcMs))
 
     fun approveAndStart(shown:NexusWholeLibraryApproval.LibraryReview) {
         action(LibraryReviewWork.APPROVE) { stop ->
@@ -216,11 +253,23 @@ internal fun NexusWholeLibraryReviewPage(
             }
             stop.throwIfCanceled()
             approvals=listOf(approval)+approvals.filterNot { it.approvalSha256==approval.approvalSha256 }
+            approvedReadEpoch=resumeEpoch
             selected=approval.approvalSha256
             review=null
-            // This is the exact affirmative action below, not an automatic
-            // resume on opening the page or merely a saved consent receipt.
-            // Controller owns foreground deferral across the credential prompt.
+            // Store only the exact navigation address, not a Start intent.
+            // After force-stop even this affirmative action may be inspected
+            // but never executed again without a new foreground action.
+            try {
+                withContext(Dispatchers.IO) {
+                    NexusWholeLibraryResumeSelection.remember(app,profile,approval.approvalSha256,stop)
+                }
+            } catch(cancel:CancellationException) { throw cancel }
+              catch(cancel:OperationCanceledException) { throw cancel }
+              catch(_:Exception) {
+                  message="Library permission was saved, but Nexus couldn’t save this session’s place. No learning was started."
+                  return@action
+              }
+            stop.throwIfCanceled()
             if(!controller.start(approval.approvalSha256))
                 message="Library permission was saved. Tap Start learning to begin."
         }
@@ -231,10 +280,7 @@ internal fun NexusWholeLibraryReviewPage(
             withContext(Dispatchers.IO) { approvalApi.revokeLibrary(app,exact,stop) }
             stop.throwIfCanceled()
             approvals=approvals.filterNot { it.approvalSha256==exact }
-            if(selected==exact) {
-                selected=approvals.firstOrNull()?.approvalSha256
-                selected?.let { controller.inspect(it) }
-            }
+            if(selected==exact)selected=null
             message="Library permission withdrawn. Saved work and originals were kept."
         }
     }
@@ -305,10 +351,8 @@ internal fun NexusWholeLibraryReviewPage(
                     }
                     OutlinedButton(onClick={controller.pause()},enabled=run.phase!=NexusWholeLibraryLearningController.Phase.PAUSING) { Text(text) }
                 } else if(run.approvalSha256!=current.approvalSha256||run.canResume) {
-                    Button(onClick={
-                        if(!controller.start(current.approvalSha256))
-                            message="Couldn't start this session. Check its saved progress first."
-                    },enabled=canAct,modifier=Modifier.fillMaxWidth()) {
+                    Button(onClick={selectSaved(current.approvalSha256,start=true)},
+                        enabled=canAct,modifier=Modifier.fillMaxWidth()) {
                         Text(if(run.verifiedOriginals>0L&&run.approvalSha256==current.approvalSha256)
                             "Resume learning" else "Start learning")
                     }
@@ -321,21 +365,35 @@ internal fun NexusWholeLibraryReviewPage(
                     }
                 }
                 TextButton(onClick={confirmWithdraw=current.approvalSha256},enabled=canAct) { Text("Withdraw permission") }
-                if(approvals.size>1) {
+                if(visibleApprovals.size>1) {
                     TextButton(onClick={showSaved=!showSaved},enabled=canAct) {
                         Text(if(showSaved)"Hide saved approvals" else "Other saved approvals")
                     }
-                    if(showSaved)approvals.filterNot { it.approvalSha256==selected }.forEach { saved ->
-                        TextButton(onClick={selected=saved.approvalSha256;controller.inspect(saved.approvalSha256)},enabled=canAct) {
-                            Text(number.format(saved.eligibleCount)+" originals · "+java.text.DateFormat.getDateInstance()
-                                .format(java.util.Date(saved.approvedAtUtcMs)))
+                    if(showSaved)visibleApprovals.filterNot { it.approvalSha256==selected }.forEach { saved ->
+                        TextButton(onClick={selectSaved(saved.approvalSha256,start=false)},enabled=canAct) {
+                            Text(savedLabel(saved))
                         }
                     }
                 }
                 HorizontalDivider()
                 TextButton(onClick=::prepare,enabled=canAct) { Text("Review current Library") }
             } else if(operation==null&&opened) {
-                Button(onClick=::prepare,enabled=canAct,modifier=Modifier.fillMaxWidth()) { Text("Continue Library review") }
+                if(visibleApprovals.isNotEmpty()) {
+                    Text("Choose a saved Library approval",Modifier.semantics { heading() },
+                        style=MaterialTheme.typography.titleLarge)
+                    visibleApprovals.forEach { saved ->
+                        TextButton(onClick={selectSaved(saved.approvalSha256,start=false)},enabled=canAct) {
+                            Text(savedLabel(saved))
+                        }
+                    }
+                    TextButton(onClick=::prepare,enabled=canAct) { Text("Review current Library") }
+                } else Button(onClick=::prepare,enabled=canAct,modifier=Modifier.fillMaxWidth()) {
+                    Text("Continue Library review")
+                }
+            } else if(operation==null) {
+                OutlinedButton(onClick={openSaved(prepareIfEmpty=true)},enabled=canAct) {
+                    Text("Open saved Library progress")
+                }
             }
         }
     }

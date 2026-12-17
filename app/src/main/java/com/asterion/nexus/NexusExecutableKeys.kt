@@ -28,6 +28,9 @@ internal object NexusExecutableKeys {
     private const val WRAPPING = "nexus.integrated.signer.v1"
     private val p = NexusCorpusProtocol
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    /** Read a previously enrolled verifier without creating signing authority. */
+    @Synchronized fun existingOperator(): PublicKey? = store().getCertificate(OPERATOR)?.publicKey
+
     @Synchronized fun operator(): PublicKey {
         if (!store().containsAlias(OPERATOR)) {
             val spec = KeyGenParameterSpec.Builder(OPERATOR, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)

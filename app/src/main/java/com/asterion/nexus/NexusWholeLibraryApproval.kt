@@ -79,22 +79,9 @@ internal object NexusWholeLibraryApproval {
     data class Prepared<T:Any>(val source:NexusWholeLibraryWire.Source,val sample:T)
     class UnsupportedOriginal : IllegalArgumentException("The enrolled original cannot supply this visual component.")
 
-    /** Fail closed while only the existing 16-observation native acquisition
-     * is installed. A Kotlin manifest is not a native optimizer continuation. */
-    fun available(profile:String):Boolean {
-        if(!NexusLibraryLearningApproval.supports(profile))return false
-        return try {
-            val api=Class.forName("org.asterion.runtime.InitialAcquisition",false,javaClass.classLoader)
-            val schema=api.getMethod("wholeLibraryVisualComponentSchema")
-            java.lang.reflect.Modifier.isStatic(schema.modifiers) && schema.returnType==String::class.java &&
-                schema.invoke(null)==w.RECIPE
-        } catch (_:ReflectiveOperationException) { false }
-          catch (_:LinkageError) { false }
-          catch (_:SecurityException) { false }
-    }
-
-    fun resumableReviewBudget(c:Context,profile:String,signal:CancellationSignal):Long? =
-        roster.resumableBudget(c,profile,signal)
+    /** UI, consent and native use share the same cached, genuinely linked
+     * ABI result. Merely loading this class will never open keys or Library. */
+    fun available(profile:String):Boolean = NexusWholeLibraryLearningDriver.available(profile)
 
     fun reviewLibrary(c:Context,profile:String,approvedStorageBytes:Long,signal:CancellationSignal,
                       progress:(Long)->Unit):LibraryReview =
