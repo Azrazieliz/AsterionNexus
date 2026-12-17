@@ -1104,7 +1104,8 @@ private fun NexusHome(
             fun open(){showMore=false;toolGroup="";showTools=true}
             if(compact)TextButton(onClick=::open){Text("More")}
             else NexusFloatingAction("More","Current view options",::open)
-            DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
+            NexusAnchoredMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""},
+                title="Current view options",page=toolGroup){
                 fun done(action:()->Unit){showTools=false;toolGroup="";action()}
                 if((!compact&&toolGroup.isEmpty())||toolGroup=="library-options")DropdownMenuItem(
                     text={Text(applicationAudio.label)},enabled=!applicationAudio.saving,
@@ -1211,28 +1212,14 @@ private fun NexusHome(
         }
     }
     @Composable fun SectionMenu(target:String){
-        DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
+        NexusAnchoredMenu(expanded=showMore,onDismissRequest={showMore=false},title="$target sections"){
             contexts.getValue(target).forEach{choice->
                 val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
-                val label=when(choice){"Folders"->"TeraBox folders";"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                // Only the two Library destinations belong here. Keep the durable Folders route key.
+                val label=when(choice){"Folders"->"Library";"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                 DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
                     trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
                     onClick={showMore=false;select(target,choice)})
-            }
-            if(target=="Library"){
-                HorizontalDivider()
-                // The active Library button opens the same sections on Home
-                // and in an immersive folder. Auxiliary screens are shortcuts
-                // in this context, not new top-level destinations.
-                if(!registeredVisible)DropdownMenuItem(text={Text("On this phone")},onClick={
-                    showMore=false;openPhoneRoot()
-                })
-                listOf("Collections" to "Collections","EpisodeAssembly" to "Assemble episodes",
-                    "Library:Search" to "Search Library","Cloud" to "TeraBox account").forEach{(route,label)->
-                    if(route!=section)DropdownMenuItem(text={Text(label)},onClick={
-                        showMore=false;focus.clearFocus();onRoute(route)
-                    })
-                }
             }
         }
     }

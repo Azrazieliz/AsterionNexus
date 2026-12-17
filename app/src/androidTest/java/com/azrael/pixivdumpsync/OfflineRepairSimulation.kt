@@ -100,7 +100,6 @@ internal object OfflineRepairSimulation {
                 ui.home()
                 ui.capture("home")
                 ui.openLibrarySectionsWithAccessibility()
-                status("NEXUS_HOME_LIBRARY_ACCESSIBILITY_OK")
                 status("NEXUS_HOME_OK")
                 ui.fileActions(context, art)
                 status("NEXUS_FILE_ACTIONS_OK")
@@ -280,14 +279,43 @@ internal object OfflineRepairSimulation {
             val label = "Open Library sections"
             repeat(10) {
                 val control = node ?: error("No Home Library accessibility action")
-                val matches = control.actionList.filter { it.label?.toString() == label }
-                check(matches.size <= 1)
-                if (control.isEnabled && matches.size == 1) {
+                val available = control.actionList.filter { it.label?.toString() == label }
+                check(available.size <= 1)
+                if (control.isEnabled && available.size == 1) {
                     checkNotNull(root())
-                    check(control.performAction(matches.single().id)) { "Could not invoke Library sections" }
-                    await("TeraBox folders", button = true)
-                    await("Collections", button = true)
-                    await("Assemble episodes", button = true)
+                    check(control.performAction(available.single().id)) { "Could not invoke Library sections" }
+                    await("Home", button = true)
+                    await("Library", button = true)
+                    val popup = checkNotNull(root())
+                    check(popup.windowId != control.windowId) { "Library did not open a separate popup" }
+                    val entries = mutableListOf<AccessibilityNodeInfo>()
+                    fun menuActions(n: AccessibilityNodeInfo?) {
+                        if (n == null) return
+                        if (n.isVisibleToUser && n.isClickable) entries.add(n)
+                        for (index in 0 until n.childCount) menuActions(n.getChild(index))
+                    }
+                    menuActions(popup)
+                    check(entries.size == 2) { "Library must expose exactly two actions" }
+                    val area = android.graphics.Rect().also { popup.getBoundsInScreen(it) }
+                    val minHeight = (46 * i.targetContext.resources.displayMetrics.density).toInt()
+                    val rows = listOf("Home", "Library").map { entry ->
+                        val hit = find(popup) { matches(it, entry, false) }
+                        val target = checkNotNull(action(hit)) { "No menu action: $entry" }
+                        check(target in entries)
+                        val button = android.graphics.Rect().also { target.getBoundsInScreen(it) }
+                        check(area.contains(button) && button.height() >= minHeight && button.width() > 0) {
+                            "Clipped menu action: $entry"
+                        }
+                        button
+                    }
+                    check(rows.first().bottom <= rows.last().top) { "Overlapping Library actions" }
+                    for (removed in listOf("TeraBox folders", "On this phone", "Collections",
+                        "Assemble episodes", "Search Library", "TeraBox account")) {
+                        check(find(popup) { matches(it, removed, false) } == null) {
+                            "Unexpected Library menu entry: $removed"
+                        }
+                    }
+                    capture("library-sections")
                     back()
                     home()
                     return

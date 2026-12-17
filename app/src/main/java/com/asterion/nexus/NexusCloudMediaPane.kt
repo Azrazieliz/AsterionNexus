@@ -1037,7 +1037,7 @@ internal fun NexusCloudMediaPane(
                     Box{
                         var folderMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
-                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                        NexusAnchoredMenu(expanded=folderMenu,onDismissRequest={folderMenu=false},title="Folder path and actions"){
                             if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
                             DropdownMenuItem(text={Text("Root")},onClick={
                                 folderMenu=false;navigate("/",accountScope)
@@ -1090,7 +1090,7 @@ internal fun NexusCloudMediaPane(
                     if(browse.available&&selected.isNotEmpty())Box{
                         var mediaMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
-                        DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
+                        NexusAnchoredMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false},title="Folder presentation"){
                             DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
                                 onClick={mediaMenu=false;filterDialog=true})
                             if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={

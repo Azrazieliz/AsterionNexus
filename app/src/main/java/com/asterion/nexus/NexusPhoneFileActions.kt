@@ -34,7 +34,7 @@ internal fun NexusPhoneFileActions(
             if(hasFiles)TextButton(onClick=select,modifier=Modifier.heightIn(min=48.dp)){Text("Select")}
             Box{
                 NexusFloatingAction("Filter","Filter and sort registered files"){menu=true}
-                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){options{menu=false}}
+                NexusAnchoredMenu(expanded=menu,onDismissRequest={menu=false},title="Filter and sort registered files"){options{menu=false}}
             }
         }
         Column{
