@@ -36,17 +36,23 @@ internal object NexusVisualLessonLibrary {
         }
     }
 
-    private fun selected(c: Context, uri: Uri): NexusRegistry.Item {
+    private fun selected(c: Context, registry: NexusRegistry, uri: Uri, signal: CancellationSignal): NexusRegistry.Item {
+        signal.throwIfCanceled()
         if (!ownsUri(c, uri) || uri.scheme != "content" || uri.fragment != null ||
             uri.getQueryParameter("localReceipt") != "1") throw Problem(unavailable)
         val row = try { NexusLibraryProvider.selectedOriginal(c, uri) }
         catch (_: IllegalArgumentException) { throw Problem(unavailable) }
         if (!candidate(row) || NexusLibraryProvider.uriForLocalReceipt(c, row) != uri) throw Problem(unavailable)
-        return row
+        // A registered URI can remain readable while publication staging or
+        // eviction is pending. Rejoin the same eligible selection as the
+        // device picker, never fall back to another location with these bytes.
+        return registry.recoverDeviceSelection(listOf(row.registeredSelectionKey()), signal).singleOrNull()
+            ?: throw Problem(unavailable)
     }
 
     fun available(c: Context, uri: Uri): Boolean = try {
-        NexusRegistry(c).original(selected(c, uri))
+        val registry = NexusRegistry(c)
+        registry.original(selected(c, registry, uri, CancellationSignal()))
         true
     } catch (_: Problem) { false }
       catch (_: java.io.IOException) { false }
@@ -59,15 +65,18 @@ internal object NexusVisualLessonLibrary {
     /**
      * Resolve before opening and after the callback, use a read-only regular
      * descriptor and validate complete encoded bytes against this receipt.
-     * Return pixels only if the held inode and current exact row still match.
+     * The callback must only derive a value, never start learning or publish.
+     * Return that value only while the held inode and exact eligible row match.
      */
     fun <T> read(c: Context, uri: Uri, signal: CancellationSignal, purpose: Purpose,
                  use: (FileDescriptor, Receipt) -> T): T {
         require(purpose != Purpose.RESERVE) { "Independent references use the separate reservation path" }
         signal.throwIfCanceled()
-        val row = selected(c, uri)
+        val registry = NexusRegistry(c)
+        val row = selected(c, registry, uri, signal)
+        val key = row.registeredSelectionKey()
         val pinned = Receipt.of(row)
-        val file = try { NexusRegistry(c).original(row) }
+        val file = try { registry.original(row) }
         catch (_: java.io.IOException) { throw Problem(unavailable) }
         val fd = try { Os.open(file.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0) }
         catch (_: android.system.ErrnoException) { throw Problem(unavailable) }
@@ -82,7 +91,7 @@ internal object NexusVisualLessonLibrary {
             val result = use(fd, pinned)
             signal.throwIfCanceled()
             if (!sameStat(stat, Os.fstat(fd)) || !sameStat(stat, Os.lstat(file.path)) ||
-                Receipt.of(selected(c, uri)) != pinned) throw Problem(unavailable)
+                selected(c, registry, uri, signal).registeredSelectionKey() != key) throw Problem(unavailable)
             return result
         } catch (_: android.system.ErrnoException) {
             throw Problem(unavailable)
