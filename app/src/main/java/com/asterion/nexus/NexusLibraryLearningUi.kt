@@ -7,6 +7,7 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -15,8 +16,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,8 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -84,6 +89,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     val scope = rememberCoroutineScope()
     val reads = remember(profile) { arrayOfNulls<CancellationSignal>(2) }
     var review by remember(profile) { mutableStateOf<NexusLibraryLearningApproval.Review?>(null) }
+    var excluded by remember(profile) { mutableStateOf<Set<Long>>(emptySet()) }
     var approvals by remember(profile) { mutableStateOf<List<NexusLibraryLearningApproval.Approval>?>(null) }
     var selected by rememberSaveable(profile) { mutableStateOf<String?>(null) }
     var signal by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
@@ -240,7 +246,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
             } catch (invalid: IllegalArgumentException) {
                 notice = safeLearningFailure(invalid.message)
             } catch (_: Exception) {
-                notice = "Learning stopped. Your originals are unchanged; saved work is kept."
+                notice = "Learning stopped. Saved work is kept. Review local originals to leave out a file and try a new group."
             } finally {
                 if (running === work) {
                     running = null
@@ -286,6 +292,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     fun inspect() {
         perform("Checking local originals…", "Couldn’t review the Library. Open Library and try again.") { check ->
             review = null
+            excluded = emptySet()
             review = withContext(Dispatchers.IO) {
                 val budget = NexusLibraryLearningPresentation.budget(NexusPhoneBudget.spendable(app.noBackupFilesDir))
                     ?: throw NexusLibraryLearningApproval.Unavailable("Free some phone storage and try again.")
@@ -297,7 +304,8 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     val checked = review
     val list = rememberLazyListState()
     LaunchedEffect(checked != null) { list.scrollToItem(0) }
-    val approveEnabled = checked != null && idle && resumed && !loadError
+    val included = checked?.entries.orEmpty().filterNot { it.pin.locationId in excluded }
+    val approveEnabled = included.isNotEmpty() && idle && resumed && !loadError
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             LazyColumn(
@@ -373,6 +381,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                         Text("Includes the newest eligible local " + mode.format + " originals registered in Library. "
                             + "It does not include cloud-only files, generated work, duplicates, other formats, "
                             + "files too large for this lesson, or files added after you approve. A changed or unavailable file is not replaced.")
+                        Text("Images must be at least 8 × 8 pixels. Sampled regions must be opaque; transparent or unreadable images may stop the study. You can leave individual files out before approving.")
                         Text("This exercise helps the tool " + mode.objective + ". It saves a private component checkpoint, not a production image or qualified edition.")
                         OutlinedButton(onClick = ::inspect, enabled = idle && resumed && !loadError && approvals != null) {
                             Text("Review local originals")
@@ -380,18 +389,42 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                     }
                 } else {
                     item {
-                        Title("Included in this approval")
-                        Text(sourceCount(checked.count) + " · " + Formatter.formatShortFileSize(app, checked.totalSourceBytes))
+                        Title("Review the originals")
+                        Text(included.size.toString() + " selected out of " + checked.count + " · " +
+                            Formatter.formatShortFileSize(app, included.sumOf { it.pin.length }),
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        Text("Uncheck any file you don’t want Nexus to use. Only checked files will be approved.")
+                        if (included.isEmpty()) Text("Include at least one original to continue.")
                         if (checked.selectionLimited)
                             Text("This group is limited. Other matching originals may not be included.")
+                        if (excluded.isNotEmpty()) {
+                            TextButton(onClick = {
+                                if (signal == null && running == null && review === checked) excluded = emptySet()
+                            }, enabled = idle && resumed) { Text("Include all shown") }
+                        }
                         Text("Learn only from originals you have permission to use. Phone approval allows private "
-                            + "component learning from this group for up to 30 days. That is not a training time estimate.")
+                            + "component learning from your selection for up to 30 days. That is not a training time estimate.")
                     }
                     itemsIndexed(checked.entries, key = { _, row -> row.pin.locationId }) { index, row ->
-                        Column(Modifier.fillMaxWidth()) {
-                            Text((index + 1).toString() + ". " + row.displayName)
-                            Text(Formatter.formatShortFileSize(app, row.pin.length),
-                                style = MaterialTheme.typography.bodySmall)
+                        val id = row.pin.locationId
+                        val isIncluded = id !in excluded
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(value = isIncluded, enabled = idle && resumed,
+                                role = Role.Checkbox, onValueChange = { include ->
+                                    if (signal == null && running == null && review === checked &&
+                                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                        excluded = if (include) excluded - id else excluded + id
+                                    }
+                                }).padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = isIncluded, onCheckedChange = null, enabled = idle && resumed)
+                            Column(Modifier.weight(1f)) {
+                                Text((index + 1).toString() + ". " + row.displayName)
+                                Text(Formatter.formatShortFileSize(app, row.pin.length),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 }
@@ -401,9 +434,13 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                 Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Button(modifier = Modifier.fillMaxWidth(), enabled = approveEnabled, onClick = {
-                        perform("Waiting for phone approval…",
+                        val selectedIds = if (review === checked) checked.entries.asSequence()
+                            .filterNot { it.pin.locationId in excluded }.map { it.pin.locationId }.toSet()
+                        else emptySet()
+                        if (selectedIds.isNotEmpty()) perform("Waiting for phone approval…",
                             "Couldn’t confirm the run. Check saved approvals before trying again.") { check ->
-                            val approved = NexusLibraryLearningApproval.approve(host, checked, check) {
+                            val exact = checked.withSelected(selectedIds)
+                            val approved = NexusLibraryLearningApproval.approve(host, exact, check) {
                                 check.throwIfCanceled()
                                 if (host.isFinishing || host.isDestroyed ||
                                     !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -412,6 +449,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                             preferApproval = approved.approvalSha256
                             selected = approved.approvalSha256
                             review = null
+                            excluded = emptySet()
                             check.throwIfCanceled()
                             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 notice = "Approval saved. Start learning when you’re ready."
@@ -459,11 +497,11 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
 private fun safeLearningFailure(reason: String?): String =
     when (reason) {
         "This visual component needs opaque image regions. No selected original was skipped." ->
-            "This study needs opaque images. A reviewed original contains transparency; nothing was silently skipped."
+            "An original has transparent sampled pixels. Review local originals and leave out the transparent file. Nothing was skipped."
         "An approved image changed during this learning slice. No file was substituted.",
         "An approved image observation changed. No sample was substituted." ->
             "An approved image changed. Review the current originals again; no substitute was used."
-        else -> "Couldn’t learn from this exact group. Check the original images and available phone storage."
+        else -> "Couldn’t learn from this group. Check the images and phone storage, or review again and leave out an unsupported file."
     }
 
 private fun sourceCount(count: Int): String = if (count == 1) "1 original" else "$count originals"
