@@ -69,6 +69,7 @@ import com.azrael.pixivdumpsync.AsterionSmartAdd
 import com.azrael.pixivdumpsync.AdaptiveProviderActions
 import com.azrael.pixivdumpsync.AdaptiveProviderRouting
 import com.azrael.pixivdumpsync.KeywordSources
+import com.azrael.pixivdumpsync.PublicWebProblem
 import com.azrael.pixivdumpsync.SearchRoutePage
 import com.azrael.pixivdumpsync.SearchPageCoverage
 import com.azrael.pixivdumpsync.AdultGalleryActions
@@ -625,6 +626,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var providerSource by remember{mutableStateOf<String?>(null)}
     var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
     var webAction by remember{mutableStateOf<NexusPublicWebAction?>(null)}
+    var publicWebProblem by remember{mutableStateOf<PublicWebProblem?>(null)}
     var providerArea by remember{mutableStateOf<String?>(null)}
     var openedSource by rememberSaveable{mutableStateOf<String?>(null)}
     var openedModule by rememberSaveable{mutableStateOf("ALL")}
@@ -635,7 +637,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     fun loadPublicWeb(request:NexusPublicWebAction){
         fun current()=request==webAction&&request.matches(term,onlineMode,generation.get())
         if(loading||!current()||!AsterionSearchHub.watchable(request.query))return
-        loading=true;nextPageFailed=false
+        loading=true;nextPageFailed=false;publicWebProblem=null
         status=when{
             request.retry->"Retrying this web page"
             request.first==1L->"Searching the public web"
@@ -652,6 +654,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 hits=request.merge(hits,result)
                 providerCount=1
                 webAction=request.after(result)
+                publicWebProblem=PublicWebProblem.INCOMPLETE_CONTINUATION.takeIf{result.incomplete}
                 status=if(result.noMatch&&hits.isEmpty())"No matching public webpages"
                     else "${hits.size} public webpages · "+when{
                     result.incomplete->"more pages could not be verified"
@@ -660,9 +663,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     else->"not verified downloads"
                 }
             }catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){
+            catch(failure:Exception){
                 if(current()){
-                    // Keep the attempted ordinal and all earlier hits on a transport failure.
+                    // Keep the attempted ordinal and earlier hits; expose only a typed reason.
+                    publicWebProblem=PublicWebProblem.from(failure)
                     webAction=request.copy(retry=true)
                     nextPageFailed=true
                     status=when{
@@ -995,7 +999,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         }
     }
     fun invalidateSearch(){
-        webAction=null
+        webAction=null;publicWebProblem=null
         onlineQuery="";onlineSession="";onlineLaunch=false;onlineSearching=false
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
@@ -1104,7 +1108,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 Column(Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite}){
                     if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp)
                 }
-                if(providerCount>0||providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
+                if(providerCount>0||providerErrors.isNotEmpty()||(onlineMode==8&&publicWebProblem!=null))
+                    TextButton(onClick={diagnostics=true}){Text("Sources")}
             }
         }
         if(onlineQuery.isNotBlank()&&onlineSession.isNotBlank()){
@@ -1198,6 +1203,9 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     }
     if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},
         text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
+            if(onlineMode==8)publicWebProblem?.let{problem->
+                Text(problem.explanation,color=MaterialTheme.colorScheme.error)
+            }
             Text("$providerCount search routes responded on the most covered page")
             Text("${hits.flatMap{it.sources}.distinct().size} sources contributed visible matches")
             routePages.toSortedMap().forEach{(page,observed)->
