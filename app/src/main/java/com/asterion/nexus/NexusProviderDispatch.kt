@@ -39,6 +39,9 @@ internal object NexusProviderDispatch {
             // when the public server-side URL-import policy rejects its token.
             if(RegistrationMedia.videoArea(actual)){
                 require(RegistrationMedia.mayUseModule(url,actual)){RegistrationMedia.PICTURE_WEBSITE}
+                // VideoDb stores a whole original, not an excerpt. Do not
+                // silently strip an owner-visible fragment at normalization.
+                require(uri.rawFragment==null){"Choose the complete video file, not a fragment."}
                 return Route.WEB_VIDEO
             }
             if(actual=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL

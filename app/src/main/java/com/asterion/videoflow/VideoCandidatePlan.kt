@@ -5,6 +5,29 @@ package com.asterion.videoflow
  * Alternatives retain their original order, and duplicates never rerun.
  */
 internal object VideoCandidatePlan {
+    private val wholeVideoExtensions=setOf("mp4","m4v","mkv","webm","mov")
+
+    internal fun attachmentHttps(address:String):Boolean =
+        address.startsWith("https://")&&WebDiscovery.isUrl(address)&&
+            com.azrael.galleryflow.AdaptiveProviderUrl.parse(address)!=null
+
+    /** A manually selected file is not a request to find similar files, a
+     * playable fragment, or the HTML description of a media attachment. */
+    internal fun exactManualAttachment(address:String,title:String,userRequested:Boolean):Boolean {
+        if(!userRequested||!attachmentHttps(address))return false
+        val uri=java.net.URI(address)
+        if(uri.rawFragment!=null)return false
+        val filename=uri.path.orEmpty().substringAfterLast('/')
+        if(filename.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) !in wholeVideoExtensions)
+            return false
+        return NativeMediaDownloader.isNativeEligible(address,address)&&
+            !VideoSiteProfiles.isVideoPage(address)&&
+            !com.azrael.pixivdumpsync.AdaptiveProviderActions.isMediaDescription(address)&&
+            !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(address)&&
+            !com.azrael.pixivdumpsync.RegistrationMedia.pictureOnlyPublisher(address)&&
+            !FullLengthVideoPolicy.isExplicitPreview(title,address)
+    }
+
     fun referer(selected:String,candidate:String):String? =
         selected.takeIf{it!=candidate}
 

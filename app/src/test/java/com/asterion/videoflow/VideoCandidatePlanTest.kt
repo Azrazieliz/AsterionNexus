@@ -39,4 +39,34 @@ class VideoCandidatePlanTest {
                 listOf("https://example.org/embed/a",
                     "https://media.example.org/original.mp4")))
     }
+
+    @Test fun exactManualAttachmentsSkipAlternatePlayerDiscovery() {
+        val signed = "https://media.example.org/Box%20Set/episode.M4V?token=redacted%2Btest&part=1"
+        assertTrue(VideoCandidatePlan.exactManualAttachment(signed, "Episode", true))
+        assertTrue(VideoCandidatePlan.exactManualAttachment(
+            "https://media.example.org/exact.webm", "Exact file", true))
+        assertFalse(VideoCandidatePlan.exactManualAttachment(signed, "Episode", false))
+        assertFalse(VideoCandidatePlan.exactManualAttachment(signed, "Episode trailer", true))
+    }
+
+    @Test fun redirectsUsePublicHttpsWithoutEmbeddedCredentials() {
+        assertTrue(VideoCandidatePlan.attachmentHttps("https://cdn.example.org/item"))
+        assertFalse(VideoCandidatePlan.attachmentHttps("http://cdn.example.org/item"))
+        assertFalse(VideoCandidatePlan.attachmentHttps("https://cdn.example.org:8080/item"))
+        assertFalse(VideoCandidatePlan.attachmentHttps("https://user:token@cdn.example.org/item"))
+        assertFalse(VideoCandidatePlan.attachmentHttps("https://publisher.local/item"))
+    }
+
+    @Test fun webpageFragmentOrUnapprovedLocatorIsNotAnExactAttachment() {
+        for(address in listOf(
+            "https://media.example.org/exact.mp4#t=45",
+            "https://wiki.example.org/File:Exact.mp4",
+            "https://media.example.org/media/segment.ts",
+            "https://media.example.org/media/playlist.m3u8",
+            "https://media.example.org/watch?id=video.mp4",
+            "https://media.example.org:8443/exact.mp4",
+            "https://127.0.0.1/exact.mp4",
+            "http://media.example.org/exact.mp4"
+        ))assertFalse(address, VideoCandidatePlan.exactManualAttachment(address, "Exact file", true))
+    }
 }
