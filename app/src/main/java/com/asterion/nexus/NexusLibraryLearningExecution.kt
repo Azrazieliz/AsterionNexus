@@ -139,7 +139,9 @@ internal object NexusLibraryLearningExecution {
                     val stamps = sourceStamps(c, items, signal)
                     val course = NexusCreatorCurriculum(id, approved.profile, binding, items.size)
                     for ((i, original) in items.withIndex()) {
-                        signal.throwIfCanceled()
+                        // A different screen can withdraw the scope while we're still preparing.
+                        // Don't open another original after that withdrawal is observable.
+                        scope(c, approvalSha256, signal)
                         progress("Checking original ${i + 1} of ${items.size}")
                         val pin = approved.sources[i]
                         course.add(pin.sha256) { count, emit ->
@@ -149,6 +151,7 @@ internal object NexusLibraryLearningExecution {
                                     receipt.length == pin.length && receipt.mime == pin.mime)
                                 pixels(fd, count, signal)
                             }
+                            scope(c, approvalSha256, signal)
                             samples.forEachIndexed { at, art ->
                                 signal.throwIfCanceled()
                                 flow(art, approved.profile, seed(pin.sha256, at), (at + .5) / count, emit)
