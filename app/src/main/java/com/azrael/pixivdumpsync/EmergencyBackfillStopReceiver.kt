@@ -1,18 +1,15 @@
 package com.azrael.pixivdumpsync
 
-import android.app.ActivityManager
-import android.app.job.JobScheduler
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Process
 import kotlin.concurrent.thread
 
 /**
- * Emergency global STOP, isolated from the main UI process. A notification
+ * Emergency acquisition STOP, isolated from the main UI process. A notification
  * action must remain functional when a large backfill stalls the app screen.
- * Persists OFF before killing only this app's main process. Does not delete
+ * Persists OFF before requesting cancellation in the main process. Does not delete
  * downloads, databases, historical cursors, subscriptions, or other apps.
  */
 class EmergencyBackfillStopReceiver:BroadcastReceiver(){
@@ -36,7 +33,7 @@ class EmergencyBackfillStopReceiver:BroadcastReceiver(){
                 val stopped=AppPower.emergencyOff(app)
                 AppPower.stillEmergencyOff(app,stopped){
                     runCatching{BackfillStatusNotification.hide(app)}
-                    runCatching{app.getSystemService(JobScheduler::class.java).cancelAll()}
+                    runCatching{AcquisitionSchedules.cancel(app)}
                     for(service in listOf(
                         com.azrael.galleryflow.SyncForegroundService::class.java,
                         com.asterion.videoflow.TransferService::class.java,
@@ -44,16 +41,9 @@ class EmergencyBackfillStopReceiver:BroadcastReceiver(){
                         ChapterArchiveService::class.java,
                         NduUploadService::class.java
                     ))runCatching{app.stopService(Intent(app,service))}
-                    // Android permits processes sharing this app UID to stop each
-                    // other. Never target other package names or the control lane.
-                    val manager=app.getSystemService(ActivityManager::class.java)
-                    manager.runningAppProcesses.orEmpty().forEach { process ->
-                        if(process.uid==Process.myUid() &&
-                            process.processName==app.packageName &&
-                            process.pid!=Process.myPid()) {
-                            runCatching{Process.killProcess(process.pid)}
-                        }
-                    }
+                    // WorkManager and native analysis share the main process.
+                    // Wake only the acquisition controls, even during a UI stall.
+                    runCatching{app.contentResolver.notifyChange(AcquisitionSchedules.stopUri(app),null,0)}
                 }
             }catch(_:Exception){
                 android.util.Log.w("AsterionEmergencyStop","Acquisition pause could not be confirmed")

@@ -1,6 +1,5 @@
 package com.azrael.pixivdumpsync
 
-import android.app.job.JobScheduler
 import android.content.Context
 
 /** One persistent master switch, independent of all artist and site preferences.
@@ -14,7 +13,7 @@ object AppPower {
     internal class Ticket internal constructor(internal val file:java.io.File,
         internal val local:Any,internal val stamp:AcquisitionPowerMarker.Stamp?)
     // Serialize only background effects. OFF is still stored immediately;
-    // an old cancelAll cannot race a later ON rebuilding the same jobs.
+    // an old cancellation cannot race a later ON rebuilding the same jobs.
     private val changes=PowerChanges(java.util.concurrent.Executors.newSingleThreadExecutor{task->
         Thread(task,"asterion-power-effects").apply{isDaemon=true}
     })
@@ -132,7 +131,7 @@ object AppPower {
                                 ChapterArchiveService::class.java,
                                 NduUploadService::class.java
                             ))runCatching{app.stopService(android.content.Intent(app,service))}
-                            runCatching{app.getSystemService(JobScheduler::class.java)?.cancelAll()}
+                            runCatching{AcquisitionSchedules.cancel(app)}
                         }
                     }
                 }

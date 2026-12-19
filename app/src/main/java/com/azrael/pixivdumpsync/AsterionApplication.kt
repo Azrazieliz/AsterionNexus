@@ -26,6 +26,7 @@ class AsterionApplication:Application() {
         super.onCreate()
         CrashDiagnostics.install(this)
         if(Application.getProcessName()==packageName){
+            AcquisitionSchedules.observeStops(this)
             // A service/provider process start is not a foreground reopen.
             // Restore a lost Android wake once, only after an Activity resumes.
             registerActivityLifecycleCallbacks(object:Application.ActivityLifecycleCallbacks{

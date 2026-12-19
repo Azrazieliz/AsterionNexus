@@ -54,7 +54,12 @@ class RestoreDownloadSchedulesJob:JobService() {
             var completed=false
             try {
                 val app=applicationContext
-                if(AppPower.enabled(app) && !stopped.get()){
+                // Core and the downloader share this boot wake only. A paused
+                // downloader may not suppress recovery of an active Core run.
+                val coreRestored = !stopped.get() && runCatching {
+                    com.ailm.android.workers.LibraryAutomationWorker.ensureAutomaticDiscovery(app)
+                }.onFailure { Log.w("AsterionRestore", "Core recovery deferred", it) }.isSuccess
+                if(!stopped.get() && AppPower.enabled(app)){
                     // One broken provider must never crash or starve the
                     // whole headless restore job. Keep all independent module
                     // schedules alive and log each failure separately.
@@ -70,9 +75,6 @@ class RestoreDownloadSchedulesJob:JobService() {
                     if(SessionStore.autoSync(app)){
                         restore("pixiv"){Scheduler.ensure(app)}
                         restore("pixiv-resume"){Scheduler.runSoon(app)}
-                    }
-                    restore("artwork-automation"){
-                        com.ailm.android.workers.LibraryAutomationWorker.ensureAutomaticDiscovery(app)
                     }
                     restore("source-index"){SourceIndex.ensure(app)}
                     restore("creators"){CreatorArchiveScheduler.ensure(app)}
@@ -92,7 +94,7 @@ class RestoreDownloadSchedulesJob:JobService() {
                     restore("cosplay"){com.azrael.galleryflow.Scheduler.ensure(app)}
                     restore("video"){com.asterion.videoflow.Scheduling.ensure(app)}
                 }
-                completed=true
+                completed=coreRestored
             } catch(t:Exception) {
                 Log.e("AsterionRestore",
                     "Scheduled restoration failed; retrying without dropping download history",t)
