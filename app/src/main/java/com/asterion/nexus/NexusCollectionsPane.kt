@@ -1,6 +1,10 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.content.Context
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import org.json.JSONObject
 import android.app.AlertDialog as NativeAlertDialog
 import android.database.sqlite.SQLiteDatabaseLockedException
 import android.database.sqlite.SQLiteException
@@ -216,6 +220,63 @@ private class CollectionPages(
         return CollectionChunk(start,rows,cursor)
     }
 }
+/** Training uses exactly the unfiltered members of the selected definition.
+ * Persist both merge cursors, including the continuation token for history.
+ * No cloud connection or file open is needed to advance past a temporarily
+ * unavailable member. A later stage still validates the selected original. */
+internal object NexusTrainingCollections {
+    data class Entry(val uri:Uri,val name:String,val mime:String,val size:Long,val expectedSha256:String?)
+    data class Page(val entries:List<Entry>,val next:String?)
+
+    @androidx.annotation.WorkerThread
+    fun page(context:Context,id:String,kind:String,cursor:String?):Page {
+        val collection=builtins.singleOrNull{it.id==id}
+            ?:StandaloneRuntime.nexusSmartCollections(context).definition(id)
+        require(collection.supported&&collection.kind==kind){"Collection changed. Open the selected collection again."}
+        val token=cursor?.let{JSONObject(it)}
+        val start=token?.let{
+            require(it.getString("id")==id&&it.getString("kind")==kind)
+            CollectionCursor(if(it.isNull("core"))null else it.getInt("core"),
+                if(it.isNull("local"))null else it.getString("local").toLong(),it.getString("history"))
+        }
+        val result=CollectionPages(context,collection,FusionCollectionOrder.View()).read(start,
+            token?.getString("coreStamp"),token?.getString("localStamp"))
+        val page=result.pages.single()
+        val entries=page.rows.map{row->
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Collection read paused")
+            val source=row.imageId?.let{StandaloneRuntime.nexusRatingSource(it)}?.takeIf{it.uri==row.coreEntry?.uri}
+            val uri=when{
+                row.registryEntry!=null->NexusLibraryProvider.uriForItem(context,row.registryEntry)
+                row.uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&source!=null->
+                    scopedSource(row.uri,source)
+                else->row.uri
+            }
+            Entry(uri,row.title,row.mime,row.bytes,row.sha?:source?.sha256)
+        }
+        requireCollectionView(context,result.coreStamp,result.localStamp,
+            collection.rule?.kind in setOf("continue_reading","continue_watching"))
+        val next=page.next?.let{position->
+            JSONObject().put("id",id).put("kind",kind).put("coreStamp",result.coreStamp)
+                .put("localStamp",result.localStamp).put("core",position.core?:JSONObject.NULL)
+                .put("local",position.local?.toString()?:JSONObject.NULL).put("history",position.token).toString()
+        }
+        return Page(entries,next)
+    }
+
+    private fun scopedSource(uri:Uri,source:StandaloneRuntime.NexusRatingSource):Uri {
+        // A legacy artwork link may omit its revision even though the same
+        // catalogue row retained an exact provider binding. Never substitute
+        // a different scope or path to complete such a link.
+        val id=source.remoteId?:return uri
+        val time=source.modified?:return uri
+        val file=try{FgTeraboxDocumentsProvider.scopedFile(uri)}catch(_:Exception){return uri}
+        if(file.scope!=source.account||file.path!=source.path||file.size!=source.bytes)return uri
+        if(FgTeraboxDocumentsProvider.revisionForUri(uri)!=null)return uri
+        return FgTeraboxDocumentsProvider.uriForAccountVersion(file.scope,file.path,file.size,
+            id.toString(),time,FgCloudRevision.checksum(source.checksum))
+    }
+}
+
 private fun collectionPrefix(order:String,core:List<CollectionMedia>,local:List<CollectionMedia>,
                              moreCore:Boolean,moreLocal:Boolean,limit:Int)=
     NexusCollectionMerge.prefix(core,local,moreCore,moreLocal,limit){a,b->

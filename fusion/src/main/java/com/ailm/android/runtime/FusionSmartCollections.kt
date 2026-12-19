@@ -31,7 +31,8 @@ class FusionSmartCollections(private val database:LocalDatabase){
         }
     }
     fun viewStamp():String=FusionCollectionRevision.stamp(database.readableDatabase)
-    fun isCurrent(expected:Collection):Boolean=get(database.readableDatabase,expected.id)==expected
+    fun definition(id:String):Collection=get(database.readableDatabase,id)
+    fun isCurrent(expected:Collection):Boolean=definition(expected.id)==expected
     data class Rule(val kind:String,val value:String,val minRating:Int=-1){
         init{
             require(kind in setOf("character","series","tag","artist","manual_rating","media_type","local_rating","offline_pin","continue_reading","continue_watching","related_output"))
