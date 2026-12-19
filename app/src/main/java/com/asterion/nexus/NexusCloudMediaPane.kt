@@ -110,23 +110,13 @@ private class CloudDirectory(val physicalKey:String) {
     val indexed = mutableMapOf<String,IndexedCursor>()
     fun hasPage(account:String,page:Int)=pages.containsKey(account to page)
     fun loadedPageCount(account:String)=pages.keys.count{it.first==account}.coerceAtLeast(1)
-    fun replaceIndexed(account:String,retained:List<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>){
-        require(retained.isNotEmpty())
-        // Keep the entire previously loaded browsing window until its
-        // refreshed keyset is ready. Do not clear the gallery after page 1.
-        pages.keys.removeAll{it.first==account}
-        providerBoundaries.keys.removeAll{it.first==account}
-        retained.forEachIndexed{i,page->
-            pages[account to i+1]=page.rows.map{row->
-                CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
-                    row.kind=="folder",row.objectId,row.checksum)
-            }
-        }
-        val tail=retained.last()
-        indexed[account]=IndexedCursor(tail.generation,tail.nextAfter)
-        next[account]=if(tail.nextAfter==null)0 else retained.size+1
-        present.clear();folders.clear();files.clear()
-        pages.values.forEach(::append)
+    val failures = mutableStateMapOf<String,String>()
+    val needsAccess = mutableStateMapOf<String,Boolean>()
+    fun recovered(account:String){
+        errors.remove(account)
+        refreshErrors.remove(account)
+        failures.remove(account)
+        needsAccess.remove(account)
     }
     var busy by mutableStateOf(false)
     val cachedRows get() = folders.size + files.size
@@ -421,34 +411,20 @@ internal fun NexusCloudMediaPane(
                                     "Folder changed. Choose it again from its parent."
                                 }
                             }
-                            if(savedCursor!=null&&refresh){
-                                val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
-                                val (finished,retained)=runInterruptible(listingDispatcher){
-                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
-                                        val done=index.refreshRetainedDirectory(path,24)
-                                        if(!done)return@use false to emptyList<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
-                                        confirmLiveFolder()
-                                        val pages=mutableListOf<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
-                                        var after=""
-                                        // Refresh can adopt a new catalogue generation; every
-                                        // following page must use that exact generation.
-                                        var generation=0
-                                        repeat(loaded){
-                                            val result=retainedPage(index,after,generation)
-                                                ?:throw java.io.IOException("Retained directory unavailable")
-                                            pages+=result
-                                            generation=result.generation
-                                            after=result.nextAfter?:return@use done to pages
-                                        }
-                                        done to pages
+                            // Scanner pages and visible directory offsets have different
+                            // ordering and lifetimes. A busy scanner, its retry deadline
+                            // or a large pending folder cannot gate a live browser read.
+                            fun queueReconciliation(){
+                                try {
+                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{
+                                        it.queueRetainedDirectoryRefresh(path)
                                     }
+                                    NexusLibraryInventoryJob.scheduleContinuation(context)
+                                }catch(cancelled:CancellationException){throw cancelled}
+                                catch(_:Exception){
+                                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                                    client.requireScope(id)
                                 }
-                                if(finished){
-                                    directory.replaceIndexed(id,retained)
-                                    directory.errors.remove(id)
-                                    directory.refreshErrors.remove(id)
-                                }else directory.refreshErrors[id]=1
-                                return@launch
                             }
                             // An explicit refresh of an already browsed provider
                             // window must not erase its later pages on success
@@ -460,7 +436,7 @@ internal fun NexusCloudMediaPane(
                                     val paths=hashSetOf<String>()
                                     for(number in 1..loaded){
                                         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Folder refresh cancelled")
-                                        val raw=client.refreshDirectoryPage(path,number)
+                                        val raw=client.browseDirectoryPage(path,number)
                                         for(i in 0 until raw.length()){
                                             val child=raw.optJSONObject(i)?.optString("path").orEmpty()
                                             if(!NexusFolderPolicy.directChild(path,child)||!paths.add(child))
@@ -471,11 +447,11 @@ internal fun NexusCloudMediaPane(
                                     }
                                     client.requireScope(id)
                                     confirmLiveFolder()
+                                    if(savedCursor!=null)queueReconciliation()
                                     pages
                                 }
                                 directory.replaceProvider(id,path,replacement)
-                                directory.errors.remove(id)
-                                directory.refreshErrors.remove(id)
+                                directory.recovered(id)
                                 return@launch
                             }
                             // Fully indexed directories browse their retained
@@ -486,18 +462,23 @@ internal fun NexusCloudMediaPane(
                                 runInterruptible(listingDispatcher){
                                     val after=if(page==1)"" else savedCursor?.after
                                         ?:throw java.io.IOException("Missing retained directory cursor")
-                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
-                                        retainedPage(index,after,savedCursor?.generation?:0)
+                                    try{
+                                        com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
+                                            retainedPage(index,after,savedCursor?.generation?:0)
+                                        }
+                                    }catch(cancelled:CancellationException){throw cancelled}
+                                    catch(error:Exception){
+                                        // A first page can be supplied by the actual provider.
+                                        // A later keyset can never be interpreted as an offset.
+                                        if(savedCursor!=null||Thread.currentThread().isInterrupted)throw error
+                                        client.requireScope(id)
+                                        null
                                     }
                                 } else null
                             if(retained!=null){
                                 directory.updateIndexed(id,page,retained,refresh)
                             }else{
                                 if(savedCursor!=null)throw java.io.IOException("Retained directory unavailable")
-                                // A partially indexed directory can still
-                                // reopen every persisted provider page offline.
-                                // Expiration alone must not trigger refetching
-                                // a library that was already enumerated.
                                 val result=runInterruptible(listingDispatcher){
                                     val cached=if(refresh)null else client.cachedDirectoryPage(path,page,true)
                                     if(cached!=null){
@@ -507,18 +488,56 @@ internal fun NexusCloudMediaPane(
                                             }
                                         }
                                         cached
-                                    }else client.refreshDirectoryPage(path,page).also{confirmLiveFolder()}
+                                    }else client.browseDirectoryPage(path,page).also{confirmLiveFolder()}
                                 }
                                 directory.update(id,path,page,result,refresh)
                             }
-                            directory.errors.remove(id)
-                            directory.refreshErrors.remove(id)
+                            directory.recovered(id)
+                            // Show retained results immediately, including offline. Revalidate
+                            // a stale first page instead of displaying it indefinitely, and
+                            // keep its exact contents if the provider is unavailable.
+                            if(page==1&&!refresh&&runInterruptible(listingDispatcher){
+                                client.cachedDirectoryPage(path,1,false)==null
+                            }){
+                                val fresh=runInterruptible(listingDispatcher){
+                                    val rows=client.browseDirectoryPage(path,1)
+                                    confirmLiveFolder()
+                                    if(retained!=null)queueReconciliation()
+                                    rows
+                                }
+                                directory.replaceProvider(id,path,listOf(fresh))
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
+                        } catch (problem: Exception) {
+                            val rejection=problem as? FgTeraboxClient.MetadataFailure
+                            val rejected=rejection?.sessionExpired==true
+                            // A subfolder may have moved or been denied independently.
+                            // Verify the exact account root before asking for a new session.
+                            val rootWorks=rejected&&path!="/"&&runInterruptible(listingDispatcher){
+                                try{
+                                    val live=FgTeraboxClient.forScope(context,id)
+                                    live.listPage("/",1)
+                                    live.requireScope(id)
+                                    true
+                                }catch(cancelled:CancellationException){throw cancelled}
+                                catch(_:Exception){false}
+                            }
+                            directory.needsAccess[id]=rejected&&!rootWorks
+                            directory.failures[id]=when{
+                                rootWorks->"Account connected. Reopen this folder from its parent."
+                                rejected->"TeraBox rejected this session. Reconnect this account."
+                                problem is com.openlocal.office.core.FgProviderRateGate.RateLimitedException->
+                                    "TeraBox is limiting requests. Retry after "+java.text.DateFormat.getTimeInstance().format(java.util.Date(problem.retryAtMs))
+                                rejection!=null->"TeraBox couldn’t list this folder (code ${rejection.providerCode})."
+                                problem is FgTeraboxClient.DirectoryChanged->"This folder changed. Refresh its contents."
+                                problem is java.net.UnknownHostException||problem is java.net.SocketTimeoutException->
+                                    "TeraBox is unreachable. Check your connection."
+                                else->"This folder couldn’t be read. Retry or reopen it from its parent."
+                            }
                             // Failed refresh is separate from failed paging.
                             // Previously retained pages remain navigable.
-                            if(refresh&&directory.hasPage(id,page))directory.refreshErrors[id]=page
+                            if(directory.hasPage(id,page))directory.refreshErrors[id]=page
                             else directory.errors[id]=page
                         }
                     }
@@ -799,10 +818,12 @@ internal fun NexusCloudMediaPane(
                     if(failed&&folderHasContent)TextButton(enabled=!busy,onClick={requestMore(refresh=true)}){
                         Text(if(busy)"Retrying…" else "Retry")
                     }
-                    BrowseReconnectAction(affected.ifEmpty{selected}){previous,verified->
-                        if(previous==verified.scope&&selected.size==1)requestMore(refresh=true)
-                        else onAccount(verified.scope)
+                    val denied=affected.filter{directory.needsAccess[it.scope]==true}
+                    if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy){previous,verified->
+                        if(previous==verified.scope)refreshAfterAction=true
                     }
+                    if(failed&&folderHasContent)Text(affected.mapNotNull{directory.failures[it.scope]}.distinct().joinToString(" "),
+                        modifier=Modifier.fillMaxWidth(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                 }
             }
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
@@ -914,7 +935,9 @@ internal fun NexusCloudMediaPane(
                         }
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
                         failed -> Column(horizontalAlignment=Alignment.CenterHorizontally){
-                            Text("Folder unavailable. Check the TeraBox connection.",color=NexusVisual.muted)
+                            Text(directory.failures.values.distinct().joinToString(" ").ifBlank{"Folder unavailable."},
+                                modifier=Modifier.padding(horizontal=16.dp),color=NexusVisual.muted)
+                            if(path!="/")TextButton(onClick=::up){Text("Parent folder")}
                             TextButton(onClick={requestMore(refresh=true)}){Text("Retry")}
                         }
                         else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1075,6 +1098,10 @@ internal fun NexusCloudMediaPane(
                                     DropdownMenuItem(text={Text(account.label)},onClick={folderMenu=false;onAccount(account.scope)},
                                         trailingIcon=if((activeAccount.ifBlank{accountScope})==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
                                 }
+                            }
+                            if(selected.isNotEmpty())BrowseReconnectAction(selected,enabled=!busy){previous,verified->
+                                folderMenu=false
+                                if(previous==verified.scope)refreshAfterAction=true
                             }
                             DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
                             val creationScope=activeAccount.ifBlank{accountScope}.ifBlank{selected.singleOrNull()?.scope.orEmpty()}

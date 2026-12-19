@@ -366,17 +366,24 @@ public final class FgTeraboxClient {
                 // a display name, file id or a slot count.
                 nextSubject=browsing.subject();
             }
-        }else if(stored==null){
-            browsing=observeLogin(current);
-            nextSubject=browsing.subject();
         }
-        Map<String,String> args=new LinkedHashMap<>();
-        args.put("dir","/");args.put("page","1");args.put("num","1");args.put("web","1");
-        JSONObject status=api("/api/list",args,next);
-        if(!"0".equals(String.valueOf(status.opt("errno")))||status.optJSONArray("list")==null)
-            throw new IOException("Unable to verify browsing access");
+        // Verify the ordinary first page with the actual browser parameters.
+        // A successful one-row probe used to send the owner back to a
+        // directory request which had never been checked.
+        JSONArray root=directoryRows("/",1,next);
+        if(exact&&stored==null){
+            // Legacy accounts may still browse when login identity fields
+            // are unavailable. This never authorizes a credential change.
+            try{
+                browsing=observeLogin(current);
+                nextSubject=browsing.subject();
+            }catch(Exception unavailable){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Reconnect cancelled");
+            }
+        }
         requireScope(scope);
         if(!current.equals(cookie())||!java.util.Objects.equals(stored,readSubject(scope)))throw new AccountUnproved();
+        if(exact)rememberThumbnails(scope,root);
         return new VerifiedRenewal(scope,current,next,stored,nextSubject,browsing,previousObservation);
     }
 
@@ -519,6 +526,7 @@ public final class FgTeraboxClient {
     }
     private static String typeFor(String name){
         String low=name.toLowerCase(Locale.ROOT);
+        if(low.endsWith(".asterion"))return "application/x-asterion";
         if(low.endsWith(".png"))return "image/png";
         if(low.endsWith(".webp"))return "image/webp";
         if(low.endsWith(".gif"))return "image/gif";
@@ -596,11 +604,14 @@ public final class FgTeraboxClient {
     private JSONObject api(String endpoint,Map<String,String> args,String authorizedSession) throws Exception{
         FgProviderRateGate.admit(app);
         Uri.Builder url=Uri.parse(API+endpoint).buildUpon();
+        // Keep metadata and the donor's account check on the same TeraBox
+        // web profile. In particular /api/filemetas also needs web=1.
         url.appendQueryParameter("app_id","250528")
+            .appendQueryParameter("web","1")
             .appendQueryParameter("channel","dubox")
             .appendQueryParameter("clienttype","0");
         for(Map.Entry<String,String> entry:args.entrySet())
-            url.appendQueryParameter(entry.getKey(),entry.getValue());
+            if(!"web".equals(entry.getKey()))url.appendQueryParameter(entry.getKey(),entry.getValue());
         HttpURLConnection connection=(HttpURLConnection)new URL(url.build().toString()).openConnection();
         connection.setConnectTimeout(8500);
         connection.setReadTimeout(35000);
@@ -609,7 +620,7 @@ public final class FgTeraboxClient {
         connection.setRequestProperty("Referer",API+"/");
         connection.setRequestProperty("X-Requested-With","XMLHttpRequest");
         connection.setRequestProperty("Accept","application/json, text/plain, */*");
-        connection.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
+        connection.setRequestProperty("User-Agent",WRITE_AGENTS[0]);
         try{
             int status=connection.getResponseCode();
             if(status==429)throw FgProviderRateGate.throttle(app,connection.getHeaderField("Retry-After"));
@@ -1204,20 +1215,25 @@ public final class FgTeraboxClient {
     public JSONArray listPage(String path,int page) throws Exception{
         final String requestScope=metadataScope();
         if(!requestScope.isEmpty())requireScope(requestScope);
-        if(page<1||page>100000)throw new IllegalArgumentException("Page out of range");
-        Map<String,String> args=new LinkedHashMap<>();
-        args.put("dir",safePath(path));args.put("page",Integer.toString(page));
-        args.put("num",Integer.toString(PAGE));
-        args.put("web","1");
-        JSONObject result=api("/api/list",args);
-        JSONArray rows=result.optJSONArray("list");
-        if(rows==null)throw new IOException("TeraBox did not return a file list");
+        JSONArray rows=directoryRows(path,page,cookie());
         if(!requestScope.isEmpty()){
             requireScope(requestScope);
             rememberThumbnails(requestScope,rows);
             if("/".equals(path)&&page==1)retainAccountIdentity(requestScope);
             requireScope(requestScope);
         }
+        return rows;
+    }
+
+    private JSONArray directoryRows(String path,int page,String authorizedSession)throws Exception {
+        if(page<1||page>100000)throw new IllegalArgumentException("Page out of range");
+        Map<String,String> args=new LinkedHashMap<>();
+        args.put("dir",safePath(path));args.put("page",Integer.toString(page));
+        args.put("num",Integer.toString(PAGE));
+        JSONObject response=api("/api/list",args,authorizedSession);
+        JSONArray rows=response.optJSONArray("list");
+        if(!"0".equals(String.valueOf(response.opt("errno")))||rows==null||rows.length()>PAGE)
+            throw new IOException("TeraBox did not confirm the requested directory page");
         return rows;
     }
 
@@ -1300,6 +1316,28 @@ public final class FgTeraboxClient {
         final String safe=safePath(folder),scope=metadataScope();
         if(scope.isEmpty())return listPage(safe,page);
         return refreshDirectoryPageForIndex(safe,page,rows->observeListing(scope,safe,page,rows));
+    }
+
+    /** Browsing can use a live provider page even while the independent
+     * search index is busy, out of storage, or cannot ingest this listing.
+     * Never acknowledge a scanner task here. Its own recorded cursor wins. */
+    public JSONArray browseDirectoryPage(String folder,int page)throws Exception{
+        String safe=safePath(folder),scope=metadataScope();
+        requireScope(scope);
+        return underListingLock(scope,safe,()->{
+            long epoch=directoryEditedAt(scope,safe);
+            JSONArray rows=readDirectoryPage(scope,safe,page);
+            requireScope(scope);
+            try{observeListing(scope,safe,page,rows);}
+            catch(Exception unavailable){
+                if(Thread.currentThread().isInterrupted()||unavailable instanceof InterruptedIOException||
+                    unavailable instanceof InterruptedException)throw unavailable;
+                android.util.Log.w("FG_TERA","Directory indexing deferred: "+unavailable.getClass().getSimpleName());
+            }
+            requireScope(scope);
+            if(directoryEditedAt(scope,safe)!=epoch)throw new DirectoryChanged();
+            return rows;
+        });
     }
 
     /** Scanner owns its pending cursor; commit its received page under the
@@ -1412,14 +1450,18 @@ public final class FgTeraboxClient {
                 long id=FgCloudRevision.number(row,"fs_id",-1L);
                 if(id>0){requireScope(expectedScope);return id;}
             }
-        }catch(MetadataFailure rejected){if(rejected.sessionExpired)throw rejected;}
+        }catch(MetadataFailure rejected){
+            // A filemetas rejection for a directory is ambiguous. A live
+            // listing of its parent can still prove the exact directory id.
+            if(rejected.sessionExpired&&rejected.providerCode!=-9&&rejected.providerCode!=2)throw rejected;
+        }
         String parent=cloudParent(folder);
         Set<String> seen=new java.util.HashSet<>();
         long editedAt=directoryEditedAt(expectedScope,parent);
         for(int page=1;page<=100000;page++){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
             requireScope(expectedScope);
-            JSONArray rows=refreshDirectoryPage(parent,page);
+            JSONArray rows=browseDirectoryPage(parent,page);
             if(directoryEditedAt(expectedScope,parent)!=editedAt)throw new DirectoryChanged();
             JSONObject row=FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen);
             if(row!=null){
