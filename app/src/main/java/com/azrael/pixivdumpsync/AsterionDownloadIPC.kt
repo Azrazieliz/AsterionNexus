@@ -66,6 +66,10 @@ class InterAppDownloadDb(context:Context):
         val cv=ContentValues().apply{put("download_id",downloadId)}
         writableDatabase.update("requests",cv,"id=? AND state IN ('PENDING','RETRY')",arrayOf(id))
     }
+    internal fun replaceTransfer(previous:Long,current:Long){
+        writableDatabase.update("requests",ContentValues().apply{put("download_id",current)},
+            "download_id=? AND state IN ('PENDING','RETRY','QUEUED')",arrayOf(previous.toString()))
+    }
     fun attachCloud(id:String,originalId:String){
         require(originalId.matches(Regex("[0-9a-f]{64}")))
         writableDatabase.update("requests",ContentValues().apply{

@@ -33,7 +33,7 @@ object DirectDownloadTracker {
         if(id<=0)return
         val host=runCatching{Uri.parse(url).host.orEmpty()}.getOrDefault("")
         val saved=read(c).filter{it.id!=id}.toMutableList()
-        saved.add(0,Tracked(id,filename.take(100),folder.take(30),host.take(80),
+        saved.add(0,Tracked(id,filename.take(180),folder.take(64),host.take(80),
             System.currentTimeMillis(),requiresPublication))
         // A presentation window is not a retention policy. Pending and
         // failed jobs must remain available until their actual resolution.
@@ -148,6 +148,7 @@ object DirectDownloadTracker {
             val label=when(item.status){
                 DownloadManager.STATUS_SUCCESSFUL->when{
                     receipt=="INVALID"->"Invalid file · check source and retry"
+                    receipt=="READ_RETRY"->"Android file unavailable · retry verification"
                     item.job.requiresPublication->"Original received · awaiting TeraBox publication"
                     receipt=="VERIFIED"->"Saved original"
                     else->"Transfer finished · verifying original"
@@ -171,9 +172,8 @@ object DirectDownloadTracker {
             // Downloads instead of leaving failed/stalled rows as dead ends.
             if(receipt!="NEEDS_GALLERY" &&
                 (item.status==DownloadManager.STATUS_FAILED ||
-                 item.status==DownloadManager.STATUS_PAUSED ||
                  (item.status==DownloadManager.STATUS_SUCCESSFUL &&
-                    receipt=="INVALID"))) {
+                    receipt in setOf("INVALID","READ_RETRY","STORAGE_RETRY","CLEANUP_RETRY")))) {
                 card.addView(ui.action(a,"RETRY DOWNLOAD",false){
                     val scheduled=DirectDownloadRetry.retryNow(a,item.job.id)
                     Toast.makeText(a,if(scheduled)
@@ -204,7 +204,7 @@ object DirectDownloadTracker {
                     val checked=OriginalFileReceipt.verify(
                         a,manager,item.job.id,item.job.filename,item.total)
                     OriginalReceiptState.set(a,item.job.id,
-                        if(checked.valid)"VERIFIED" else "INVALID")
+                        if(checked.valid)"VERIFIED" else if(checked.retryRead)"READ_RETRY" else "INVALID")
                     val file=if(checked.valid)
                         manager.getUriForDownloadedFile(item.job.id) else null
                     if(file==null)Toast.makeText(a,

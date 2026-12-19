@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.webkit.MimeTypeMap
 import com.asterion.nexus.NexusCloudPublication
 import com.azrael.galleryflow.HttpClient
@@ -14,7 +13,7 @@ import java.util.UUID
 /** Reuses Android's resumable downloader with an app-private destination. */
 internal object NexusDownloadStaging {
     fun request(context: Context, url: String, name: String, referer: String?,
-                cookie: String? = null, userAgent: String = HttpClient.USER_AGENT): DownloadManager.Request {
+                cookie: String?, userAgent: String, destination:java.io.File): DownloadManager.Request {
         // DownloadManager executes in another Android process and cannot
         // honor Nexus's per-site proxy. Require an actual system VPN before
         // admission. Android's always-on/lockdown configuration is the
@@ -23,10 +22,7 @@ internal object NexusDownloadStaging {
         return DownloadManager.Request(Uri.parse(url)).apply {
             setTitle(name)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-            setDestinationInExternalFilesDir(
-                context, Environment.DIRECTORY_DOWNLOADS,
-                "nexus-staging/${UUID.randomUUID()}/${NduTeraboxClient.safeFileName(name)}"
-            )
+            setDestinationUri(Uri.fromFile(destination))
             addRequestHeader("User-Agent", userAgent)
             (cookie ?: SiteSession.cookie(url))?.let { addRequestHeader("Cookie", it) }
             referer?.let { ResourceDownloads.privacyReferer(url, it) }
@@ -45,30 +41,16 @@ internal object NexusDownloadStaging {
         NexusBookOutputPolicy.requireInputName(folder,name)
         val destination=com.asterion.nexus.NexusPublicationFolders.configuredForJob(context,scope,
             CloudOriginalRouting.category(folder))
-        val manager = context.getSystemService(DownloadManager::class.java)
-        return CrossSourceDedup(context).use { dedup ->
-            if (!dedup.reserve(url)) return@use null
-            var id = -1L
-            try {
-                val transfer=request(context,url,name,referer,cookie,userAgent)
-                if(!AppPower.current(context,power))
-                    throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.POWER)
-                id=manager.enqueue(transfer)
-                check(id>0L){"Android did not retain this download"}
-                DirectDownloadTracker.record(context, id, name, folder, url, requiresPublication = true)
-                DirectDownloadRetry.remember(context, id, url, folder, name, referer, staged = true,
-                    uploadScope = scope,destination=destination)
-                dedup.attach(url, id)
-                id
-            } catch (problem: Exception) {
-                if (id > 0) {
-                    runCatching { manager.remove(id) }
-                    runCatching { DirectDownloadTracker.forget(context, id) }
-                    DirectRetryVault.remove(context, id)
-                }
-                dedup.release(url)
-                throw problem
-            }
+        val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==scope}
+            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Selected account is unavailable")
+        val request=DirectRetryVault.Request(0L,url,folder,name,referer?.takeIf{it.isNotBlank()},0,0L,true,
+            scope,UUID.randomUUID().toString(),destination)
+        return AndroidTransferAdmission.submit(context.applicationContext,request,
+            cookie=cookie,userAgent=userAgent){
+            if(!AppPower.current(context,power))
+                throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.POWER)
+            if(!NduSettings.stillAuthorized(context,account))
+                throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.ACCOUNT)
         }
     }
 

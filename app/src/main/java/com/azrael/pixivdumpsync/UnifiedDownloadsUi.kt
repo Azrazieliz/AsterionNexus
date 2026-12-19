@@ -915,7 +915,7 @@ object UnifiedDownloadsUi {
                         else->{}
                     }
                 },if(state==State.DONE)original else null,
-                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(state in setOf(State.FAILED,State.HELD))
+                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(item.status!=DownloadManager.STATUS_PAUSED&&state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
                     onRemove=if(awaitingPublication||storageRetry||readRetry||chooseDestination||checkRelease)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({

@@ -12,8 +12,9 @@ import java.util.UUID
  * Every key stored is a SHA-256 digest, not a signed URL, cookie or authorization token.
  */
 class CrossSourceDedup(context:Context):
-    SQLiteOpenHelper(context,"asterion_cross_source_dedup.sqlite",null,2){
+    SQLiteOpenHelper(context,"asterion_cross_source_dedup.sqlite",null,3){
     override fun onCreate(db:SQLiteDatabase){
+        AndroidTransferAdmission.create(db)
         db.execSQL("""CREATE TABLE claims(
             key TEXT PRIMARY KEY,state TEXT NOT NULL,created INTEGER NOT NULL,
             manager_id INTEGER,worker_id TEXT)""")
@@ -23,6 +24,7 @@ class CrossSourceDedup(context:Context):
             stored INTEGER NOT NULL)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){
+        if(a<3)AndroidTransferAdmission.create(db)
         if(a<2){
             db.execSQL("ALTER TABLE claims ADD COLUMN worker_id TEXT")
             db.execSQL("CREATE UNIQUE INDEX claims_worker ON claims(worker_id) WHERE worker_id IS NOT NULL")
@@ -43,6 +45,9 @@ class CrossSourceDedup(context:Context):
         val db=writableDatabase
         db.beginTransaction()
         try{
+            // An uncertain Android IPC cannot expire into a second transfer.
+            if(db.rawQuery("SELECT 1 FROM android_admission WHERE key=?",arrayOf(key)).use{it.moveToFirst()})
+                return false
             val existing=db.rawQuery("SELECT state,created,manager_id,worker_id FROM claims WHERE key=?",
                 arrayOf(key)).use{c->
                 if(c.moveToFirst())Triple(c.getString(0),c.getLong(1),!c.isNull(2)||!c.isNull(3)) else null
