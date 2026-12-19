@@ -424,7 +424,8 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                 val ready=review
                 if(ready==null){
                     Text("Review requires the original episode order and locations. If unavailable, reopen the selection.")
-                    if(onRetry!=null && chosen!=null)TextButton(onClick={onRetry(chosen)}){Text("Retry same order")}
+                    if(onRetry!=null && chosen!=null && NexusAssemblyAdmission.sourceSelection(chosen))
+                        TextButton(onClick={onRetry(chosen)}){Text("Retry same order")}
                 }else ready.second.forEach{automatic->
                     val request=ready.first
                     TextButton(onClick={onReview(request.ids,request.title,automatic,request.locations)}){
@@ -433,9 +434,12 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                 }
             } else if (onRetry != null && job.state in setOf(WorkInfo.State.CANCELLED, WorkInfo.State.FAILED)) {
                 retained?.let { selection ->
-                    Text("Verified stages can be reused. Unfinished encoding may restart.",
+                    if(NexusAssemblyAdmission.sourceSelection(selection)) {
+                        Text("Verified stages can be reused. Unfinished encoding may restart.",
+                            style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { onRetry(selection) }) { Text("Retry same order") }
+                    } else Text("This earlier order has no original-location receipt. Choose each original again below. The saved order is retained.",
                         style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { onRetry(selection) }) { Text("Retry same order") }
                 }
             }
             job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

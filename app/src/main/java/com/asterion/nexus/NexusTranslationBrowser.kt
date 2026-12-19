@@ -81,16 +81,17 @@ internal object NexusTranslationBrowser {
             if(newer)list.size>PAGE else boundary!=0L,if(newer)boundary!=0L else list.size>PAGE)
     }
 
-    /** Match the source before applying the title filter. Another copy's
-     * name must not make a pinned job a hit. Zero is a pre-migration row. */
+    /** Match the selected source before applying the title filter. A
+     * pre-migration row with no location remains recovery, never a choice
+     * of the first surviving same-byte copy. */
     internal fun sourceTitles(db:android.database.sqlite.SQLiteDatabase,batch:List<Pair<String,Long>>,
                               query:String):Map<String,Pair<Long,String>>{
         require(batch.size in 1..64 && batch.all{it.second>=0} && batch.distinctBy{it.first}.size==batch.size)
-        val keys=batch.joinToString(" OR "){
-            if(it.second>0)"(sha256=? AND id=?)" else "sha256=?"
-        }
+        val selected=batch.filter{it.second>0}
+        if(selected.isEmpty())return emptyMap()
+        val keys=selected.joinToString(" OR "){"(sha256=? AND id=?)"}
         val args=ArrayList<String>()
-        batch.forEach{args.add(it.first);if(it.second>0)args.add(it.second.toString())}
+        selected.forEach{args.add(it.first);args.add(it.second.toString())}
         val match=FgFilenameSearch.Field.REGISTERED.match(query,args)
         val titles=mutableMapOf<String,Pair<Long,String>>()
         db.rawQuery("""SELECT l.sha256,l.id,l.display_name FROM locations l

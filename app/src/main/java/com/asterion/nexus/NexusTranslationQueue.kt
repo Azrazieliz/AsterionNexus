@@ -295,7 +295,7 @@ class NexusTranslationQueue(context:Context){
             }
         }finally{helper.close()}
         return rows.map{row->
-            val item=NexusTranslationCopies.resolve(registry,row.sha,row.location)
+            val item=if(row.location>0L)registry.findLocation(row.location,row.sha) else null
             val missing=if(row.location>0)"Unavailable original" else "Choose original · "+row.sha.take(8)
             row.copy(name=item?.displayName?:missing,location=item?.locationId?:0L)
         }
@@ -1010,21 +1010,15 @@ class NexusTranslationQueue(context:Context){
     }
     private fun processNext(stop:AtomicBoolean,db:SQLiteDatabase,slice:Slice):Boolean{
         if(stop.get()||Thread.currentThread().isInterrupted)return false
-        val claimed=claim(slice.preferred())?:return false
-        val item=NexusTranslationCopies.resolve(registry,claimed.sha,claimed.location)
-        if(item==null || item.mime!=claimed.mime || derived(item) || registry.hasTranslationSource(claimed.sha)){
-            val detail=if(claimed.location==0L)"Choose the original in All translation jobs before resuming."
-                else "Restore the original Library copy selected for this translation."
-            update(claimed,"failed",detail)
+        val job=claim(slice.preferred())?:return false
+        if(job.location<=0L){
+            update(job,"paused","Choose the original in All translation jobs before resuming.")
             return hasPending()
         }
-        // Before the model or any provider is opened, pin a sole legacy
-        // source to this exact invocation. A concurrent pause wins.
-        val job=if(claimed.location>0)claimed else {
-            val values=ContentValues().apply{put("source_location",item.locationId)}
-            if(db.update("jobs",values,"sha=? AND run_token=? AND state='running' AND source_location IS NULL",
-                arrayOf(claimed.sha,claimed.token))!=1)return hasPending()
-            claimed.copy(location=item.locationId)
+        val item=registry.findLocation(job.location,job.sha)
+        if(item==null || item.mime!=job.mime || derived(item) || registry.hasTranslationSource(job.sha)){
+            update(job,"failed","Restore the original Library copy selected for this translation.")
+            return hasPending()
         }
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
