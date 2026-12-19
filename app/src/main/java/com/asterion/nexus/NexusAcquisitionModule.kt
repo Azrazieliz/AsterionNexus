@@ -42,19 +42,15 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Books("Books",com.azrael.pixivdumpsync.R.drawable.ic_source_toonily),
     Torrents("Torrents & Games",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
     Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_nexus_asset_cube),
-    Video("Video links & sites",com.azrael.pixivdumpsync.R.drawable.ic_nexus_video_links),
-    Artwork("Art websites",com.azrael.pixivdumpsync.R.drawable.ic_nexus_art_sites),
     Audio("Audio websites",com.azrael.pixivdumpsync.R.drawable.ic_nexus_audio_sites),
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val summary:String get()=when(this){
         AdultVideo->"Video sites and albums"
         AnimatedVideo->"Animated series and clips"
-        Video->"Direct links and monitored sites"
         Models->"People, aliases and followed profiles"
         Pixiv->"Artists and followed artwork"
         Social->"Accounts and public photo watches"
-        Artwork->"Independent art website catalogues"
         Audio->"Audio originals and sources"
         Cosplay->"Gallery sources and following"
         Books->"Reading sources and acquisitions"
@@ -66,29 +62,23 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     val indexedArea:String? get()=when(this){
         AdultVideo->"ADULT";AnimatedVideo->"HENTAI";Cosplay->"COSPLAY";Pixiv->"ARTWORK"
         Social->"X";Books->"BOOKS";Torrents->"GAMES";Assets->"ASSETS"
-        Artwork->"ARTWORK";Audio->"AUDIO";Video->"VIDEOS";else->null
+        Audio->"AUDIO";Sources->null
     }
 
     companion object {
-        fun forRoute(route: String): AcquisitionModule? = if(route=="Acquire:Creators") Sources else entries.firstOrNull { it.route == route }
-        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Artwork,Audio,Sources)}
+        fun forRoute(route: String): AcquisitionModule? = when(route){
+            "Acquire:Creators","Acquire:Artwork","Acquire:Video" -> Sources
+            else -> entries.firstOrNull { it.route == route }
+        }
+        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Audio,Sources)}
         fun forAdaptiveArea(area:String):AcquisitionModule?=when(area){
-            "ARTWORK"->Artwork;"VIDEOS"->Video;"AUDIO"->Audio
+            "ARTWORK","VIDEOS"->Sources;"AUDIO"->Audio
             "COSPLAY"->Cosplay;"ADULT"->AdultVideo;"HENTAI"->AnimatedVideo
             "BOOKS","COMICS"->Books;"GAMES"->Torrents;"ASSETS"->Assets
             else->null
         }
-        // Account workflows (especially Pixiv) are always distinct from
-        // owner-added websites. Show each additional route exactly once.
-        private val additional get()=listOf(Video,Artwork,Audio)
-        // A monitored page is already configured, even if its automatic
-        // checks are paused. It is not an adaptive provider registration.
-        fun directoryAreas(adaptiveAreas:Set<String>,monitoredVideo:Boolean):Set<String> =
-            if(monitoredVideo)adaptiveAreas+requireNotNull(Video.indexedArea) else adaptiveAreas
         fun visible(adaptiveAreas:Set<String>):List<AcquisitionModule> =
-            primary+additional.filter{module->module.indexedArea?.let{it in adaptiveAreas}==true}
-        fun setup(adaptiveAreas:Set<String>):List<AcquisitionModule> =
-            additional.filterNot{it in visible(adaptiveAreas)}
+            if("AUDIO" in adaptiveAreas)primary+Audio else primary
     }
 }
 
@@ -181,8 +171,8 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
     private var pixivLoad:LatestSuggestionWork?=null
     private var displayedArtistPage:Pair<String?,Int>?=null
     private var refreshPosted=false
-    private enum class VideoSection(val title:String){DOWNLOAD("Download"),SITES("Sites"),SETTINGS("Settings")}
-    private var videoSection=if(focusedWebsite==null)VideoSection.DOWNLOAD else VideoSection.SITES
+    private enum class VideoSection(val title:String){SITES("Sites"),DOWNLOAD("Link"),SETTINGS("Settings")}
+    private var videoSection=VideoSection.SITES
     // A selected publisher link may include a private token. Retain the
     // unsubmitted draft only inside this live panel, never in saved state.
     private var videoDraft=""
@@ -234,11 +224,11 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
         try{
         body.removeAllViews()
         val adaptiveAreas=com.azrael.pixivdumpsync.AdaptiveProviderRouting.areas
-            .filter{AcquisitionModule.forAdaptiveArea(it)==module}
+            .filter{module==AcquisitionModule.Sources||AcquisitionModule.forAdaptiveArea(it)==module}
         // Open the requested provider's real saved receipt before the
         // specialist's other controls, never an unrelated first result.
-        val showCatalogue=module!=AcquisitionModule.Video||videoSection==VideoSection.SITES
-        if(module==AcquisitionModule.Video){
+        val showCatalogue=module!=AcquisitionModule.Sources||videoSection==VideoSection.SITES
+        if(module==AcquisitionModule.Sources){
             val sections=NocturneDesign.row(activity)
             VideoSection.entries.forEach{section->
                 val chosen=section==videoSection
@@ -251,7 +241,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             }
             body.addView(sections,NocturneDesign.lp(activity,8))
         }
-        if(showCatalogue&&focusedWebsite!=null&&adaptiveAreas.isNotEmpty()){
+        if(showCatalogue&&(focusedWebsite!=null||module==AcquisitionModule.Sources)&&adaptiveAreas.isNotEmpty()){
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas,focusedWebsite)
         }
         when (module) {
@@ -259,10 +249,10 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
                 checkNotNull(snapshot),pixivState)
             AcquisitionModule.Social -> AsterionUnifiedFollowing.x(activity, body, ::refresh)
             AcquisitionModule.Cosplay -> AsterionCosplayGallery.render(activity, body, ::refresh)
-            AcquisitionModule.Video -> when(videoSection){
+            AcquisitionModule.Sources -> when(videoSection){
                 VideoSection.DOWNLOAD -> UnifiedVideoFlowFeatures.urlEntry(activity,body,initial=videoDraft,
                     onDraft={videoDraft=it},onAccepted={videoDraft=""})
-                VideoSection.SITES -> UnifiedVideoFlowFeatures.sources(activity,body,::refresh)
+                VideoSection.SITES -> panels.sources()
                 VideoSection.SETTINGS -> UnifiedVideoFlowFeatures.settings(activity,body)
             }
             AcquisitionModule.Models -> AsterionUnifiedFollowing.adult(activity,body,::refresh)
@@ -271,26 +261,9 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Books -> panels.books()
             AcquisitionModule.Torrents -> panels.torrents()
             AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
-            AcquisitionModule.Artwork -> {
-                // Use the canonical indexed catalogue, not a second gallery
-                // directory or a second set of source controls.
-                val button=NocturneDesign.action(activity,"Browse indexed artwork",false){
-                    val host=activity as? NexusPremiumHomeActivity
-                    if(host!=null)host.openIndexedArtworkWebsites()
-                    else com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(activity,listOf("ARTWORK"),"Artwork")
-                }.apply{visibility=android.view.View.GONE}
-                body.addView(button,NocturneDesign.lp(activity,8))
-                AsterionAccountPanels.readWhileAttached(button,{
-                    com.azrael.pixivdumpsync.SourceIndex.status(activity.applicationContext,"ARTWORK")
-                        .any(com.azrael.pixivdumpsync.RegistrationMedia::nativeArtworkWebsite)
-                }){result->
-                    button.visibility=if(result.getOrDefault(false))android.view.View.VISIBLE else android.view.View.GONE
-                }
-            }
             AcquisitionModule.Audio -> Unit
-            AcquisitionModule.Sources -> panels.sources()
         }
-        if(showCatalogue&&focusedWebsite==null&&adaptiveAreas.isNotEmpty())
+        if(showCatalogue&&focusedWebsite==null&&module!=AcquisitionModule.Sources&&adaptiveAreas.isNotEmpty())
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
         check(body.childCount>0){"No available panel for "+module.name}
         val page=snapshot?.let{it.owner to it.page.page}

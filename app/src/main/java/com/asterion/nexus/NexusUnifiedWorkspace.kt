@@ -1454,11 +1454,52 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 }
 
 @Composable
+private fun NexusAddWebsite(host:NexusPremiumHomeActivity, close:()->Unit){
+    val scope=rememberCoroutineScope()
+    // Never persist a private website draft in Android saved state.
+    var address by remember{mutableStateOf("")}
+    var target by remember{mutableStateOf<String?>(null)}
+    var saving by remember{mutableStateOf(false)}
+    var failure by remember{mutableStateOf("")}
+    AlertDialog(onDismissRequest={if(!saving)close()},title={Text("Add website")},
+        text={Column(Modifier.verticalScroll(rememberScrollState())){
+            UnifiedField(address,{if(!saving){address=it;failure=""}},"HTTPS website")
+            TextButton(enabled=!saving,onClick={
+                AsterionSmartAdd.chooseProviderModule(host){target=it;failure=""}
+            }){Text(target?.let{AdaptiveProviderRouting.modules[it]}?:"Choose destination")}
+            if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error)
+        }},
+        confirmButton={TextButton(enabled=!saving&&target!=null&&address.isNotBlank(),onClick={
+            val area=target?:return@TextButton
+            val url=address.trim()
+            if(AdaptiveProviderActions.websiteAddress(url)==null){
+                failure=AdaptiveProviderActions.CLEAN_WEBSITE
+                return@TextButton
+            }
+            saving=true
+            scope.launch{
+                try{
+                    val site=runInterruptible(Dispatchers.IO){
+                        AdaptiveProviderActions.prepareWebsite(host.applicationContext,url,area)
+                    }
+                    if(!host.isFinishing&&!host.isDestroyed){
+                        close()
+                        host.openAcceptedWebsite(site)
+                    }
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(problem:Exception){failure=AdaptiveProviderActions.statusLabel(problem.message)}
+                finally{saving=false}
+            }
+        }){Text(if(saving)"Saving…" else "Add website")}},
+        dismissButton={TextButton(enabled=!saving,onClick=close){Text("Cancel")}})
+}
+
+@Composable
 private fun NexusDonorModules(onRoute: (String) -> Unit){
     val context=LocalContext.current
+    var adding by remember{mutableStateOf(false)}
+    if(adding)NexusAddWebsite(context as NexusPremiumHomeActivity){adding=false}
     var registeredAreas by remember{mutableStateOf(emptySet<String>())}
-    var monitoredVideo by remember{mutableStateOf<Boolean?>(null)}
-    val adaptiveAreas=AcquisitionModule.directoryAreas(registeredAreas,monitoredVideo==true)
     var catalogueUnavailable by remember{mutableStateOf(false)}
     val changes=remember{Channel<Unit>(Channel.CONFLATED)}
     DisposableEffect(context){
@@ -1473,19 +1514,9 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     }
     LaunchedEffect(context){
         for(event in changes){
-            // Read the two stores independently. Never hide a known route
-            // just because the other local catalogue is unavailable.
             var failed=false
             try{
                 registeredAreas=withContext(Dispatchers.IO){SourceIndex.websiteModuleAreas(context)}
-            }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-            catch(_:Exception){failed=true}
-            try{
-                monitoredVideo=withContext(Dispatchers.IO){
-                    val app=context.applicationContext
-                    app.getDatabasePath("videoflow.sqlite").isFile&&
-                        com.asterion.videoflow.VideoDb(app).use{it.watchPage(0L,1,videoPanel=true).isNotEmpty()}
-                }
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(_:Exception){failed=true}
             catalogueUnavailable=failed
@@ -1497,28 +1528,13 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
         if(catalogueUnavailable)item(key="source-retry",span={GridItemSpan(maxLineSpan)}){
             TextButton(onClick={changes.trySend(Unit)}){Text("Website list unavailable · Retry")}
         }
-        val setup=AcquisitionModule.setup(adaptiveAreas)
-        if(setup.isNotEmpty())item(key="source-setup",span={GridItemSpan(maxLineSpan)}){
-            var open by remember{mutableStateOf(false)}
-            Box(Modifier.wrapContentSize(Alignment.CenterStart)){
-                TextButton(onClick={open=true}){
-                    Text(when{
-                        AcquisitionModule.Video !in setup->"Add websites"
-                        monitoredVideo==null||catalogueUnavailable->"Video links & websites"
-                        else->"Video links & website setup"
-                    })
-                }
-                DropdownMenu(expanded=open,onDismissRequest={open=false}){
-                    setup.forEach{module->
-                        DropdownMenuItem(text={Text(module.title)},leadingIcon={
-                            Icon(painterResource(module.symbol),contentDescription=null,
-                                modifier=Modifier.size(22.dp),tint=C_SILVER)
-                        },onClick={open=false;onRoute(module.route)})
-                    }
-                }
+        item(key="websites",span={GridItemSpan(maxLineSpan)}){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton(onClick={onRoute(AcquisitionModule.Sources.route)}){Text("Manage sources")}
+                TextButton(onClick={adding=true}){Text("Add website")}
             }
         }
-        items(AcquisitionModule.visible(adaptiveAreas),key={it.name}){ module ->
+        items(AcquisitionModule.visible(registeredAreas),key={it.name}){ module ->
             Column(Modifier.fillMaxWidth().heightIn(min=96.dp)
                 .clickable(onClickLabel="Open "+module.title){onRoute(module.route)}
                 .padding(top=12.dp,bottom=2.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
