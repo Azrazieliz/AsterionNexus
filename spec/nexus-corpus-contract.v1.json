@@ -5,13 +5,13 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "work/nexus-source-repair-20261219",
-    "latestInspected": "71458e82e3e32fe3116dc5072e6b19aa6ee47cc1",
+    "latestInspected": "0dd5f44f3ca2097eaec0edb15d6526aa637bf90d",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "71458e82e3e32fe3116dc5072e6b19aa6ee47cc1",
-    "nexusPinnedRuntimeTree": "7330a8dbc41a57b8fbb094f89e7f679780fe4384",
+    "nexusPinnedRuntime": "0dd5f44f3ca2097eaec0edb15d6526aa637bf90d",
+    "nexusPinnedRuntimeTree": "8832c320d5529bf1a5340836f9a99394a7241e85",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "0bd5d2eb542bea8b5b27908e397fc48761cf4350",
+    "previousNexusPinnedRuntime": "71458e82e3e32fe3116dc5072e6b19aa6ee47cc1",
     "runtimeStatus": "Source implementation of retained phone-native learning, scoped matched observations for E01 through E09, signed improvement continuation and dependency-bound activation. Scope, resource and evidence limits remain explicit. Compilation and empirical qualification are not established."
   },
   "authority": {
