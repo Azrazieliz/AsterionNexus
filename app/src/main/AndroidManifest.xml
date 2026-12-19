@@ -20,6 +20,9 @@
          on Android 11+. Unknown apps still fail the UID/approval check. -->
     <queries>
         <intent>
+            <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
+        <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
