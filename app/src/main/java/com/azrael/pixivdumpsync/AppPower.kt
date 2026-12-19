@@ -77,6 +77,7 @@ object AppPower {
                 step{Mp4SeriesSync.ensure(app)}
                 step{TorrentSourceBackfill.ensure(app)}
                 step{DirectDownloadRetry.ensure(app)}
+                step{DirectDownloadRetry.wakeRetained(app)}
                 step{AsterionDownloadWorker.ensure(app)}
                 if(!current(app,permit))return@resume
                 runCatching{NovelEpubService.ensure(app)}

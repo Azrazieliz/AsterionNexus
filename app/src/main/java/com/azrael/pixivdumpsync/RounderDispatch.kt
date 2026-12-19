@@ -239,7 +239,7 @@ object RounderDispatch {
             // Complete exact-URL dedup claims for DownloadManager transfers.
             val manager=context.getSystemService(DownloadManager::class.java)
             CrossSourceDedup(context).use{dedup->
-                for(item in DirectDownloadTracker.states(context,200)){
+                for(item in DirectDownloadTracker.allStates(context)){
                     if(item.status==DownloadManager.STATUS_SUCCESSFUL){
                         // Android DownloadManager SUCCESSFUL means its HTTP
                         // transaction finished. It does NOT prove the bytes
@@ -251,8 +251,8 @@ object RounderDispatch {
                             DirectDownloadRetry.validateCompleted(context,item.job.id))
                             dedup.completeById(item.job.id)
                     }
-                    if(item.status==DownloadManager.STATUS_FAILED)
-                        dedup.releaseById(item.job.id)
+                    // A failed transfer still owns its sealed retry. Only
+                    // explicit cancellation or dismissal releases this claim.
                 }
             }
             // Rounder orchestrates one cloud lane at a time. Direct NDUS is preferred

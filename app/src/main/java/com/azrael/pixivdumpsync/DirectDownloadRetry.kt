@@ -104,6 +104,7 @@ object DirectDownloadRetry {
     private const val JOB=48764
     private const val STALL_JOB=48765
     internal const val COMPLETION_JOB=48766
+    internal const val RECEIPT_JOB=48767
     // Prevent repeated taps and scheduled recovery from racing to replace
     // the same DownloadManager ID and leaving misleading ghost queue rows.
     private val inFlight=java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
@@ -115,12 +116,64 @@ object DirectDownloadRetry {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true).setPeriodic(15*60_000L).build())
     }
-    fun scheduleCompleted(ctx:Context,id:Long){
+    /** Local receipt reconciliation does not require a live network. Android
+     * may complete while Nexus is stopped, or before the receiver sees its
+     * tracked ID. Reopen the retained descriptor instead of issuing a GET. */
+    fun wakeRetained(ctx:Context){
         if(!AppPower.enabled(ctx))return
-        val scheduler=ctx.getSystemService(JobScheduler::class.java)
-        val job=JobInfo.Builder(COMPLETION_JOB,ComponentName(ctx,DirectRetryJob::class.java))
-            .setMinimumLatency(1_000L).build()
-        scheduler.enqueue(job,JobWorkItem(Intent().putExtra(DownloadManager.EXTRA_DOWNLOAD_ID,id)))
+        runCatching{
+            val scheduler=ctx.getSystemService(JobScheduler::class.java)
+            if(scheduler.getPendingJob(RECEIPT_JOB)==null){
+                val job=JobInfo.Builder(RECEIPT_JOB,ComponentName(ctx,DirectRetryJob::class.java))
+                    .setPersisted(true).setMinimumLatency(1_000L)
+                    .setBackoffCriteria(15_000L,JobInfo.BACKOFF_POLICY_LINEAR).build()
+                check(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS)
+            }
+        }.onFailure{runCatching{ensure(ctx)}}
+    }
+    fun scheduleCompleted(ctx:Context,id:Long){
+        if(!AppPower.enabled(ctx)||id<=0L)return
+        runCatching{
+            val scheduler=ctx.getSystemService(JobScheduler::class.java)
+            val job=JobInfo.Builder(COMPLETION_JOB,ComponentName(ctx,DirectRetryJob::class.java))
+                .setMinimumLatency(1_000L).build()
+            check(scheduler.enqueue(job,JobWorkItem(Intent().putExtra(
+                DownloadManager.EXTRA_DOWNLOAD_ID,id)))==JobScheduler.RESULT_SUCCESS)
+        }.onFailure{wakeRetained(ctx)}
+    }
+
+    internal fun reconcileReceipts(ctx:Context):Boolean{
+        val power=AppPower.ticket(ctx)
+        fun active()=!Thread.currentThread().isInterrupted&&AppPower.current(ctx,power)
+        if(!active())return false
+        val retained=DirectRetryVault.all(ctx)
+        if(retained.isEmpty())return false
+        DirectDownloadTracker.recoverRetained(ctx,retained)
+        val states=DirectDownloadTracker.allStates(ctx).associateBy{it.job.id}
+        var running=false
+        var legacySaved=false
+        for(request in retained){
+            if(!active())return false
+            val prior=OriginalReceiptState.get(ctx,request.id)
+            if(prior in setOf("DISMISSED","INVALID","NEEDS_GALLERY","SELECT_DESTINATION"))continue
+            val status=states[request.id]?.status
+            if(prior in setOf("STAGED","CLEANUP_RETRY")||status==DownloadManager.STATUS_SUCCESSFUL){
+                try{
+                    if(validateCompleted(ctx,request.id))legacySaved=true
+                }catch(_:Exception){
+                    // One temporarily inaccessible descriptor must not strand
+                    // unrelated completions. Preserve this job for the next pass.
+                    running=true
+                }
+            }else if(status==DownloadManager.STATUS_PENDING||status==DownloadManager.STATUS_RUNNING)
+                running=true
+        }
+        if(legacySaved&&active())RounderDispatch.scan(ctx)
+        if(active()){
+            DownloadStateSignals.changed(ctx)
+            ModuleOriginalAgents.startAll(ctx)
+        }
+        return running&&active()
     }
     /** The periodic 15-minute retry check is too slow for a zero-byte
      * request. One OS-scheduled check makes a stalled row retryable without
@@ -143,7 +196,8 @@ object DirectDownloadRetry {
         require(id>0&&SearchRanking.validUrl(url))
         DirectRetryVault.remember(ctx,DirectRetryVault.Request(id,url,folder,name,referer,0,0,staged,
             uploadScope,java.util.UUID.randomUUID().toString(),destination))
-        scheduleStallCheck(ctx)
+        runCatching{scheduleStallCheck(ctx)}
+        wakeRetained(ctx)
     }
     /** Stop a selected OS-owned transfer, not the entire download engine.
      * Release the URL claim and encrypted retry record so the user can
@@ -262,7 +316,7 @@ object DirectDownloadRetry {
         }
         val state=DirectDownloadTracker.state(ctx,id)?:return false
         val receipt=OriginalReceiptState.get(ctx,id)
-        if(receipt !in setOf("STORAGE_RETRY","CLEANUP_RETRY")&&!DirectRetryPolicy.manualRetryable(
+        if(receipt !in setOf("STORAGE_RETRY","CLEANUP_RETRY","READ_RETRY")&&!DirectRetryPolicy.manualRetryable(
                 state.status==DownloadManager.STATUS_FAILED,
                 state.status==DownloadManager.STATUS_PAUSED,
                 state.status==DownloadManager.STATUS_SUCCESSFUL && receipt=="INVALID"
@@ -302,7 +356,8 @@ object DirectDownloadRetry {
             }?:return false
             val receipt=OriginalFileReceipt.verify(ctx,manager,id,record.name,done.total)
             if(!receipt.valid){
-                OriginalReceiptState.set(ctx,id,"INVALID")
+                OriginalReceiptState.set(ctx,id,if(receipt.retryRead)"READ_RETRY" else "INVALID")
+                DownloadStateSignals.changed(ctx)
                 return false
             }
             return finishVerified(ctx,manager,record,receipt.bytes)
@@ -465,6 +520,10 @@ object DirectDownloadRetry {
                 if(!active()||!sameRequest())continue
                 OriginalFileReceipt.verify(ctx,manager,record.id,record.name,state.total)
             }else null
+            if(receipt?.retryRead==true){
+                if(active()&&sameRequest())OriginalReceiptState.set(ctx,record.id,"READ_RETRY")
+                continue
+            }
             if(receipt?.valid==true){
                 if(active())finishVerified(ctx,manager,record,receipt.bytes)
                 continue
@@ -585,6 +644,7 @@ object DirectDownloadRetry {
                 runCatching{DirectRetryVault.remove(ctx,record.id)}
                 runCatching{OriginalReceiptState.clear(ctx,record.id)}
                 runCatching{scheduleStallCheck(ctx)}
+                wakeRetained(ctx)
                 DownloadStateSignals.changed(ctx)
             }catch(problem:Exception){
                 if(problem is InterruptedException)Thread.currentThread().interrupt()
@@ -618,23 +678,36 @@ class DirectRetryJob:JobService(){
     override fun onStartJob(params:JobParameters):Boolean{
         val token=Any()
         val task=java.util.concurrent.FutureTask<Unit> {
+            var retry=false
+            var drained=false
             try {
                 if(params.jobId==DirectDownloadRetry.COMPLETION_JOB){
                     while(!Thread.currentThread().isInterrupted){
-                        val work=params.dequeueWork()?:break
+                        val work=params.dequeueWork()
+                        if(work==null){
+                            // dequeueWork returning null already releases this
+                            // job. jobFinished here could finish the next batch.
+                            drained=true
+                            break
+                        }
                         val id=work.intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
                         if(id>0&&AppPower.enabled(applicationContext) &&
                             DirectDownloadRetry.validateCompleted(applicationContext,id))
                             RounderDispatch.scan(applicationContext)
                         params.completeWork(work)
+                        DownloadStateSignals.changed(applicationContext)
                     }
+                }else if(params.jobId==DirectDownloadRetry.RECEIPT_JOB){
+                    retry=DirectDownloadRetry.reconcileReceipts(applicationContext)
                 }else DirectDownloadRetry.retry(applicationContext)
                 Unit
+            }catch(_:Exception){
+                retry=AppPower.enabled(applicationContext)
             }finally{
                 if(tokens.remove(params.jobId,token)){
                     tasks.remove(params.jobId)
-                    if(!Thread.currentThread().isInterrupted)
-                        jobFinished(params,false)
+                    if(!drained&&!Thread.currentThread().isInterrupted)
+                        jobFinished(params,retry)
                 }
             }
         }

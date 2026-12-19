@@ -112,7 +112,7 @@ object UnifiedDownloadsUi {
             if("EPUB" in due || "Novel ZIP" in due)
                 runCatching{NovelEpubService.schedule(app)}
             if(due.any{it !in setOf("Video","X","Comic ZIP","EPUB","Novel ZIP")})
-                runCatching{DirectDownloadRetry.ensure(app)}
+                runCatching{DirectDownloadRetry.ensure(app);DirectDownloadRetry.wakeRetained(app)}
         }
     }
     private enum class State { ACTIVE, QUEUED, PAUSED, HELD, FAILED, DONE }
@@ -811,9 +811,10 @@ object UnifiedDownloadsUi {
             if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
             val chooseDestination=cachedReceipt=="SELECT_DESTINATION"
             val checkRelease=cachedReceipt=="CLEANUP_RETRY"
+            val readRetry=item.status==DownloadManager.STATUS_SUCCESSFUL&&cachedReceipt=="READ_RETRY"
             val storageRetry=item.status==DownloadManager.STATUS_SUCCESSFUL&&cachedReceipt=="STORAGE_RETRY"
             val awaitingPublication=item.job.requiresPublication && !checkRelease &&
-                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt !in setOf("INVALID","STORAGE_RETRY","SELECT_DESTINATION")
+                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt !in setOf("INVALID","STORAGE_RETRY","SELECT_DESTINATION","READ_RETRY")
             val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     !item.job.requiresPublication)
                 runCatching{dm.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
@@ -831,7 +832,7 @@ object UnifiedDownloadsUi {
                     item.job.filename,item.total)
                 else null
             if(receipt!=null)OriginalReceiptState.set(a,item.job.id,
-                if(receipt.valid)"VERIFIED" else "INVALID")
+                if(receipt.valid)"VERIFIED" else if(receipt.retryRead)"READ_RETRY" else "INVALID")
             val validReceipt=present && when{
                 cachedReceipt=="VERIFIED"->true
                 cachedReceipt=="INVALID"->false
@@ -840,7 +841,7 @@ object UnifiedDownloadsUi {
             val state=when {
                 chooseDestination||checkRelease -> State.HELD
                 item.status==DownloadManager.STATUS_FAILED -> State.FAILED
-                storageRetry -> State.HELD
+                storageRetry||readRetry -> State.HELD
                 awaitingPublication -> State.QUEUED
                 item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     validReceipt -> State.DONE
@@ -884,10 +885,11 @@ object UnifiedDownloadsUi {
                         " bytes received"+if(item.total>0) " / "+item.total else ""
                     State.HELD->if(chooseDestination)"Earlier request · choose a TeraBox destination for this original"
                         else if(checkRelease)"Temporary copy retained · recheck Library and the publication receipt before cleanup"
+                        else if(readRetry)"Android file temporarily unavailable · Retry verification"
                         else if(storageRetry)"Original received and verified · saving failed · Retry saving"
                         else "Waiting for Android network / retry · "+item.bytes+" bytes received"
                     else->if(awaitingPublication)
-                        "Original received · awaiting TeraBox publication"
+                        "Android transfer finished · verification pending"
                         else "Queued with Android DownloadManager"
                 }),state,percent,item.job.created,{
                     when(state){
@@ -901,6 +903,7 @@ object UnifiedDownloadsUi {
                                         val message=when{
                                             !requested->"Retry unavailable. Check the account and connection."
                                             checkRelease->"Rechecking the saved copy"
+                                            readRetry->"Reopening the retained Android original"
                                             storageRetry->"Retrying save of the retained original"
                                             else->"Checking this retry. Downloads will show whether Android accepted it."
                                         }
@@ -912,9 +915,9 @@ object UnifiedDownloadsUi {
                         else->{}
                     }
                 },if(state==State.DONE)original else null,
-                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease)"Recheck" else if(storageRetry)"Retry saving" else if(state in setOf(State.FAILED,State.HELD))
+                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease||readRetry)"Recheck" else if(storageRetry)"Retry saving" else if(state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
-                    onRemove=if(awaitingPublication||storageRetry||chooseDestination||checkRelease)null else when(state){
+                    onRemove=if(awaitingPublication||storageRetry||readRetry||chooseDestination||checkRelease)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({
                             // OS DownloadManager owns this job; use its
                             // existing tracked cancel path so only this

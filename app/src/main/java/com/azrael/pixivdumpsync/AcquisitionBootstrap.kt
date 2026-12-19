@@ -31,6 +31,7 @@ internal object AcquisitionBootstrap {
             runCatching{Mp4SeriesSync.ensure(applicationContext)}
             runCatching{TorrentSourceBackfill.ensure(applicationContext)}
             runCatching{DirectDownloadRetry.ensure(applicationContext)}
+            runCatching{DirectDownloadRetry.wakeRetained(applicationContext)}
             runCatching{AsterionDownloadWorker.ensure(applicationContext)}
             if(AppPower.enabled(applicationContext)){
                 runCatching{RounderDispatch.scanAsync(applicationContext)}

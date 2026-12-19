@@ -14,7 +14,8 @@ import java.util.Locale
  * file descriptor; never loads a large video, model or archive into memory.
  */
 internal object OriginalFileReceipt {
-    data class Check(val valid:Boolean,val reason:String,val bytes:Long=0L)
+    data class Check(val valid:Boolean,val reason:String,val bytes:Long=0L,val retryRead:Boolean=false)
+    private fun unavailable(why:String)=Check(false,why,retryRead=true)
     private fun failed(why:String,n:Long=0L)=Check(false,why,n)
     private fun first(bytes:ByteArray,vararg values:Int):Boolean =
         bytes.size>=values.size && values.indices.all{
@@ -105,7 +106,7 @@ internal object OriginalFileReceipt {
     fun verify(context:Context,manager:DownloadManager,id:Long,
                filename:String,expectedBytes:Long=-1L):Check {
         val uri=runCatching{manager.getUriForDownloadedFile(id)}.getOrNull()
-            ?:return failed("DownloadManager returned no saved original")
+            ?:return unavailable("DownloadManager returned no saved original")
         val receipt=expectedSize(verifyUri(context,uri,filename),expectedBytes)
         if(!receipt.valid)return receipt
         val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)?:return receipt
@@ -122,7 +123,7 @@ internal object OriginalFileReceipt {
                 }
                 format.verifyFile(file)
                 receipt
-            }?:failed("Staged specialist original unavailable",receipt.bytes)
+            }?:unavailable("Staged specialist original unavailable")
         }.getOrElse{failed("Invalid specialist original: "+
             (it.message?:it.javaClass.simpleName).take(160),receipt.bytes)}
     }
@@ -134,6 +135,7 @@ internal object OriginalFileReceipt {
         return runCatching {
             context.contentResolver.openFileDescriptor(uri,"r")?.use{descriptor->
                 val length=descriptor.statSize
+                if(length<0L)return@use unavailable("Original extent unavailable")
                 if(length<64L)return@use failed("Missing or unreadable saved bytes",length)
                 FileInputStream(descriptor.fileDescriptor).use{input->
                     val probe=if(com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)!=null)
@@ -163,8 +165,8 @@ internal object OriginalFileReceipt {
                     }else ByteArray(0)
                     inspect(filename,head.copyOf(got),trailer,length)
                 }
-            }?:failed("Saved original not accessible")
-        }.getOrElse{failed("Saved-file verification unavailable: "+
+            }?:unavailable("Saved original not accessible")
+        }.getOrElse{unavailable("Saved-file verification unavailable: "+
             (it.javaClass.simpleName))}
     }
 }

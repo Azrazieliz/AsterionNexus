@@ -81,6 +81,7 @@ class RestoreDownloadSchedulesJob:JobService() {
                     restore("koikatsu"){KoikatsuFollowing.ensure(app)}
                     restore("rounder"){RounderDispatch.ensure(app)}
                     restore("direct-retry"){DirectDownloadRetry.ensure(app)}
+                    restore("direct-completion"){DirectDownloadRetry.wakeRetained(app)}
                     restore("selected-originals"){AsterionDownloadWorker.ensure(app)}
                     restore("epub"){NovelEpubService.ensure(app)}
                     restore("mp4-series"){Mp4SeriesSync.ensure(app)}

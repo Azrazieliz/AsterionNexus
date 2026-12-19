@@ -115,12 +115,12 @@ internal object ModuleOriginalAgents {
 
     private fun activeDirect(context:Context,area:String):Int{
         val category=folder(area)
-        return DirectDownloadTracker.states(context,500).count{state->
+        return DirectDownloadTracker.allStates(context).count{state->
             state.job.folder==category && occupiesActiveSlot(state.status)
         }
     }
     private fun activeDirectGlobal(context:Context):Int=
-        DirectDownloadTracker.states(context,1000).count{
+        DirectDownloadTracker.allStates(context).count{
             occupiesActiveSlot(it.status)
         }
     private fun monitor(context:Context,area:String,slot:Int,id:Long){
@@ -165,17 +165,22 @@ internal object ModuleOriginalAgents {
                     status(context,area,slot,"PUBLICATION_PENDING")
                     return
                 }
-                val tracked=DirectDownloadTracker.states(context,250)
-                    .firstOrNull{it.job.id==id}
+                val tracked=DirectDownloadTracker.state(context,id)
                     ?:return status(context,area,slot,"RECEIPT_FILE_NOT_TRACKED")
                 if(tracked.job.requiresPublication){
-                    status(context,area,slot,"PUBLICATION_PENDING")
+                    DirectDownloadRetry.validateCompleted(context,id)
+                    status(context,area,slot,when(OriginalReceiptState.get(context,id)){
+                        "STAGED"->"PUBLICATION_PENDING"
+                        "INVALID"->"BAD_RECEIPT"
+                        "STORAGE_RETRY","CLEANUP_RETRY","READ_RETRY","SELECT_DESTINATION"->"ORIGINAL_HELD"
+                        else->"VERIFICATION_PENDING"
+                    })
                     return
                 }
                 val result=OriginalFileReceipt.verify(context,manager,id,
                     tracked.job.filename,tracked.total)
                 OriginalReceiptState.set(context,id,
-                    if(result.valid)"VERIFIED" else "INVALID")
+                    if(result.valid)"VERIFIED" else if(result.retryRead)"READ_RETRY" else "INVALID")
                 status(context,area,slot,
                     if(result.valid)"SAVED_RECEIPT" else "BAD_RECEIPT")
                 // The durable encrypted retry request remains owned by
@@ -191,7 +196,7 @@ internal object ModuleOriginalAgents {
                     Thread.sleep(2_500L)
                     continue
                 }
-                DirectDownloadTracker.states(context,250) // persist MISSING state
+                DirectDownloadTracker.state(context,id) // persist MISSING state
                 status(context,area,slot,"SYSTEM_REQUEST_NOT_FOUND")
                 return
             }
