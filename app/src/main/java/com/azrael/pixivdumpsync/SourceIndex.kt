@@ -561,6 +561,26 @@ class SourceIndexDb(context:Context):
         return changed
     }
 
+    /** Move only the known gallery registration and its native cards. The
+     * per-source cursor, selection flags, receipts and any adaptive recipes
+     * survive. An old explicit Video placement must not override this repair. */
+    internal fun retainPhotoCatalogue(url:String){
+        require(AdultGalleryActions.owns(url))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""UPDATE sources SET module_area='ARTWORK'
+                WHERE url=? AND module_area IN ('ADULT','HENTAI','VIDEOS')""",arrayOf(url))
+            db.execSQL("""UPDATE sources SET area='ARTWORK',adapter='adult_gallery'
+                WHERE url=? AND adapter NOT IN ('adaptive','adaptive_pending')
+                AND (area<>'ARTWORK' OR adapter<>'adult_gallery')""",arrayOf(url))
+            db.execSQL("""UPDATE entries SET area='ARTWORK' WHERE source=?
+                AND area IN ('ADULT','HENTAI','VIDEOS') AND kind='gallery'
+                AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source AND s.adapter='adult_gallery')""",arrayOf(url))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
     /** Reclassify an owner-designated video source without deleting downloads,
      * indexed entries, selection flags, progress or saved pagination cursors.
      */
@@ -1914,7 +1934,7 @@ internal object SourceIndexParser {
         val dedicated=SiteBackfillProfiles.entries(doc,base,area,clock)
         // A known photographic publisher with zero recognized album cards
         // must never silently fall through to menus, models or site adverts.
-        if(area=="ADULT" && AdultGalleryActions.owns(base) &&
+        if(AdultGalleryActions.owns(base) &&
             dedicated.isNullOrEmpty())return emptyList()
         // For PimpBunny, /models/ contains profile portraits, not proven
         // photo albums. An empty first-party photo listing must NEVER fall
@@ -2331,7 +2351,7 @@ object SourceIndex {
                 // Retain the gallery parser/receipt recipe; its catalogue
                 // placement is independent and now always defaults to Artwork.
                 val photo=AdultGalleryActions.owns(site.url)
-                db.add(site.url,site.name,if(photo) "ADULT" else site.area.name,when {
+                db.add(site.url,site.name,if(photo) "ARTWORK" else site.area.name,when {
                     photo -> AdultGalleryActions.INDEX_ADAPTER
                     ownsFeed || site.host in AlohaSources.alreadyIntegratedHosts -> "native"
                     else -> "generic"
@@ -2353,9 +2373,7 @@ object SourceIndex {
             // every torrent publisher to the same native module.
             for(record in db.sources()) {
                 if (AdultGalleryActions.owns(record.url)) {
-                    if (record.area != "ADULT") db.migrateArea(record.url, "ADULT")
-                    if (record.adapter != AdultGalleryActions.INDEX_ADAPTER)
-                        db.setAdapter(record.url, AdultGalleryActions.INDEX_ADAPTER)
+                    db.retainPhotoCatalogue(record.url)
                 }
                 if(SiteControls.key(record.url) in setOf(
                         "xxxclub.to","onejav.com","sukebei.nyaa.si")) {
@@ -2389,7 +2407,7 @@ object SourceIndex {
                     else->continue // Legacy records are retained, but do not assign unknown content to a catch-all module.
                 }
                 val publisherHost=SiteControls.key(url)
-                val actualArea=if (AdultGalleryActions.owns(url)) "ADULT" else if(publisherHost in setOf(
+                val actualArea=if (AdultGalleryActions.owns(url)) "ARTWORK" else if(publisherHost in setOf(
                         "xxxclub.to","onejav.com","sukebei.nyaa.si"))
                     "TORRENTS" else area
                 db.add(url,URI(url).host.orEmpty(),actualArea,

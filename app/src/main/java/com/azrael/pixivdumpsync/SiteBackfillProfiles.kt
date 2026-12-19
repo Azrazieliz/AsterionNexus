@@ -64,18 +64,18 @@ internal object SiteBackfillProfiles {
         Profile("cosplaytele.com","COSPLAY",cosplay,
             Regex("^/[a-z0-9][a-z0-9_-]{2,180}/?$"),"cosplay"),
         // Photosets, never video-player pages or navigation menus.
-        Profile("pornpics.com","ADULT",
+        Profile("pornpics.com","ARTWORK",
             "a[href*='/galleries/'],main a[href*='/galleries/']",
             Regex("^/galleries/[A-Za-z0-9][A-Za-z0-9_-]{2,190}/?$"),"gallery"),
         // GirlsTop photo-set routes are kept explicit so profile rankings and
         // model/category pages cannot be downloaded as selected galleries.
-        Profile("girlstop.info","ADULT",
+        Profile("girlstop.info","ARTWORK",
             "a[href*='psto.php?id='],main a[href*='psto.php']",
             Regex("""(?i)^/psto\.php$"""),
             "gallery"),
         // Verified live 2026-12-03: ErosBerry galleries are root-level
         // hyphenated article slugs; /page/N is listing pagination.
-        Profile("erosberry.com","ADULT",
+        Profile("erosberry.com","ARTWORK",
             "h2 a[href],h3 a[href],.post-title a[href],"+
                 ".gallery-card a[href],.post-card a[href]",
             Regex("(?i)^/[a-z0-9]{2,40}(?:-[a-z0-9]{2,45}){3,24}/?$"),
@@ -93,7 +93,7 @@ internal object SiteBackfillProfiles {
         val origin=runCatching{URI(source)}.getOrNull()?:return false
         val url=runCatching{URI(target)}.getOrNull()?:return false
         val host=SiteControls.key(source)
-        val profile=profiles[host]?.takeIf{it.area in setOf("COSPLAY","ADULT")}?:return false
+        val profile=profiles[host]?.takeIf{it.area in setOf("COSPLAY","ARTWORK")}?:return false
         val matched=SiteControls.key(source)==SiteControls.key(target) &&
             profile.path.matches(url.path.orEmpty().lowercase(Locale.ROOT)) &&
             (host!="girlstop.info" || url.rawQuery.orEmpty().matches(
@@ -119,7 +119,7 @@ internal object SiteBackfillProfiles {
             List<IndexedItem>? {
         val uri=runCatching{URI(base)}.getOrNull()?:return null
         val host=SiteControls.key(base).takeIf{it.isNotBlank()}?:return null
-        val profile=profiles[host]?.takeIf{it.area==area}?:return null
+        val profile=profiles[host]?.takeIf{it.area==area || area=="ADULT"&&it.kind=="gallery"}?:return null
         val found=LinkedHashMap<String,IndexedItem>()
         for(link in doc.select(profile.selector).take(6000)){
             val url=runCatching{URI(doc.location()).resolve(link.attr("href"))}
@@ -127,7 +127,7 @@ internal object SiteBackfillProfiles {
             if(url.scheme!="https" || url.userInfo!=null ||
                 SiteControls.key(url.toString())!=SiteControls.key(base) ||
                 !profile.path.matches(url.path.orEmpty()) ||
-                (area=="ADULT" && !recognizesGalleryPage(base,url.toString())))continue
+                (profile.kind=="gallery" && !recognizesGalleryPage(base,url.toString())))continue
             val destination=if(host=="girlstop.info")
                 url.toString().substringBefore('#') else
                 url.toString().substringBefore('#').trimEnd('/')+

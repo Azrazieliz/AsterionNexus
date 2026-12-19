@@ -76,7 +76,7 @@ object AsterionSmartAdd {
             Kind.PIXIV->"ARTWORK"
             Kind.X->"X"
             Kind.COSPLAY->"COSPLAY"
-            Kind.PHOTO_ALBUM->"ADULT"
+            Kind.PHOTO_ALBUM->"ARTWORK"
             Kind.VIDEO->if(AlohaSources.all.any{
                 SiteControls.key(it.url)==SiteControls.key(address) &&
                     it.area==AlohaArea.HENTAI
@@ -301,7 +301,7 @@ object AsterionSmartAdd {
                         require(AdultGalleryActions.owns(address)) { "Enter a supported photo provider URL" }
                         AdultGalleryActions.ensureIndex(app, address)
                         if (AdultGalleryActions.automaticCatalogAllowed(address)) {
-                            SourceIndex.refreshSitePreview(app, "ADULT", address)
+                            SourceIndex.refreshSitePreview(app, "ARTWORK", address)
                             "Photo provider added"
                         } else AdultGalleryActions.AUTOMATION_RESTRICTED
                     }

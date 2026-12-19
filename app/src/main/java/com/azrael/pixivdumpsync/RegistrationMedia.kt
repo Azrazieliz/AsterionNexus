@@ -31,7 +31,9 @@ internal object RegistrationMedia {
     // GirlsTop's published image-original CDN is also picture-only.
     // Exclusion is broader than a gallery grant: never authorize an alias,
     // a sibling registration, or a new acquisition through this predicate.
-    private val videoExcludedPhotoHosts = photoHosts + "girlstop.top"
+    // Include the misspelt legacy registration for exclusion only. Never
+    // rewrite its URL to a different host or grant a native gallery recipe.
+    private val videoExcludedPhotoHosts = photoHosts + setOf("girlstop.top", "pirnpics.com", "pixiv.net", "pximg.net")
     fun pictureOnlyPublisher(address:String?):Boolean =
         address?.let(::webUri)?.let{matchesHost(it,videoExcludedPhotoHosts)}==true
     fun mayUseModule(address:String,area:String):Boolean =
@@ -105,8 +107,8 @@ internal object RegistrationMedia {
     }
     fun mayPlace(site:IndexedSource,target:String):Boolean =
         module(site.url,site.area,site.adapter,target)==target
-    // A native photo recipe still legitimately stores ADULT in its DB rows.
-    // Generic/adaptive legacy rows on these hosts may not run that recipe.
+    // An interrupted migration can still have a native album under
+    // ADULT. No generic/video recipe inherits that album's authority.
     fun catalogueRecipe(site:IndexedSource):Boolean =
         site.adapter==AdultGalleryActions.INDEX_ADAPTER||mayUseModule(site.url,site.area)
     fun videoRecipe(site:IndexedSource):Boolean =

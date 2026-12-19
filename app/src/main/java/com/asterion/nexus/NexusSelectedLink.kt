@@ -55,7 +55,7 @@ internal object NexusSelectedLink {
             return Plan(Route.NATIVE,detected,"file",file)
         }
         if(public){
-            if(AdultGalleryActions.isAlbum(address,address))return Plan(Route.NATIVE,"ADULT","album")
+            if(AdultGalleryActions.isAlbum(address,address))return Plan(Route.NATIVE,"ARTWORK","album")
             if(ApprovedCosplayActions.isApprovedSelection(address))return Plan(Route.NATIVE,"COSPLAY","gallery")
             if(SelectedVideoRouter.isSelectedVideo("VIDEOS",address))return Plan(Route.NATIVE,"VIDEOS","video")
             if(NovelEpubParser.supportedSeries(address))return Plan(Route.NATIVE,"BOOKS","epub")

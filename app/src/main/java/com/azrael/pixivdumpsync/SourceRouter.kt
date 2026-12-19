@@ -19,6 +19,7 @@ object SourceRouter {
            host=="pximg.net"||host.endsWith(".pximg.net"))return DownloadKind.PIXIV
         if(host=="x.com"||host=="twitter.com"||host=="mobile.twitter.com"||
            host=="fxtwitter.com"||host=="vxtwitter.com")return DownloadKind.X
+        if(RegistrationMedia.pictureOnlyPublisher(raw))return DownloadKind.GALLERY
         if(NhentaiChapters.isGallery(raw))return DownloadKind.COMIC
         if(host in setOf("toonily.com","mangaread.org") &&
             Regex("/(serie|series|manga|manhwa)/[^/]+").containsMatchIn(path))

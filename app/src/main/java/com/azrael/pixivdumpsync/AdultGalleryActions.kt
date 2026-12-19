@@ -33,9 +33,9 @@ internal object AdultGalleryActions {
     fun ensureIndex(context: Context, address: String) {
         val approved = site(address)
         SourceIndexDb(context).use { db ->
-            db.add(approved.url, approved.name, "ADULT", INDEX_ADAPTER)
+            db.add(approved.url, approved.name, "ARTWORK", INDEX_ADAPTER)
             db.sources().filter { SiteControls.sameRegistration(it.url,approved.url) }.forEach {
-                if (it.area != "ADULT") db.migrateArea(it.url, "ADULT")
+                db.retainPhotoCatalogue(it.url)
                 if (it.adapter != INDEX_ADAPTER) db.setAdapter(it.url, INDEX_ADAPTER)
             }
         }
