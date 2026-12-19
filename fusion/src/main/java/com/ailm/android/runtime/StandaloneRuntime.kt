@@ -468,7 +468,7 @@ object StandaloneRuntime {
         repeat(2) {
             runtimeScope.launch(Dispatchers.IO) {
                 for ((imageUri, imageBytes) in scanPreviewQueue) {
-                    if (automationStatus()["automation_status"] in setOf("queued", "running"))
+                    if (automationProgress()["automation_status"] in setOf("queued", "running"))
                         continue
                     runCatching { generateIndexedArtworkPreview(imageUri, imageBytes) }
                         .onFailure { Log.w("AsterionPreviewWarmup",
@@ -3805,21 +3805,24 @@ object StandaloneRuntime {
 
     fun automationCheckpoint(): Map<String, Any> {
         ensureInitialized()
-        val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+        val snapshot = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
+        val order = snapshot[AUTOMATION_CURSOR_ORDER_KEY] as? Long ?: -1L
+        val id = snapshot[AUTOMATION_CURSOR_IMAGE_KEY] as? Int ?: 0
+        check((AUTOMATION_INDEPENDENT_ORDER_KEY in snapshot) == (AUTOMATION_INDEPENDENT_ID_KEY in snapshot)) {
+            "Saved independent artwork cursor is incomplete."
+        }
         return mapOf(
-            "checkpoint_present" to prefs.contains(AUTOMATION_CURSOR_IMAGE_KEY),
-            "cursor_order" to prefs.getLong(AUTOMATION_CURSOR_ORDER_KEY, -1L),
-            "cursor_id" to prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY, 0),
-            "independent_order" to prefs.getLong(AUTOMATION_INDEPENDENT_ORDER_KEY,
-                prefs.getLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)),
-            "independent_id" to prefs.getInt(AUTOMATION_INDEPENDENT_ID_KEY,
-                prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)),
-            "probed" to prefs.getBoolean(AUTOMATION_PROBED_KEY, false),
-            "catalog_prepared" to prefs.getBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false),
-            "catalog_attempted" to prefs.getBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false),
-            "catalog_message" to prefs.getString(AUTOMATION_CATALOG_MESSAGE_KEY, "").orEmpty(),
-            "force_all" to prefs.getBoolean(AUTOMATION_FORCE_ALL_KEY, false),
-            "failed_only" to prefs.getBoolean("failed_only", false),
+            "checkpoint_present" to (AUTOMATION_CURSOR_IMAGE_KEY in snapshot),
+            "cursor_order" to order,
+            "cursor_id" to id,
+            "independent_order" to (snapshot[AUTOMATION_INDEPENDENT_ORDER_KEY] as? Long ?: order),
+            "independent_id" to (snapshot[AUTOMATION_INDEPENDENT_ID_KEY] as? Int ?: id),
+            "probed" to (snapshot[AUTOMATION_PROBED_KEY] == true),
+            "catalog_prepared" to (snapshot[AUTOMATION_CATALOG_PREPARED_KEY] == true),
+            "catalog_attempted" to (snapshot[AUTOMATION_CATALOG_ATTEMPTED_KEY] == true),
+            "catalog_message" to (snapshot[AUTOMATION_CATALOG_MESSAGE_KEY] as? String).orEmpty(),
+            "force_all" to (snapshot[AUTOMATION_FORCE_ALL_KEY] == true),
+            "failed_only" to (snapshot["failed_only"] == true),
         )
     }
 
@@ -4081,7 +4084,6 @@ object StandaloneRuntime {
 
     fun beginAutomationRun(expectedGeneration: Long): Long? {
         ensureInitialized()
-        invalidateAutomationReadiness()
         return automationRuns.begin(expectedGeneration)
     }
 
@@ -4121,7 +4123,6 @@ object StandaloneRuntime {
         message: String,
     ): Long? {
         ensureInitialized()
-        invalidateAutomationReadiness()
         return automationRuns.begin(expectedGeneration) { state ->
             if (resetCheckpoint && forceAll) database.writableDatabase.delete("fusion_visual_checkpoints", null, null)
             val editor = automationControlEditor(state, message)
@@ -4186,7 +4187,13 @@ object StandaloneRuntime {
         return repaired
     }
 
-    fun automationStatus(): Map<String, Any> {
+    fun automationStatus(): Map<String, Any> = automationProgress() + mapOf(
+        "automation_pending_review_count" to repository.countPendingReviews(),
+    )
+
+    /** Never block Start, Pause, Stop or worker admission on a live Review
+     * count during large catalogue imports. Missing is distinct from zero. */
+    internal fun automationProgress(): Map<String, Any> {
         ensureInitialized()
         // SharedPreferences#getAll returns one snapshot under its internal
         // lock. Never read a generation/status and counters from separate
@@ -4195,10 +4202,8 @@ object StandaloneRuntime {
         fun integer(key: String) = (snapshot[key] as? Number)?.toInt() ?: 0
         fun long(key: String) = (snapshot[key] as? Number)?.toLong() ?: 0L
         fun string(key: String) = snapshot[key] as? String ?: ""
-        val pendingReviewCount = repository.countPendingReviews()
         return mapOf(
             "automation_generation" to long(AUTOMATION_GENERATION_KEY),
-            "automation_pending_review_count" to pendingReviewCount,
             "automation_status" to string(AUTOMATION_STATUS_KEY).ifBlank { "idle" },
             "automation_total" to integer(AUTOMATION_TOTAL_KEY),
             "automation_processed" to integer(AUTOMATION_PROCESSED_KEY),
@@ -5200,7 +5205,7 @@ object StandaloneRuntime {
         repeat(2) {
             runtimeScope.launch(Dispatchers.IO) {
                 for ((imageUri, imageBytes) in scanPreviewQueue) {
-                    if (automationStatus()["automation_status"] in setOf("queued", "running"))
+                    if (automationProgress()["automation_status"] in setOf("queued", "running"))
                         continue
                     runCatching { generateIndexedArtworkPreview(imageUri, imageBytes) }
                         .onFailure { Log.w("AsterionPreviewWarmup",

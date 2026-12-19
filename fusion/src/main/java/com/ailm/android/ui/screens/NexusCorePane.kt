@@ -154,7 +154,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val info=state.aiOverview
     val status=info["automation_status"]?.toString()
     val running=status in setOf("queued","running","pausing")
-    val paused=status in setOf("paused","stopped","interrupted")
+    val paused=status in setOf("paused","stopped","interrupted","failed","blocked")
     val generation=info["automation_generation"] as? Long
     val waitingSource=AutomationSourcePolicy.waitingReason(info)
     val observedUpdate=info["automation_updated_at_ms"] as? Long
@@ -188,16 +188,14 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val reviews=(info["automation_pending_review_count"] as? Number)?.toInt()?.takeIf{it>=0}
     var menu by remember{mutableStateOf(false)}
     var stopConfirm by remember{mutableStateOf(false)}
-    var pendingRetry by rememberSaveable{mutableStateOf(false)}
-    val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){
-        vm.startLibraryAutomation(context,failedOnly=pendingRetry)
-    }
+    val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun start(failedOnly:Boolean=false){
-        pendingRetry=failedOnly
+        // Submit the exact scope at tap time. Android can delay or discard a
+        // permission callback, especially after navigating away from Activity.
+        vm.startLibraryAutomation(context, failedOnly=failedOnly)
         if(android.os.Build.VERSION.SDK_INT>=33&&
             androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        else vm.startLibraryAutomation(context,failedOnly=failedOnly)
+            runCatching { notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
     }
     LaunchedEffect(vm){
         while(true){
@@ -235,7 +233,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
-                        if(!running&&ready&&(failed>0||deferred>0))
+                        if(!running&&!paused&&(failed>0||deferred>0))
                             DropdownMenuItem(text={Text("Retry failed or unavailable files")},onClick={menu=false;start(true)})
                         DropdownMenuItem(text={Text("Artwork folders")},onClick={menu=false;onRoute("Core:FolderBrowser")})
                         DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
@@ -261,7 +259,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 else if(status==null)TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
                 else Button(onClick={
                     if(paused)vm.resumeLibraryAutomation(context) else start()
-                }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue artwork" else "Organise artwork")}
+                }){Text(if(paused)"Resume" else "Start")}
                 TextButton(onClick={onRoute("Review")}){
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
                 }

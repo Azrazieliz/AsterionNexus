@@ -84,7 +84,7 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
             try {
                 StandaloneRuntime.initialize(appContext)
                 val manager = WorkManager.getInstance(appContext)
-                val current = StandaloneRuntime.automationStatus()
+                val current = StandaloneRuntime.automationProgress()
                 val notifications = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 when (action) {
                     ACTION_PAUSE -> {
@@ -102,7 +102,7 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
                         if (current["automation_status"] != "paused") return@thread
                         val requestedGeneration = (current["automation_generation"] as Number).toLong()
                         runBlocking(Dispatchers.IO) { StandaloneRuntime.withAutomationAdmission {
-                            val fresh = StandaloneRuntime.automationStatus()
+                            val fresh = StandaloneRuntime.automationProgress()
                             if (fresh["automation_generation"] != requestedGeneration || fresh["automation_status"] != "paused")
                                 return@withAutomationAdmission
                             if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
@@ -307,70 +307,10 @@ class AutomationRecoveryWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             StandaloneRuntime.initialize(applicationContext)
-            val requestedGeneration = StandaloneRuntime.automationGeneration()
-            StandaloneRuntime.withAutomationAdmission {
-                // The admission mutex and generation check prevent a delayed
-                // discovery worker from undoing an owner's Pause/Stop action.
-                val state = StandaloneRuntime.automationStatus()
-                val priorStatus = state["automation_status"]?.toString().orEmpty()
-                if (state["automation_generation"] != requestedGeneration) return@withAutomationAdmission Result.success()
-                val checkpoint = StandaloneRuntime.automationCheckpoint()
-                val plan = AutomationStartPolicy.backgroundPlan(priorStatus,
-                    StandaloneRuntime.automationPauseRequested(), checkpoint)
-                    ?: return@withAutomationAdmission Result.success()
-                val workManager = WorkManager.getInstance(applicationContext)
-                fun activeWork() = workManager.getWorkInfosForUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
-                    .get().any { !it.state.isFinished }
-                if (activeWork()) {
-                    return@withAutomationAdmission if(inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY,false)) Result.retry() else Result.success()
-                }
-                val readiness = AutomationStartPolicy.decide(StandaloneRuntime.automationReadiness())
-                // A missing model must not masquerade as an empty library.
-                // Keep the periodic watchdog so a subsequently installed model
-                // or repaired dependency can restart eligible work.
-                val waitingForSetup = readiness != AutomationStartPolicy.Decision.RUN
-                val pending = if (plan.resetCheckpoint && !waitingForSetup)
-                    StandaloneRuntime.countAutomationImages(plan.forceAll, failedOnly = plan.failedOnly) else 0
-                val fresh = StandaloneRuntime.automationStatus()
-                if (fresh["automation_generation"] != requestedGeneration ||
-                    fresh["automation_status"] != priorStatus ||
-                    StandaloneRuntime.automationPauseRequested()) return@withAutomationAdmission Result.success()
-                if (activeWork()) return@withAutomationAdmission if(inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY,false)) Result.retry() else Result.success()
-                val priorTotal = (fresh["automation_total"] as? Number)?.toInt() ?: 0
-                val processed = if (plan.resetCheckpoint) 0 else (fresh["automation_processed"] as? Number)?.toInt() ?: 0
-                val forceAll = plan.forceAll
-                val generation = StandaloneRuntime.prepareAutomationRun(
-                    expectedGeneration = requestedGeneration,
-                    resetCheckpoint = plan.resetCheckpoint,
-                    forceAll = forceAll,
-                    failedOnly = plan.failedOnly,
-                    total = if (plan.resetCheckpoint) pending else priorTotal,
-                    processed = processed,
-                    failed = if (plan.resetCheckpoint) 0 else (fresh["automation_failed"] as? Number)?.toInt() ?: 0,
-                    review = if (plan.resetCheckpoint) 0 else (fresh["automation_review"] as? Number)?.toInt() ?: 0,
-                    skipped = if (plan.resetCheckpoint) 0 else (fresh["automation_skipped"] as? Number)?.toInt() ?: 0,
-                    message = if (waitingForSetup) "Checking model and Knowledge readiness before automatic analysis."
-                        else if (plan.resetCheckpoint) "Discovering eligible artwork; $pending currently indexed."
-                        else "Recovering interrupted automation at image checkpoint $processed / $priorTotal.",
-                ) ?: return@withAutomationAdmission Result.success()
-                if (readiness == AutomationStartPolicy.Decision.BLOCKED) {
-                    StandaloneRuntime.updateAutomationStatus(expectedGeneration = generation, status = "failed",
-                        total = if (plan.resetCheckpoint) pending else priorTotal, processed = processed,
-                        failed = if (plan.resetCheckpoint) 0 else (fresh["automation_failed"] as? Number)?.toInt() ?: 0,
-                        review = if (plan.resetCheckpoint) 0 else (fresh["automation_review"] as? Number)?.toInt() ?: 0,
-                        skipped = if (plan.resetCheckpoint) 0 else (fresh["automation_skipped"] as? Number)?.toInt() ?: 0,
-                        message = StandaloneRuntime.automationReadiness()["message"]?.toString().orEmpty()
-                            .ifBlank { "Automation is blocked by a required model or Knowledge dependency." })
-                    return@withAutomationAdmission Result.success()
-                }
-                StandaloneRuntime.registerAutomationWork(generation) { workManager.enqueueUniqueWork(
-                    LibraryAutomationWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP,
-                    OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                        .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to forceAll,
-                            LibraryAutomationWorker.GENERATION_KEY to generation)).build(),
-                ).result.get() }
-                Result.success()
-            }
+            val outcome = AutomationAdmission.admit(applicationContext, automatic = true)
+            if (outcome == AutomationAdmission.Outcome.ACTIVE &&
+                inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY, false))
+                Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -406,7 +346,7 @@ class LibraryAutomationWorker(
                 return Result.success()
             val forceAll = inputData.getBoolean(FORCE_ALL_KEY, false)
             fun holdForReadiness(readiness: Map<String, Any>, decision: AutomationStartPolicy.Decision): Result {
-                val current = StandaloneRuntime.automationStatus()
+                val current = StandaloneRuntime.automationProgress()
                 val retry = AutomationStartPolicy.isDeferred(decision)
                 val message = when (decision) {
                     AutomationStartPolicy.Decision.WAIT_FOR_MODEL ->
@@ -454,7 +394,7 @@ class LibraryAutomationWorker(
             // catalogue while the already indexed image work keeps running.
             // Provider/page and Core delta cursors prevent repeated prefix work.
             if (beforeCatalog["catalog_prepared"] != true) {
-                val current = StandaloneRuntime.automationStatus()
+                val current = StandaloneRuntime.automationProgress()
                 fun catalogStatus(message: String): Boolean = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation, status = "queued",
                     total = (current["automation_total"] as? Number)?.toInt() ?: 0,
@@ -521,7 +461,7 @@ class LibraryAutomationWorker(
             // a future recovery can requeue from the durable cursor.
             scheduleDeferredRecovery(generation)
 
-            val initial = StandaloneRuntime.automationStatus()
+            val initial = StandaloneRuntime.automationProgress()
             val checkpoint = StandaloneRuntime.automationCheckpoint()
             val catalogMessage = checkpoint["catalog_message"]?.toString().orEmpty()
             var pass = AutomationSourcePolicy.cursor(checkpoint)
@@ -851,7 +791,7 @@ class LibraryAutomationWorker(
         }.getOrElse { error ->
             if (error is CancellationException) throw error
             if (generation >= 0L && !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            val current = runCatching { StandaloneRuntime.automationStatus() }.getOrDefault(emptyMap())
+            val current = runCatching { StandaloneRuntime.automationProgress() }.getOrDefault(emptyMap())
             // A late worker exception cannot revive an explicit Stop or Pause.
             if (current["automation_status"] in setOf("stopped", "paused", "pausing") ||
                 StandaloneRuntime.automationPauseRequested()) return Result.success()
@@ -1011,7 +951,7 @@ class LibraryAutomationWorker(
             StandaloneRuntime.withAutomationAdmission {
                 if (!automationExecutionGate.tryLock()) return@withAutomationAdmission false
                 try {
-                    val snapshot = StandaloneRuntime.automationStatus()
+                    val snapshot = StandaloneRuntime.automationProgress()
                     val saved = StandaloneRuntime.automationCheckpoint()
                     if (!AutomationSourcePolicy.mayRetry(snapshot, saved, expected, observedUpdate,
                             StandaloneRuntime.automationPauseRequested())) return@withAutomationAdmission false

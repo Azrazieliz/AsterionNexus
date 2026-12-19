@@ -42,12 +42,14 @@ internal object AutomationStartPolicy {
         val cursor = (checkpoint["cursor_id"] as? Number)?.toInt() ?: -1
         val savedForceAll = checkpoint["force_all"] == true
         val savedFailedOnly = checkpoint["failed_only"] == true
-        val interrupted = status in setOf("failed", "paused", "pausing", "stopped", "completed_with_errors")
-        val resumableState = interrupted || status in setOf("queued", "running")
-        val validPosition = cursor > 0 || (cursor == 0 && resumeRequested && resumableState)
+        val interrupted = status in setOf("failed", "blocked", "paused", "pausing", "stopped",
+            "interrupted", "queued", "running")
+        // A worker/dependency failure can happen before the first image or
+        // after any committed item. Only a *finished* pass retries behind
+        // its cursor. Explicit Restart and Retry failed choose new scopes.
         val resume = !failedOnly && !restartFromBeginning && checkpoint["checkpoint_present"] == true &&
-            validPosition && (savedForceAll == forceAll || resumeRequested) && (resumeRequested || interrupted)
-        val retryPending = resume && status in setOf("failed", "completed_with_errors")
+            cursor >= 0 && (interrupted || (resumeRequested && status == "completed_with_errors"))
+        val retryPending = resume && status == "completed_with_errors"
         return ResumePlan(
             resume = resume,
             forceAll = when { failedOnly || retryPending -> false; resume -> savedForceAll; else -> forceAll },
@@ -67,12 +69,12 @@ internal object AutomationStartPolicy {
     fun backgroundPlan(status: String, ownerPaused: Boolean, checkpoint: Map<String, Any>): BackgroundPlan? {
         if (ownerPaused || status in setOf("pausing", "stopped")) return null
         return when (status) {
-            "running", "queued", "paused" -> BackgroundPlan(
+            "running", "queued", "paused", "failed", "blocked", "interrupted" -> BackgroundPlan(
                 resetCheckpoint = checkpoint["checkpoint_present"] != true,
                 forceAll = checkpoint["force_all"] == true,
                 failedOnly = checkpoint["failed_only"] == true,
             )
-            "idle", "no_work", "completed", "completed_with_errors", "failed", "interrupted",
+            "idle", "no_work", "completed", "completed_with_errors",
             "more_pending", "review_pending" ->
                 BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)
             else -> null

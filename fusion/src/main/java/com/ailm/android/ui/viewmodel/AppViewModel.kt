@@ -12,6 +12,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.ailm.android.workers.LibraryAutomationWorker
+import com.ailm.android.workers.AutomationAdmission
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.ai.LocalAiJson
@@ -1117,8 +1118,9 @@ class AppViewModel : ViewModel() {
     /** Lightweight status heartbeat: no 250-task, model, Fusion or cache scans. */
     private val heartbeatActive=java.util.concurrent.atomic.AtomicBoolean(false)
     fun refreshAutomationHeartbeat() {
-        if(!heartbeatActive.compareAndSet(false,true))return
         runIoAction {
+            publishAutomationProgress()
+            if(!heartbeatActive.compareAndSet(false,true))return@runIoAction
             try {
             // A full model/Knowledge snapshot can take minutes on a large
             // library. The generation/time merge already rejects old results.
@@ -1198,11 +1200,7 @@ class AppViewModel : ViewModel() {
     /** Inspect only live work; a long library run can have thousands of
      * completed predecessors. Never infer absence from a timeout. */
     internal fun automationWorkActive(context: Context): Boolean? = runCatching {
-        WorkManager.getInstance(context.applicationContext).getWorkInfos(
-            androidx.work.WorkQuery.Builder.fromUniqueWorkNames(listOf(LibraryAutomationWorker.UNIQUE_WORK_NAME))
-                .addStates(listOf(androidx.work.WorkInfo.State.ENQUEUED, androidx.work.WorkInfo.State.RUNNING,
-                    androidx.work.WorkInfo.State.BLOCKED)).build()
-        ).get(1500, java.util.concurrent.TimeUnit.MILLISECONDS).isNotEmpty()
+        AutomationAdmission.active(context)
     }.getOrNull()
 
     /** The owner explicitly chose Resume on a retained but unscheduled run.
@@ -1218,7 +1216,7 @@ class AppViewModel : ViewModel() {
                     val active = automationWorkActive(app)
                     check(active != null) { "Android’s queue is unavailable. Try Resume again." }
                     val saved = StandaloneRuntime.automationCheckpoint()
-                    if (!AutomationStartPolicy.canRestoreWorker(expected, StandaloneRuntime.automationStatus(),
+                    if (!AutomationStartPolicy.canRestoreWorker(expected, StandaloneRuntime.automationProgress(),
                             saved, StandaloneRuntime.automationPauseRequested(), active)) return@withAutomationAdmission
                     val work = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
                         .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to (saved["force_all"] == true),
@@ -1259,137 +1257,35 @@ class AppViewModel : ViewModel() {
         restartFromBeginning: Boolean = false,
         failedOnly: Boolean = false,
     ) {
-        // All SQLite counting and model readiness work is off the UI thread.
-        val appContext = context.applicationContext
-        if(!automationStartActive.compareAndSet(false,true))return
+        val app = context.applicationContext
+        if (!automationStartActive.compareAndSet(false, true)) return
+        val expected = (_uiState.value.aiOverview["automation_generation"] as? Number)?.toLong()
         runIoAction {
             try {
-            StandaloneRuntime.initialize(appContext)
-            val requestedGeneration = StandaloneRuntime.automationGeneration()
-            StandaloneRuntime.withAutomationAdmission {
-            if (StandaloneRuntime.automationGeneration() != requestedGeneration) return@withAutomationAdmission
-            // KEEP alone is insufficient: resetting the persistent cursor
-            // BEFORE enqueueUniqueWork could corrupt a still-running job.
-            val manager = WorkManager.getInstance(appContext)
-            val alreadyActive = manager.getWorkInfosForUniqueWork(
-                LibraryAutomationWorker.UNIQUE_WORK_NAME
-            ).get().any { !it.state.isFinished }
-            val controlStatus = StandaloneRuntime.automationStatus()["automation_status"]
-            val terminalControl=controlStatus in setOf("completed","failed","blocked","stopped","interrupted",
-                "no_work","completed_with_errors","more_pending","review_pending")
-            if (alreadyActive && (terminalControl || (resumeRequested && controlStatus in setOf("paused", "pausing")))) {
-                // Retire only stale/finishing terminal work or explicitly
-                // resumed paused work under the current generation guard.
-                // A healthy queued/running generation must remain untouched.
-                if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
-                    manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-                }) return@withAutomationAdmission
-            } else if (alreadyActive) {
-                withContext(Dispatchers.Main) {
-                    _uiState.value = _uiState.value.copy(
-                        lastActionMessage = "Automation is already running or queued; its checkpoint was preserved.",
-                    )
-                }
-                refreshLocalAiStateInternal()
-                return@withAutomationAdmission
-            }
-            StandaloneRuntime.invalidateAutomationReadiness()
-            val readiness = StandaloneRuntime.automationReadiness()
-            // The migration snapshot/reconciliation is a transient dependency.
-            // Preserve the user's Start request as a WorkManager job instead
-            // of marking all 22K+ images failed before any was attempted.
-            val startDecision = AutomationStartPolicy.decide(readiness)
-            val waitingForKnowledge = startDecision == AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE
-            val waitingForModel = startDecision == AutomationStartPolicy.Decision.WAIT_FOR_MODEL
-            val waitingForSetup = waitingForKnowledge || waitingForModel
-            if (startDecision == AutomationStartPolicy.Decision.BLOCKED) {
-                val message = readiness["message"]?.toString().orEmpty()
-                    .ifBlank { "Automation prerequisites are not execution-ready." }
-                val previous = StandaloneRuntime.automationStatus()
-                val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@withAutomationAdmission
-                StandaloneRuntime.updateAutomationStatus(
-                    expectedGeneration = generation,
-                    status = "failed",
-                    total = (previous["automation_total"] as? Number)?.toInt() ?: 0,
-                    processed = (previous["automation_processed"] as? Number)?.toInt() ?: 0,
-                    failed = (previous["automation_failed"] as? Number)?.toInt() ?: 0,
-                    review = (previous["automation_review"] as? Number)?.toInt() ?: 0,
-                    skipped = (previous["automation_skipped"] as? Number)?.toInt() ?: 0,
-                    message = message,
+                StandaloneRuntime.initialize(app)
+                val result = AutomationAdmission.admit(
+                    app, forceAll = forceAll, failedOnly = failedOnly, restart = restartFromBeginning,
+                    resume = resumeRequested, expected = expected ?: StandaloneRuntime.automationGeneration(),
                 )
-                withContext(Dispatchers.Main) {
-                    _uiState.value = _uiState.value.copy(lastActionMessage = "Automation blocked.", errorMessage = message)
-                }
-                refreshLocalAiStateInternal()
-                return@withAutomationAdmission
-            }
-            if (!waitingForSetup) StandaloneRuntime.repairLegacyIncompleteAutomationStates()
-            val previous = StandaloneRuntime.automationStatus()
-            val checkpoint = StandaloneRuntime.automationCheckpoint()
-            val status = previous["automation_status"]?.toString().orEmpty()
-            val resumePlan = AutomationStartPolicy.resumePlan(status, checkpoint, forceAll,
-                resumeRequested, restartFromBeginning, failedOnly)
-            val resume = resumePlan.resume
-            val effectiveForceAll = resumePlan.forceAll
-            // An interrupted/failed previous run may contain retry_required
-            // images BEFORE the durable cursor. Restart the keyset scan from
-            // zero for pending rows, never skip unresolved past failures.
-            val retryPending = resumePlan.retryPending
-            val total = if (waitingForSetup && !(resume && !retryPending)) {
-                // Real image count is refreshed by the worker after the
-                // database migration finishes. Never reuse a stale 22K count.
-                0
-            } else if (resume && !retryPending) {
-                (previous["automation_total"] as? Number)?.toInt() ?: 0
-            } else {
-                StandaloneRuntime.countAutomationImages(effectiveForceAll, failedOnly = resumePlan.failedOnly)
-            }
-            val completed = if (resume && !retryPending) (previous["automation_processed"] as? Number)?.toInt() ?: 0 else 0
-            if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
-                LibraryAutomationWorker.ensureRecoveryScheduled(appContext)
-            }) return@withAutomationAdmission
-            val generation = StandaloneRuntime.prepareAutomationRun(
-                expectedGeneration = requestedGeneration,
-                resetCheckpoint = !resume || retryPending,
-                forceAll = effectiveForceAll,
-                failedOnly = resumePlan.failedOnly,
-                total = total,
-                processed = completed,
-                failed = if (resume && !retryPending) (previous["automation_failed"] as? Number)?.toInt() ?: 0 else 0,
-                review = if (resume && !retryPending) (previous["automation_review"] as? Number)?.toInt() ?: 0 else 0,
-                skipped = if (resume && !retryPending) (previous["automation_skipped"] as? Number)?.toInt() ?: 0 else 0,
-                message = if (waitingForKnowledge)
-                    "Analysis queued; automatic start after safe Knowledge reconciliation. No image failed."
-                    else if(waitingForModel) "Analysis queued; automatic start after visual model verification."
-                    else if (resume) "Resuming automation from last saved image checkpoint."
-                    else if (total == 0) "Analysis queued; preparing the authorised artwork catalogue."
-                    else if (failedOnly) "Retrying $total failed or retryable image(s)."
-                    else if (restartFromBeginning) "Starting from the first artwork; manual corrections are preserved."
-                    else "Queued $total image(s) for paged automation.",
-            ) ?: return@withAutomationAdmission
-            val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to effectiveForceAll,
-                    LibraryAutomationWorker.GENERATION_KEY to generation))
-                .build()
-            if (!StandaloneRuntime.registerAutomationWork(generation) {
-            WorkManager.getInstance(appContext).enqueueUniqueWork(
-                // Repeated Start taps must never cancel a healthy 14K+ job.
-                LibraryAutomationWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request,
-            ).result.get()
-            }) return@withAutomationAdmission
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    lastActionMessage = if (waitingForKnowledge)
-                        "Analysis queued; awaiting safe Knowledge reconciliation."
-                    else if(waitingForModel) "Analysis queued; preparing the visual model."
-                    else if (resume) "Automation resumed." else "Automation queued.",
+                _uiState.update { it.copy(
                     errorMessage = null,
-                )
+                    lastActionMessage = when (result) {
+                        AutomationAdmission.Outcome.ACTIVE -> "Already processing the saved artwork selection."
+                        AutomationAdmission.Outcome.QUEUED -> "Artwork processing scheduled."
+                        else -> "Artwork controls changed. Showing the current selection."
+                    },
+                ) }
+            } finally {
+                automationStartActive.set(false)
+                publishAutomationProgress()
+                refreshAutomationHeartbeat()
             }
-            refreshLocalAiStateInternal()
-            }
-            } finally { automationStartActive.set(false) }
         }
+    }
+
+    private fun publishAutomationProgress() {
+        val status = StandaloneRuntime.automationProgress()
+        _uiState.update { it.copy(aiOverview = AutomationSnapshotPolicy.merge(it.aiOverview, status)) }
     }
 
     fun pauseLibraryAutomation(context: Context) {
@@ -1401,7 +1297,7 @@ class AppViewModel : ViewModel() {
             if (!StandaloneRuntime.finishAutomationControl(generation) {
             manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
             manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
-            val current = StandaloneRuntime.automationStatus()
+            val current = StandaloneRuntime.automationProgress()
             com.ailm.android.workers.AutomationNotificationReceiver.showPausedNotification(appContext,
                 (current["automation_processed"] as? Number)?.toInt() ?: 0,
                 (current["automation_total"] as? Number)?.toInt() ?: 0)
@@ -1409,7 +1305,7 @@ class AppViewModel : ViewModel() {
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(lastActionMessage = "Automation paused; checkpoint retained.")
             }
-            refreshLocalAiStateInternal()
+            publishAutomationProgress()
         }
     }
 
@@ -1441,7 +1337,7 @@ class AppViewModel : ViewModel() {
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(lastActionMessage = "Automation stopped; checkpoint retained.", errorMessage = null)
             }
-            refreshLocalAiStateInternal()
+            publishAutomationProgress()
         }
     }
 

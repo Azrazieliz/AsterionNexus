@@ -282,33 +282,18 @@ fun ScreenScaffold(
 
     // Notification permission belongs to the explicit Start/Reprocess action,
     // never to Activity.onCreate or the branded opening animation.
-    var pendingFailedOnly by rememberSaveable { mutableStateOf(false) }
-    var pendingAutomationForceAll by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
-        val forceAll = pendingAutomationForceAll
-        pendingAutomationForceAll = null
-        if (forceAll != null) {
-            // Android may deny notifications; the in-app pause/stop controls
-            // remain available, and the user's action still runs.
-            appViewModel.startLibraryAutomation(
-                context, forceAll = forceAll, restartFromBeginning = forceAll, failedOnly = pendingFailedOnly,
-            )
-        }
-    }
+    ) { }
     val startAutomationWithPermission: (Boolean, Boolean) -> Unit = { forceAll, failedOnly ->
-        pendingFailedOnly = failedOnly
+        appViewModel.startLibraryAutomation(
+            context, forceAll = forceAll, restartFromBeginning = forceAll, failedOnly = failedOnly,
+        )
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
         ) {
-            pendingAutomationForceAll = forceAll
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            appViewModel.startLibraryAutomation(
-                context, forceAll = forceAll, restartFromBeginning = forceAll, failedOnly = pendingFailedOnly,
-            )
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
     }
 
@@ -4754,12 +4739,12 @@ private fun AiAutomationScreen(
                 ) {
                     Button(
                         onClick = if (paused) onResumeAutomation else onStartAutomation,
-                        enabled = !active && (ready || preparing),
+                        enabled = !active,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(when {
-                            !ready -> if (preparing) "Queue analysis" else "Analysis unavailable"
                             paused -> "Resume"
+                            !ready -> if (preparing) "Queue analysis" else "Check library"
                             else -> "Start analysis"
                         })
                     }
