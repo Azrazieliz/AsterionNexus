@@ -344,7 +344,20 @@ class LibraryAutomationWorker(
             }
             if (!StandaloneRuntime.automationRunIsCurrent(generation))
                 return Result.success()
-            val forceAll = inputData.getBoolean(FORCE_ALL_KEY, false)
+            val admitted = StandaloneRuntime.automationCheckpoint()
+            if (admitted["checkpoint_present"] != true) {
+                // Older workers carry no epoch. Adopt their recorded scope
+                // once, before any cursor or native result can be published.
+                check(generation == 0L) { "Automation selection unavailable." }
+                if (!StandaloneRuntime.resetAutomationCheckpoint(
+                        inputData.getBoolean(FORCE_ALL_KEY, false),
+                        failedOnly = admitted["failed_only"] == true, expectedGeneration = generation,
+                    )) return Result.success()
+            }
+            val scope = StandaloneRuntime.automationCheckpoint()
+            val forceAll = scope["force_all"] == true
+            check(!forceAll || scope["failed_only"] != true) { "Conflicting saved processing scopes." }
+            AutomationSourcePolicy.cursor(scope)
             fun holdForReadiness(readiness: Map<String, Any>, decision: AutomationStartPolicy.Decision): Result {
                 val current = StandaloneRuntime.automationProgress()
                 val retry = AutomationStartPolicy.isDeferred(decision)
@@ -370,19 +383,23 @@ class LibraryAutomationWorker(
                 )) return Result.success()
                 return if (retry) Result.retry() else Result.failure()
             }
-            val startupReadiness = StandaloneRuntime.automationReadiness()
-            val startDecision = AutomationStartPolicy.decide(startupReadiness)
+            // On a cold process, initial migration can outlive a worker
+            // that returns retry immediately. Stay alive for a bounded wait,
+            // then let WorkManager retry without consuming a single image.
+            if (StandaloneRuntime.automationMigrationActive()) {
+                val prior = StandaloneRuntime.automationProgress()
+                safeForeground((prior["automation_processed"] as Number).toInt(),
+                    (prior["automation_total"] as Number).toInt(), "Checking the artwork library")
+                val until = SystemClock.elapsedRealtime() + 60_000L
+                while (StandaloneRuntime.automationMigrationActive() && SystemClock.elapsedRealtime() < until) {
+                    if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
+                    delay(500L)
+                }
+                if (StandaloneRuntime.automationMigrationActive())
+                    return holdForReadiness(emptyMap(), AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE)
+            }
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            if (!AutomationStartPolicy.allowsCatalogue(startDecision))
-                return holdForReadiness(startupReadiness, startDecision)
-
-            // The one-time legacy requeue updates review state, unlike
-            // metadata reconciliation. Run it only on a ready generation
-            // before counting; explicit Pause/Stop fences the write.
-            if (AutomationStartPolicy.allowsImageAnalysis(startDecision) &&
-                !StandaloneRuntime.registerAutomationWork(generation) {
-                    StandaloneRuntime.repairLegacyIncompleteAutomationStates()
-                }) return Result.success()
+            StandaloneRuntime.beginDeferredBundledModelSetup()
             // Start's exact scope and queued intent are already durable. A
             // lengthy cloud metadata scan therefore survives process death,
             // and cannot be mistaken for an analysed image or empty library.
@@ -404,7 +421,7 @@ class LibraryAutomationWorker(
                     skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
                     message = message,
                 )
-                if (!catalogStatus("Preparing the authorised artwork catalogue; no image attempted."))
+                if (!catalogStatus("Updating the authorised artwork catalogue. Saved analysis results retained."))
                     return Result.success()
                 safeForeground((current["automation_processed"] as? Number)?.toInt() ?: 0,
                     (current["automation_total"] as? Number)?.toInt() ?: 0,
@@ -439,17 +456,33 @@ class LibraryAutomationWorker(
                     prepared = catalogueComplete))
                     return Result.success()
             }
-            // Review-state repair and its allocation count belong to a
-            // ready pass. If this pass was admitted before model readiness,
-            // keep its metadata checkpoint and retry the same generation.
-            if (!AutomationStartPolicy.allowsImageAnalysis(startDecision))
-                return holdForReadiness(startupReadiness, startDecision)
-
+            // A missing model must never stop discovery of the remaining
+            // pages. When intake advances, continue its exact cursor without
+            // escalating the backoff for successful metadata work.
+            StandaloneRuntime.invalidateAutomationReadiness()
             val afterCatalogue = StandaloneRuntime.automationReadiness()
             val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision))
+            if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
+                if (catalogueContinuation && imageDecision != AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
+                    val current = StandaloneRuntime.automationProgress()
+                    if (!StandaloneRuntime.updateAutomationStatus(
+                        status = "queued", expectedGeneration = generation,
+                        total = (current["automation_total"] as Number).toInt(),
+                        processed = (current["automation_processed"] as Number).toInt(),
+                        failed = (current["automation_failed"] as Number).toInt(),
+                        review = (current["automation_review"] as Number).toInt(),
+                        skipped = (current["automation_skipped"] as Number).toInt(),
+                        message = "Continuing Library indexing. " + afterCatalogue["message"].toString(),
+                    )) return Result.success()
+                    continuePass(generation, forceAll)
+                    return Result.success()
+                }
                 return holdForReadiness(afterCatalogue, imageDecision)
+            }
+            if (!StandaloneRuntime.registerAutomationWork(generation) {
+                    StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+                }) return Result.success()
 
             StandaloneRuntime.resetActiveAutomationInferenceCancellation()
             // The generic queue can hold >2.8 GiB of reservations while OCR
@@ -536,14 +569,7 @@ class LibraryAutomationWorker(
                 if(!cataloguePrepared&&catalogueContinuation){
                     // Continue the exact retained metadata cursor now; a
                     // bounded scan slice is not the end of automation.
-                    val next=OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                        .setInputData(workDataOf(FORCE_ALL_KEY to forceAll,GENERATION_KEY to generation))
-                        .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL,30L,java.util.concurrent.TimeUnit.SECONDS)
-                        .build()
-                    if(!StandaloneRuntime.registerAutomationWork(generation){
-                        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                            UNIQUE_WORK_NAME,ExistingWorkPolicy.APPEND_OR_REPLACE,next).result.get()
-                    })return Result.success()
+                    if (!continuePass(generation, forceAll)) return Result.success()
                     status("queued","Retained catalogue and image checkpoints saved; continuing incremental discovery.")
                     return Result.success()
                 }
@@ -552,6 +578,21 @@ class LibraryAutomationWorker(
                 // A keyset cursor can miss a new or changed row behind
                 // it. Inspect ordinary eligibility independently of a forced
                 // or failed-only run. Never allocate the remaining ID set.
+                val originalTotal = total
+                if (cataloguePrepared && processed != total) {
+                    // New rows, disabled roots or a receipt persisted before a
+                    // crash can change a pass's size. Recount this exact suffix
+                    // rather than looping forever on an obsolete denominator.
+                    val suffix = StandaloneRuntime.countAutomationPass(
+                        forceAll, checkpoint["failed_only"] == true, pass,
+                    )
+                    total = Math.addExact(processed, suffix)
+                    if (suffix > 0) {
+                        if (continuePass(generation, forceAll))
+                            status("queued", "Catalogue changed. Continuing with $suffix eligible originals.")
+                        return Result.success()
+                    }
+                }
                 val remaining=if(cataloguePrepared && failed==0 && skipped==0)
                     StandaloneRuntime.countAutomationImages(forceAll=false,failedOnly=false) else 0
                 val live=StandaloneRuntime.automationStatus()
@@ -565,12 +606,17 @@ class LibraryAutomationWorker(
                     "Attempted $processed of $total. Completed $completed, referred $review, failed $failed, deferred $skipped."
                 val message=when {
                     !cataloguePrepared -> "Catalogue preparation remains incomplete. $counts Reconciliation remains scheduled."
-                    processed!=total -> "The eligible catalogue changed. $counts Reconciliation remains scheduled."
+                    originalTotal!=total -> "The eligible catalogue changed from $originalTotal to $total. $counts"
                     remaining>0 -> "$counts $remaining eligible for the next scheduled pass."
                     processed==0 -> "No new artwork attempted. Discovery remains scheduled."
                     else -> counts
                 }
                 status(label, message)
+                // Rows inserted or changed behind the main cursor are a new
+                // pass. Wake discovery promptly rather than waiting 15 minutes.
+                if (label == "more_pending") StandaloneRuntime.registerAutomationWork(generation) {
+                    requestLibraryDiscovery(applicationContext)
+                }
                 return Result.success()
             }
 
@@ -603,36 +649,9 @@ class LibraryAutomationWorker(
                     "ai_queue_busy_retry attempt=$runAttemptCount; keeping image cursor")
                 return Result.retry()
             }
-            if (checkpoint["probed"] != true) {
-                if (nativeResourcePressure()) return deferForResources(firstBatch.first().imageId)
-                status("running", "Checking image access before processing the first artwork.")
-                var probe = runInterruptible(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(firstBatch.map { it.imageId }) }
-                if (probe["ready"] != true && probe["recoverable"] == true) {
-                    // Never restart a retained folder because an initial
-                    // sample is unavailable. Per-original checks and the
-                    // incremental catalogue own recovery.
-                    probe=probe+mapOf("message" to
-                        "Initial source sample unavailable; retained catalogue and per-original recovery continue.")
-                }
-                val problem = probe["status"]?.toString().orEmpty()
-                if (AutomationSourcePolicy.unavailable(problem)) {
-                    outage = problem
-                    if (nextBatch(1).isEmpty()) return waitForSource(outage)
-                    status("running", "TeraBox is unavailable. Checking other originals; cloud progress kept.")
-                } else if (probe["ready"] == true) {
-                    if (!StandaloneRuntime.markAutomationProbeComplete(generation)) return Result.success()
-                } else if (probe["recoverable"] == true) {
-                    // A small inaccessible source sample cannot establish that
-                    // every later image is unavailable. The real per-image
-                    // workflow validates source access and records each failure.
-                    status("running", "Initial source sample unavailable; checking eligible originals individually.")
-                } else {
-                    status("failed", probe["message"]?.toString().orEmpty().ifBlank { "Automation preflight failed." },
-                        (probe["image_id"] as? Number)?.toInt() ?: 0)
-                    return Result.failure()
-                }
-            }
-
+            // The real per-item path stages, hashes and decodes each
+            // original once. A separate sample probe would fetch an original
+            // twice and could stall all later rows behind one broken source.
             val startedAt = SystemClock.elapsedRealtime()
             var lastNotification = 0L
             var imagesThisWorker = 0
@@ -663,7 +682,22 @@ class LibraryAutomationWorker(
                         }.onFailure { Log.w("AsterionAutomation", "Progress notification unavailable", it) }
                     }
                     val result = runInterruptible(Dispatchers.IO) {
-                        StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to imageId, "automation_generation" to generation))
+                        val selected = StandaloneRuntime.nexusRatingSource(imageId)
+                        if (selected == null || selected.uri != candidate.uri) {
+                            mapOf("ok" to false, "status" to "source_identity_conflict", "automation_skipped" to 1)
+                        } else try {
+                            StandaloneRuntime.runAutomationOriginal(imageId, generation, selected)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (interrupted: InterruptedException) {
+                            throw interrupted
+                        } catch (database: android.database.sqlite.SQLiteException) {
+                            // A storage fault is not an outcome for this image.
+                            throw database
+                        } catch (failure: Exception) {
+                            if (isStopped || Thread.currentThread().isInterrupted) throw failure
+                            StandaloneRuntime.recordAutomationException(imageId, selected, generation, failure)
+                        }
                     }
                     // The cancellation path is asynchronous. An in-flight
                     // native call can finish after Stop was clicked; never
@@ -776,15 +810,7 @@ class LibraryAutomationWorker(
             } else {
                 // Chain a bounded continuation. Each WorkRequest runs for a short
                 // timeslice; WorkManager persists the chain across app process death.
-                val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                    .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation))
-                    .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30L, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                if (!StandaloneRuntime.registerAutomationWork(generation) {
-                WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                    UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next,
-                ).result.get()
-                }) return Result.success()
+                if (!continuePass(generation, forceAll)) return Result.success()
                 status("running", "Checkpoint saved at $processed / $total; next automation batch queued.")
                 Result.success()
             }
@@ -822,6 +848,18 @@ class LibraryAutomationWorker(
                 runCatching { StandaloneRuntime.resumeAiQueueAfterAutomation() }
             }
             automationExecutionGate.unlock()
+        }
+    }
+
+    private fun continuePass(generation: Long, forceAll: Boolean): Boolean {
+        val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
+            .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation))
+            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30L, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        return StandaloneRuntime.registerAutomationWork(generation) {
+            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next,
+            ).result.get()
         }
     }
 

@@ -72,7 +72,8 @@ internal class FusionResolutionStore(
         forceAll -> "i.active = 1"
         else -> """
             i.active = 1 AND (
-                fp.image_id IS NULL OR s.image_id IS NULL OR
+                s.image_id IS NULL OR
+                (fp.image_id IS NULL AND (s.state <> 'review_pending' OR s.updated_at_ms < i.scanned_at_ms)) OR
                 fp.source_modified_ms<>COALESCE(i.modified_at_ms,i.last_modified_ms,0) OR
                 (fp.source_modified_ms IS NULL AND fp.updated_at_ms<i.scanned_at_ms) OR
                 (i.size_bytes>0 AND fp.source_size_bytes<>i.size_bytes) OR
@@ -303,7 +304,7 @@ internal class FusionResolutionStore(
             "SELECT COALESCE(modified_at_ms, last_modified_ms, 0) FROM images WHERE image_id = ? LIMIT 1",
             arrayOf(imageId.toString()),
         ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
-        database.writableDatabase.insertWithOnConflict(
+        val stored = database.writableDatabase.insertWithOnConflict(
             "fusion_automation_state",
             null,
             ContentValues().apply {
@@ -318,6 +319,7 @@ internal class FusionResolutionStore(
             },
             SQLiteDatabase.CONFLICT_REPLACE,
         )
+        check(stored != -1L) { "Could not persist artwork processing outcome." }
     }
 
     fun correctedSubjectIdentities(imageId: Int): Map<Int, String> =

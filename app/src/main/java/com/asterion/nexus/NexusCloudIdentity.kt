@@ -54,7 +54,7 @@ object NexusCloudIdentity{
         val bound=current()
         val revision=bound.revision
         val remote=NexusCloudOperations.Remote(scope,revision.objectId,path,revision.size,bound.md5)
-        check(remote.bytes in 1..256L*1024*1024){"Original is empty or exceeds analysis staging limit"}
+        check(remote.bytes > 0){"Original is empty"}
         val store=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore()
         fun checkBinding(){
             check(!store.hasSourceConflict(imageId)&&store.matchesOriginal(imageId,scope,path,remote.fsId,remote.md5)){

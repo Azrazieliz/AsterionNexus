@@ -2154,6 +2154,18 @@ object StandaloneRuntime {
         finally { autonomousImageGate.unlock() }
     }
 
+    internal fun runAutomationOriginal(
+        imageId: Int, generation: Long, selected: NexusRatingSource,
+    ): Map<String, Any> {
+        autonomousImageGate.lockInterruptibly()
+        try {
+            if (!selected.matchesRevision(nexusRatingSource(imageId))) return automationFingerprintSourceChanged()
+            return runAutonomousImageWorkflowLocked(
+                mapOf("image_id" to imageId, "automation_generation" to generation), selected,
+            )
+        } finally { autonomousImageGate.unlock() }
+    }
+
     /** Recheck after waiting for the analysis gate and at each existing
      * cancellation boundary. A reused catalogue id is not a selection. */
     fun runSelectedArtworkWorkflow(imageId:Int,pinned:NexusRatingSource):Map<String,Any> {
@@ -3775,16 +3787,6 @@ object StandaloneRuntime {
         }
     }
 
-    fun markAutomationProbeComplete(expectedGeneration: Long): Boolean {
-        ensureInitialized()
-        return automationRuns.mutate(expectedGeneration) {
-        check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(AUTOMATION_PROBED_KEY, true).commit()) {
-            "Could not save automation probe checkpoint."
-        }
-        }
-    }
-
     /** Record both an actual intake attempt and its verified completion.
      * Partial intake permits independent eligible work without certifying the
      * catalogue as complete. Pause/Stop still invalidate late publications. */
@@ -3987,89 +3989,29 @@ object StandaloneRuntime {
         }
     }
 
-    fun probeAutomationExecution(imageIds: List<Int>): Map<String, Any> {
-        ensureInitialized()
-        if (imageIds.isEmpty()) {
-            return mapOf(
-                "ready" to true,
-                "image_id" to 0,
-                "message" to "No images require automation.",
-            )
-        }
+    /** A cold worker starts in the same process as reference reconciliation.
+     * Hold catalogue writes only while that migration owns the database.
+     * Visual model checks are independent of metadata discovery. */
+    internal fun automationMigrationActive() = fusionMigrationProblem == "preparing"
 
-        var probeImageId = 0
-        var probeStagedPath = ""
-        var lastProbeStatus = "no_candidate"
-        var checkedCandidates = 0
-        val probeCandidates = buildList {
-            // Prefer the newest scanned rows: old database rows are the most
-            // likely to contain stale SAF document URIs after app upgrades.
-            addAll(imageIds.asReversed().take(512))
-            addAll(imageIds.take(64))
-        }.distinct()
-        for (imageId in probeCandidates) {
-            val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-            if (record == null) {
-                lastProbeStatus = "missing_record"
-                continue
+    /** A malformed record or provider exception may not poison a whole
+     * keyset. Persist an exact per-original outcome before advancing it. */
+    internal fun recordAutomationException(
+        imageId: Int, expected: NexusRatingSource, generation: Long, failure: Exception,
+    ): Map<String, Any> {
+        val message = "Artwork analysis interrupted by ${failure.javaClass.simpleName}. Original kept for retry."
+        return commitAutomationResult(generation) {
+            database.writableDatabase.transaction(exclusive = false) {
+                if (!expected.matchesRevision(nexusRatingSource(imageId))) return@transaction automationFingerprintSourceChanged()
+                resolutionStore.recordProcessing(imageId, ReviewProcessing.Attempt(
+                    "runtime_failure", ReviewProcessing.revision(imageId, expected), emptySet(),
+                    mapOf("analysis" to "exception"), message,
+                ))
+                resolutionStore.markAutomationState(imageId, "retry_required", false, false, true, message)
+                mapOf("ok" to false, "status" to "runtime_failure", "automation_state" to "retry_required",
+                    "automation_failure_signature" to failure.javaClass.simpleName)
             }
-            checkedCandidates += 1
-
-            // This is deliberately a lightweight readability probe. The old
-            // preflight hashed and decoded every candidate before AI could
-            // even start, so stale rows could block an otherwise healthy
-            // library. The full integrity fingerprint still runs per image in
-            // the real workflow.
-            val staging = if (requiresAiStaging(record.uri)) {
-                stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
-            } else null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            val readable = runCatching {
-                val stream = staging?.file?.inputStream() ?: if (staging == null) {
-                    storageProvider.openInputStream(record.uri)
-                } else null
-                stream?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                bounds.outWidth > 0 && bounds.outHeight > 0
-            }.getOrDefault(false)
-            if (readable) {
-                probeImageId = imageId
-                probeStagedPath = staging?.file?.absolutePath.orEmpty()
-                lastProbeStatus = "ready"
-                break
-            }
-            staging?.file?.delete()
-            lastProbeStatus = staging?.errorCode?.ifBlank { "unreadable" } ?: "unreadable"
-            // Never make 16 attempts against a known-unreachable cloud host.
-            // This probe did not process an image; no cursor is consumed.
-            if (AutomationSourcePolicy.unavailable(lastProbeStatus)) break
-        }
-        if (probeImageId <= 0) {
-            return mapOf(
-                "ready" to false,
-                "recoverable" to true,
-                "image_id" to 0,
-                "stage" to "image_input",
-                "status" to lastProbeStatus,
-                "checked_candidates" to checkedCandidates,
-                "message" to "No readable current image URI was found in the automation sample. Asterion will refresh the enabled library folders once and retry automatically.",
-            )
-        }
-
-        // Full Qwen inference in the preflight took 13+ minutes and was then
-        // performed again for the SAME image without advancing the checkpoint.
-        // The readiness check above has already checked model availability,
-        // and this preflight has verified real source readability. Run the
-        // expensive models ONCE in the checkpointed image workflow below.
-        if (probeStagedPath.isNotBlank()) {
-            runCatching { java.io.File(probeStagedPath).delete() }
-        }
-        return mapOf(
-            "ready" to true,
-            "image_id" to probeImageId,
-            "stage" to "image_input",
-            "status" to "readable",
-            "message" to "Image source verified. Running AI on the first queued image.",
-        )
+        } ?: return interruptedAutomationResult()
     }
 
     fun automationGeneration(): Long {
@@ -7828,6 +7770,12 @@ object StandaloneRuntime {
         }
         return try {
             val parsed = Uri.parse(sourceUri)
+            // Bound the working set by available storage, never by a fixed
+            // image size. Leave room for SQLite and control checkpoints.
+            val reserve = 8L * 1024L * 1024L
+            val available = directory.usableSpace
+            if (available > 0 && expectedBytes > 0 && expectedBytes > available - reserve)
+                return failed("insufficient_staging_storage")
             val digest = MessageDigest.getInstance("SHA-256")
             val sourceStream = if (parsed.scheme.isNullOrBlank()) {
                 File(sourceUri).inputStream()
@@ -7838,6 +7786,7 @@ object StandaloneRuntime {
                 target.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var bytes = 0L
+                    var nextSpaceCheck = 0L
                     while (true) {
                         if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
                         val n = input.read(buffer)
@@ -7845,8 +7794,9 @@ object StandaloneRuntime {
                         if (n == 0) throw java.io.IOException("provider_zero_length_read")
                         bytes += n.toLong()
                         if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
-                        if (bytes > 256L * 1024L * 1024L) {
-                            throw java.io.IOException("source_exceeds_safe_stage_limit")
+                        if (bytes >= nextSpaceCheck) {
+                            if (directory.usableSpace in 1..reserve) return failed("insufficient_staging_storage")
+                            nextSpaceCheck = bytes + 1024L * 1024L
                         }
                         // Hash the same exact bytes already being copied to
                         // the staging file. The old separate SHA re-open
@@ -7874,7 +7824,6 @@ object StandaloneRuntime {
             failed(when {
                 Thread.currentThread().isInterrupted -> "interrupted"
                 error is ArtworkOriginalIntegrityException -> AutomationSourcePolicy.INTEGRITY
-                error.message == "source_exceeds_safe_stage_limit" -> "source_exceeds_256mib_staging_cap"
                 error.message == "provider_zero_length_read" -> "provider_zero_length_read"
                 else -> AutomationSourcePolicy.transportFailure(sourceUri, error) ?: "provider_io_failure"
             }, error)

@@ -93,6 +93,9 @@ internal object AutomationStartPolicy {
         return when {
             result["status"] == "interrupted" -> ImageOutcome.INTERRUPTED
             ((result["automation_skipped"] as? Number)?.toInt() ?: 0) > 0 -> ImageOutcome.DEFERRED
+            // Decoding may legitimately fail while the original is retained
+            // and its Review referral was successfully persisted.
+            state == "review_pending" && workflow?.get("queued_for_review") == true -> ImageOutcome.REVIEW
             result["ok"] != true || state == "retry_required" ||
                 (organization?.get("ok") == false &&
                     route !in setOf("skipped", "unchanged", "waiting_for_knowledge")) -> ImageOutcome.FAILED
