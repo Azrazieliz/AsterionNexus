@@ -47,12 +47,68 @@ class NexusCanvasActivity:ComponentActivity(){
             val unavailable="This image route could not be reopened. No image was started."
             if(pin==null)CanvasUnavailable(unavailable)
             else when(route){
-                NexusImageEntry.SIGNED_INPUT_UNAVAILABLE->CanvasUnavailable(NexusImageEntry.SIGNED_INPUT_NOTICE,pin.profile,project)
+                NexusImageEntry.SIGNED_TASK->SignedCanvas(pin,project.orEmpty())
                 NexusImageEntry.MANUAL,NexusImageEntry.REVIEWED->CanvasForm(pin,permit)
                 NexusImageEntry.INVALID->CanvasUnavailable(unavailable)
             }
         }}
     }
+    @Composable private fun SignedCanvas(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        var reload by remember(pin,project){mutableIntStateOf(0)}
+        var choices by remember(pin,project){mutableStateOf<NexusSignedCanvas.Choices?>(null)}
+        var selection by remember(pin,project,reload){mutableStateOf<NexusSignedCanvas.Task?>(null)}
+        var saved by remember(pin,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+        var status by remember(pin,project){mutableStateOf("")}
+        var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
+        DisposableEffect(pin,project){onDispose{active?.cancel()}}
+        LaunchedEffect(pin,project,reload){
+            val scan=CancellationSignal()
+            choices=null
+            try{choices=runInterruptible(Dispatchers.IO){NexusSignedCanvas.choices(applicationContext,pin.profile,project,scan)}}
+            catch(stop:CancellationException){throw stop}
+            catch(_:Exception){status="Could not open the retained Knowledge list."}
+            catch(_:LinkageError){status="The admitted native runtime is not available."}
+            finally{scan.cancel()}
+        }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Workspace")}
+            Text(if(pin.profile=="E01")"Create an anime image" else "Create a realistic image",style=MaterialTheme.typography.headlineSmall)
+            val listing=choices
+            if(listing==null&&status.isBlank())Text("Checking signed Knowledge…")
+            else if(listing!=null && listing.tasks.isEmpty())Text("No compatible signed creation instruction for this edition was found.")
+            if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. An embedded edit or structured scene cannot be run as a new image.")
+            for(task in listing?.tasks.orEmpty()){
+                val label=task.title+" · "+task.pin.revision.take(10)+" · "+task.width+" × "+task.height
+                OutlinedButton(enabled=active==null,onClick={selection=task;saved=null;status=""}){
+                    Text(if(selection==task)"Selected: "+label else label)
+                }
+            }
+            val chosen=selection
+            Button(enabled=chosen!=null && active==null,onClick={
+                if(chosen==null || active!=null)return@Button
+                val signal=CancellationSignal();active=signal;saved=null;status="Opening the signed task and image edition…"
+                scope.launch{
+                    try{
+                        val result=withContext(Dispatchers.IO){NexusSignedCanvas.run(applicationContext,pin,project,chosen,signal)}
+                        signal.throwIfCanceled();saved=result;status="Image saved."
+                    }catch(stop:CancellationException){signal.cancel();throw stop}
+                    catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows are retained." else e.message?:"Could not create this image."}
+                    catch(_:LinkageError){status="The admitted native runtime is not available."}
+                    finally{if(active===signal)active=null}
+                }
+            }){Text("Run")}
+            if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
+            if(status.isNotBlank())Text(status)
+            saved?.let{result->
+                Button(onClick={startActivity(NexusExecutableResultsActivity.focus(this@NexusCanvasActivity,NexusResultIndex.media(result)))}){Text("Open saved image")}
+            }
+            TextButton(enabled=active==null,onClick={status="";reload++}){Text("Refresh Knowledge")}
+            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,pin.profile,project))}){Text("Saved images")}
+        }
+    }
+
     @Composable private fun CanvasUnavailable(message:String,profile:String?=null,project:String?=null){
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){

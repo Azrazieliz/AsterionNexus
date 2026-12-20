@@ -388,6 +388,7 @@ internal object NexusProgressiveCanvas {
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
             selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,
             retainedEdit:NexusCanvasOriginal?=null,onSaved:((NexusIntegratedResults.Saved)->Unit)?=null,
+            signedSource:NexusPrivateReviewSource.Binding?=null,
             progress:(String)->Unit){
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
@@ -427,6 +428,11 @@ internal object NexusProgressiveCanvas {
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
+        signedSource?.let{task->
+            require(permit==null&&measurement==null&&task.kind in setOf("knowledge","first")&&task.profile in setOf("K01","K02","K03","K04"))
+            record.put("signedTask",JSONObject().put("namespace",task.namespace).put("profile",task.profile)
+                .put("revision",task.revision).put("sha256",task.sha).put("bytes",task.bytes))
+        }
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)

@@ -10,7 +10,7 @@ public class NexusImageEntryTest {
         assertFalse(NexusImageEntry.applies("E03"));
         assertFalse(NexusImageEntry.applies("K01"));
         assertFalse(NexusImageEntry.applies(null));
-        assertSame(NexusImageEntry.SIGNED_INPUT_UNAVAILABLE, NexusImageEntry.from(true, false, false));
+        assertSame(NexusImageEntry.SIGNED_TASK, NexusImageEntry.from(true, false, false));
         assertSame(NexusImageEntry.INVALID, NexusImageEntry.from(true, true, true));
     }
 
