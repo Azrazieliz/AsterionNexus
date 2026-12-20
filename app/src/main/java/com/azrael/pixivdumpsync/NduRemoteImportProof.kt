@@ -18,6 +18,13 @@ internal object NduRemoteImportProof {
         return revision
     }
 
+    /** Evidence can strengthen after the range check. Only the same pinned
+     * object may contribute a digest; never erase or replace a prior digest. */
+    fun confirm(selection:FgCloudRevision.Selection,browser:JSONObject):FgCloudRevision.Selection{
+        selection.requireDetails(browser)
+        return selection.withObservedChecksum(FgCloudRevision.checksum(browser.opt("md5") as? String))
+    }
+
     /** Legacy history is not migrated into a fabricated browser grant. */
     fun retained(browser:String?,savedBrowser:String?,path:String?,size:Long,fsId:Long,
                  seconds:Long,checksum:String?):FgCloudRevision.Selection? =

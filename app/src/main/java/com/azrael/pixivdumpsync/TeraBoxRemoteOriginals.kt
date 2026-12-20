@@ -552,11 +552,11 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                             check(cloud.readRange(selection.path,0L,bytes,selection.size,selection).size==bytes){
                                 "Matching TeraBox original cannot be reopened"
                             }
-                            selection.requireDetails(cloud.selectedFileDetails(selection.path))
+                            val verified=NduRemoteImportProof.confirm(selection,cloud.selectedFileDetails(selection.path))
                             check(cloud.sameAuthorizedSession(lease.browserScope,lease.token)){
                                 "Browsing and upload accounts no longer match"
                             }
-                            receipt.copy(remoteModifiedSeconds=selection.modified/1000L,remoteMd5=selection.md5)
+                            receipt.copy(remoteModifiedSeconds=verified.modified/1000L,remoteMd5=verified.md5)
                         }else receipt
                         if(cancelled())break
                         if(update(account,job,"VERIFIED",job.taskId,
