@@ -44,7 +44,7 @@ object AsterionDownloadIPC {
 data class InterAppRequest(val id:String,val url:String,val category:String,
     val name:String,val sender:String,val attempts:Int)
 class InterAppDownloadDb(context:Context):
-    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,4){
+    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,5){
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE requests(
             id TEXT PRIMARY KEY,secret TEXT NOT NULL,
@@ -52,7 +52,7 @@ class InterAppDownloadDb(context:Context):
             state TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,
             retry_after INTEGER NOT NULL DEFAULT 0,last_update INTEGER NOT NULL,
             message TEXT,download_id INTEGER NOT NULL DEFAULT 0,
-            video_transfer_secret TEXT,cloud_original_id TEXT)""")
+            video_transfer_secret TEXT,cloud_original_id TEXT,cloud_account_scope TEXT)""")
     }
     override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){
         if(a<2)db.execSQL(
@@ -61,6 +61,8 @@ class InterAppDownloadDb(context:Context):
             "ALTER TABLE requests ADD COLUMN video_transfer_secret TEXT")
         if(a<4)db.execSQL(
             "ALTER TABLE requests ADD COLUMN cloud_original_id TEXT")
+        if(a<5)db.execSQL(
+            "ALTER TABLE requests ADD COLUMN cloud_account_scope TEXT")
     }
     fun attachTransfer(id:String,downloadId:Long){
         val cv=ContentValues().apply{put("download_id",downloadId)}
@@ -70,22 +72,28 @@ class InterAppDownloadDb(context:Context):
         writableDatabase.update("requests",ContentValues().apply{put("download_id",current)},
             "download_id=? AND state IN ('PENDING','RETRY','QUEUED')",arrayOf(previous.toString()))
     }
-    fun attachCloud(id:String,originalId:String){
-        require(originalId.matches(Regex("[0-9a-f]{64}")))
-        writableDatabase.update("requests",ContentValues().apply{
-            put("cloud_original_id",originalId)
-        },"id=? AND state IN ('PENDING','RETRY')",arrayOf(id))
+    /** Set before remote reservation. Restart/retry cannot keep the URL
+     * while silently changing the only account whose receipt may answer. */
+    fun pinCloud(id:String,originalId:String,accountScope:String){
+        require(originalId.matches(Regex("[0-9a-f]{64}"))&&accountScope.isNotBlank())
+        val pinned=writableDatabase.update("requests",ContentValues().apply{
+            put("cloud_original_id",originalId);put("cloud_account_scope",accountScope)
+        },"id=? AND state IN ('PENDING','RETRY') AND "+
+            "((cloud_original_id IS NULL AND cloud_account_scope IS NULL) OR "+
+                "(cloud_original_id=? AND cloud_account_scope=?))",arrayOf(id,originalId,accountScope))
+        if(pinned!=1)throw OriginalAccessException(OriginalAccessCause.SIGN_IN,
+            "The original TeraBox account or saved selection changed")
     }
     data class CloudTransfer(val requestId:String,val originalId:String,
-                             val sender:String)
+                             val sender:String,val accountScope:String)
     fun inFlightCloud(limit:Int=500):List<CloudTransfer>{
         val results=ArrayList<CloudTransfer>()
         readableDatabase.rawQuery(
-            "SELECT id,cloud_original_id,sender FROM requests WHERE "+
-                "state='QUEUED' AND cloud_original_id IS NOT NULL LIMIT ?",
+            "SELECT id,cloud_original_id,sender,cloud_account_scope FROM requests WHERE "+
+                "state='QUEUED' AND cloud_original_id IS NOT NULL AND COALESCE(cloud_account_scope,'')<>'' LIMIT ?",
             arrayOf(limit.coerceIn(1,1000).toString())).use{c->
             while(c.moveToNext())results+=CloudTransfer(
-                c.getString(0),c.getString(1),c.getString(2))
+                c.getString(0),c.getString(1),c.getString(2),c.getString(3))
         }
         return results
     }
@@ -151,11 +159,17 @@ class InterAppDownloadDb(context:Context):
                 remove("id")
                 put("attempts",0);put("retry_after",0);put("download_id",0)
                 putNull("message");putNull("video_transfer_secret")
-                putNull("cloud_original_id")
             }
-            db.update("requests",retry,
-                "id=? AND state IN ('NEEDS_AUTH','ERROR','WAITING_APPROVAL','CANCELLED')",
-                arrayOf(id))
+            val eligible="id=? AND state IN ('NEEDS_AUTH','ERROR','WAITING_APPROVAL','CANCELLED')"
+            db.beginTransactionNonExclusive()
+            try{
+                // The user explicitly reselected this terminal request.
+                // Discard only an unscoped legacy reference, not a real pin.
+                db.execSQL("UPDATE requests SET cloud_original_id=NULL,cloud_account_scope=NULL WHERE "+
+                    eligible+" AND COALESCE(cloud_account_scope,'')=''",arrayOf(id))
+                db.update("requests",retry,eligible,arrayOf(id))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
         return id
     }
@@ -334,10 +348,10 @@ object AsterionDownloadWorker {
             val cloudJobs=db.inFlightCloud()
             if(cloudJobs.isNotEmpty())TeraBoxRemoteQueue(context).use{cloud->
                 for(job in cloudJobs){
-                    val remote=cloud.stateForId(job.originalId)
+                    val remote=cloud.stateForId(job.originalId,job.accountScope)
                     val state=when{
                         remote=="VERIFIED" &&
-                            cloud.hasVerifiedReceipt(job.originalId)->"COMPLETED"
+                            cloud.hasVerifiedReceipt(job.originalId,job.accountScope)->"COMPLETED"
                         remote=="ERROR" || remote=="CANCELLED"->"ERROR"
                         else->null
                     }?:continue
@@ -435,8 +449,9 @@ object AsterionDownloadWorker {
                         require(accepted){"VideoFlow did not accept the download request"}
                         db.attachVideo(item.id,original.url)
                     }else{
-                        CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename)
-                        db.attachCloud(item.id,TeraBoxRemoteOriginals.identity(original.url))
+                        CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename){originalId,account->
+                            db.pinCloud(item.id,originalId,account)
+                        }
                     }
                     db.status(item.id,"QUEUED","Accepted by native download engine")
                     report(context,item,"QUEUED")

@@ -147,6 +147,34 @@ class InternetWideBingSearchTest {
         assertEquals(listOf(watch),KeywordSources.parseBingRss(rss).map{it.url})
     }
 
+    @Test fun duplicateOrganicCardsCanStillLeadToAnExactNewPage(){
+        val query="rare film"
+        val shared="https://movie.example/watch/first"
+        val later="https://movie.example/watch/later"
+        fun parsed(cursor:SearchIndexCursor,page:Int,url:String,next:Long?):KeywordSources.WebIndexPage{
+            val first=checkNotNull(cursor.first("organic",page))
+            assertEquals(1L + page*10L,first)
+            val html="<li class=b_algo><h2><a href='$url'>Rare film</a></h2></li>"+
+                (next?.let{"<a class=sb_pagN href='?q=rare+film+video&amp;first=$it'>Next</a>"}?:"")
+            return KeywordSources.videoIndexPage(html,query,VideoSearchArea.GENERAL,first)
+        }
+        fun route(page:KeywordSources.WebIndexPage)=SearchRoutePage.observed(
+            "organic",page.paged,page.hits.map{it.url}).copy(index=page.step)
+        fun advance(cursor:SearchIndexCursor,route:SearchRoutePage)=SearchIndexCursor(
+            SearchIndexCursor.decode(SearchIndexCursor.encode(cursor.after(listOf(route)))))
+        val start=SearchIndexCursor()
+        val first=parsed(start,0,shared,11L)
+        val secondCursor=advance(start,route(first))
+        val repeated=parsed(secondCursor,1,shared,21L)
+        val history=mapOf(0 to listOf(route(first)),1 to listOf(route(repeated)))
+        assertEquals(route(first).fingerprint,route(repeated).fingerprint)
+        assertTrue(SearchPageCoverage.hasMore(history,1))
+        val last=parsed(advance(secondCursor,route(repeated)),2,later,null)
+        assertEquals(listOf(shared,later),
+            SearchRanking.deduplicateDiscovery(query,first.hits+repeated.hits+last.hits).map{it.url})
+        assertFalse(SearchPageCoverage.hasMore(history+(2 to listOf(route(last))),2))
+    }
+
     @Test fun videoResultsKeepOpaqueWrapperReplaysAndAccessWallsOutOfDiscovery(){
         val target="https://independent.example/story/rare-title"
         val token=java.util.Base64.getUrlEncoder().encodeToString(target.toByteArray()).replace("=","%3D")

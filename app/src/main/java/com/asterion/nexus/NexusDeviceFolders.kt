@@ -498,6 +498,9 @@ internal fun NexusDeviceFolders(
                 while(retained.size>6)folderStates.removeState(retained.removeAt(0))
                 savedFolders=retained
             }
+            // Keep the edit over configuration changes for this grant, but
+            // don't put its open flag in the multi-folder cache.
+            var filterDialog by key(folderStateKey){rememberSaveable{mutableStateOf(false)}}
             folderStates.SaveableStateProvider(folderStateKey){
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var filterName by rememberSaveable{mutableStateOf(viewPrefs.getString("name:$folderKey","").orEmpty())}
@@ -505,7 +508,6 @@ internal fun NexusDeviceFolders(
             var filterMaximum by rememberSaveable{mutableStateOf(viewPrefs.getString("maximum:$folderKey","").orEmpty())}
             val metadataFilter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
             val viewFilter=org.json.JSONArray(listOf(filterName,filterMinimum,filterMaximum)).toString()
-            var filterDialog by remember{mutableStateOf(false)}
             var viewOrder by rememberSaveable{mutableStateOf(viewPrefs.getString("order:$folderKey","Folder order")
                 ?.takeIf{it in NexusFolderViewPolicy.orders}?:"Folder order")}
             LaunchedEffect(viewOrder,viewFilter){
@@ -785,7 +787,7 @@ internal fun NexusDeviceFolders(
                                 viewPrefs.edit().putBoolean("list:$folderKey",listOnly).apply()
                             })
                         DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
-                            onClick={viewMenu=false;filterDialog=true})
+                            onClick={viewMenu=false;handoff.cancel();filterDialog=true})
                         if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
                             viewMenu=false;filterName="";filterMinimum="";filterMaximum=""
                         })

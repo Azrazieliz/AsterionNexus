@@ -27,6 +27,16 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
 
 @Composable internal fun NexusFolderMetadataFilterDialog(current:NexusFolderMetadataFilter,onClose:()->Unit,title:String="Filter folder",
                                                          onApply:(NexusFolderMetadataFilter)->Unit){
+    var active by remember{mutableStateOf(true)}
+    DisposableEffect(Unit){onDispose{active=false}}
+    fun finish(value:NexusFolderMetadataFilter?=null){
+        // Claim Apply, Clear or Cancel before changing the view. A queued
+        // callback from a dismissed folder editor cannot affect a new one.
+        if(!active)return
+        active=false
+        if(value!=null)onApply(value)
+        onClose()
+    }
     var name by rememberSaveable{mutableStateOf(current.name)}
     var minimum by rememberSaveable{mutableStateOf(current.minimum?.toString().orEmpty())}
     var maximum by rememberSaveable{mutableStateOf(current.maximum?.toString().orEmpty())}
@@ -40,7 +50,7 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
         (minimum.isBlank()||maximum.isBlank()||minimum.toLongOrNull()?.let{lo->maximum.toLongOrNull()?.let{lo<=it}}==true)
     val valid=!invalidName&&sizesValid
     val numbers=KeyboardOptions(keyboardType=KeyboardType.Number)
-    AlertDialog(onDismissRequest=onClose,title={Text(title)},text={
+    AlertDialog(onDismissRequest={finish()},title={Text(title)},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedTextField(name,{
                 invalidName=it.length>256||!NexusNavigationFrame.validQuery(it)
@@ -58,12 +68,12 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
             },singleLine=true,label={Text("Maximum bytes")},isError=!sizesValid,keyboardOptions=numbers)
             if(!sizesValid)Text("Enter nonnegative whole sizes with minimum no larger than maximum.",color=MaterialTheme.colorScheme.error)
         }
-    },confirmButton={TextButton(enabled=valid,onClick={
-        onApply(NexusFolderMetadataFilter(name,minimum.toLongOrNull(),maximum.toLongOrNull()));onClose()
+    },confirmButton={TextButton(enabled=active&&valid,onClick={
+        finish(NexusFolderMetadataFilter(name,minimum.toLongOrNull(),maximum.toLongOrNull()))
     }){Text("Apply")}},dismissButton={
         Row{
-            TextButton(onClick={onApply(NexusFolderMetadataFilter());onClose()}){Text("Clear")}
-            TextButton(onClick=onClose){Text("Cancel")}
+            TextButton(enabled=active,onClick={finish(NexusFolderMetadataFilter())}){Text("Clear")}
+            TextButton(enabled=active,onClick={finish()}){Text("Cancel")}
         }
     })
 }

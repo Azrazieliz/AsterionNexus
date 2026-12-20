@@ -145,11 +145,11 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 receiptFsId,receiptModified,receiptMd5)
             else null
     }
-    fun stateForId(id:String):String?{
-        if(!id.matches(Regex("[0-9a-f]{64}")))return null
+    fun stateForId(id:String,account:String=scope()):String?{
+        if(!id.matches(Regex("[0-9a-f]{64}"))||account.isBlank())return null
         return readableDatabase.rawQuery(
             "SELECT state FROM remote_originals WHERE id=? AND account_scope=? AND account_scope<>'' LIMIT 1",
-            arrayOf(id,scope())).use{c->
+            arrayOf(id,account)).use{c->
             if(c.moveToFirst())c.getString(0) else null
         }
     }
@@ -162,12 +162,12 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         (if(app.packageName.startsWith("com.asterion.nexus"))NduSettings.uploadAccounts(app).map{it.scope}
         else listOf(scope())).filter{it.isNotBlank()}.distinct()
 
-    fun hasVerifiedReceipt(id:String):Boolean{
-        if(!id.matches(Regex("[0-9a-f]{64}")))return false
+    fun hasVerifiedReceipt(id:String,account:String=scope()):Boolean{
+        if(!id.matches(Regex("[0-9a-f]{64}"))||account.isBlank())return false
         return readableDatabase.rawQuery(
             "SELECT 1 FROM remote_originals WHERE id=? AND state='VERIFIED' AND "+receiptEvidence+
                 " AND account_scope=? AND account_scope<>'' LIMIT 1",
-            arrayOf(id,scope())).use{it.moveToFirst()}
+            arrayOf(id,account)).use{it.moveToFirst()}
     }
     fun recent(limit:Int=100):List<Display> = listForDownloads(emptyList(),limit)
     fun listForDownloads(states:List<String>,limit:Int):List<Display>{
@@ -324,7 +324,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         db.execSQL("DROP TABLE remote_originals_legacy")
     }
     @Synchronized fun enqueue(ctx:Context,url:String,category:String,
-                              explicitName:String?=null):Boolean{
+                              explicitName:String?,account:String):Boolean{
         require(category in setOf("kyora","x","comics","videos","books",
             "games","assets","koikatsu","images","torrents",
             "creators","originals","kuroha","audio")){"Unknown remote destination module"}
@@ -334,8 +334,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         }
         // URL-based reservation occurs *before* the backend downloads bytes,
         // even when two modules request the same original simultaneously.
-        val account=NduSettings.accountScope(ctx)
-        check(account.isNotBlank()){"Cloud account identity unavailable"}
+        check(account.isNotBlank()&&NduSettings.currentAccountScope(ctx)==account){
+            "The chosen TeraBox account changed before reservation"
+        }
         val id=TeraBoxRemoteOriginals.identity(url)
         // Remote TeraBox chooses the source filename; an unrelated article
         // title cannot rename the remote task's output or verify its receipt.
