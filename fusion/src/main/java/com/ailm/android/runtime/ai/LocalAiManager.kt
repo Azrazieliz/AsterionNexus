@@ -25,6 +25,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
@@ -35,6 +36,7 @@ class LocalAiManager(
 ) {
     private val runtimeScope = scope
     private val appContext = context.applicationContext
+    private val activeModelDownloads = ConcurrentHashMap.newKeySet<String>()
     private val repository = LocalAiRepository(database)
     private val settingsManager = LocalAiSettingsManager(repository)
     private val hardwareDetector = LocalAiHardwareDetector(appContext)
@@ -1007,7 +1009,12 @@ class LocalAiManager(
         }
     }
 
+    private fun requireModelTransferActive() {
+        if (Thread.currentThread().isInterrupted) throw CancellationException("Model download interrupted")
+    }
+
     private fun downloadPackage(run: AiInstallRunRecord): File {
+        requireModelTransferActive()
         val sourceUri = Uri.parse(run.sourceUri)
         require(sourceUri.scheme?.lowercase() == "https") { "Model downloads require an HTTPS source URI" }
         val extension = sourceUri.lastPathSegment
@@ -1032,8 +1039,19 @@ class LocalAiManager(
                 throw IOException("Model download failed with HTTP $responseCode")
             }
             connection.inputStream.use { input ->
-                temporary.outputStream().use { output -> input.copyTo(output) }
+                temporary.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        requireModelTransferActive()
+                        val count = input.read(buffer)
+                        requireModelTransferActive()
+                        if (count < 0) break
+                        if (count == 0) throw IOException("Model package stream stalled.")
+                        output.write(buffer, 0, count)
+                    }
+                }
             }
+            requireModelTransferActive()
             target.delete()
             if (!temporary.renameTo(target)) {
                 throw IOException("Could not finalize downloaded model package")
@@ -1061,6 +1079,22 @@ class LocalAiManager(
 
     fun downloadRegisteredModel(installId: String): Map<String, Any> {
         ensureInitialized()
+        // Android can replace a stopped worker before its blocking network
+        // read unwinds. Only one delivery may touch this install's .part file
+        // or extraction directory; unrelated installs remain independent.
+        if (!activeModelDownloads.add(installId)) return mapOf(
+            "ok" to false, "status" to "previous_download_finishing", "retryable" to true,
+            "message" to "Waiting for the previous attempt for this exact model download to finish.",
+        )
+        return try {
+            downloadRegisteredModelOwned(installId)
+        } finally {
+            activeModelDownloads.remove(installId)
+        }
+    }
+
+    private fun downloadRegisteredModelOwned(installId: String): Map<String, Any> {
+        requireModelTransferActive()
         val run = repository.getInstallRun(installId)
             ?: return mapOf("ok" to false, "message" to "Model download run was not found", "retryable" to false)
         if (run.action != "download") {
@@ -1110,6 +1144,7 @@ class LocalAiManager(
         if (!stillSelected()) return superseded()
         return runCatching {
             val downloaded = downloadPackage(run)
+            requireModelTransferActive()
             if (!stillSelected()) return@runCatching superseded()
             importLocalModel(
                 run.details + mapOf(
@@ -1121,6 +1156,8 @@ class LocalAiManager(
                 ),
             )
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            requireModelTransferActive()
             repository.updateInstallRun(
                 installId = run.installId,
                 status = "failed",
