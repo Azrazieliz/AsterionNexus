@@ -64,8 +64,22 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         val power=AppPower.ticket(app)
         fun powerOff()=!AppPower.current(app,power)
         fun cancelled()=isStopped||powerOff()||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
-        val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
-            return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
+        if(powerOff())return Result.retry()
+        val revealed=try{DirectRetryVault.reveal(sealed)}catch(e:Exception){
+            if(e is InterruptedException)Thread.currentThread().interrupt()
+            if(cancelled()||Thread.currentThread().isInterrupted)return Result.retry()
+            val exact=runCatching{DirectTransferControl.read(app,id,root)==sealed}.getOrDefault(false)
+            if(keepUnreadableSelection(e,exact)){
+                // Keep only the already sealed exact locator. An explicit
+                // Retry still has to read and authenticate the same request.
+                return Result.failure(workDataOf(
+                    "problem" to "Android could not open this saved request. Unlock this device, then retry the same download.",
+                    "retrySealedAddress" to sealed))
+            }
+            return Result.failure(workDataOf("problem" to "The saved download request cannot be opened. Check the original selection."))
+        }
+        val submitted=try{DirectSubmission.decode(root,revealed)}catch(_:Exception){
+            return Result.failure(workDataOf("problem" to "The saved selection no longer matches this download."))
         }
         val address=submitted.address
         val selected=try{SelectedPageTransfer.parse(address)}catch(_:Exception){
@@ -280,6 +294,14 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 runCatching{UUID.fromString(it)}.getOrNull()
             }?:info.id
         private fun uniqueName(root:UUID)="nexus-direct-original:"+root
+        /** Never turn damaged or unowned data into a retryable selection.
+         * A temporarily unavailable local key does not itself revoke one. */
+        internal fun keepUnreadableSelection(problem:Exception,exact:Boolean):Boolean=
+            exact&&generateSequence<Throwable>(problem){it.cause}.take(8).none{
+                it is IllegalArgumentException||it is javax.crypto.BadPaddingException||
+                    it is javax.crypto.IllegalBlockSizeException||
+                    it is android.security.keystore.KeyPermanentlyInvalidatedException
+            }
         internal fun retryable(state:WorkInfo.State,recorded:String?,expected:String)=
             state==WorkInfo.State.FAILED&&!recorded.isNullOrEmpty()&&recorded==expected
         internal fun origin(id:UUID,address:String)="nexus-direct-job:"+id+"\n"+address
