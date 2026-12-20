@@ -510,8 +510,10 @@ object NovelEpubService {
                                 }catch(t:NexusDownloadBlocked){
                                     if(!stopTask())db.waitForRoute(task)
                                 }catch(t:NovelRateLimited){
-                                    if(!stopTask())db.failure(task,t.message?:"Novel source HTTP 429",
-                                        t.retryAtEpochMs)
+                                    if(!stopTask()){
+                                        if(t.requestMade)db.failure(task,t.message?:"Novel source HTTP 429",t.retryAtEpochMs)
+                                        else db.waitForPublisherCooldown(task,t.retryAtEpochMs)
+                                    }
                                 }catch(t:Exception){
                                     if(!stopTask())db.failure(task,t.message?:t.javaClass.simpleName)
                                 }finally{
