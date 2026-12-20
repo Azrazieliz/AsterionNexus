@@ -229,32 +229,52 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
             arrayOf(account,generation.toString(),stablePolicy(),watermark(revision).encoded())
         ).use{it.moveToFirst()}
 
+    data class StableDeltaProbe(val cursor: DeltaCursor, val finalizationPending: Boolean)
+    private data class StableDeltaState(val cursor: DeltaCursor, val complete: Boolean)
+
+    /** Read exactly the cursor beginStableDeltaAccount will resume. This is
+     * only an observation: it cannot authorize an account or start intake. */
+    fun stableDeltaProbe(account: String, generation: Int, revision: Long): StableDeltaProbe? {
+        val saved = readStableDeltaState(database.readableDatabase, account, generation, stablePolicy())
+            ?: return null
+        return StableDeltaProbe(saved.cursor, !saved.complete || saved.cursor != watermark(revision))
+    }
+
+    private fun readStableDeltaState(db: SQLiteDatabase, account: String, generation: Int,
+                                     policy: String): StableDeltaState? =
+        db.rawQuery("SELECT generation,cursor_path,complete,policy,authorized FROM nexus_artwork_catalog_accounts WHERE account=?",
+            arrayOf(account)).use { row ->
+            if (!row.moveToFirst() || row.getInt(4) != 1) return@use null
+            val empty = StableDeltaState(DeltaCursor(-1L, ""), false)
+            if (row.getInt(0) != generation) return@use empty
+            val old = row.getString(3)
+            val roots = policy.substringAfter('\n')
+            if (old == policy || old == "partial-delta\n" + roots)
+                return@use StableDeltaState(DeltaCursor.parse(row.getString(1)), old == policy && row.getInt(2) == 1)
+            if (row.getInt(2) == 1 && old.startsWith("complete\nsource_revision=")) {
+                val revision = old.substringAfter("source_revision=").substringBefore('\n').toLongOrNull()
+                if (revision != null && revision >= 0 && old == completePrefix(revision) + roots)
+                    return@use StableDeltaState(watermark(revision), false)
+            }
+            empty
+        }
+
     /** One revision cursor survives both partial and completed directory
      * checks. Convert a proven legacy completion directly to a watermark;
      * only an unknown legacy cursor or changed explicit scope needs replay. */
     fun beginStableDeltaAccount(account:String,generation:Int):DeltaCursor {
         require(accountPattern.matches(account)&&generation>0)
         val policy=stablePolicy()
-        val roots=policy.substringAfter('\n')
         val db=database.writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            var saved=""
-            db.rawQuery("SELECT generation,cursor_path,complete,policy,authorized FROM nexus_artwork_catalog_accounts WHERE account=?",arrayOf(account)).use{row->
-                check(row.moveToFirst()&&row.getInt(4)==1){"Catalogue account is not authorized"}
-                if(row.getInt(0)==generation){
-                    val old=row.getString(3)
-                    if(old==policy||old=="partial-delta\n"+roots)saved=row.getString(1)
-                    else if(row.getInt(2)==1&&old.startsWith("complete\nsource_revision=")){
-                        val source=old.substringAfter("source_revision=").substringBefore('\n').toLongOrNull()
-                        if(source!=null&&source>=0&&old==completePrefix(source)+roots)saved=watermark(source).encoded()
-                    }
-                }
-            }
+            val saved=checkNotNull(readStableDeltaState(db,account,generation,policy)) {
+                "Catalogue account is not authorized"
+            }.cursor
             db.execSQL("UPDATE nexus_artwork_catalog_accounts SET generation=?,cursor_path=?,complete=0,policy=?,updated_at_ms=? WHERE account=?",
-                arrayOf(generation,saved,policy,System.currentTimeMillis(),account))
+                arrayOf(generation,saved.encoded(),policy,System.currentTimeMillis(),account))
             db.setTransactionSuccessful()
-            return DeltaCursor.parse(saved)
+            return saved
         }finally{db.endTransaction()}
     }
 

@@ -71,6 +71,19 @@ internal object NexusPlaybackQueueSimulation {
         check(info.uri()==admitted&&info.uri()!=pathOnly&&info.mime()==video.mime()&&info.title()==video.name())
         check(FgTeraboxDocumentsProvider.revisionForUri(info.uri())?.objectId==414L)
         check(NexusPlaybackHistory.Opened(null,0L,pathOnly,null).info(video)==null)
+
+        // The foreground editor and the background assembly must both
+        // reject path-only input, before reading or staging an episode.
+        val checkedClip=FgTeraboxDocumentsProvider.uriForAccountSelection(scope,
+            FgCloudRevision.Selection("/Clips/Episode.mp4",414L,4096L,1700000000000L,checksum))
+        check(runCatching{NexusVideoInputs.selectedCloudUri(pathOnly,pathOnly.toString())}.isFailure)
+        check(NexusVideoInputs.selectedCloudUri(pathOnly,observed.identity())==admitted)
+        check(NexusVideoInputs.selectedCloudUri(checkedClip,checkedClip.toString())==checkedClip)
+        check(NexusVideoInputs.selectedCloudUri(checkedClip,observed.identity())==checkedClip)
+        check(runCatching{NexusVideoInputs.selectedCloudUri(pathOnly,
+            "other:414:4096:1700000000000")}.isFailure)
+        check(runCatching{NexusVideoInputs.selectedCloudUri(checkedClip,
+            "$scope:414:4096:1700000001000")}.isFailure)
         check(runCatching{NexusPlaybackHistory.boundCloudUri(pinned,NexusPlaybackHistory.Binding("cloud","$scope:415:4096:1700000000000"))}.isFailure)
         check(runCatching{NexusPlaybackHistory.boundCloudUri(legacy,NexusPlaybackHistory.Binding("cloud","other:414:4096:1700000000000"))}.isFailure)
         // Opening Assemble episodes must not collapse either alias, switch

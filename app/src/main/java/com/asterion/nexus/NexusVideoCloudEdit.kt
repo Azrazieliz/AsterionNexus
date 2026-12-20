@@ -8,7 +8,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.openlocal.office.core.FgTeraboxDocumentsProvider
 
 object NexusVideoCloudEdit{
     fun open(a:Activity,uri:Uri,title:String,mime:String)=open(
@@ -19,17 +18,17 @@ object NexusVideoCloudEdit{
     }
 
     private fun open(a:Activity,files:List<NexusFileOpen.PlaybackItem>,assemble:Boolean){
-        val valid=files.all{item->
-            item.mime().startsWith("video/")&&runCatching{
-                FgTeraboxDocumentsProvider.scopedFile(item.uri()).size>0
-            }.getOrDefault(false)
-        }
-        if(!valid){
-            AlertDialog.Builder(a).setMessage("Choose readable TeraBox videos.")
+        val selection=runCatching{
+            files.map{item->
+                require(item.mime().startsWith("video/"))
+                val exact=NexusVideoInputs.selectedCloudUri(item.uri(),item.identity())
+                NexusFileOpen.PlaybackItem(exact,item.mime(),item.name(),item.identity())
+            }
+        }.getOrElse{
+            AlertDialog.Builder(a).setMessage("Refresh the TeraBox folder and choose the exact videos again. No timeline was opened.")
                 .setPositiveButton("Close",null).show()
             return
         }
-        val selection=files.toList()
         if(!assemble){
             AlertDialog.Builder(a).setTitle("Edit cloud original")
                 .setMessage("Verify the original and open the editing timeline.")

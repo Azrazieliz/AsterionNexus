@@ -247,31 +247,31 @@ internal object NexusLibraryInventory {
      * sources. Adopt exact durable journals and preserve their request keys.
      * Never read originals, demand proof, acquire evidence or block ordinary
      * browsing. A completed baseline stays selected until its delta succeeds. */
-    @Synchronized internal fun maintain(c:Context,stop:()->Boolean):Boolean{
-        if(stop()||Thread.currentThread().isInterrupted)return false
+    @Synchronized internal fun maintain(c:Context,stop:()->Boolean):Long?{
+        if(stop()||Thread.currentThread().isInterrupted)return null
         val initialOwner=NexusPartnerBridge.embeddedOwner(c)
         val connected=NexusCorpusConsent.scopes(c,initialOwner)
         val initial=load(c)?:JSONObject().put("sources",JSONArray())
-        var moreWork=false
+        var nextWake:Long?=null
         val initialRows=initial.getJSONArray("sources")
         initial.put("maintainRetainedCatalogues",true)
         syncConnections(c,initialOwner,initialRows,connected)
         save(c,initial)
         val authorized=connected.associateBy{it.id}
         for(i in 0 until initialRows.length()){
-            if(stop()||Thread.currentThread().isInterrupted)return false
+            if(stop()||Thread.currentThread().isInterrupted)return null
             val row=initialRows.getJSONObject(i)
             val source=authorized[row.getString("collectionId")]?:continue
             if(!row.has("inventoryId")&&(source.kind!="terabox"||!initial.optBoolean("maintainRetainedCatalogues")))startMissing(c,source.id)
         }
-        val run=load(c)?:return false
+        val run=load(c)?:return null
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scopes=NexusCorpusConsent.scopes(c,owner).associateBy{it.id}
         val rows=run.getJSONArray("sources")
         val selected=(0 until rows.length()).map{rows.getJSONObject(it)}.associateBy{it.getString("collectionId")}
         val ordered=NexusInventoryRefreshPolicy.orderedSources(selected.keys.filter{it in scopes},run.optString("lastAttemptedSource"))
         for(collection in ordered){
-            if(stop()||Thread.currentThread().isInterrupted)return false
+            if(stop()||Thread.currentThread().isInterrupted)return null
             val row=selected.getValue(collection)
             val source=scopes.getValue(collection)
             // Persist before the potentially interruptible provider call.
@@ -293,8 +293,10 @@ internal object NexusLibraryInventory {
                         index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}
                     }.also{slice->
                         row.put("cloudDiscovery",JSONObject().put("generation",slice.generation).put("revision",slice.revision)
-                            .put("complete",slice.complete).put("reason",slice.reason).put("continuationReady",slice.continuationReady))
-                        moreWork=moreWork||slice.continuationReady
+                            .put("complete",slice.complete).put("reason",slice.reason).put("continuationReady",slice.continuationReady)
+                            .put("retryAt",slice.retryAtMs))
+                        nextWake=NexusInventoryWakePolicy.earlier(nextWake,
+                            NexusInventoryWakePolicy.fromSlice(slice.continuationReady,slice.retryAtMs,System.currentTimeMillis()))
                         save(c,run)
                     }
                 }else null
@@ -349,7 +351,7 @@ internal object NexusLibraryInventory {
                     val now=System.currentTimeMillis()
                     if(row.optString("deviceProbeBaseline")==baseline&&completedAt>0&&now>=completedAt&&now-completedAt<30L*60*1000)continue
                     val slice=NexusCorpusInventory.probeDeviceSlice(c,owner,baseline,stop)
-                    moreWork=moreWork||slice.more
+                    if(slice.more)nextWake=NexusInventoryWakePolicy.earlier(nextWake,System.currentTimeMillis())
                     val ready=slice.ready
                     if(ready!=null)startPending(c,owner,run,row,source,NexusInventoryRefreshPolicy.Mode.DIRECTORY,ready.baseline,ready.target,ready.key)
                     else if(!slice.more&&!stop()){
@@ -362,13 +364,13 @@ internal object NexusLibraryInventory {
                 }else if(source.kind=="registry-all"&&NexusCorpusInventory.retainedCatalogueAdvanced(c,owner,baseline))
                     startPending(c,owner,run,row,source,NexusInventoryRefreshPolicy.Mode.RETAINED)
             }catch(e:Exception){
-                if(stop()||Thread.currentThread().isInterrupted)return false
+                if(stop()||Thread.currentThread().isInterrupted)return null
                 val error=if(e is NexusCorpusProtocol.Denied)e.safeReason else "Retained catalogue refresh unavailable"
                 row.optJSONObject("retainedRefresh")?.put("error",error)?:row.put("error",error)
                 save(c,run)
             }
         }
-        return moreWork
+        return nextWake
     }
     /** Explicit single device observation, with the operation key retained
      * before scheduling. No other source is enumerated by this action. */

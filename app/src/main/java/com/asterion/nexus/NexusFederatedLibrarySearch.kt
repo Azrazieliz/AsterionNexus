@@ -560,9 +560,9 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         clouds.forEachIndexed{index,c->
             val hits=cloudPages[index]
             val snapshot=NexusSearchOrder.cloudStream(c.account.scope,c.observedScope,hits,c.hasMore,c.loading,c.catalogueChanged)
-            add(SearchFrontier("cloud:"+c.account.scope,"TeraBox",c.account.label,hits,c.hasMore||c.loading,
+            add(SearchFrontier("cloud:"+c.account.scope,"TeraBox",c.account.label,hits,c.canPage||c.loading,
                 c.loading,c.building,c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},
-                {c.more()},{c.refreshCatalogue()},snapshot))
+                {c.more()},{c.retryResults()},snapshot))
         }
     }
     // Scanner progress and thumbnail arrivals do not change a loaded page.
