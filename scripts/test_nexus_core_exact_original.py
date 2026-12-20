@@ -165,6 +165,29 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertEqual(replacement[7], "bc" * 16)
         self.assertIsNone(replacement[3])
 
+    def test_storage_errors_reach_the_worker_before_image_accounting(self):
+        manager = (RUNTIME / "runtime/ai/LocalAiManager.kt").read_text()
+        pipeline = (RUNTIME / "runtime/ai/LocalAiRuntimePipeline.kt").read_text()
+        enrichment = (RUNTIME / "runtime/AutomationInferenceBudget.kt").read_text()
+        direct = manager.split("val directError = runCatching", 1)[1]
+        self.assertLess(direct.index("if (directError is SQLiteException) throw directError"),
+                        direct.index("executionScheduler.cancelTask"))
+        self.assertIn("if (error is SQLiteException) throw error",
+                      pipeline.split("class DefaultLocalAiRuntimeGateway(", 1)[1].split(
+                          "class LocalAiExecutionQueue(", 1)[0])
+        self.assertIn("if (inlineArtwork && e is SQLiteException) throw e", pipeline)
+        self.assertIn("if (inlineArtwork && error is SQLiteException) throw error", pipeline)
+        self.assertLess(enrichment.index("catch (storage: SQLiteException) { throw storage }"),
+                        enrichment.index("catch (failure: Exception)"))
+        subjects = SOURCE.split("private fun classifyDetectedSubjects(", 1)[1].split(
+            "fun runMetadataExtractionPipeline(", 1)[0]
+        self.assertEqual(subjects.count("catch (storage: SQLiteException)"), 2)
+        self.assertEqual(subjects.count("error is SQLiteException"), 2)
+        attempt = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]
+        self.assertLess(attempt.index("throw database"), attempt.index("recordAutomationException("))
+        self.assertIn('if (stored == -1L) throw SQLiteException("Could not persist artwork processing outcome.")',
+                      RESOLUTION)
+
     def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
         body = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]
         self.assertLess(body.index("!candidate.original.matchesRevision(selected)"),

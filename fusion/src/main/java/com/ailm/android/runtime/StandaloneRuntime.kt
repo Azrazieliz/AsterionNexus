@@ -2,6 +2,7 @@ package com.ailm.android.runtime
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -4793,6 +4794,8 @@ object StandaloneRuntime {
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
+                    } catch (storage: SQLiteException) {
+                        throw storage
                     } catch (failure: Exception) {
                         cropError = failure.javaClass.simpleName
                         cropFailures[index] = cropError
@@ -4912,7 +4915,8 @@ object StandaloneRuntime {
                                 focused.delete()
                             }
                         }.onFailure { error ->
-                            if (error is kotlinx.coroutines.CancellationException || error is Error) throw error
+                            if (error is kotlinx.coroutines.CancellationException || error is SQLiteException ||
+                                error is Error) throw error
                             Log.w("AsterionSubjects",
                                 "Optional bounded upper-subject recovery unavailable", error)
                         }
@@ -4967,6 +4971,8 @@ object StandaloneRuntime {
                                 }
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
+                            } catch (storage: SQLiteException) {
+                                throw storage
                             } catch (error: Exception) {
                                 Log.w("AsterionSubjects", "Identity embedding unavailable for subject $index", error)
                                 emptyList()
@@ -5037,7 +5043,8 @@ object StandaloneRuntime {
                 )
             }
         }.getOrElse { error ->
-            if (error is kotlinx.coroutines.CancellationException || error is Error) throw error
+            if (error is kotlinx.coroutines.CancellationException || error is SQLiteException ||
+                error is Error) throw error
             Log.w("AsterionSubjects",
                 "subject_detection_failed type=${error.javaClass.simpleName}")
             mapOf("subjects" to emptyList<Map<String, Any>>(),

@@ -3,6 +3,7 @@ package com.ailm.android.runtime
 import android.content.ContentValues
 import androidx.core.database.sqlite.transaction
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.sqrt
@@ -341,7 +342,7 @@ internal class FusionResolutionStore(
             },
             SQLiteDatabase.CONFLICT_REPLACE,
         )
-        check(stored != -1L) { "Could not persist artwork processing outcome." }
+        if (stored == -1L) throw SQLiteException("Could not persist artwork processing outcome.")
     }
 
     fun correctedSubjectIdentities(imageId: Int): Map<Int, String> =

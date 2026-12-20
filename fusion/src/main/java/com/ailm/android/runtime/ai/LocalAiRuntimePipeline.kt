@@ -1,6 +1,7 @@
 package com.ailm.android.runtime.ai
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.os.Debug
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -488,6 +489,7 @@ class DefaultLocalAiRuntimeGateway(
                 NativeInferenceCancellation.withRequest(request) { backend.execute(request, reporter) }
             }
         }.getOrElse { error ->
+            if (error is SQLiteException) throw error
             if (error is CancellationException) {
                 AiExecutionResult(
                     ok = false,
@@ -2073,6 +2075,7 @@ class LocalAiTaskDispatcher(
                     reporter = progressReporter,
                 )
             } catch (e: Exception) {
+                if (inlineArtwork && e is SQLiteException) throw e
                 // Non-fatal runtime exceptions during backend execution should mark the task failed
                 // and preserve diagnostic information rather than crash the scheduler.
                 val message = e.message ?: e.javaClass.simpleName
@@ -2152,6 +2155,9 @@ class LocalAiTaskDispatcher(
                 errorMessage = cancelled.message ?: "cancelled",
             )
         } catch (error: Throwable) {
+            // Inline artwork is still owned by Core's durable image cursor.
+            // A journal I/O fault is not model output or a per-image failure.
+            if (inlineArtwork && error is SQLiteException) throw error
             handleFailure(
                 task = runningTask,
                 sessionId = sessionId,
