@@ -434,18 +434,18 @@ class LibraryAutomationWorker(
             val coolingDown = AutomationSourcePolicy.cooldownDelayMillis(providerDeadline, System.currentTimeMillis()) > 0L
             var catalogueContinuation=false
             var catalogueHold=""
-            suspend fun committedCatalogueDelta(): Boolean {
-                // A catalogue update is not recovered source access.
-                if (AutomationSourcePolicy.waitingReason(StandaloneRuntime.automationProgress()) != null)
-                    return false
+            suspend fun catalogueNeedsReconciliation(): Boolean {
+                // Local scope must still be checked when a delayed retry wakes,
+                // but an unrelated metadata frontier cannot release a source hold.
+                val checkFrontier = AutomationSourcePolicy.waitingReason(StandaloneRuntime.automationProgress()) == null
                 return runInterruptible(Dispatchers.IO) {
-                    StandaloneRuntime.hasCommittedNexusArtworkDelta(generation)
+                    StandaloneRuntime.nexusArtworkCatalogNeedsReconciliation(generation, checkFrontier)
                 }
             }
             // Each bounded continuation can advance an incomplete source
             // catalogue while the already indexed image work keeps running.
             // Provider/page and Core delta cursors prevent repeated prefix work.
-            if (!coolingDown && (beforeCatalog["catalog_prepared"] != true || committedCatalogueDelta())) {
+            if (!coolingDown && (beforeCatalog["catalog_prepared"] != true || catalogueNeedsReconciliation())) {
                 val current = StandaloneRuntime.automationProgress()
                 fun catalogStatus(message: String): Boolean = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation, status = "queued",
@@ -629,13 +629,13 @@ class LibraryAutomationWorker(
                 // or failed-only run. Never allocate the remaining ID set.
                 val originalTotal = total
                 if (cataloguePrepared) {
-                    // Fusion's suffix alone cannot observe newly committed
-                    // host rows. Admit a bounded intake in this same scope
+                    // Fusion's suffix cannot observe host commits or a new
+                    // account-directory state. Reconcile within this scope
                     // before calling it a completed pass.
-                    if (committedCatalogueDelta()) {
+                    if (catalogueNeedsReconciliation()) {
                         if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
                         return continuePass(generation, forceAll,
-                            "New Library metadata is ready. Continuing from saved progress.", total)
+                            "Library catalogue needs reconciliation. Continuing from saved progress.", total)
                     }
                     // An empty batch and an equal tally are not a durable
                     // end: a commit may add an eligible row just after paging.

@@ -26,12 +26,14 @@ object NexusArtworkCatalogBridge {
             else NexusCloudIdentity.openForAnalysis(app,imageId,uri)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
-        StandaloneRuntime.installNexusArtworkCatalogAdvanceProbe { keepGoing -> hasCommittedDelta(app, keepGoing) }
+        StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->
+            needsReconciliation(app, checkFrontier, keepGoing)
+        }
     }
 
-    /** Compare the persisted, scoped host frontier with Core's intake
-     * watermark. Observation cannot connect accounts, scan, or read originals. */
-    private fun hasCommittedDelta(context: Context, keepGoing: () -> Boolean): Boolean {
+    /** Check the saved account directory and scoped host frontier against
+     * Core's applied snapshot. Observation never grants access or reads an original. */
+    private fun needsReconciliation(context: Context, checkFrontier: Boolean, keepGoing: () -> Boolean): Boolean {
         fun current() = keepGoing() && !Thread.currentThread().isInterrupted
         fun <T> observe(block: () -> T): T? = try {
             block()
@@ -41,8 +43,13 @@ object NexusArtworkCatalogBridge {
             null // An unavailable account is not evidence that a different one changed.
         }
         if (!current()) return false
-        val accounts = observe { FgTeraboxClient.checkedAccounts(context) } ?: return false
+        val accounts = observe { FgTeraboxClient.checkedAccounts(context) } ?: return current()
         val store = StandaloneRuntime.nexusArtworkCatalogStore()
+        // Incomplete settings need the existing account-directory hold. A
+        // definite directory change must also be applied, even when no
+        // artwork was committed and an old scope is no longer listed.
+        if (!store.matchesConnectedAccounts(accounts.map { it.scope }.toSet())) return current()
+        if (!checkFrontier) return false
         for (account in accounts) {
             if (!current()) return false
             val advanced = observe {
