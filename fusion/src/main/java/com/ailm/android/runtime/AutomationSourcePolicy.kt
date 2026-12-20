@@ -129,6 +129,16 @@ internal object AutomationSourcePolicy {
         }
     }
 
+    /** One actual successful image can be published before its preference
+     * checkpoint. Only the exact previously saved two-key cursor may spend it. */
+    data class CompletionStep(val before: Cursor, val after: Cursor) {
+        init {
+            require(if (after.main == before.main) after.independent > before.independent
+                else after.main > before.main && after.independent == maxOf(before.independent, after.main))
+        }
+        val imageId: Int get() = if (after.main != before.main) after.main.id else after.independent.id
+    }
+
     fun cursor(checkpoint: Map<String, Any>): Cursor {
         val main = Key((checkpoint["cursor_order"] as? Number)?.toLong() ?: -1L,
             (checkpoint["cursor_id"] as? Number)?.toInt() ?: 0)

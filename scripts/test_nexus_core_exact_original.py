@@ -10,6 +10,7 @@ SOURCE = (RUNTIME / "runtime/StandaloneRuntime.kt").read_text()
 STORE = (RUNTIME / "runtime/NexusArtworkCatalogStore.kt").read_text()
 ORDER = (RUNTIME / "runtime/FusionArtworkOrder.kt").read_text()
 POLICY = (RUNTIME / "runtime/AutomationSourcePolicy.kt").read_text()
+COMPLETION = (RUNTIME / "runtime/CoreAutomationCompletionStore.kt").read_text()
 WORKER = (RUNTIME / "workers/SetupWorkers.kt").read_text()
 
 
@@ -219,6 +220,47 @@ class CoreExactOriginalTest(unittest.TestCase):
                         watchdog.index("return StandaloneRuntime.automationRunIsCurrent(generation)"))
         self.assertNotIn("ensureRecoveryScheduled(applicationContext)", watchdog)
         self.assertEqual(WORKER.count("if (!scheduleDeferredRecovery(generation)) return Result.success()"), 2)
+
+    def test_completed_native_row_has_one_receipt_after_crash_before_saved_cursor(self):
+        # Original 11 completed in Fusion while SharedPreferences still names
+        # the previous image. Ordinary SQL omits it; force-all sees it again.
+        for column in ("pipeline_complete", "organization_complete", "needs_review"):
+            self.db.execute(f"ALTER TABLE fusion_automation_state ADD COLUMN {column} INTEGER DEFAULT 0")
+        self.db.execute("INSERT INTO fusion_automation_state VALUES (11,'complete',27,25,1,1,0)")
+        self.db.execute("INSERT INTO fusion_image_fingerprints VALUES(11,?,4096,25,27)", ("a4" * 32,))
+        self.assertNotIn(11, [r[0] for r in self.deliverable("pending")])
+        self.assertIn(11, [r[0] for r in self.deliverable("all")])
+        schema = capture(r'"""(\s*CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt.*?)"""', COMPLETION)
+        self.db.execute(schema)
+        sql = capture(r'"""(\s*SELECT r.image_id, r.revision,.*?)"""', COMPLETION)
+        def pending(generation, before):
+            return self.db.execute(sql, (generation, *before)).fetchone()
+        before = (15, 8, 15, 9)
+        after = (15, 8, 15, 11)
+        revision = "f1" * 32
+        self.db.execute("INSERT INTO fusion_core_completion_receipt VALUES (1,18,11,?,?,?,?,?,?,?,?,?)",
+                        (revision, *before, *after))
+        self.assertEqual(pending(18, before), (11, revision, *after))
+        self.assertIsNone(pending(18, after))  # committing the saved cursor consumes, no delete race
+        self.assertIsNone(pending(18, (15, 8, 15, 8)))  # the other cursor is part of ownership
+        self.assertIsNone(pending(19, before))  # neither a new Start nor Resume claims its predecessor
+        self.db.execute("UPDATE images SET imported_order=16 WHERE image_id=11")
+        self.assertIsNone(pending(18, before))
+        self.db.execute("UPDATE images SET imported_order=15 WHERE image_id=11")
+        self.db.execute("UPDATE fusion_automation_state SET needs_review=1 WHERE image_id=11")
+        self.assertIsNone(pending(18, before))
+        handoff = SOURCE.split("internal fun recoverAutomationCompletion(", 1)[1].split(
+            "fun updateAutomationStatus(", 1)[0]
+        self.assertLess(handoff.index("receipt.revision != revision"), handoff.index("updateAutomationStatus("))
+        self.assertIn("return automationRuns.mutate(generation)", handoff)
+        self.assertIn("CoreAutomationCompletionStore.pending(this, generation, before)", handoff)
+        self.assertLess(handoff.index("AutomationSourcePolicy.waitingReason(old)"), handoff.index("updateAutomationStatus("))
+        publication = SOURCE.split('val sourceCleanupPending = organization["source_cleanup_pending"] == true', 1)[1]
+        publication = publication.split("val finalCanonicalIds =", 1)[0]
+        self.assertLess(publication.index("database.writableDatabase.transaction(exclusive = false)"),
+                        publication.index("resolutionStore.markAutomationState("))
+        self.assertLess(publication.index("resolutionStore.resolveAutomationReviews(imageId)"),
+                        publication.index("CoreAutomationCompletionStore.save(this, generation, completionStep, revision)"))
 
     def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
         body = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]

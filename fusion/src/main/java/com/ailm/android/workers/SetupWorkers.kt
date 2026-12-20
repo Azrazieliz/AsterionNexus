@@ -359,6 +359,7 @@ class LibraryAutomationWorker(
             }
             val forceAll = scope["force_all"] == true
             AutomationSourcePolicy.cursor(scope)
+            if (!StandaloneRuntime.recoverAutomationCompletion(generation)) return Result.success()
             fun holdForReadiness(readiness: Map<String, Any>, decision: AutomationStartPolicy.Decision): Result {
                 val current = StandaloneRuntime.automationProgress()
                 val retry = AutomationStartPolicy.isDeferred(decision)
@@ -733,8 +734,12 @@ class LibraryAutomationWorker(
                         val selected = StandaloneRuntime.nexusRatingSource(imageId)
                         if (selected == null || !candidate.original.matchesRevision(selected))
                             return@runInterruptible displaced()
+                        val completeStep = AutomationSourcePolicy.CompletionStep(
+                            pass, pass.advance(AutomationSourcePolicy.Key(candidate.importedOrder, imageId),
+                                independentOnly = outage.isNotEmpty(), cloud = AutomationSourcePolicy.isCloud(candidate.uri)),
+                        )
                         val outcome = try {
-                            StandaloneRuntime.runAutomationOriginal(imageId, generation, selected)
+                            StandaloneRuntime.runAutomationOriginal(imageId, generation, selected, completeStep)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (interrupted: InterruptedException) {
