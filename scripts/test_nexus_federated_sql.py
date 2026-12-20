@@ -13,10 +13,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT / "app/src/main/java/com/asterion/nexus"
 CORE = ROOT / "rounder/src/main/java/com/openlocal/office/core"
 HARNESS = r'''
-package com.asterion.nexus;
+package com.openlocal.office.core;
+import com.asterion.nexus.NexusCjkTerms;
 import java.io.*;
 import java.util.*;
-import com.openlocal.office.core.*;
 public class FederatedSqlHarness {
   static class android {static class os {static class Build {static class VERSION {static final int SDK_INT=30;}}}}
   static class SQLiteDatabase{List<String> statements=new ArrayList<>();void execSQL(String sql){statements.add(sql);}}
@@ -110,8 +110,11 @@ class FederatedSqlTest(unittest.TestCase):
             "static final class NexusPlainBoundary {\n"+limit+install+link+union+"}\n")
         cls.temp=tempfile.TemporaryDirectory(); harness=pathlib.Path(cls.temp.name)/"FederatedSqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
-        subprocess.run(compiler+["-d",cls.temp.name,str(CORE/"FgDirectoryOrder.java"),str(CORE/"FgFilenameSearch.java"),str(APP/"NexusCjkTerms.java"),str(harness)],check=True)
-        cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"com.asterion.nexus.FederatedSqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        # The extracted cloud query shares the real package-private MIME
+        # filter; keep its production visibility rather than stubbing it.
+        production=[CORE/name for name in ("FgDirectoryOrder.java","FgFilenameSearch.java","FgTeraboxVideoFormats.java")]
+        subprocess.run(compiler+["-d",cls.temp.name,*map(str,production),str(APP/"NexusCjkTerms.java"),str(harness)],check=True)
+        cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"com.openlocal.office.core.FederatedSqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 
     @classmethod
     def tearDownClass(cls):

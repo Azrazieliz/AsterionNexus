@@ -1615,10 +1615,26 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** Step zero is preparation, not a learned checkpoint; its request is
+     * reusable only after the actual Keystore witness. A later cursor also
+     * needs the exact committed numerical checkpoint at that step. */
+    internal data class LibraryCursor(val job:String,val step:Int,val request:String,val checkpoint:String?) {
+        fun requireResume(id:String,liveStep:Int?,liveRequest:String,liveCheckpoint:String?) {
+            require(step in 0 until STEPS && step%SLICE==0 && p.uuid.matches(job) &&
+                p.sha.matches(request) && id==job && liveStep==step && liveRequest==request &&
+                (if(step==0)checkpoint==null && liveCheckpoint==null
+                    else checkpoint!=null && p.sha.matches(checkpoint) && liveCheckpoint==checkpoint)) {
+                "The saved Library cursor changed. Reopen this exact study."
+            }
+        }
+    }
+
+    internal data class LibraryReadback(val cursor:LibraryCursor,val progress:JSONObject?)
+
     /** Committed heads only; staged output and bare initial weights never count.
-     * Caller holds this exact draft's lock. Reading cannot enroll or train. */
+     * Caller holds this exact draft’s lock. Reading cannot enroll or train. */
     internal fun committedLibraryComponent(c: Context, id: String, signal: CancellationSignal,
-                                           checkEnrollment:(JSONObject)->Unit): JSONObject? {
+                                           checkEnrollment:(JSONObject)->Unit): LibraryReadback? {
         check(availableLibraryComponent())
         if (!libraryComponentPresent(c,id,signal)) return null
         val journal = Journal(c, id, signal = signal)
@@ -1638,7 +1654,8 @@ internal object NexusCreatorTraining {
         val checked = open(journal, step, id)
         checkEnrollment(checked.request.json())
         signal.throwIfCanceled()
-        return if(step==0)null else checkNotNull(checked.summary)
+        val cursor=LibraryCursor(id,step,sha(checked.request.raw),checked.previous?.let{sha(it.raw)})
+        return LibraryReadback(cursor,if(step==0)null else checkNotNull(checked.summary))
     }
 
     /** At most one authenticated native slice. No legacy in-memory fallback. */
@@ -1653,7 +1670,7 @@ internal object NexusCreatorTraining {
     /** Advance only a known committed native cursor in the same signed job.
      * Caller holds the exact draft/custody leases and still validates whole
      * originals. No path, sample, request or checkpoint comes from the UI. */
-    internal fun continueLibraryComponent(c:Context,previous:NexusLibraryLearningExecution.Checkpoint,
+    internal fun continueLibraryComponent(c:Context,previous:LibraryCursor,
                                           signal:CancellationSignal,stillApproved:()->Unit,
                                           beforeNewSlice:()->Unit,checkEnrollment:(JSONObject)->Unit,
                                           progress:(String)->Unit):JSONObject {
@@ -1661,9 +1678,9 @@ internal object NexusCreatorTraining {
         stillApproved()
         check(libraryComponentPresent(c,previous.job,signal))
         val journal=Journal(c,previous.job,signal=signal)
-        val step=checkNotNull(journal.head())
+        val step=journal.head()
         val signed=journal.read(0)
-        previous.requireResume(previous.job,step,sha(signed.raw),sha(journal.read(step).raw))
+        previous.requireResume(previous.job,step,sha(signed.raw),step?.takeIf{it>0}?.let{sha(journal.read(it).raw)})
         val request=signed.json()
         require(request.getString("profile") in setOf("E01","E02"))
         checkEnrollment(request)
@@ -1709,7 +1726,7 @@ internal object NexusCreatorTraining {
     private fun runComponent(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
                              progress: (String) -> Unit, oneStoredSlice: Boolean,
                              beforeNewSlice:(()->Unit)?=null,
-                             retained:NexusLibraryLearningExecution.Checkpoint?=null): JSONObject {
+                             retained:LibraryCursor?=null): JSONObject {
         val id = request.getString("job")
         val canStore = storedAvailable()
         require(!oneStoredSlice||(canStore&&beforeNewSlice!=null))
@@ -1760,7 +1777,7 @@ internal object NexusCreatorTraining {
         if (retained!=null) {
             // open() has already authenticated step zero, each signed
             // predecessor, every sample span and the last native state.
-            retained.requireResume(id,step,sha(raw),sha(checkNotNull(head.previous).raw))
+            retained.requireResume(id,step,sha(raw),head.previous?.let{sha(it.raw)})
         } else if (oneStoredSlice) sameLibraryComponent(approved,request,signal)
         val method = if (stored) storedBridge("advanceStored") else bridge()
         var previous = head.previous

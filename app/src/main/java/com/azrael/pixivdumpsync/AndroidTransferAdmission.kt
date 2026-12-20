@@ -117,6 +117,7 @@ internal object AndroidTransferAdmission {
         if(old==null)DirectRetryVault.remember(app,request)
         if(DirectDownloadTracker.read(app).none{it.id==id})
             DirectDownloadTracker.record(app,id,request.name,request.folder,request.url,requiresPublication=true)
+        if(bound.previous==null&&request.interAppBook)AsterionDownloadWorker.publishManagedBookAdmission(app,request)
         bound.previous?.let{prior->
             // The replacement owns the claim now. Retire only old metadata.
             // Android may still retain the failed response for inspection.

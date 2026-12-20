@@ -15,6 +15,12 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.os.Build
 import com.azrael.galleryflow.SiteSession
+import com.asterion.nexus.NexusDownloadBlocked
+import com.asterion.nexus.NexusDownloadRecovery
+import com.asterion.nexus.NexusDownloadRequirement
+import com.asterion.nexus.NexusOriginalStore
+import com.asterion.nexus.NexusRegistry
+import com.asterion.nexus.NexusSavedOriginal
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import java.security.MessageDigest
@@ -44,7 +50,7 @@ object AsterionDownloadIPC {
 data class InterAppRequest(val id:String,val url:String,val category:String,
     val name:String,val sender:String,val attempts:Int)
 class InterAppDownloadDb(context:Context):
-    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,5){
+    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,6){
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE requests(
             id TEXT PRIMARY KEY,secret TEXT NOT NULL,
@@ -52,7 +58,13 @@ class InterAppDownloadDb(context:Context):
             state TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,
             retry_after INTEGER NOT NULL DEFAULT 0,last_update INTEGER NOT NULL,
             message TEXT,download_id INTEGER NOT NULL DEFAULT 0,
-            video_transfer_secret TEXT,cloud_original_id TEXT,cloud_account_scope TEXT)""")
+            video_transfer_secret TEXT,cloud_original_id TEXT,cloud_account_scope TEXT,
+            managed_selection TEXT,managed_plan TEXT)""")
+        createManagedSelectionIndex(db)
+    }
+    private fun createManagedSelectionIndex(db:SQLiteDatabase){
+        db.execSQL("CREATE UNIQUE INDEX interapp_managed_selection ON requests(managed_selection) "+
+            "WHERE managed_selection IS NOT NULL")
     }
     override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){
         if(a<2)db.execSQL(
@@ -63,6 +75,11 @@ class InterAppDownloadDb(context:Context):
             "ALTER TABLE requests ADD COLUMN cloud_original_id TEXT")
         if(a<5)db.execSQL(
             "ALTER TABLE requests ADD COLUMN cloud_account_scope TEXT")
+        if(a<6){
+            db.execSQL("ALTER TABLE requests ADD COLUMN managed_selection TEXT")
+            db.execSQL("ALTER TABLE requests ADD COLUMN managed_plan TEXT")
+            createManagedSelectionIndex(db)
+        }
     }
     fun attachTransfer(id:String,downloadId:Long){
         val cv=ContentValues().apply{put("download_id",downloadId)}
@@ -126,7 +143,8 @@ class InterAppDownloadDb(context:Context):
         val result=ArrayList<Transfer>()
         readableDatabase.rawQuery(
             "SELECT id,download_id,sender FROM requests "+
-                "WHERE state='QUEUED' AND download_id>0 ORDER BY last_update ASC LIMIT ?",
+                "WHERE state='QUEUED' AND download_id>0 AND managed_plan IS NULL "+
+                    "ORDER BY last_update ASC LIMIT ?",
             arrayOf(limit.coerceIn(1,1000).toString())
         ).use{c->
             while(c.moveToNext())result+=Transfer(c.getString(0),c.getLong(1),c.getString(2))
@@ -156,6 +174,87 @@ class InterAppDownloadDb(context:Context):
         return writableDatabase.update("requests",values,
             "id=? AND sender=? AND state IN ('PENDING','RETRY')",arrayOf(request.id,request.sender))==1
     }
+    internal data class ManagedBook(val id:String,val sender:String,val saved:String,val request:DirectRetryVault.Request)
+    private fun restoreBook(id:String,sender:String,category:String,selection:String,saved:String):ManagedBook{
+        val request=DirectRetryVault.decode(0L,saved)
+            ?:throw NexusDownloadBlocked(NexusDownloadRequirement.ANDROID)
+        check(category in setOf("BOOKS","COMICS")&&request.staged&&request.interAppBook&&request.folder==category&&
+            request.selection==selection&&!request.uploadScope.isNullOrBlank())
+        request.origin() // Require the canonical selection identity.
+        return ManagedBook(id,sender,saved,request)
+    }
+    internal fun managedBook(item:InterAppRequest):ManagedBook?=
+        readableDatabase.rawQuery("SELECT managed_selection,managed_plan FROM requests WHERE id=? AND sender=?",
+            arrayOf(item.id,item.sender)).use{r->
+            if(!r.moveToFirst()||r.isNull(1))return@use null
+            restoreBook(item.id,item.sender,item.category,r.getString(0),r.getString(1))
+        }
+
+    internal fun pinManagedBook(item:InterAppRequest,request:DirectRetryVault.Request):ManagedBook{
+        val saved=DirectRetryVault.seal(request)
+        val plan=restoreBook(item.id,item.sender,item.category,checkNotNull(request.selection),saved)
+        check(writableDatabase.update("requests",ContentValues().apply{
+            put("managed_selection",request.selection);put("managed_plan",saved)
+        },"id=? AND sender=? AND state IN ('PENDING','RETRY') AND managed_plan IS NULL",
+            arrayOf(item.id,item.sender))==1){"Exact book admission changed"}
+        return plan
+    }
+
+    internal fun currentManagedBook(plan:ManagedBook):Boolean=
+        readableDatabase.rawQuery("SELECT 1 FROM requests WHERE "+
+            "id=? AND sender=? AND state IN ('PENDING','RETRY') AND managed_plan=?",
+            arrayOf(plan.id,plan.sender,plan.saved)).use{it.moveToFirst()}
+
+    // Called only by the sealed Android offer after its exact Android ID
+    // and vault/tracker projection are durable. A pending/unreadable plan
+    // must not become a new download or attach another same-URL claim.
+    internal fun bindManagedBook(request:DirectRetryVault.Request):Transfer?{
+        if(!request.interAppBook||request.folder !in setOf("BOOKS","COMICS")||request.selection==null)return null
+        val plan=readableDatabase.rawQuery("SELECT id,sender,category,managed_plan FROM requests "+
+            "WHERE managed_selection=? AND state IN ('PENDING','RETRY')",arrayOf(request.selection)).use{r->
+            if(!r.moveToFirst())return@use null
+            restoreBook(r.getString(0),r.getString(1),r.getString(2),request.selection,r.getString(3))
+        }?:return null
+        require(request.id>0L&&plan.request==request.copy(id=0L))
+        val bound=writableDatabase.update("requests",ContentValues().apply{
+            put("download_id",request.id);put("state","QUEUED");put("last_update",System.currentTimeMillis())
+            put("message","Accepted by native download engine")
+        },"id=? AND sender=? AND state IN ('PENDING','RETRY') AND managed_plan=?",
+            arrayOf(plan.id,plan.sender,plan.saved))==1
+        return if(bound)Transfer(plan.id,request.id,plan.sender)else null
+    }
+
+    internal fun inFlightBooks(limit:Int=500):List<ManagedBook> = readableDatabase.rawQuery(
+        "SELECT id,sender,category,managed_selection,managed_plan FROM requests "+
+            "WHERE state='QUEUED' AND managed_plan IS NOT NULL ORDER BY last_update ASC LIMIT ?",
+        arrayOf(limit.coerceIn(1,1000).toString())).use{rows->
+        buildList{
+            while(rows.moveToNext()){
+                // Some runs start before the existing key is readable. Keep
+                // those rows exactly as they are for the next local check.
+                val plan=runCatching{restoreBook(rows.getString(0),rows.getString(1),
+                    rows.getString(2),rows.getString(3),rows.getString(4))}.getOrNull()
+                if(plan!=null)add(plan)
+            }
+        }
+    }
+
+    internal fun finishBookAttempt(item:InterAppRequest,state:String,message:String?,attempts:Int):Boolean{
+        val now=System.currentTimeMillis()
+        return writableDatabase.update("requests",ContentValues().apply{
+            put("state",state);put("last_update",now);put("attempts",attempts)
+            put("message",message?.take(170))
+            if(state=="RETRY")put("retry_after",now+(30_000L shl attempts.coerceIn(0,7)).coerceAtMost(6*60*60_000L))
+        },"id=? AND sender=? AND state IN ('PENDING','RETRY')",arrayOf(item.id,item.sender))==1
+    }
+
+    internal fun completeManagedBook(plan:ManagedBook):Boolean=
+        writableDatabase.update("requests",ContentValues().apply{
+            put("state","COMPLETED");put("last_update",System.currentTimeMillis())
+            put("message","TeraBox book has an exact verified original receipt")
+        },"id=? AND sender=? AND state='QUEUED' AND managed_plan=?",
+            arrayOf(plan.id,plan.sender,plan.saved))==1
+
     @Synchronized fun enqueue(url:String,category:String,name:String,sender:String,
                               approved:Boolean=true):String{
         require(AsterionDownloadIPC.categories.contains(category)){"Unknown content category"}
@@ -296,6 +395,34 @@ object AsterionDownloadWorker {
     }
     private fun report(context:Context,item:InterAppRequest,state:String)=
         report(context,item.id,item.sender,state)
+
+    internal fun publishManagedBookAdmission(context:Context,request:DirectRetryVault.Request){
+        if(!request.interAppBook)return
+        val row=InterAppDownloadDb(context).use{it.bindManagedBook(request)}?:return
+        // Android admission is already durable. A notification failure is
+        // not permission to repeat it.
+        runCatching{report(context,row.requestId,row.sender,"QUEUED")}
+    }
+
+    private fun hasExactBookReceipt(context:Context,plan:InterAppDownloadDb.ManagedBook):Boolean{
+        val request=plan.request
+        val registry=NexusRegistry(context)
+        val category=CloudOriginalRouting.category(request.folder)
+        val account=checkNotNull(request.uploadScope)
+        val origin=request.origin()
+        val item=registry.findSourceIdentity("downloader/"+category,account,origin)?:return false
+        val route=registry.galleryRouteForLocation(item.locationId)?:return false
+        val mime=if(category=="books")"application/epub+zip" else "application/vnd.comicbook+zip"
+        if(item.sourceKind!="downloader/"+category||item.accountKey!=account||item.mime!=mime||
+            route.originKey!=NexusOriginalStore.sourceKey(origin)||route.accountScope!=account||
+            route.category!=category||request.destination?.let{it!=route.destination}==true||
+            route.destination.isBlank()||item.length<=0L)return false
+        // Registry staging, a successful Android transport or the same SHA
+        // under another account/map cannot complete a cloud-only request.
+        return NexusSavedOriginal.registered(context,registry,item,item.sha256,item.length,
+            NexusSavedOriginal.Reservation(account,category,route.destination),
+            preferLocal=false).state==NexusSavedOriginal.State.CLOUD_RECEIPT
+    }
     /** Confirm actual DownloadManager completion; QUEUED is never labeled completed. */
     private fun reconcile(context:Context){
         InterAppDownloadDb(context).use{db->
@@ -385,6 +512,10 @@ object AsterionDownloadWorker {
                     report(context,job.requestId,job.sender,state)
                 }
             }
+            for(book in db.inFlightBooks()){
+                if(runCatching{hasExactBookReceipt(context,book)}.getOrDefault(false)&&db.completeManagedBook(book))
+                    report(context,book.id,book.sender,"COMPLETED")
+            }
             // VideoFlow has its own native queue and cannot be checked through
             // DownloadManager. Report completion only after its saved media exists.
             val videoJobs=db.inFlightVideos()
@@ -437,30 +568,46 @@ object AsterionDownloadWorker {
         if(!transferLock.tryLock())return
         try{runPending(context)}finally{transferLock.unlock()}
     }
+    private fun enqueueManagedBook(context:Context,db:InterAppDownloadDb,item:InterAppRequest){
+        check(NduSettings.cloudOnly(context)){"Cloud original route requires cloud-only download mode"}
+        check(NduSettings.configured(context)){"Connect TeraBox before queuing a cloud original"}
+        val plan=db.managedBook(item)?:run{
+            val original=AuthorizedOriginalResolver.resolve(item.url,item.category)
+            if(item.category=="BOOKS")require(original.kind=="epub"){"Books require an original EPUB"}
+            else require(original.kind=="archive"&&original.filename.endsWith(".zip",ignoreCase=true)){
+                "Comics require the complete original ZIP archive"}
+            val request=NexusDownloadStaging.prepare(context,original.url,item.category,original.filename,null)
+                .copy(interAppBook=true)
+            db.pinManagedBook(item,request)
+        }
+        val accepted=NexusDownloadStaging.submitPrepared(context,plan.request){
+            check(db.currentManagedBook(plan)){"Exact book admission changed"}
+        }
+        if(accepted==null&&db.rejectUnaccepted(item))report(context,item,"ERROR")
+        // AndroidTransferAdmission publishes the corresponding QUEUED
+        // projection before it retires the sealed offer, including recovery.
+    }
+
     private fun runPending(context:Context){
         if(!AppPower.enabled(context))return
         InterAppDownloadDb(context).use{db->
             for(item in db.pending()){
                 try{
+                    if(item.category in setOf("BOOKS","COMICS")){
+                        enqueueManagedBook(context,db,item)
+                        continue
+                    }
                     val hint=when(item.category){
                         "ASSETS"->"ASSETS"
                         "KOIKATSU"->"ARTWORK"
                         "ARTWORK"->"ARTWORK"
                         "VIDEOS"->"VIDEOS"
-                        "BOOKS"->"BOOKS"
-                        "COMICS"->"COMICS"
                         else->"GAMES"
                     }
                     val original=AuthorizedOriginalResolver.resolve(item.url,hint)
                     if(item.category=="KOIKATSU" &&
                         !original.filename.endsWith(".png",true))
                         error("A Koikatsu character card must be an original PNG")
-                    if(item.category=="BOOKS" && original.kind!="epub")
-                        error("Books require an original EPUB")
-                    if(item.category=="COMICS" &&
-                        (original.kind!="archive" ||
-                         !original.filename.endsWith(".zip",ignoreCase=true)))
-                        error("Comics require the complete original ZIP archive")
                     if(item.category=="VIDEOS"){
                         val queued=VideoDb(context).use{
                             it.addVideo(original.url,item.name.ifBlank{original.filename})
@@ -483,14 +630,22 @@ object AsterionDownloadWorker {
                     db.status(item.id,"QUEUED","Accepted by native download engine")
                     report(context,item,"QUEUED")
                 }catch(t:Exception){
+                    val managedBook=item.category in setOf("BOOKS","COMICS")
+                    if(managedBook&&NexusDownloadRecovery.requirement(t)==NexusDownloadRequirement.ANDROID){
+                        // Confirmation belongs to the sealed Android offer,
+                        // not to a newly discovered locator or retry budget.
+                        db.finishBookAttempt(item,"RETRY",NexusDownloadRequirement.ANDROID.guidance,item.attempts)
+                        continue
+                    }
                     val auth=(t as? OriginalAccessException)?.reason in
                         setOf(OriginalAccessCause.ENTITLEMENT,OriginalAccessCause.SIGN_IN)
                     val state=if(auth)"NEEDS_AUTH"
                         else if(item.attempts>=5)"ERROR" else "RETRY"
-                    db.status(item.id,state,t.message?.take(150),item.attempts+1)
+                    val committed=if(managedBook)db.finishBookAttempt(item,state,t.message?.take(150),item.attempts+1)
+                        else {db.status(item.id,state,t.message?.take(150),item.attempts+1);true}
                     // The sender must not remain forever at SUBMITTED when authentication
                     // is required or the retry budget has been exhausted.
-                    if(state=="NEEDS_AUTH" || state=="ERROR")report(context,item,state)
+                    if(committed&&(state=="NEEDS_AUTH"||state=="ERROR"))report(context,item,state)
                 }
             }
         }

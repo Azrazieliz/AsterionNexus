@@ -1060,7 +1060,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         sql+=" AND o.folder=0 AND o.kind NOT IN ('image','video','book','pdf','comic') AND lower(o.name) NOT LIKE '%.docx' AND lower(o.name) NOT LIKE '%.txt'";
                     }else if(category!=null&&category.startsWith("nexus_")){
                         String kind=category.substring(6);
-                        if("image".equals(kind)||"video".equals(kind)||"audio".equals(kind)){
+                        if("video".equals(kind)){
+                            sql+=" AND "+FgTeraboxVideoFormats.retainedSearchFilter(params);
+                        }else if("image".equals(kind)||"audio".equals(kind)){
                             sql+=" AND (o.kind=? OR o.folder=1)";
                             params.add(kind);
                         }
