@@ -365,18 +365,19 @@ internal fun NexusCloudMediaPane(
     BackHandler(enabled=back!=NexusNavigationFrame.FolderBack.DEFER) {
         if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery() else up()
     }
-    if (browse.available && selected.isNotEmpty() && searchAllFolders && query.trim().length >= 2) {
+    val cloudQuery=remember(query){NexusCloudFilenameQuery(query)}
+    if (browse.available && selected.isNotEmpty() && searchAllFolders && cloudQuery.eligible) {
         BackHandler { searchAllFolders = false; onClearQuery() }
         val searchableAccounts=selected
         // Already browsed account-scoped metadata must not disappear just
         // because the recursive index has not reached that folder.
         val knownMatches=(directory.folders+directory.files).mapNotNull{item->
             val owner=searchableAccounts.firstOrNull{it.scope==item.scope}?:return@mapNotNull null
-            if(com.openlocal.office.core.FgFilenameSearch.rank(item.name,query)<0)return@mapNotNull null
+            if(cloudQuery.rank(item.name)<0)return@mapNotNull null
             FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
                 item.objectId,item.parent,item.listingPage,item.checksum)
         }
-        NexusFolderSearch(searchableAccounts, "All", query, knownMatches=knownMatches,
+        NexusFolderSearch(searchableAccounts, "All", cloudQuery, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
             onBrowseAccount = onAccount,
             onFolder = { target, owner, identity ->
@@ -1148,7 +1149,7 @@ internal fun NexusCloudMediaPane(
                                     onClick={viewOrder=order;mediaMenu=false})
                             }
                             HorizontalDivider()
-                            if(query.trim().length>=2)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
+                            if(cloudQuery.eligible)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
                             if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
                                 mediaMenu=false;coverView=!bookLayout
                             })
