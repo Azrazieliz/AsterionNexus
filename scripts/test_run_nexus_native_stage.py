@@ -68,6 +68,31 @@ class Stage(unittest.TestCase):
                         key()
                 self.assertTrue(all(call.args[0][0] == "rustc" for call in run.call_args_list))
 
+    def test_explicit_roots_move_large_objects_but_not_the_host_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            top = Path(temp).resolve()
+            repo, out = top / "repo", top / "repo/app/build/runtime"
+            local = top / "system"
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}, clear=True):
+                old_state, old_objects, old_lock = stage.stage_locations(repo, out)
+                self.assertEqual(old_lock, old_state / "native-build.lock")
+                objects, state = top / "data/runtime-objects", top / "data/release-state"
+                with mock.patch.dict(os.environ, {"ASTERION_NATIVE_CACHE_ROOT": str(objects),
+                                                 "ASTERION_NATIVE_STATE_ROOT": str(state)}):
+                    self.assertEqual(stage.stage_locations(repo, out), (state, objects, old_lock))
+                for key in ("ASTERION_NATIVE_CACHE_ROOT", "ASTERION_NATIVE_STATE_ROOT"):
+                    with mock.patch.dict(os.environ, {key: "relative/stage"}):
+                        with self.assertRaisesRegex(ValueError, "must be an absolute path"):
+                            stage.stage_locations(repo, out)
+                for overrides in ({"ASTERION_NATIVE_CACHE_ROOT": str(repo / "cache")},
+                                  {"ASTERION_NATIVE_STATE_ROOT": str(out / "state")},
+                                  {"ASTERION_NATIVE_CACHE_ROOT": str(local / "Asterion/NexusRelease/native-build.lock")},
+                                  {"ASTERION_NATIVE_STATE_ROOT": str(state),
+                                   "ASTERION_NATIVE_CACHE_ROOT": str(state / "nested")}):
+                    with mock.patch.dict(os.environ, overrides):
+                        with self.assertRaisesRegex(ValueError, "independent"):
+                            stage.stage_locations(repo, out)
+
     def test_live_lock_excludes_a_second_launcher(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "build.lock"
