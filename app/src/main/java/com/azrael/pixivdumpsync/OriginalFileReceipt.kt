@@ -2,8 +2,12 @@ package com.azrael.pixivdumpsync
 
 import android.app.DownloadManager
 import android.content.Context
+import java.io.EOFException
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InterruptedIOException
+import java.nio.file.Files
+import java.util.zip.ZipException
 import java.nio.channels.ClosedByInterruptException
 import java.util.concurrent.CancellationException
 import java.util.Locale
@@ -152,10 +156,16 @@ internal object OriginalFileReceipt {
             inspect()
             if(Thread.currentThread().isInterrupted)interrupted() else receipt
         }catch(failure:Exception){
-            if(failure is InterruptedException)Thread.currentThread().interrupt()
-            if(Thread.currentThread().isInterrupted||failure is InterruptedIOException||
-                failure is ClosedByInterruptException||failure is CancellationException)interrupted()
-            else failed("Invalid specialist original: "+
+            val causes=generateSequence<Throwable>(failure){it.cause}.take(8).toList()
+            if(causes.any{it is InterruptedException})Thread.currentThread().interrupt()
+            if(Thread.currentThread().isInterrupted||causes.any{it is InterruptedIOException||
+                it is ClosedByInterruptException||it is CancellationException})interrupted()
+            else if(causes.none{it is ZipException||it is EOFException}&&
+                causes.any{it is IOException||it is SecurityException}){
+                // Local storage/open failures do not disprove the retained
+                // original. Retry this descriptor, not the publisher.
+                Check(false,"Staged specialist original could not be read",receipt.bytes,retryRead=true)
+            }else failed("Invalid specialist original: "+
                 (failure.message?:failure.javaClass.simpleName).take(160),receipt.bytes)
         }
     }
@@ -180,8 +190,13 @@ internal object OriginalFileReceipt {
             val file=java.io.File("/proc/self/fd/"+it.fd)
             val extent=it.statSize
             if(extent<0L)return@use unavailable("Staged specialist extent unavailable")
-            if(extent!=receipt.bytes || file.length()!=receipt.bytes)
-                return@use failed("Staged original length changed",receipt.bytes)
+            if(extent!=receipt.bytes)return@use failed("Staged original length changed",receipt.bytes)
+            // File.length() returns zero on stat errors; that is not proof
+            // that a completed Android download was truncated.
+            val fileExtent=try{Files.size(file.toPath())}
+                catch(_:IOException){return@use unavailable("Staged specialist extent unavailable")}
+                catch(_:SecurityException){return@use unavailable("Staged specialist extent unavailable")}
+            if(fileExtent!=receipt.bytes)return@use failed("Staged original length changed",receipt.bytes)
             verifyStructure(receipt){format.verifyFile(file)}
         }
     }
