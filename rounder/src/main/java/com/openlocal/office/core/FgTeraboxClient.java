@@ -623,7 +623,8 @@ public final class FgTeraboxClient {
         connection.setRequestProperty("User-Agent",WRITE_AGENTS[0]);
         try{
             int status=connection.getResponseCode();
-            if(status==429)throw FgProviderRateGate.throttle(app,connection.getHeaderField("Retry-After"));
+            String retryAfter=connection.getHeaderField("Retry-After");
+            if(FgCloudResponse.hasCooldown(status,retryAfter))throw FgProviderRateGate.throttle(app,retryAfter);
             if(status!=200)throw new IOException("TeraBox HTTP "+status);
             try(InputStream input=connection.getInputStream();
                 ByteArrayOutputStream output=new ByteArrayOutputStream()){
@@ -1695,7 +1696,10 @@ public final class FgTeraboxClient {
                     c.setRequestProperty("Cookie",cookie());
                 try{
                     int status=c.getResponseCode();
-                    if(status==429)throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
+                    String retryAfter=c.getHeaderField("Retry-After");
+                    FgCloudResponse.Action action=FgCloudResponse.beforeBody(status,retryAfter,attempt==0,
+                        revision!=null&&!scope.isEmpty());
+                    if(action==FgCloudResponse.Action.DEFER)throw FgProviderRateGate.throttle(app,retryAfter);
                     if(status>=300&&status<400){
                         String location=c.getHeaderField("Location");
                         if(location==null||location.isEmpty())
@@ -1704,7 +1708,7 @@ public final class FgTeraboxClient {
                         c.disconnect();
                         continue;
                     }
-                    if(expiredLinkStatus(status)&&attempt==0){
+                    if(action==FgCloudResponse.Action.REFRESH_LINK||action==FgCloudResponse.Action.RETRY_ROUTE){
                         synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}
                         c.disconnect();
                         break;
@@ -1747,9 +1751,6 @@ public final class FgTeraboxClient {
         throw new IOException("TeraBox original stream unavailable");
     }
 
-    private static boolean expiredLinkStatus(int status){
-        return status==401||status==403||status==404||status==410;
-    }
     /**
      * Read exactly a bounded region of a TeraBox file, without a whole-file
      * temp copy. HTTP 206 and the matching Content-Range are mandatory for
@@ -1887,16 +1888,13 @@ public final class FgTeraboxClient {
                     c.setRequestProperty("Cookie",cookie());
                 try{
                     int status=c.getResponseCode();
-                    if(status==429)throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
+                    String retryAfter=c.getHeaderField("Retry-After");
+                    FgCloudResponse.Action action=FgCloudResponse.beforeBody(status,retryAfter,attempt==0,
+                        indexed!=null||(revision!=null&&!scope.isEmpty()));
+                    if(action==FgCloudResponse.Action.DEFER)throw FgProviderRateGate.throttle(app,retryAfter);
                     if(indexed!=null&&status==412){
                         indexed.lease.invalidate();
                         throw new IOException("Indexed original changed; reopen the file");
-                    }
-                    if(indexed!=null&&attempt==0&&(status==502||status==503||status==504)){
-                        if(c.getHeaderField("Retry-After")!=null)
-                            throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
-                        indexed.verifiedRoute=null;
-                        break;
                     }
                     if(status>=300&&status<400){
                         String location=c.getHeaderField("Location");
@@ -1904,9 +1902,12 @@ public final class FgTeraboxClient {
                         url=new URL(url,location);
                         continue;
                     }
-                    if(expiredLinkStatus(status)&&attempt==0){
+                    if(action==FgCloudResponse.Action.REFRESH_LINK||action==FgCloudResponse.Action.RETRY_ROUTE){
                         if(indexed==null){synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}}
-                        else {indexed.current=null;indexed.verifiedRoute=null;}
+                        else{
+                            if(action==FgCloudResponse.Action.REFRESH_LINK)indexed.current=null;
+                            indexed.verifiedRoute=null;
+                        }
                         break;
                     }
                     if(recovery&&status!=206)
