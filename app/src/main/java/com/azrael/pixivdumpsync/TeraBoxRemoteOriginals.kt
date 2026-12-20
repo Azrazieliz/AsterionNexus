@@ -102,10 +102,13 @@ internal object TeraBoxRemoteOriginals {
         for(i in 0 until list.length()){
             val row=list.optJSONObject(i)?:continue
             val ids=listOf(row.optString("task_id"),
-                row.optString("taskid"),row.optString("id"))
+                row.optString("taskid"),row.optString("id")).filter{it.isNotBlank()}
             val urls=listOf(row.optString("url"),row.optString("source_url"),row.optString("urls")).filter{it.isNotBlank()}
             val destinations=listOf(row.optString("upload_to"),row.optString("save_path"),
                 row.optString("destination")).filter{it.isNotBlank()}
+            // A ticket, a URL, and a destination each describe one object.
+            // Conflicting aliases on the same row are not corroboration.
+            if(ids.distinct().size>1||urls.distinct().size>1||destinations.distinct().size>1)continue
             if(urls.isNotEmpty()&&expectedUrl !in urls)continue
             if(expectedDestination!=null&&destinations.isNotEmpty()&&expectedDestination !in destinations)continue
             if(expectedId!=null && expectedId in ids)return true
@@ -403,6 +406,28 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             arrayOf(job.id,account,job.state,job.updatedAt.toString()))==1}
     }
 
+    /** The preliminary path lookup avoids an unnecessary network probe. It
+     * is not a reservation: another process can pass it for a different URL
+     * with the same leaf. Only this single SQLite write authorizes a POST. */
+    private fun claimSubmission(account:String,job:Record,retryAt:Long):Long?{
+        val revision=maxOf(job.updatedAt+1,System.currentTimeMillis())
+        val db=writableDatabase
+        return db.compileStatement("""UPDATE remote_originals SET state='SUBMITTED',retry_after=?,updated_at=?
+            WHERE account_scope=? AND id=? AND filename=? AND destination=? AND state='QUEUED'
+            AND updated_at=? AND login_recovery=0 AND task_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM remote_originals peer
+                WHERE peer.account_scope=remote_originals.account_scope AND peer.id<>remote_originals.id
+                AND peer.destination=remote_originals.destination AND peer.filename=remote_originals.filename
+                AND peer.state IN ('SUBMITTED','VERIFIED'))
+            AND (SELECT COUNT(*) FROM remote_originals live
+                WHERE live.account_scope=remote_originals.account_scope AND live.state='SUBMITTED')<?""").use{
+            it.bindLong(1,retryAt);it.bindLong(2,revision);it.bindString(3,account)
+            it.bindString(4,job.id);it.bindString(5,job.filename);it.bindString(6,job.destination)
+            it.bindLong(7,job.updatedAt);it.bindLong(8,MAX_REMOTE_IMPORTS.toLong())
+            if(it.executeUpdateDelete()==1)revision else null
+        }
+    }
+
     private fun update(account:String,job:Record,state:String,taskId:String?=null,
                        receipt:NduRemoteReceipt?=null,error:String?=null,attempt:Int=0,
                        retryAfter:Long=0L,receiptBrowser:String?=null,taskPage:Int?=null):Boolean =
@@ -536,9 +561,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                         // Persist uncertainty BEFORE the network write. A
                         // process death/timeout must never re-submit the URL.
                         val retryAt=System.currentTimeMillis()+60_000L
-                        val claimed=advanceWorker(account,job,ContentValues().apply{
-                            put("state","SUBMITTED");put("retry_after",retryAt)
-                        })?:continue
+                        val claimed=claimSubmission(account,job,retryAt)?:continue
                         job=job.copy(state="SUBMITTED",retryAfter=retryAt,updatedAt=claimed)
                         submitted++
                         val ticket=client.submitRemoteOriginal(address,destination,createMissing=lease==null)
