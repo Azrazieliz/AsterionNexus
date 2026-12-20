@@ -3,6 +3,7 @@ package com.azrael.galleryflow
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.azrael.pixivdumpsync.AppPower
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -134,13 +135,23 @@ internal object GalleryRequestLedger {
     /** Restore only explicit unfinished selected albums when the app reopens.
      * A denied foreground-service launch leaves its records intact for retry.
      */
-    fun recoverOnAppOpen(context:Context){
-        if(!com.azrael.pixivdumpsync.AppPower.enabled(context) ||
-            pending(context).isEmpty())return
+    fun recoverOnAppOpen(context:Context)=recoverPending(context){AppPower.enabled(context)}
+
+    /** An owner power transition resumes the exact existing ledger only.
+     * The receiving service also checks the durable generation at delivery. */
+    fun recoverAfterExplicitResume(context:Context,permit:AppPower.Ticket){
+        val generation=permit.stamp?.generation?.toString()?:return
+        recoverPending(context,generation){AppPower.current(context,permit)}
+    }
+
+    private fun recoverPending(context:Context,generation:String?=null,allowed:()->Boolean){
+        if(!allowed()||pending(context).isEmpty()||!allowed())return
         runCatching{
             context.startForegroundService(
                 Intent(context,SyncForegroundService::class.java)
-                    .setAction(SyncForegroundService.ACTION_RECOVER))
+                    .setAction(SyncForegroundService.ACTION_RECOVER).apply{
+                        if(generation!=null)putExtra(SyncForegroundService.EXTRA_RESUME_GENERATION,generation)
+                    })
         }.onFailure{
             Log.w("GalleryRequestLedger","Selected albums kept for later resume",it)
         }

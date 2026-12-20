@@ -28,6 +28,40 @@ class AcquisitionPowerMarkerTest {
         assertEquals(1,approved)
     }
 
+    @Test fun positivelyPausedResumeKeepsTheSameGenerationAcrossRepeatedOn(){
+        val directory=folder.newFolder()
+        val main=AcquisitionPowerMarker(directory)
+        val receiver=AcquisitionPowerMarker(directory)
+        val first=main.resume{false}
+        assertTrue(first.changed)
+        assertTrue(first.wasPaused)
+        assertTrue(first.stamp.enabled)
+        assertNotNull(first.stamp.generation)
+        val repeated=receiver.resume{error("Do not re-read legacy after a durable state exists")}
+        assertFalse(repeated.changed)
+        assertFalse(repeated.wasPaused)
+        assertEquals(first.stamp,repeated.stamp)
+        assertEquals(first.stamp,receiver.read{true})
+
+        receiver.store(false)
+        val next=main.resume{true}
+        assertTrue(next.changed&&next.wasPaused)
+        assertNotEquals(first.stamp,next.stamp)
+        assertFalse(receiver.ifCurrent(first.stamp){fail("The preceding ON intent is stale")})
+    }
+
+    @Test fun alreadyOnOrUnreadableCannotVouchForAPreviousPause(){
+        val marker=AcquisitionPowerMarker(folder.newFolder())
+        val already=marker.resume{true}
+        assertFalse(already.changed||already.wasPaused)
+        assertFalse(marker.file.exists())
+        marker.file.writeBytes(byteArrayOf(2))
+        val recovery=marker.resume{false}
+        assertTrue(recovery.changed)
+        assertTrue(recovery.stamp.enabled)
+        assertFalse(recovery.wasPaused)
+    }
+
     @Test fun corruptOrUnavailableMarkerNeverFallsBackToDefaultOn(){
         val directory=folder.newFolder()
         val state=AcquisitionPowerMarker(directory)

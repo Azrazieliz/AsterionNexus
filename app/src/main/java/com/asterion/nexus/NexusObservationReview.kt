@@ -29,7 +29,8 @@ private data class ReviewedRecord(
 
 private fun projectObservation(source:NexusIntegratedResults.ObservationPages,index:Int,creator:Boolean,
                                channel:Int,section:Int,signal:CancellationSignal):ReviewedRecord{
-    val verified=source.verified(if(source.count==1)0 else index,signal)
+    val verified=if(creator&&source.creator!=null)source.verifiedCreator(index,signal)
+        else source.verified(if(source.count==1)0 else index,signal)
     val rows=verified.records
     val count=if(source.count==1)rows.length() else source.count
     val record=rows.getJSONObject(if(source.count==1)index else 0)
@@ -66,7 +67,7 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
     }
     TextButton(onClick={open=!open}){Text(when{
         open->"Close evidence"
-        creator->"Inspect proposal and linked construction"
+        creator->"Review saved File Creator record"
         else->"Explore regions and Character comparisons"
     })}
     if(!open)return
@@ -85,8 +86,10 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
         try{
             val source=pages?:readResultWindow{NexusIntegratedResults.observations(context,file,signal)}
             require(!openCreatorProposal||source.creator!=null){"The exact reviewed Creator proposal is unavailable."}
+            val checked=readResultWindow{projectObservation(source,if(index<0)source.firstPage else index,creator,channel,details,signal)}
+            signal.throwIfCanceled()
             if(pages==null)pages=source
-            current=readResultWindow{projectObservation(source,if(index<0)source.firstPage else index,creator,channel,details,signal)}
+            current=checked
         }catch(cancel:CancellationException){throw cancel}
         catch(_:OutOfMemoryError){failure="Not enough memory for this record. The saved original is unchanged."}
         catch(_:StackOverflowError){failure="This record is too deeply nested to preview."}
@@ -97,12 +100,12 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
     val count=shown?.count?:pages?.count?:0
     val displayed=page.takeIf{it>=0}?:pages?.firstPage?:0
     val exactCreator=pages?.creator
-    if(exactCreator!=null){
+    if(exactCreator!=null&&error==null&&shown!=null){
         val proposal=displayed==exactCreator.page
         TextButton(onClick={page=if(proposal)1-exactCreator.page else exactCreator.page}){
             Text(if(proposal)"Inspect linked construction" else "Back to this exact proposal")
         }
-    }else if(count>1)ObservationStep("Record ${displayed+1} of $count",
+    }else if(exactCreator==null&&count>1)ObservationStep("Record ${displayed+1} of $count",
         if(displayed>0)({page=displayed-1}) else null,if(displayed+1<count)({page=displayed+1}) else null)
     when{
         error!=null->{

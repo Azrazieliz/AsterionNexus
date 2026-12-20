@@ -45,6 +45,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             require(profile in NexusIntegratedExecutables.profiles)
             return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile).putExtra("project",project)
         }
+        /** Retained work is readable without choosing, recovering or running an edition. */
+        internal fun creatorHistory(c:Context,project:String?)=intent(c,"E09",project)
         internal fun learning(c:Context,profile:String,project:String?) =
             intent(c,profile,project).putExtra("result.learning",true)
     }

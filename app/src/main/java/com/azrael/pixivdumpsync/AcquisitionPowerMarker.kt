@@ -18,6 +18,7 @@ import java.util.UUID
  * VideoFlow asleep after an explicit resume in the main process. */
 internal class AcquisitionPowerMarker(private val directory:File){
     internal data class Stamp(val enabled:Boolean,val generation:UUID?)
+    internal data class Resume(val stamp:Stamp,val changed:Boolean,val wasPaused:Boolean)
     internal val file=File(directory,"asterion-acquisition-power.v1")
 
     internal fun read(legacy:()->Boolean):Stamp?{
@@ -49,12 +50,23 @@ internal class AcquisitionPowerMarker(private val directory:File){
 
     /** Sync the new receipt before one atomic replacement. An interrupted
      * save cannot turn the previously installed switch into a default. */
-    internal fun store(enabled:Boolean):Stamp=exclusive{
+    internal fun store(enabled:Boolean):Stamp=exclusive{storeLocked(enabled)}
+
+    /** Test the old state and install ON under the same cross-process lock.
+     * A repeated ON must not invalidate an accepted recovery intent. An
+     * unreadable old state is not positive proof of a paused queue. */
+    internal fun resume(legacy:()->Boolean):Resume=exclusive{
+        val before=read(legacy)
+        if(before?.enabled==true)Resume(before,false,false)
+        else Resume(storeLocked(true),true,before?.enabled==false)
+    }
+
+    private fun storeLocked(enabled:Boolean):Stamp{
         val generation=UUID.randomUUID()
         val bytes=ByteBuffer.allocate(17).put(if(enabled)1.toByte() else 0.toByte())
             .putLong(generation.mostSignificantBits).putLong(generation.leastSignificantBits).array()
         val staged=Files.createTempFile(directory.toPath(),"acquisition-power-",".new")
-        try{
+        return try{
             FileOutputStream(staged.toFile()).use{
                 it.write(bytes)
                 it.fd.sync()

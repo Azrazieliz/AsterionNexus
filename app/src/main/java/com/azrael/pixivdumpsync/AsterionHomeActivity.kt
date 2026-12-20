@@ -18,7 +18,6 @@ import com.asterion.videoflow.VideoEngine
 import com.asterion.videoflow.WebDiscovery
 import com.azrael.galleryflow.AdapterRegistry
 import com.azrael.galleryflow.GalleryDb
-import com.azrael.galleryflow.GalleryRequestLedger
 import com.azrael.galleryflow.SyncMode
 import java.net.URI
 
@@ -301,7 +300,6 @@ class AsterionHomeActivity:Activity(){
                     stopBackgroundNow()
                 }else {
                     AppPower.set(this@AsterionHomeActivity,true)
-                    GalleryRequestLedger.recoverOnAppOpen(this@AsterionHomeActivity)
                     render()
                 }
             }

@@ -11,7 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
@@ -121,13 +123,24 @@ import kotlinx.coroutines.runInterruptible
     val listState=androidx.compose.foundation.lazy.rememberLazyListState()
     var paused by remember(lifecycle){mutableStateOf(false)}
     var recheck by remember(lifecycle){mutableStateOf(false)}
-    DisposableEffect(lifecycle){
+    val selectionTasks=rememberCoroutineScope()
+    val currentOpen by rememberUpdatedState(onOpen)
+    var opening by remember(lifecycle){mutableStateOf(false)}
+    val selections=remember(lifecycle){NexusRetainedOpenGate({pin},{rows}){
+        !paused&&!recheck&&lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    }}
+    fun cancelOpen(){
+        selections.revoke()
+        selectionTasks.coroutineContext.cancelChildren()
+    }
+    androidx.activity.compose.BackHandler(enabled=opening,onBack=::cancelOpen)
+    DisposableEffect(lifecycle,selectionTasks){
         val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){paused=true;recheck=true}
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){paused=true;recheck=true;cancelOpen()}
             if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)paused=false
         }
         lifecycle.addObserver(observer)
-        onDispose{lifecycle.removeObserver(observer)}
+        onDispose{lifecycle.removeObserver(observer);cancelOpen()}
     }
     LaunchedEffect(paused,recheck,pin?.digest,busy){
         if(paused||!recheck||busy)return@LaunchedEffect
@@ -281,6 +294,7 @@ import kotlinx.coroutines.runInterruptible
         if(observing!=null)TextButton(onClick={observing?.cancel()}){Text("Stop checking")}
         if(changed)TextButton(enabled=!busy,onClick={search()}){Text("Refresh saved results")}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(opening)TextButton(onClick=::cancelOpen){Text("Cancel opening original")}
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,verticalArrangement=Arrangement.spacedBy(4.dp)){
             val currentFilter=pin?.filter
@@ -328,15 +342,17 @@ import kotlinx.coroutines.runInterruptible
                 }
                 NexusSearchOriginal(title,kind,label(row.source),e.path,e.mime,e.bytes,modified,warm,false,
                     onOpen={
-                        val p=pin
-                        if(!busy&&p!=null){
-                            busy=true;error=""
-                            tasks.launch{
-                                try{val uri=runInterruptible(Dispatchers.IO){NexusRetainedLibraryQuery.openOriginal(c,p,row)}
-                                    onOpen(uri,e.mime,e.name,-1)
+                        if(!busy)selections.select(row)?.let{selection->
+                            selectionTasks.launch(start=CoroutineStart.UNDISPATCHED){
+                                busy=true;opening=true;error=""
+                                try{
+                                    selections.open(selection,{selectedPin,selectedRow->
+                                        runInterruptible(Dispatchers.IO){NexusRetainedLibraryQuery.openOriginal(c,selectedPin,selectedRow)}
+                                    }){uri->currentOpen(uri,selection.row.entry.mime,title,-1)}
                                 }catch(cancelled:CancellationException){throw cancelled}
-                                catch(e:Exception){error=e.message?:"Original is no longer available"}
-                                finally{busy=false}
+                                catch(problem:Exception){
+                                    if(selections.accepts(selection))error=problem.message?:"Original is no longer available"
+                                }finally{opening=false;busy=false}
                             }
                         }
                     })

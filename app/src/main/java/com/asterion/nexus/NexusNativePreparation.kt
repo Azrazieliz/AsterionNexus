@@ -54,15 +54,31 @@ internal object NexusNativePreparation {
         if(frontierInventoryId!=null)NexusCorpusProtocol.require(retainedInventoryId==frontierInventoryId,
             "STALE","Prepared inventory no longer matches its retained request")
     }
-    fun requireLiveConnection(c:Context,job:JSONObject,requireReady:Boolean=false):NexusCorpusConsent.Scope{
+    internal fun requireReviewedInventory(expected:String?,actual:String?){
+        if(expected!=null)NexusCorpusProtocol.require(expected==actual,"STALE",
+            "The reviewed original population is no longer available. Review the current source again.")
+    }
+    internal fun requireReviewedCapture(expected:JSONObject?,actual:NexusCorpusInventory.CapturePin?){
+        if(expected!=null)NexusCorpusProtocol.require(actual!=null&&NexusCorpusProtocol.same(expected,actual.json()),
+            "STALE","The reviewed Library catalogue changed. Open the source and review it again.")
+    }
+    fun requireLiveConnection(c:Context,job:JSONObject,requireReady:Boolean=false,
+                              expectedInventoryId:String?=null,expectedCapture:NexusCorpusInventory.CapturePin?=null):NexusCorpusConsent.Scope{
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val collection=job.getString("collection")
         val scope=NexusCorpusConsent.requireScope(c,owner,collection)
         val recorded=job.optString("connectionEpoch","").takeIf{it.isNotEmpty()}
         val frontier=job.optJSONObject("frontier")?.optJSONObject("inventory")?.optString("inventoryId")?.takeIf{it.isNotEmpty()}
-        val retained=if(requireReady||frontier!=null||recorded==null)
-            NexusCorpusInventory.findObservationByKey(c,owner,collection,job.getString("inventoryKey")) else null
+        val reviewed=job.optString("reviewedInventoryId","").takeIf{it.isNotEmpty()}
+        val capture=if(job.has("reviewedCatalogue"))job.getJSONObject("reviewedCatalogue") else null
+        val includeCapture=capture!=null||expectedCapture!=null
+        val retained=if(requireReady||frontier!=null||recorded==null||reviewed!=null||expectedInventoryId!=null||includeCapture)
+            NexusCorpusInventory.findObservationByKey(c,owner,collection,job.getString("inventoryKey"),includeCapture) else null
         requirePreparedConnection(scope,recorded,retained?.id,frontier)
+        requireReviewedInventory(reviewed,retained?.id)
+        requireReviewedInventory(expectedInventoryId,retained?.id)
+        requireReviewedCapture(capture,retained?.capture)
+        requireReviewedCapture(expectedCapture?.json(),retained?.capture)
         if(requireReady)NexusCorpusProtocol.require(frontier!=null&&retained?.state=="READY",
             "STALE","Prepared original population is no longer available")
         return scope
@@ -90,29 +106,75 @@ internal object NexusNativePreparation {
         }
         return errors
     }
-    @Synchronized fun start(c:Context,collection:String,mimes:List<String>):String{
+    /** Local review only: no key, learning grant, media bytes or worker. */
+    internal data class SourceReview(val scope:NexusCorpusConsent.Scope,
+                                     val observation:NexusLibraryInventory.PreparedObservation?)
+
+    internal fun requireReviewMatches(review:SourceReview,scope:NexusCorpusConsent.Scope,
+                                       observation:NexusLibraryInventory.PreparedObservation?){
+        NexusCorpusProtocol.require(review.scope==scope,"REVOKED",
+            "The Library source connection changed. Open the source and review it again.")
+        NexusCorpusProtocol.require(review.observation==observation,"STALE",
+            "The retained Library inventory changed. Review the current source before preparing it.")
+    }
+
+    fun review(c:Context,shown:NexusCorpusConsent.Scope):SourceReview{
         val owner=NexusPartnerBridge.embeddedOwner(c)
-        val scope=NexusCorpusConsent.requireScope(c,owner,collection)
-        require(scope.kind in setOf("terabox","device-tree","registry-all")){"Native observed selection requires an actual Library source"}
-        val previous=NexusLibraryInventory.preparedObservation(c,collection)
+        val scope=NexusCorpusConsent.requireScope(c,owner,shown.id)
+        requireReviewMatches(SourceReview(shown,null),scope,null)
+        require(scope.kind in setOf("terabox","device-tree","registry-all")&&scope.allowsInventoryPurpose("library_read")){
+            "Native observed selection requires an actual Library read source"
+        }
+        val observation=NexusLibraryInventory.preparedObservation(c,scope.id)
+        val draft=SourceReview(scope,observation)
+        requireReviewMatches(draft,NexusCorpusConsent.requireScope(c,owner,scope.id),observation)
+        return draft
+    }
+
+    internal fun requireReviewActive(){
+        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preparation cancelled")
+    }
+
+    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>):String{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val collection=review.scope.id
+        requireReviewActive()
+        requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),
+            NexusLibraryInventory.preparedObservation(c,collection))
+        val scope=review.scope
+        val previous=review.observation
         val policy=mimes.distinct().sorted()
         require(policy.size in 1..64&&policy.all{it.matches(Regex("[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|[*])"))})
         val encoded=JSONArray(policy).toString()
         records(c).firstOrNull{it.getString("collection")==collection&&it.getJSONArray("mimes").toString()==encoded&&
             it.getString("state") in setOf("queued","running","paused","blocked","prepared")&&
-            (previous==null||it.getString("inventoryKey")==previous.first)&&
-            runCatching{requireLiveConnection(c,it,it.getString("state")=="prepared")}.isSuccess}?.let{
+            (previous==null||it.getString("inventoryKey")==previous.key)&&
+            runCatching{requireLiveConnection(c,it,it.getString("state")=="prepared",previous?.id,previous?.capture)}.isSuccess}?.let{
+            requireReviewActive()
+            requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),previous)
             val id=it.getString("id")
             if(it.getString("state")!="prepared")resume(c,id)
             return id
         }
-        if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.first}){
+        if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key}){
             "The retained inventory already has a native selection; recover that exact selection instead of repeating discovery"
         }
+        requireReviewActive()
+        requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),previous)
         val id=UUID.randomUUID().toString()
-        write(c,JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
-            .put("inventoryKey",previous?.first?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
-            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis()))
+        val job=JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
+            .put("inventoryKey",previous?.key?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
+        if(previous!=null){
+            job.put("reviewedInventoryId",previous.id)
+            previous.capture?.let{job.put("reviewedCatalogue",it.json())}
+        }
+        // Do not schedule a different inventory even if an updated account
+        // index promoted another population immediately after confirmation.
+        requireLiveConnection(c,job,expectedInventoryId=previous?.id,expectedCapture=previous?.capture)
+        requireReviewActive()
+        write(c,job)
+        requireReviewActive()
         schedule(c,id,1L)
         return id
     }

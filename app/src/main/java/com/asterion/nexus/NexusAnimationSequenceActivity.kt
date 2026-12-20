@@ -257,7 +257,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 }
                 if(savedState==TakeState.RETAINED&&original==takeDigest){
                     key(pin.sha,takeDigest){
-                        AnimationPlayback(pin,takeDigest,selected,idle)
+                        AnimationPlayback(pin,takeDigest,selected,idle,soundExpected=take.cues.isNotEmpty())
                         AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle)
                         if(permit==null&&take.brief==null&&shot.frames>=3)key(pin,original,shot.id){
                             AnimationLoopEditor(pin,checkNotNull(original),shot,selected,take.fps,idle)

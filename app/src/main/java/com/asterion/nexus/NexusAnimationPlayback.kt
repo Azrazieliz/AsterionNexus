@@ -19,11 +19,11 @@ import kotlinx.coroutines.*
  * platform PNG decoder to play an APNG, or re-run synthesis for comparison. */
 @Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
         draft:NexusAnimationDraft.Saved?=null,repeatCut:NexusAnimationLoop.Artifact?=null,
-        onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
+        soundExpected:Boolean=false,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
     val app=LocalContext.current.applicationContext
     var playback by remember(plan){mutableIntStateOf(0)}
     var running by remember(plan){mutableStateOf(false)}
-    var onlyShot by remember(plan){mutableStateOf<Int?>(null)}
+    var selection by remember(plan){mutableStateOf(NexusAnimationPreviewRequest())}
     var picture by remember(plan){mutableStateOf<Bitmap?>(null)}
     var message by remember(plan){mutableStateOf("")}
     // Hashing an APNG or MOV can outlive a composition for minutes. Stop
@@ -31,7 +31,7 @@ import kotlinx.coroutines.*
     val signal=remember(plan,playback,enabled){CancellationSignal()}
     val liveSignal by rememberUpdatedState(signal)
     DisposableEffect(signal){onDispose{signal.cancel()}}
-    var soundRequired by remember(plan,draft,repeatCut){mutableStateOf(false)}
+    var soundRequired by remember(plan,draft,repeatCut,soundExpected){mutableStateOf(soundExpected)}
     var activeMix by remember(plan,playback,enabled){mutableStateOf(false)}
     val audio=rememberNexusPlaybackAudio{
         if(running&&activeMix){
@@ -52,8 +52,9 @@ import kotlinx.coroutines.*
     LaunchedEffect(plan,playback,enabled){
         if(!enabled){running=false;return@LaunchedEffect}
         if(!running)return@LaunchedEffect
+        val request=selection
         try{
-            message="Verifying the retained animation…"
+            message=if(request.picturesOnly)"Verifying the retained pictures…" else "Verifying the retained animation…"
             val loop=repeatCut?.let{selected->withContext(Dispatchers.IO){
                 require(selected.edit.plan==plan&&draft==null&&onVerifiedShot==null)
                 NexusAnimationLoop.open(app,pin,selected.edit,signal).also{require(it.sha==selected.sha)}
@@ -69,21 +70,33 @@ import kotlinx.coroutines.*
                     null
                 }
             }
-            val target=if(saved==null)null else onlyShot
+            val target=if(saved==null)null else request.shot
             val clock=saved?.codec?:loop?.codec?:checkNotNull(draft).codec
             val file=saved?.file?:loop?.file?:checkNotNull(draft).file
             val proof=saved?.digest?:loop?.digest?:checkNotNull(draft).digest()
             val passes=if(loop==null)1 else 2
             val start=if(target==null)0 else checkNotNull(saved).take.shots.take(target).sumOf{it.frames}
             val end=if(target==null)clock.count else start+checkNotNull(saved).take.shots[target].frames
-            val movie=if(saved==null||saved.take.cues.isEmpty())null else withContext(Dispatchers.IO){
-                NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),saved,signal)
-            }
-            soundRequired=movie!=null
-            if(movie!=null){
+            // A missing/unverified MOV must not hide an independently
+            // verified APNG. Only the owner's explicit pictures-only choice
+            // skips audio; a normal play/review still requires its exact mix.
+            soundRequired=saved?.take?.cues?.isNotEmpty()==true
+            val movie=request.soundtrack(soundRequired){
+                val result=checkNotNull(saved)
                 check(audio.canPlay()){"Unmute Nexus before previewing this take with sound."}
-                activeMix=true
+                val verified=try{
+                    withContext(Dispatchers.IO){
+                        NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),result,signal)
+                    }
+                }catch(cancel:CancellationException){throw cancel}
+                catch(cancel:android.os.OperationCanceledException){throw cancel}
+                catch(failure:Exception){
+                    throw java.io.IOException("The retained soundtrack could not be verified. The saved pictures are unchanged.",failure)
+                }
+                check(audio.canPlay()){"Unmute Nexus before previewing this take with sound."}
+                verified
             }
+            if(movie!=null)activeMix=true
             val rate=saved?.take?.mixRate?:48000
             val begin=if(movie==null)0L else E04Cue.tick(start,clock.fps,rate)
             val stop=if(movie==null)0L else E04Cue.tick(end,clock.fps,rate)
@@ -152,12 +165,16 @@ import kotlinx.coroutines.*
             }
             signal.throwIfCanceled()
             if(movie!=null)check(audio.canPlay()){"Playback was interrupted. Play again to check the timed mix."}
-            if(saved!=null&&target!=null&&shown>0)onVerifiedShot?.invoke(NexusAnimationEditorial.View(
+            if(saved!=null&&target!=null&&request.mayCreditCut(shown))onVerifiedShot?.invoke(NexusAnimationEditorial.View(
                 target,end-start,Math.toIntExact(shown),saved.saved.sha,movie!=null))
             message=buildString{
                 append("Checked all ${clock.count} frames · displayed $shown of ${(end-start).toLong()*passes} · ")
                 if(loop!=null)append("two passes · ")
-                append(if(movie==null)"no audio" else "timed stereo")
+                append(when{
+                    request.picturesOnly->"pictures only · audio not checked"
+                    movie==null->"no audio"
+                    else->"timed stereo"
+                })
                 if(draft!=null)append(" · private shot draft · "+draft.gaps+" uncovered samples")
                 if(target!=null&&saved!=null){
                     val shotEvidence=saved.record.getJSONArray("shotEvidence").getJSONObject(target)
@@ -212,14 +229,24 @@ import kotlinx.coroutines.*
             signal.cancel()
         }
     }
+    fun play(request:NexusAnimationPreviewRequest=NexusAnimationPreviewRequest()){
+        selection=request;running=true;playback++
+    }
     if(soundRequired)NexusAudioRecovery(audio)
     Row{
         if(running)TextButton(onClick={signal.cancel();running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
-        else if(repeatCut!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play two loops")}
-        else if(draft!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play picture draft")}
+        else if(repeatCut!=null)TextButton(enabled=enabled,onClick={play()}){Text("Play two loops")}
+        else if(draft!=null)TextButton(enabled=enabled,onClick={play()}){Text("Play picture draft")}
         else {
-            TextButton(enabled=enabled&&(!soundRequired||audio.audible),onClick={onlyShot=null;running=true;playback++}){Text("Play saved take")}
-            TextButton(enabled=enabled&&(!soundRequired||audio.audible),onClick={onlyShot=shot;running=true;playback++}){Text("Play saved shot")}
+            TextButton(enabled=enabled&&(!soundRequired||audio.audible),onClick={play()}){Text("Play saved take")}
+            TextButton(enabled=enabled&&(!soundRequired||audio.audible),onClick={
+                play(NexusAnimationPreviewRequest(shot=shot))
+            }){Text("Play saved shot")}
+        }
+    }
+    if(!running&&soundRequired&&draft==null&&repeatCut==null&&onVerifiedShot==null){
+        TextButton(enabled=enabled,onClick={play(NexusAnimationPreviewRequest(picturesOnly=true))}){
+            Text("Preview pictures only")
         }
     }
     picture?.let{Image(it.asImageBitmap(),"Saved Animation frame",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height))}

@@ -324,7 +324,7 @@ internal fun NexusFirstUsePanel(
                     verify(directTarget, simpleTask = true)
                 }
             }
-        ) { Text("Create") }
+        ) { Text(if(browseCreator)"Browse Knowledge types" else "Create") }
         if (active != null) {
             TextButton(onClick = { active?.cancel() }) { Text("Cancel opening") }
         }
@@ -332,6 +332,9 @@ internal fun NexusFirstUsePanel(
             Text("Couldn’t open this tool. Check its saved work before trying again.",
                 color = MaterialTheme.colorScheme.error)
         }
+        if(profile=="E09")TextButton(onClick={
+            activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
+        },enabled=free){Text("Saved File Creator work")}
         // Whole-Library training is not a synonym for the old small image
         // study or signed expert intake. Keep those existing flows explicitly
         // available below; do not show a Start action without a real runner.

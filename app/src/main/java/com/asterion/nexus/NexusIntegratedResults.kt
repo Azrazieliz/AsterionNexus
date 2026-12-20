@@ -306,19 +306,34 @@ internal object NexusIntegratedResults {
         val firstPage get()=identification?.page?:creator?.page?:0
         data class Verified(val records:JSONArray,val origin:String?)
         fun read(page:Int,signal:CancellationSignal)=verified(page,signal).records
-        fun verified(page:Int,signal:CancellationSignal):Verified {
-            signal.throwIfCanceled()
+        fun verifiedCreator(page:Int,signal:CancellationSignal):Verified =
+            verifiedCreator(page,signal::throwIfCanceled)
+        internal fun verifiedCreator(page:Int,check:()->Unit):Verified =
+            NexusCreatorRetained.readReview(checkNotNull(creator),count,page){verified(it,check)}
+                .also{check()}
+        fun verified(page:Int,signal:CancellationSignal):Verified=verified(page,signal::throwIfCanceled)
+        private fun verified(page:Int,check:()->Unit):Verified {
+            check()
             require(page in 0 until count&&source.length()==size)
             if(spans==null){
                 require(size in 1..METADATA)
-                return Verified(JSONObject(source.readText()).getJSONArray("records"),null)
+                return Verified(JSONObject(source.readText()).getJSONArray("records"),null).also{check()}
             }
             val span=spans.getJSONObject(page)
             val n=p.integer(span,"bytes",1,METADATA)
             val start=p.integer(span,"offset",1,size-n)
             val bytes=ByteArray(n.toInt())
-            java.io.RandomAccessFile(source,"r").use{file->file.seek(start);file.readFully(bytes)}
-            signal.throwIfCanceled()
+            java.io.RandomAccessFile(source,"r").use{file->
+                file.seek(start)
+                var offset=0
+                while(offset<bytes.size){
+                    check()
+                    val step=minOf(65536,bytes.size-offset)
+                    file.readFully(bytes,offset,step)
+                    offset+=step
+                }
+            }
+            check()
             require(p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))==span.getString("sha256"))
             val record=JSONObject(bytes.toString(Charsets.UTF_8))
             require(record.getString("id")==checkNotNull(handles).getJSONObject(page).getString("object"))

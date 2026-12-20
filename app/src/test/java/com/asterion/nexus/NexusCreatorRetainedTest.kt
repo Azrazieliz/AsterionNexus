@@ -47,6 +47,7 @@ class NexusCreatorRetainedTest{
         assertFalse(opens(false,"m:"+locator))
         assertFalse(opens(true,null))
         assertFalse(opens(true,"m:"+locator+"-another"))
+        assertFalse(opens(true,"m:other-receipt/"+locator.substringAfterLast('/')))
         assertFalse(opens(true,"m:"+locator,"E08"))
         assertFalse(opens(true,"m:"+locator,mime="application/octet-stream"))
     }
@@ -90,5 +91,52 @@ class NexusCreatorRetainedTest{
         val changed=row(false)
         changed.getJSONObject("payload").put("instruction","A different composition")
         assertThrows(IllegalArgumentException::class.java){native.record(witness,1-witness.page,changed)}
+    }
+
+    @Test fun keptPairMustStillMatchAfterTheSameProposalWasOpened(){
+        val receipt=output()
+        val checked=proof(receipt)
+        val file=java.nio.file.Files.createTempFile("creator-primary-", ".json").toFile()
+        try {
+            val spans=JSONArray()
+            file.outputStream().use{out->
+                out.write(32) // the indexed record spans begin after the envelope
+                var offset=1L
+                for(i in 0..1){
+                    val bytes=p.utf8(row(i==checked.page).toString())
+                    spans.put(JSONObject().put("offset",offset).put("bytes",bytes.size)
+                        .put("sha256",p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))))
+                    out.write(bytes);offset+=bytes.size
+                }
+            }
+            val ranges=NexusIntegratedResults.ObservationPages(file,file.length(),spans,receipt.getJSONArray("objects"),creator=checked)
+            assertEquals(proposal,ranges.verifiedCreator(checked.page){}.records.getJSONObject(0).getString("id"))
+            assertEquals(construction,ranges.verifiedCreator(1-checked.page){}.records.getJSONObject(0).getString("id"))
+            // The currently displayed proposal's bytes stay untouched: a
+            // different linked construction must still prevent reopening it.
+            java.io.RandomAccessFile(file,"rw").use{
+                it.seek(spans.getJSONObject(1-checked.page).getLong("offset"))
+                it.write('['.code)
+            }
+            assertThrows(IllegalArgumentException::class.java){ranges.verifiedCreator(checked.page){}}
+            java.io.RandomAccessFile(file,"rw").use{it.setLength(1)}
+            assertThrows(IllegalArgumentException::class.java){ranges.verifiedCreator(checked.page){}}
+        } finally { file.delete() }
+    }
+
+    @Test fun heldCounterpartStopsTheReadBeforeTheRequestedProposalIsPublished(){
+        val checked=proof(output())
+        val cancelled=java.util.concurrent.CancellationException("review closed")
+        var requested=false
+        assertSame(cancelled,assertThrows(java.util.concurrent.CancellationException::class.java){
+            native.readReview(checked,2,checked.page){page->
+                if(page==1-checked.page)throw cancelled
+                requested=true
+            }
+        })
+        assertFalse(requested)
+        for(count in listOf(0,1,3))assertThrows(IllegalArgumentException::class.java){
+            native.readReview(checked,count,checked.page){error("should not read an incomplete result")}
+        }
     }
 }

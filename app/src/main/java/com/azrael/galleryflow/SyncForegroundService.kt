@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import com.azrael.pixivdumpsync.AppPower
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -36,6 +37,7 @@ class SyncForegroundService : Service() {
         const val ACTION_STOP = "com.azrael.galleryflow.STOP"
         internal const val ACTION_STOP_PASS = "com.azrael.galleryflow.STOP_PASS"
         const val ACTION_RECOVER = "com.azrael.galleryflow.RECOVER_SELECTED"
+        internal const val EXTRA_RESUME_GENERATION = "target_power_generation"
         const val EXTRA_MODE = "sync_mode"
         const val EXTRA_SITE_ID = "target_site_id"
         const val EXTRA_SITE_HOST = "target_site_host"
@@ -52,6 +54,8 @@ class SyncForegroundService : Service() {
     private val pending=ArrayDeque<GalleryRequestLedger.Request>()
     private val main=android.os.Handler(android.os.Looper.getMainLooper())
     private var workerGeneration=0L
+    private var activePowerGeneration:String?=null
+    private var recoverAfterDrainPower:String?=null
     private var latestStartId=0
     private var destroyed=false
 
@@ -97,6 +101,17 @@ class SyncForegroundService : Service() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        val powerRecovery=intent?.takeIf{it.action==ACTION_RECOVER&&it.hasExtra(EXTRA_RESUME_GENERATION)}
+        val resumeGeneration=powerRecovery?.getStringExtra(EXTRA_RESUME_GENERATION)
+        val resumeTicket=AppPower.resumeTicket(this,resumeGeneration)
+        if(powerRecovery!=null&&resumeTicket==null){
+            // A late start must not read the ledger or dismiss a newer run.
+            if(currentRun==null){
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelfResult(startId)
+            }
+            return START_NOT_STICKY
+        }
         when(intent?.action){
             ACTION_STOP->{
                 // Explicit module-wide cancellation from Downloads.
@@ -105,8 +120,8 @@ class SyncForegroundService : Service() {
                 return START_NOT_STICKY
             }
         }
-        if(!com.azrael.pixivdumpsync.AppPower.enabled(this)){
-            synchronized(pending){pending.clear()}
+        if(!AppPower.enabled(this)){
+            synchronized(pending){pending.clear();recoverAfterDrainPower=null}
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(startId)
             return START_NOT_STICKY
@@ -133,6 +148,13 @@ class SyncForegroundService : Service() {
             .distinctBy{it.signature()}
         synchronized(pending){
             if(currentRun!=null){
+                // The old worker can still own the same signature while
+                // stopping. Recheck the retained ledger once it retires;
+                // never replay an album it finished or the owner removed.
+                if(resumeGeneration!=null&&resumeGeneration!=activePowerGeneration){
+                    recoverAfterDrainPower=resumeGeneration
+                    return START_NOT_STICKY
+                }
                 for(job in jobs){
                     if(job.signature()==activeRequest?.signature())continue
                     if(requested!=null && job.signature()==requested.signature() &&
@@ -151,7 +173,7 @@ class SyncForegroundService : Service() {
             }
             pending.clear()
             pending.addAll(jobs)
-            startDrainLocked()
+            startDrainLocked(resumeTicket)
         }
         return START_NOT_STICKY
     }
@@ -159,16 +181,18 @@ class SyncForegroundService : Service() {
     /** Called on the main thread under the pending monitor. Keep the worker
      * reference until main-thread finalization so a start racing the last
      * item cannot be erased by the old worker's finally block. */
-    private fun startDrainLocked(){
+    private fun startDrainLocked(resumeTicket:AppPower.Ticket?=null){
         if(destroyed||pending.isEmpty()||currentRun!=null)return
         val token=++workerGeneration
+        val power=resumeTicket?:AppPower.ticket(applicationContext)
+        activePowerGeneration=power.stamp?.generation?.toString()
         activeRequest=pending.removeFirst()
         val first=requireNotNull(activeRequest)
         currentRun=executor.submit{
             try{
                 var next:GalleryRequestLedger.Request?=first
                 while(next!=null&&!Thread.currentThread().isInterrupted&&
-                    com.azrael.pixivdumpsync.AppPower.enabled(applicationContext)){
+                    AppPower.current(applicationContext,power)){
                     val job=next
                     val result=SyncEngine(applicationContext).run(job.mode,
                         targetEntityId=job.entityId,targetSiteHost=job.siteHost,
@@ -197,9 +221,22 @@ class SyncForegroundService : Service() {
                     synchronized(pending){
                         if(destroyed||token!=workerGeneration)return@post
                         activeRequest=null
+                        activePowerGeneration=null
                         currentRun=null
-                        if(pending.isNotEmpty()&&com.azrael.pixivdumpsync.AppPower.enabled(applicationContext)){
-                            startDrainLocked()
+                        val recovery=AppPower.resumeTicket(this,recoverAfterDrainPower)
+                        recoverAfterDrainPower=null
+                        if(recovery!=null){
+                            val retained=runCatching{GalleryRequestLedger.pending(this)}.onFailure{
+                                android.util.Log.w("AsterionGallerySync","Selected albums kept for later resume")
+                            }.getOrNull()
+                            val signatures=retained.orEmpty().mapTo(hashSetOf()){it.signature()}
+                            pending.removeAll{it.targeted&&it.signature() !in signatures}
+                            for(job in retained.orEmpty()){
+                                if(pending.none{it.signature()==job.signature()})pending.addLast(job)
+                            }
+                        }
+                        if(pending.isNotEmpty()&&AppPower.enabled(applicationContext)){
+                            startDrainLocked(recovery)
                         }else{
                             pending.clear()
                             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -219,13 +256,13 @@ class SyncForegroundService : Service() {
     override fun onTimeout(startId:Int,fgsType:Int){
         SyncControl.stop()
         currentRun?.cancel(true)
-        synchronized(pending){workerGeneration++;pending.clear()}
+        synchronized(pending){workerGeneration++;pending.clear();recoverAfterDrainPower=null}
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy(){
-        synchronized(pending){destroyed=true;workerGeneration++;pending.clear()}
+        synchronized(pending){destroyed=true;workerGeneration++;pending.clear();recoverAfterDrainPower=null}
         currentRun?.cancel(true)
         executor.shutdownNow()
         super.onDestroy()
@@ -234,7 +271,7 @@ class SyncForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun cancelAllRequests(startId:Int){
-        synchronized(pending){workerGeneration++;pending.clear()}
+        synchronized(pending){workerGeneration++;pending.clear();recoverAfterDrainPower=null}
         runCatching{GalleryRequestLedger.clear(this)}.onFailure{
             android.widget.Toast.makeText(this,"The pass stopped. Some retained gallery jobs may still be waiting.",
                 android.widget.Toast.LENGTH_LONG).show()

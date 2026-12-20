@@ -34,7 +34,8 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         var preparations by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var pins by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var nativeJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
-        var chooseSource by remember{mutableStateOf<NexusCorpusConsent.Scope?>(null)}
+        var chooseSource by remember{mutableStateOf<NexusNativePreparation.SourceReview?>(null)}
+        var reviewSourceTicket by remember{mutableStateOf<Any?>(null)}
         var selectedTypes by remember{mutableStateOf(emptySet<String>())}
         var inventoryReports by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var reconciledInventory by remember{mutableStateOf<JSONObject?>(null)}
@@ -72,12 +73,14 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 delay(2000)
             }
         }
-        chooseSource?.let{scope->
+        chooseSource?.let{review->
             AlertDialog(onDismissRequest={chooseSource=null},
                 title={Text("Prepare acquisition evidence")},
                 text={
                     Column{
                         Text("Ordinary Library reading does not require this preparation. This explicitly prepares a verified evidence population for future native acquisition; it does not train or run intelligence.")
+                        Text(if(review.observation!=null)"Uses the exact retained inventory reviewed for this source."
+                            else "No retained inventory was selected. This prepares the checked source without borrowing another inventory.")
                         mediaTypes.forEach{(mime,label)->
                             Row{
                                 Checkbox(checked=mime in selectedTypes,onCheckedChange={checked->
@@ -88,14 +91,18 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                         }
                     }
                 },
-                confirmButton={TextButton(enabled=selectedTypes.isNotEmpty(),onClick={
+                confirmButton={TextButton(enabled=selectedTypes.isNotEmpty()&&!busy,onClick={
+                    if(chooseSource!==review||busy)return@TextButton
                     val policy=selectedTypes.toList()
                     chooseSource=null
                     jobs.launch{
+                        busy=true;error=""
                         try{
-                            withContext(Dispatchers.IO){NexusNativePreparation.start(applicationContext,scope.id,policy)}
+                            kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusNativePreparation.start(applicationContext,review,policy)}
                             nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
-                        }catch(e:Exception){error=e.message?:"Acquisition preparation unavailable"}
+                        }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                        catch(e:Exception){error=e.message?:"Acquisition preparation unavailable"}
+                        finally{busy=false}
                     }
                 }){Text("Prepare")}},
                 dismissButton={TextButton(onClick={chooseSource=null}){Text("Cancel")}})
@@ -210,12 +217,17 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                             Text(when(s.kind){"registry-all"->"Nexus registered originals";"terabox"->"TeraBox Library";else->s.root},style=MaterialTheme.typography.titleMedium)
                             Text("Inherited read-only access")
                             if(s.kind in setOf("terabox","device-tree","registry-all"))TextButton(enabled=!busy,onClick={
+                                val ticket=Any()
+                                reviewSourceTicket=ticket
                                 jobs.launch{
                                     try{
-                                        val observed=withContext(Dispatchers.IO){NexusLibraryInventory.preparedObservation(applicationContext,s.id)}
-                                        selectedTypes=(observed?.second?:mediaTypes.keys.toList()).toSet()
-                                        chooseSource=s
-                                    }catch(e:Exception){error=e.message?:"Retained inventory unavailable"}
+                                        val reviewed=withContext(Dispatchers.IO){NexusNativePreparation.review(applicationContext,s)}
+                                        if(reviewSourceTicket!==ticket)return@launch
+                                        selectedTypes=(reviewed.observation?.mediaTypes?:mediaTypes.keys.toList()).toSet()
+                                        chooseSource=reviewed
+                                    }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                                    catch(e:Exception){if(reviewSourceTicket===ticket)error=e.message?:"Retained inventory unavailable"}
+                                    finally{if(reviewSourceTicket===ticket)reviewSourceTicket=null}
                                 }
                             }){Text("Prepare native acquisition evidence")}
                             TextButton(enabled=!busy,onClick={work{

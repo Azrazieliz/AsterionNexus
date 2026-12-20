@@ -336,8 +336,8 @@ class CoreExactOriginalTest(unittest.TestCase):
         schema = capture(r'"""(\s*CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt.*?)"""', COMPLETION)
         self.db.execute(schema)
         sql = capture(r'"""(\s*SELECT r.image_id, r.revision,.*?)"""', COMPLETION)
-        def pending(generation, before):
-            return self.db.execute(sql, (generation, *before)).fetchone()
+        def pending(pass_owner, before):
+            return self.db.execute(sql, (pass_owner, *before)).fetchone()
         before = (15, 8, 15, 9)
         after = (15, 8, 15, 11)
         revision = "f1" * 32
@@ -346,7 +346,15 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertEqual(pending(18, before), (11, revision, *after))
         self.assertIsNone(pending(18, after))  # committing the saved cursor consumes, no delete race
         self.assertIsNone(pending(18, (15, 8, 15, 8)))  # the other cursor is part of ownership
-        self.assertIsNone(pending(19, before))  # neither a new Start nor Resume claims its predecessor
+        self.assertIsNone(pending(19, before))  # a different pass cannot claim the exact old receipt
+        # A non-reset Resume at generation 20 uses the saved pass owner 18.
+        # Only the independent suffix moved while the cloud cursor held.
+        retained = pending(18, before)
+        self.assertIsNotNone(retained)
+        main_order, main_id, independent_order, independent_id = retained[2:]
+        self.assertEqual((main_order, main_id), before[:2])
+        self.assertEqual((independent_order, independent_id), after[2:])
+        self.assertIsNone(pending(18, (main_order, main_id, independent_order, independent_id)))
         self.db.execute("UPDATE images SET imported_order=16 WHERE image_id=11")
         self.assertIsNone(pending(18, before))
         self.db.execute("UPDATE images SET imported_order=15 WHERE image_id=11")
@@ -354,16 +362,29 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIsNone(pending(18, before))
         handoff = SOURCE.split("internal fun recoverAutomationCompletion(", 1)[1].split(
             "fun updateAutomationStatus(", 1)[0]
-        self.assertLess(handoff.index("receipt.revision != revision"), handoff.index("updateAutomationStatus("))
         self.assertIn("return automationRuns.mutate(generation)", handoff)
-        self.assertIn("CoreAutomationCompletionStore.pending(this, generation, before)", handoff)
+        self.assertIn("completionPassOwner(generation) ?: return@mutate", handoff)
+        self.assertIn("CoreAutomationCompletionStore.pending(this, completionOwner, before)", handoff)
+        start = SOURCE.split("fun prepareAutomationRun(", 1)[1].split("fun requestAutomationPause(", 1)[0]
+        self.assertIn("if (resetCheckpoint) editor\n                .putLong(AUTOMATION_COMPLETION_PASS_KEY, state.generation)", start)
+        owner = SOURCE.split("private fun completionPassOwner(", 1)[1].split("internal fun recoverAutomationCompletion(", 1)[0]
+        self.assertIn("it in 0L..generation", owner)
+        self.assertIn("if (!remember) return null", owner)
+        self.assertIn("check(prefs.edit().putLong(AUTOMATION_COMPLETION_PASS_KEY, generation).commit())", owner)
         self.assertLess(handoff.index("AutomationSourcePolicy.waitingReason(old)"), handoff.index("updateAutomationStatus("))
         publication = SOURCE.split('val sourceCleanupPending = organization["source_cleanup_pending"] == true', 1)[1]
         publication = publication.split("val finalCanonicalIds =", 1)[0]
         self.assertLess(publication.index("database.writableDatabase.transaction(exclusive = false)"),
                         publication.index("resolutionStore.markAutomationState("))
+        self.assertLess(publication.index("completionPassOwner(generation, remember = true)"),
+                        publication.index("database.writableDatabase.transaction(exclusive = false)"))
         self.assertLess(publication.index("resolutionStore.resolveAutomationReviews(imageId)"),
-                        publication.index("CoreAutomationCompletionStore.save(this, generation, completionStep, revision)"))
+                        publication.index("CoreAutomationCompletionStore.save("))
+        self.assertIn("published.account == input.account && published.remoteId == input.remoteId", publication)
+        self.assertIn("CoreAutomationCompletionStore.bindRevision(revision, ticket)", publication)
+        self.assertLess(handoff.index("if (!coreArtworkAuthorityCurrent(ticket))"), handoff.index("updateAutomationStatus("))
+        self.assertLess(handoff.index("receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket)"),
+                        handoff.index("updateAutomationStatus("))
 
     def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
         body = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]

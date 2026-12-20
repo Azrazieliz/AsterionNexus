@@ -9,6 +9,20 @@ VIDEO = BASE / "com/asterion/videoflow"
 NEXUS = BASE / "com/asterion/nexus"
 
 class NexusDownloadRecoverySource(unittest.TestCase):
+    def test_both_confirmed_ui_resume_actions_rearm_the_selected_gallery_ledger(self):
+        downloads = (NEXUS / "NexusUnifiedWorkspace.kt").read_text()
+        dialog = downloads.split("pendingPower?.let{enable->", 1)[1].split("if(showCounts)", 1)[0]
+        self.assertIn("AppPower.set(ctx.applicationContext,enable)", dialog)
+        add = (NEXUS / "NexusPremiumHomeActivity.kt").read_text()
+        dialog = add.split("if(resumePower)AlertDialog(", 1)[1].split("var module by remember", 1)[0]
+        self.assertIn("AppPower.set(app,true)", dialog)
+        self.assertIn("This link won’t be submitted automatically", dialog)
+        legacy = BASE / "com/azrael/pixivdumpsync"
+        power = (legacy / "AppPower.kt").read_text()
+        self.assertIn("if(resume?.wasPaused==true)step{", power)
+        self.assertIn("GalleryRequestLedger.recoverAfterExplicitResume(app,permit)", power)
+        self.assertNotIn("recoverAfterExplicitResume", (legacy / "AcquisitionBootstrap.kt").read_text())
+
     def test_late_failure_cannot_resurrect_a_pause_or_steal_a_new_attempt(self):
         src = (VIDEO / "VideoDb.kt").read_text()
         body = src.split("internal fun failClaim(",1)[1].split("/** Durable due-time",1)[0]

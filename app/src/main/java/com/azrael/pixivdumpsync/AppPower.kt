@@ -7,9 +7,9 @@ import android.content.Context
 object AppPower {
     private const val LEGACY="asterion_master_power"
     private fun marker(context:Context)=AcquisitionPowerMarker(context.noBackupFilesDir)
-    private fun stamp(context:Context,marker:AcquisitionPowerMarker)=marker.read{
+    private fun legacyEnabled(context:Context)=
         context.getSharedPreferences(LEGACY,Context.MODE_PRIVATE).getBoolean("enabled",true)
-    }
+    private fun stamp(context:Context,marker:AcquisitionPowerMarker)=marker.read{legacyEnabled(context)}
     internal class Ticket internal constructor(internal val file:java.io.File,
         internal val local:Any,internal val stamp:AcquisitionPowerMarker.Stamp?)
     // Serialize only background effects. OFF is still stored immediately;
@@ -31,6 +31,12 @@ object AppPower {
         val marker=marker(context)
         return marker.file==ticket.file&&stamp(context,marker)==ticket.stamp&&changes.active(ticket.local)
     }
+    /** The service can receive a Recovery intent after an intervening OFF/ON. */
+    internal fun resumeTicket(context:Context,generation:String?):Ticket?{
+        if(generation==null)return null
+        val ticket=ticket(context)
+        return ticket.takeIf{it.stamp?.generation?.toString()==generation&&current(context,it)}
+    }
     internal fun emergencyOff(context:Context)=marker(context).store(false)
     internal fun stillEmergencyOff(context:Context,stamp:AcquisitionPowerMarker.Stamp,effect:()->Unit):Boolean{
         require(!stamp.enabled)
@@ -39,7 +45,9 @@ object AppPower {
 
     @Synchronized fun set(context:Context,value:Boolean) {
         val marker=marker(context)
-        val saved=marker.store(value)
+        val resume=if(value)marker.resume{legacyEnabled(context)}else null
+        if(resume!=null&&!resume.changed)return
+        val saved=resume?.stamp?:marker.store(false)
         val request=changes.replace()
         val permit=Ticket(marker.file,request,saved)
         if(value){
@@ -55,6 +63,12 @@ object AppPower {
                 }
                 android.os.Process.setThreadPriority(
                     android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                // The donor's foreground Resume rearmed selected Gallery
+                // work even with periodic Gallery sync off. Both new UI
+                // surfaces use this power transition instead of its header.
+                if(resume?.wasPaused==true)step{
+                    com.azrael.galleryflow.GalleryRequestLedger.recoverAfterExplicitResume(app,permit)
+                }
                 // On paused startup these operations are skipped. Resume
                 // initializes them here so no source is silently lost.
                 runCatching{

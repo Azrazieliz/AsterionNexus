@@ -376,7 +376,10 @@ internal object NexusCorpusInventory{
     }
     // Host-only metadata read for optional preview preparation. Never
     // starts evidence verification, intelligence or a new provider traversal.
-    internal data class RetainedObservation(val id:String,val key:String,val state:String)
+    internal data class CapturePin(val identity:String,val generation:Int,val revision:Long){
+        fun json()=JSONObject().put("identity",identity).put("generation",generation).put("revision",revision)
+    }
+    internal data class RetainedObservation(val id:String,val key:String,val state:String,val capture:CapturePin?=null)
     /** Reuse one existing request identity across host entry points. No provider I/O. */
     internal fun latestRetainedObservation(c:Context,p:NexusPartnerBridge.Partner,collection:String):RetainedObservation?=
         Journal(c).use{h->
@@ -386,16 +389,22 @@ internal object NexusCorpusInventory{
                 if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}else null
             }
         }
-    internal fun findObservationByKey(c:Context,p:NexusPartnerBridge.Partner,collection:String,key:String):RetainedObservation?=
+    internal fun findObservationByKey(c:Context,p:NexusPartnerBridge.Partner,collection:String,key:String,
+                                      includeCapture:Boolean=false):RetainedObservation?=
         Journal(c).use{h->
             NexusCorpusConsent.requireScope(c,p,collection)
-            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND operation_key=?",arrayOf(p.pkg,p.signer,key)).use{
-                if(!it.moveToFirst())null else {
-                    val i=inventory(it)
-                    P.require(i.collection==collection&&i.purpose=="library_read","STALE","Retained request belongs to another scope")
-                    if(i.state=="CANCELLED")null else {scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}
-                }
-            }
+            val db=h.readableDatabase
+            val observed=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND operation_key=?",arrayOf(p.pkg,p.signer,key)).use{
+                if(!it.moveToFirst())null else inventory(it)
+            }?:return@use null
+            P.require(observed.collection==collection&&observed.purpose=="library_read","STALE","Retained request belongs to another scope")
+            if(observed.state=="CANCELLED")return@use null
+            scope(c,p,observed)
+            val capture=if(includeCapture)db.rawQuery(
+                "SELECT catalogue_identity,generation,revision FROM inventory_capture WHERE inventory_id=? AND method IN ('retained-terabox-catalogue','retained-registry-revision')",arrayOf(observed.id)).use{
+                if(it.moveToFirst())CapturePin(it.getString(0),it.getInt(1),it.getLong(2)) else null
+            }else null
+            RetainedObservation(observed.id,observed.operationKey,observed.state,capture)
         }
     internal fun latestPreviewInventory(c:Context,p:NexusPartnerBridge.Partner,collection:String):String?{
         val s=NexusCorpusConsent.requireScope(c,p,collection)

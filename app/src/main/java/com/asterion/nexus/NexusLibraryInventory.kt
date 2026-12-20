@@ -491,10 +491,13 @@ internal object NexusLibraryInventory {
             save(c,run)
         }
     }
+    internal data class PreparedObservation(val id:String,val key:String,val mediaTypes:List<String>,
+                                            val capture:NexusCorpusInventory.CapturePin?=null)
+
     /** Reuse the exact durable provider observation for the first native
      * preparation. A historical expired or changed inventory never becomes
      * a silently refreshed native population. */
-    @Synchronized fun preparedObservation(c:Context,collection:String):Pair<String,List<String>>?{
+    @Synchronized fun preparedObservation(c:Context,collection:String):PreparedObservation?{
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val source=NexusCorpusConsent.requireScope(c,owner,collection)
         val rows=load(c)?.getJSONArray("sources")
@@ -505,12 +508,16 @@ internal object NexusLibraryInventory {
         val id=row?.optString("inventoryId")?.takeIf{it.isNotBlank()}?:retained?.id
             ?:throw IllegalStateException("Complete the retained source inventory first")
         val key=row?.getString("key")?:retained!!.key
+        val exact=checkNotNull(NexusCorpusInventory.findObservationByKey(c,owner,collection,key,includeCapture=true)){
+            "Complete or recover source enumeration first"
+        }
+        check(exact.id==id&&exact.state=="READY"){"Complete or recover source enumeration first"}
         val report=NexusCorpusInventory.report(c,owner,id)
         require(report.getJSONObject("inventory").getString("state")=="READY"){"Complete or recover source enumeration first"}
         val dimensions=report.getJSONObject("dimensions").getJSONObject("mime")
         val types=dimensions.keys().asSequence().filter{it.matches(Regex("[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+"))}
             .map{it.substringBefore('/')+"/*"}.distinct().sorted().toList()
-        return key to types
+        return PreparedObservation(id,key,types,exact.capture)
     }
     @Synchronized fun reconciliation(c:Context):JSONObject?{
         val run=load(c)?:return null

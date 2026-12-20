@@ -5,8 +5,21 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 
 /** One bounded, exact handoff between Fusion's completed image and its
- * separate SharedPreferences checkpoint. It stores no URI or original bytes. */
+ * separate SharedPreferences checkpoint. The existing generation column
+ * carries the durable pass owner, not the current cancellation generation.
+ * It stores no URI or original bytes. */
 internal object CoreAutomationCompletionStore {
+    /** Bind the verified original (including its known SHA and account)
+     * to the exact approved edition and approval revision. A resumed worker
+     * has a different cancellation generation, which is not part of this key.
+     * Legacy receipts without the binding must not inherit current approval. */
+    fun bindRevision(sourceRevision: String, ticket: CoreArtworkFallbackPolicy.Ticket): String {
+        val fields = listOf("core-completion-v2", sourceRevision, ticket.pin.encode(), ticket.revision.toString())
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fields.joinToString(":").toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
     fun ensureSchema(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt (
@@ -22,10 +35,10 @@ internal object CoreAutomationCompletionStore {
         """.trimIndent())
     }
 
-    fun save(db: SQLiteDatabase, generation: Long, step: AutomationSourcePolicy.CompletionStep, revision: String) {
+    fun save(db: SQLiteDatabase, passOwner: Long, step: AutomationSourcePolicy.CompletionStep, revision: String) {
         val values = ContentValues().apply {
             put("slot", 1)
-            put("generation", generation)
+            put("generation", passOwner)
             put("image_id", step.imageId)
             put("revision", revision)
             fun putCursor(prefix: String, cursor: AutomationSourcePolicy.Cursor) {
@@ -44,7 +57,7 @@ internal object CoreAutomationCompletionStore {
 
     data class Receipt(val step: AutomationSourcePolicy.CompletionStep, val revision: String)
 
-    fun pending(db: SQLiteDatabase, generation: Long, before: AutomationSourcePolicy.Cursor): Receipt? =
+    fun pending(db: SQLiteDatabase, passOwner: Long, before: AutomationSourcePolicy.Cursor): Receipt? =
         db.rawQuery("""
             SELECT r.image_id, r.revision, r.after_main_order, r.after_main_id,
                    r.after_independent_order, r.after_independent_id
@@ -58,7 +71,7 @@ internal object CoreAutomationCompletionStore {
               AND r.before_main_order = ? AND r.before_main_id = ?
               AND r.before_independent_order = ? AND r.before_independent_id = ?
               AND s.state = 'complete' AND s.pipeline_complete = 1 AND s.organization_complete = 1 AND s.needs_review = 0
-        """.trimIndent(), arrayOf(generation.toString(), before.main.order.toString(), before.main.id.toString(),
+        """.trimIndent(), arrayOf(passOwner.toString(), before.main.order.toString(), before.main.id.toString(),
             before.independent.order.toString(), before.independent.id.toString())).use { row ->
             if (!row.moveToFirst()) return@use null
             val step = try {

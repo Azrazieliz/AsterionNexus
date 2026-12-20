@@ -64,6 +64,15 @@ internal object NexusCreatorRetained {
         return Proof(page,selected,linked,namespace,revision,operation,kind,resolver,confirmation,certificate,instruction,request)
     }
 
+    /** Read the counterpart before returning the requested page. The receipt
+     * proves the expected identities; it is not proof that both kept bytes
+     * can still be reopened. Do not surface half a reviewed proposal. */
+    fun <T> readReview(proof:Proof,count:Int,page:Int,readVerified:(Int)->T):T{
+        require(count==2&&proof.page in 0..1&&page in 0..1)
+        readVerified(1-page)
+        return readVerified(page)
+    }
+
     /** Fields needed for exact readback. Do not copy the construction tree
      * or the actual proposal tables into a second JSON representation. */
     val payloadFields=setOf("construction","admittedAsKnowledge","canonicalWrite","title","derivative",

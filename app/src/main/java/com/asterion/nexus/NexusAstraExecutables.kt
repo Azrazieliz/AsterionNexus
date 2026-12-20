@@ -164,7 +164,12 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                 }
             }
         }
-    }, confirmButton = { TextButton(onClick = close) { Text("Back") } })
+    }, confirmButton = { TextButton(onClick = close) { Text("Back") } },
+        dismissButton = if(simpleTask) ({
+            TextButton(onClick={
+                activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,projectId))
+            }){Text("Saved File Creator work")}
+        }) else null)
 }
 
 @Composable

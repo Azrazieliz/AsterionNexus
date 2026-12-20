@@ -145,6 +145,7 @@ object StandaloneRuntime {
     private const val AUTOMATION_CATALOG_MESSAGE_KEY = "catalog_preparation_message"
     private const val AUTOMATION_FORCE_ALL_KEY = "force_all"
     private const val AUTOMATION_GENERATION_KEY = "run_generation"
+    private const val AUTOMATION_COMPLETION_PASS_KEY = "completion_pass_owner_v1"
     private val automationRuns by lazy {
         AutomationRunController(
             read = {
@@ -2901,6 +2902,8 @@ object StandaloneRuntime {
                     payload = mapOf("organization" to organization, "workflow" to workflow),
                 )
             }
+            val completionOwner = if (state == "complete" && completionStep != null &&
+                generation != null && input.sha256 != null) completionPassOwner(generation, remember = true) else null
             database.writableDatabase.transaction(exclusive = false) {
                 resolutionStore.markAutomationState(
                     imageId = imageId,
@@ -2918,11 +2921,19 @@ object StandaloneRuntime {
                 )
                 if (state == "complete") {
                     resolutionStore.resolveAutomationReviews(imageId)
-                    if (completionStep != null && generation != null && input.sha256 != null) {
+                    if (completionStep != null && completionOwner != null) {
                         val published = nexusRatingSource(imageId)
-                        val revision = ReviewProcessing.revision(imageId, published)
-                        if (revision != null && published?.sha256 == input.sha256) {
-                            CoreAutomationCompletionStore.save(this, generation, completionStep, revision)
+                        val receiptUri = (organization["uri"] as? String)?.takeIf(String::isNotBlank) ?: input.uri
+                        if (published != null && published.uri == receiptUri &&
+                            (receiptUri != input.uri || input.matchesRevision(published)) &&
+                            published.sha256 == input.sha256 && published.bytes == input.bytes &&
+                            published.account == input.account && published.remoteId == input.remoteId &&
+                            published.checksum == input.checksum &&
+                            (!AutomationSourcePolicy.isCloud(input.uri) || !input.account.isNullOrBlank())) {
+                            val revision = ReviewProcessing.revision(imageId, published)
+                            if (revision != null) CoreAutomationCompletionStore.save(
+                                this, completionOwner, completionStep, CoreAutomationCompletionStore.bindRevision(revision, ticket),
+                            )
                         }
                     }
                 } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
@@ -4352,6 +4363,7 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_REVIEW_KEY, review.coerceAtLeast(0))
                 .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
             if (resetCheckpoint) editor
+                .putLong(AUTOMATION_COMPLETION_PASS_KEY, state.generation)
                 .remove(CORE_WD_RUN)
                 .remove(AUTOMATION_INDEPENDENT_ORDER_KEY)
                 .remove(AUTOMATION_INDEPENDENT_ID_KEY)
@@ -4456,6 +4468,22 @@ object StandaloneRuntime {
         )
     }
 
+    /** Call under the owner fence. A receipt belongs to the saved two-cursor
+     * pass, not its cancellation generation. Only a real checkpoint reset
+     * changes this owner. An upgrade without an anchor must not guess
+     * ownership of older, unbound receipts. */
+    private fun completionPassOwner(generation: Long, remember: Boolean = false): Long? {
+        val prefs = coreModelPrefs()
+        val saved = prefs.all[AUTOMATION_COMPLETION_PASS_KEY]
+        if (saved != null) return (saved as? Long)?.takeIf { it in 0L..generation }
+        if (!remember) return null
+        // Durably pin before the first receipt write on an upgraded pass.
+        check(prefs.edit().putLong(AUTOMATION_COMPLETION_PASS_KEY, generation).commit()) {
+            "Could not retain the Core completion pass owner."
+        }
+        return generation
+    }
+
     /** If Fusion committed a real completion but Android stopped before the
      * preference checkpoint, account for it once without reopening the bytes. */
     internal fun recoverAutomationCompletion(generation: Long): Boolean {
@@ -4464,11 +4492,18 @@ object StandaloneRuntime {
             val checkpoint = automationCheckpoint()
             if (!AutomationStartPolicy.savedPageScope(checkpoint)) return@mutate
             val before = AutomationSourcePolicy.cursor(checkpoint)
+            val completionOwner = completionPassOwner(generation) ?: return@mutate
             database.writableDatabase.transaction(exclusive = false) {
-                val receipt = CoreAutomationCompletionStore.pending(this, generation, before) ?: return@transaction
+                val receipt = CoreAutomationCompletionStore.pending(this, completionOwner, before) ?: return@transaction
                 val image = receipt.step.imageId
-                val revision = ReviewProcessing.revision(image, nexusRatingSource(image))
-                if (receipt.revision != revision) return@transaction
+                val authority = coreModelPrefs().all[CORE_WD_REV] as? Long ?: return@transaction
+                val installed = coreFallbackPin(includeHeldPass = true, authority = authority) ?: return@transaction
+                val ticket = CoreArtworkFallbackPolicy.Ticket(installed, authority, generation)
+                if (!coreArtworkAuthorityCurrent(ticket)) return@transaction
+                val published = nexusRatingSource(image) ?: return@transaction
+                if (published.sha256 == null) return@transaction
+                val revision = ReviewProcessing.revision(image, published) ?: return@transaction
+                if (receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket)) return@transaction
                 val old = automationProgress()
                 // An outstanding hold owns its observed timestamp for Retry.
                 if (AutomationSourcePolicy.waitingReason(old) != null ||
