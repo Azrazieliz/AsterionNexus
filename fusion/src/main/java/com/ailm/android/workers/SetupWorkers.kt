@@ -756,12 +756,14 @@ class LibraryAutomationWorker(
                         !StandaloneRuntime.automationRunIsCurrent(generation)) {
                         return Result.success()
                     }
-                    if (result["status"] == "catalogue_row_displaced") {
-                        // No outcome for this page entry was retained. Re-page the
-                        // same saved scope, without advancing either keyset
-                        // or counting an attempt against either revision.
+                    if (result["status"] in setOf("catalogue_row_displaced", "verified_stage_unavailable")) {
+                        // Neither a changed row nor a lost exact local stage is
+                        // an image outcome. Re-page without moving either cursor.
                         if (outage.isNotEmpty()) return waitForSource(outage)
-                        status("queued", "Catalogue revision changed. Checking the same saved position again.", imageId)
+                        val message = if (result["status"] == "verified_stage_unavailable")
+                            "Verified original unavailable for analysis. Checking the same saved position again."
+                            else "Catalogue revision changed. Checking the same saved position again."
+                        status("queued", message, imageId)
                         return Result.retry()
                     }
                     val cloud = AutomationSourcePolicy.isCloud(candidate.uri)

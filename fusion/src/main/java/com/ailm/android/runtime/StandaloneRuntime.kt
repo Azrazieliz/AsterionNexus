@@ -2382,7 +2382,12 @@ object StandaloneRuntime {
         val preparedBase = prepareAiPipelinePayload(
             payload + mapOf("task_type" to "autonomous_image_workflow") +
                 (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload,
+            VerifiedAutomationInput(input.uri, stagedRemote, input.bytes),
+        ) ?: return mapOf(
+            "ok" to false, "status" to "verified_stage_unavailable",
+            "message" to "The verified original is no longer ready for analysis. Open the same original again.",
         )
+        if (!runCurrent()) return interruptedAutomationResult()
 
         // TAXONOMY FIRST. Build/reuse the live Fusion family catalog before
         // dispatching any pixel model; each family will select its own
@@ -7993,13 +7998,22 @@ object StandaloneRuntime {
         }
     }
 
-    private fun prepareAiPipelinePayload(payload: Map<String, Any>): Map<String, Any> {
+    private data class VerifiedAutomationInput(val uri: String, val stage: File?, val bytes: Long?)
+
+    private fun prepareAiPipelinePayload(payload: Map<String, Any>): Map<String, Any> =
+        checkNotNull(prepareAiPipelinePayload(payload, null))
+
+    private fun prepareAiPipelinePayload(
+        payload: Map<String, Any>, exactInput: VerifiedAutomationInput?,
+    ): Map<String, Any>? {
         val prepared = linkedMapOf<String, Any>()
         prepared.putAll(payload)
 
         val imageId = prepared["image_id"].toIntOrNullValue()
+        if (exactInput != null && imageId == null) return null
         if (imageId != null) {
             val image = repository.searchByImageId(imageId)
+            if (exactInput != null && image?.get("uri")?.toString() != exactInput.uri) return null
             if (image != null) {
                 prepared.putIfAbsent("image_id", imageId)
                 prepared.putIfAbsent("filename", image["filename"]?.toString().orEmpty())
@@ -8007,7 +8021,28 @@ object StandaloneRuntime {
                 prepared.putIfAbsent("uri", image["uri"]?.toString().orEmpty())
 
                 val originalUri = image["uri"]?.toString().orEmpty()
-                if (requiresAiStaging(originalUri)) {
+                if (exactInput != null) {
+                    // This copy already passed the exact source proof. Do not
+                    // reopen a path or substitute caller-provided native inputs.
+                    val usable = if (requiresAiStaging(originalUri)) {
+                        val stage = exactInput.stage?.takeIf { file ->
+                            val length = file.length()
+                            file.isFile && length > 0L &&
+                                (exactInput.bytes == null || exactInput.bytes <= 0L || exactInput.bytes == length)
+                        } ?: return null
+                        prepared["original_uri"] = originalUri
+                        prepared["remote_source_uri"] = originalUri
+                        prepared["_asterion_staged_remote_path"] = stage.absolutePath
+                        stage.absolutePath
+                    } else {
+                        prepared.remove("_asterion_staged_remote_path")
+                        prepared.remove("remote_source_uri")
+                        prepared["original_uri"] = originalUri
+                        originalUri
+                    }
+                    for (key in listOf("image_uri", "uri", "path", "source_uri", "source_path", "image_path", "file_path"))
+                        prepared[key] = usable
+                } else if (requiresAiStaging(originalUri)) {
                     val previouslyStaged = prepared["_asterion_staged_remote_path"]
                         ?.toString()?.takeIf(String::isNotBlank)
                         ?.let { path -> File(path).takeIf { it.isFile && it.length() > 0L } }
