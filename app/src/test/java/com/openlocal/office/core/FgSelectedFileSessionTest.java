@@ -7,16 +7,17 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 
 public class FgSelectedFileSessionTest {
     private static final String ORIGINAL="/library/movie.mp4";
 
-    private static JSONObject row(String path,String marker){
+    private static JSONObject row(String path,String marker)throws JSONException{
         return new JSONObject().put("path",path).put("isdir",0).put("returned",marker);
     }
-    private static JSONObject metadata(JSONObject file){
+    private static JSONObject metadata(JSONObject file)throws JSONException{
         return new JSONObject().put("errno",0).put("info",new JSONArray().put(file));
     }
 
