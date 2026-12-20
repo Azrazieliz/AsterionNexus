@@ -129,7 +129,8 @@ internal object NexusPrivateAcquiredCandidate {
         return q
     }
     fun stage(c:Context,runtime:NativePackage,g:NexusNativeAcquisition.Grant,auth:Authorization,
-              native:JSONObject,result:JSONObject,work:File,audit:JSONObject,signal:CancellationSignal):JSONObject{
+              native:JSONObject,result:JSONObject,work:File,audit:JSONObject,signal:CancellationSignal,
+              requireCurrent:()->Unit):JSONObject{
         val grant=auth.grant
         require(audit.getBoolean("allThreePartitionsAdmitted")&&audit.getBoolean("sourceIdentityDisjoint")&&
             result.getString("state")=="unaccepted-native-closure"&&result.getBoolean("acquisitionPerformed")&&
@@ -153,7 +154,9 @@ internal object NexusPrivateAcquiredCandidate {
                     nativeReceipt=NexusNativeMigration.pinned(c,auth.key,signal,32){keyPath->
                         require(keyPath.length()==32L){"Exact independent target signing key required"}
                         signal.throwIfCanceled()
-                        JSONObject(runtime.request(construction(native,grant,jobRoot,binding,stage,target,keyPath).toString()))
+                        val encoded=construction(native,grant,jobRoot,binding,stage,target,keyPath).toString()
+                        requireCurrent()
+                        JSONObject(runtime.request(encoded))
                     }
                     val receipt=checkNotNull(nativeReceipt)
                     require(receipt.getString("candidateFile")==stage.path&&receipt.getString("targetPath")==target.path&&

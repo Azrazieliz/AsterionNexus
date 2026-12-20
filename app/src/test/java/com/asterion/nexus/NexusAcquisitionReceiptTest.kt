@@ -100,6 +100,91 @@ class NexusAcquisitionReceiptTest {
         assertFalse(result.getBoolean("candidateMaterialized"))
         assertFalse(result.getBoolean("qualityVerified"))
     }
+    @Test fun stopBeforeDispatchNeverEntersNativeOrClaimsProgress(){
+        val stopped=java.io.InterruptedIOException("fixture stopped")
+        var cancelled=false
+        var uncertain=""
+        val failure=assertThrows(java.io.InterruptedIOException::class.java){
+            NexusAcquisitionReceipts.invokeCurrent(
+                requireCurrent={if(cancelled)throw stopped},
+                begin={cancelled=true;"exact-intent"},
+                dispatch={error("The cancelled operation reached native code")},
+                validate={_:JSONObject->error("Unexpected returned result")},
+                finish={_,_->error("A cancelled operation cannot be confirmed")},
+                uncertain={id,cause->assertSame(stopped,cause);uncertain=id}
+            )
+        }
+        assertSame(stopped,failure)
+        assertEquals("exact-intent",uncertain)
+    }
+
+    @Test fun lateNativeReplyNeverPassesValidationOrMaterializesAfterStop(){
+        val stopped=java.io.InterruptedIOException("fixture stopped during native")
+        var cancelled=false
+        val old=summary().put("sequence",7L)
+        val current=JSONObject(old.toString()).put("sequence",8L)
+        var retained=old
+        var pending=""
+        assertSame(stopped,assertThrows(java.io.InterruptedIOException::class.java){
+            NexusAcquisitionReceipts.invokeCurrent(
+                requireCurrent={if(cancelled)throw stopped},
+                begin={"exact-advance"},
+                dispatch={cancelled=true;current},
+                validate={error("A late reply entered validation/materialization")},
+                finish={_,returned->retained=returned},
+                uncertain={id,cause->assertSame(stopped,cause);pending=id}
+            )
+        })
+        assertEquals(7L,retained.getLong("sequence"))
+        assertEquals("exact-advance",pending)
+        val state=JSONObject().put("state","pending-native-inspection")
+        rejects{NexusAcquisitionReceipts.requireRecoverableOperation(state,"advance")}
+        NexusAcquisitionReceipts.requireRecoverableOperation(state,"inspect")
+    }
+
+    @Test fun grantExpiryDuringValidationCannotConfirmTheReturnedNativeReceipt(){
+        val grant=NexusNativeAcquisition.Grant(
+            NexusNativeTaskOptions.Admission(JSONObject(),JSONObject(),4096L),"source",revision,
+            JSONObject().put("corpora",JSONObject().put("corpus",JSONObject().put("notBefore",10).put("expires",20))),
+            bindings,"job",request,4,4096L,4096L,4096L,1)
+        var now=19L
+        var pending=""
+        rejects{
+            NexusAcquisitionReceipts.invokeCurrent(
+                requireCurrent={NexusNativeAcquisition.requireLiveGrant(grant,now)},
+                begin={"exact-expiry"},
+                dispatch={summary()},
+                validate={result->now=20;validate(result,"advance")},
+                finish={_,_->fail("Expired authority cannot confirm a native return")},
+                uncertain={id,cause->
+                    assertTrue(cause.message.orEmpty().contains("owner learning grant"))
+                    pending=id
+                }
+            )
+        }
+        assertEquals("exact-expiry",pending)
+    }
+
+    @Test fun failedFinalCommitKeepsOriginalIntentAndPartialIndexIsNotLearning(){
+        val failed=java.io.InterruptedIOException("fixture cancelled at commit")
+        var pending=""
+        assertSame(failed,assertThrows(java.io.InterruptedIOException::class.java){
+            NexusAcquisitionReceipts.invokeCurrent(
+                requireCurrent={},begin={"exact-index"},
+                dispatch={frontier()},
+                validate={validate(it,"advance")},
+                finish={id,reply->
+                    assertEquals("exact-index",id)
+                    assertFalse(reply.getBoolean("nativeAcquisitionAdvanced"))
+                    assertFalse(reply.getBoolean("complete"))
+                    throw failed
+                },
+                uncertain={id,cause->assertSame(failed,cause);pending=id}
+            )
+        })
+        assertEquals("exact-index",pending)
+    }
+
     @Test fun interruptedOperationMustRecoverSignedStateBeforeAnotherAdvance(){
         val pending=JSONObject().put("state","pending-native-inspection")
         rejects{NexusAcquisitionReceipts.requireRecoverableOperation(pending,"advance")}
