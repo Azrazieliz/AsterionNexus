@@ -61,6 +61,19 @@ class AuthorizedOriginalResolverTest {
         assertEquals("FullNovel.epub",original?.filename)
         assertEquals("https://example.org/download?id=246&token=abcd",original?.url)
     }
+    @Test fun queryOnlyNamedOriginalAndProbeKeepExactEscapedPublisherPath(){
+        val page="https://publisher.example.org/creator/post%2F017?view=1"
+        val query="?download=1&part=b&part=a&revision=n%2B01"
+        val expected="https://publisher.example.org/creator/post%2F017"+query
+        val offered="""<a download="Original.avif" href="${query.replace("&","&amp;")}">Original</a>"""
+        val original=AuthorizedOriginalResolver.parse(offered,page,"ARTWORK")
+        assertEquals(AccessibleOriginal(expected,"Original.avif","image",page),original)
+        assertEquals(expected,AuthorizedOriginalResolver.resolveReference(page,query))
+        assertEquals("https://publisher.example.org/media/original.avif",
+            AuthorizedOriginalResolver.resolveReference(page,"/media/original.avif"))
+        assertNull(AuthorizedOriginalResolver.resolveReference(page,"?revision=%"))
+    }
+
     @Test fun inaccessibleContentIsNotInvented(){
         val html="<main><p>Subscribe to view originals</p></main>"
         assertNull(AuthorizedOriginalResolver.parse(html,"https://example.org/locked","VIDEOS"))

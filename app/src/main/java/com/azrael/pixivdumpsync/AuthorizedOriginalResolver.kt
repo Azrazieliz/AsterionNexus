@@ -51,13 +51,23 @@ object AuthorizedOriginalResolver {
             else->kind.isNotBlank()
         }
     }
+    /** URI.resolve drops the final path segment for a query-only reference.
+     * Keep the selected raw path and the replacement query byte-for-byte. */
+    internal fun resolveReference(current:String,raw:String):String?=runCatching{
+        val value=raw.trim()
+        if(value.isEmpty())return@runCatching null
+        val base=URI(current)
+        if(value.startsWith('?'))
+            URI(base.toString().substringBefore('#').substringBefore('?')+value).toString()
+        else base.resolve(value).toString()
+    }.getOrNull()
+
     internal fun parse(html:String,page:String,hint:String):AccessibleOriginal?{
         val doc=Jsoup.parse(html,page)
         val candidates=LinkedHashMap<String,Pair<Int,String>>()
         val filenames=HashMap<String,String>()
         fun add(raw:String,weight:Int,nameHint:String=""){
-            val normalized=runCatching{URI(page).resolve(raw.trim()).toString()}.getOrNull()
-                ?:return
+            val normalized=resolveReference(page,raw)?:return
             if(!SearchRanking.validUrl(normalized))return
             val fromUrl=mediaType(normalized)
             val fromName=mediaType(nameHint)
@@ -135,7 +145,9 @@ object AuthorizedOriginalResolver {
                 val location=r.header("Location")?.takeIf{it.isNotBlank()}
                     ?:throw OriginalAccessException(OriginalAccessCause.NO_ORIGINAL,
                         "Provider redirect has no destination")
-                val next=URI(address).resolve(location).toString()
+                val next=resolveReference(address,location)
+                    ?:throw OriginalAccessException(OriginalAccessCause.NO_ORIGINAL,
+                        "Provider redirect has no usable destination")
                 if(!SourceIndexParser.safe(next) ||
                     !SourceIndexParser.sameSite(pageOrFile,next)){
                     throw OriginalAccessException(OriginalAccessCause.NO_ORIGINAL,
