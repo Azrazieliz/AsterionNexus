@@ -77,7 +77,11 @@ class ExactWebsiteModuleTest(unittest.TestCase):
                          [(owner,1,5),(other,1,None)])
 
     def test_move_pending_only_invalidates_the_selected_site(self):
-        self.assertIn("it.url==address", METHOD)
+        self.assertIn("exactSource(address)?.takeUnless", METHOD)
+        self.assertIn("stmt.bindString(5,site.url)", METHOD)
+        exact_lookup = SOURCE.split("internal fun exactSource(",1)[1].split("private fun readSources(",1)[1].split("private fun ",1)[0]
+        self.assertIn('else "WHERE url=?"', exact_lookup)
+        self.assertIn("address?.let{arrayOf(it)}", exact_lookup)
         self.assertIn("Math.addExact(site.historyEpoch,1L)", METHOD)
         self.assertEqual(self.db.execute(MOVE, ("HENTAI","HENTAI",5,1,"https://catalog.example/a","adaptive_pending","VIDEOS",4)).rowcount,1)
         self.assertEqual(self.state("a"), ("HENTAI","HENTAI",5,"Adaptation pending",0,None))
@@ -85,18 +89,18 @@ class ExactWebsiteModuleTest(unittest.TestCase):
         self.assertEqual(self.db.execute(MOVE, ("ARTWORK","ARTWORK",5,1,"https://catalog.example/a","adaptive_pending","VIDEOS",4)).rowcount,0)
 
     def test_removed_registration_does_not_redirect_to_sibling_catalogues(self):
-        scope = SOURCE.split("fun nexusPage(",1)[1].split("fun discoveryPage(",1)[0].split("/** Page the unsubmitted",1)[0]
+        scope = SOURCE.split("internal fun nexusCatalogueSlice(",1)[1].split("internal data class DiscoveryPosition",1)[0]
         self.assertNotIn("SiteControls.key", scope)
-        self.assertEqual(scope.count('if(source!=null){where.add("source=?");args.add(source)}'), 2)
-        registered = re.search(r'where.add\("(discovery_only=0 AND EXISTS [^"]+)"\)',scope).group(1)
-        exact = re.search(r'if\(source!=null\)\{where.add\("([^"]+)"', scope).group(1)
+        self.assertIn('where.add("entries.discovery_only=0")',scope)
+        joined = re.search(r'(FROM entries JOIN sources s ON s.url=entries.source WHERE )"',scope).group(1)
+        exact = re.search(r'if\(source!=null\)\{where.add\("([^"]+)"\);args.add\(source\)\}', scope).group(1)
         entries = re.search(r'db.execSQL\("""(CREATE TABLE entries\(.*?)"""\)', SOURCE, re.S).group(1)
         self.db.execute(entries)
         base = "https://catalog.example/"
         self.db.executemany("INSERT INTO entries(url,source,title,area,kind,discovered_at,discovery_only) VALUES(?,?,'Title','VIDEOS','video',42,?)",
                             [(s,base+s,0) for s in ("a","b","c")]+[("private",base+"a",1)])
         def rows(selected):
-            return self.db.execute("SELECT url FROM entries WHERE "+registered+" AND "+exact,(base+selected,)).fetchall()
+            return self.db.execute("SELECT entries.url "+joined+"entries.discovery_only=0 AND "+exact,(base+selected,)).fetchall()
         self.assertEqual(rows("a"),[("a",)])
         self.assertEqual(rows(""),[])
         self.db.execute("DELETE FROM sources WHERE url=?",(base+"a",))
@@ -118,17 +122,25 @@ class ExactWebsiteModuleTest(unittest.TestCase):
         actions = (ROOT / "app/src/main/java/com/azrael/pixivdumpsync/AdaptiveProviderActions.kt").read_text()
         discovery = actions.split("fun registeredWebsite(", 1)[1].split("fun supports(", 1)[0]
         self.assertIn("registeredChoices(context,address).singleOrNull()", discovery)
-        self.assertIn("if(exact.isNotEmpty())exact", discovery)
+        self.assertIn("matchingRegistrations(normalized)", discovery)
+        matcher = SOURCE.split("internal fun matchingRegistrations(",1)[1].split("private fun readSources(",1)[0]
+        self.assertLess(matcher.index("exactSource(address)?.let{return listOf(it)}"),matcher.index("SELECT url FROM sources"))
+        self.assertIn("SiteControls.registrationKey(url)==key",matcher)
+        self.assertIn("matches.size<2",matcher)
+        self.assertIn("matches.mapNotNull(::exactSource)",matcher)
         prepare = actions.split("fun prepareWebsite(", 1)[1].split("fun resumeWebsite(", 1)[0]
         self.assertLess(prepare.index("check(choices.size<=1)"), prepare.index("registerPendingAdaptive("))
 
-    def test_management_selects_one_path_and_preserves_host_sync(self):
+    def test_management_selects_one_path_and_does_not_change_sibling_sync(self):
         panel = (ROOT / "app/src/main/java/com/azrael/pixivdumpsync/SourceIndexPanel.kt").read_text()
         menu = panel.split("internal fun showStatus(",1)[1]
         self.assertIn("siblings.singleOrNull{it.url==selected[host]}",menu)
         self.assertLess(menu.index("if(site==null)return root"),menu.index("SourceIndex.moveRegisteredWebsite("))
         self.assertNotIn("SourceIndex.assignWebsiteModule(",menu)
-        self.assertIn("siblings.any{it.enabled}",menu)
+        ready = menu.index("if(site==null)return root")
+        self.assertLess(ready,menu.index("SiteControls.explicitlyEnabled(a,site.url)"))
+        self.assertLess(ready,menu.index("SiteControls.setSync(a,site.url,enabled)"))
+        self.assertNotIn("SiteControls.setSync(a,host",menu)
         delegate = SOURCE.split("fun assignWebsiteModule(context:",1)[1].split("fun moveRegisteredWebsite(context:",1)[0]
         self.assertIn("moveRegisteredWebsite(context,address,module)",delegate)
 
