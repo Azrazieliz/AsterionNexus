@@ -132,7 +132,7 @@ private val visualCursorSaver=Saver<NexusVisualCursor?,Bundle>(
         val score=if(b.containsKey("score"))b.getDouble("score") else null
         if(id<=0||start<0||!b.containsKey("reverse")||
             (score!=null && score !in -1.0..1.0)||
-            !(key.startsWith("filename:")&&score==null || key.startsWith("image:")&&score!=null))
+            !((key.startsWith("filename:")||key.startsWith("tag:"))&&score==null || key.startsWith("image:")&&score!=null))
             return@restore null
         NexusVisualCursor(stamp,key,id,score,b.getBoolean("reverse"),start)
     })
@@ -251,6 +251,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
     var foreground by remember(lifecycle){mutableIntStateOf(0)}
     var typed by rememberSaveable{mutableStateOf(initialName)}
     var filename by rememberSaveable{mutableStateOf(initialName)}
+    var byTag by rememberSaveable{mutableStateOf(false)}
     var reference by rememberSaveable{mutableStateOf(original)}
     var expected by rememberSaveable{mutableStateOf(
         if(original!=null && source!=null)NexusVisualSelection.witness(original,source) else null)}
@@ -258,13 +259,13 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
     var rankingCursor by rememberSaveable(stateSaver=visualCursorSaver){mutableStateOf<NexusVisualCursor?>(null)}
     // Keep both scroll positions even while one pane, or its loading state,
     // is not composed. A different page or reference starts at its own edge.
-    val pickerGrid=key("picker",filename,pickerCursor?.start){rememberLazyGridState()}
+    val pickerGrid=key("picker",filename,byTag,pickerCursor?.start){rememberLazyGridState()}
     val rankedGrid=key("ranked",reference,rankingCursor?.start){rememberLazyGridState()}
     var retry by remember{mutableIntStateOf(0)}
     val cursor=if(reference==null)pickerCursor else rankingCursor
-    var cached by remember(reference,expected,filename,cursor,retry){mutableStateOf<NexusVisualPage?>(null)}
-    var page by remember(reference,expected,filename,cursor,retry,started,foreground){mutableStateOf<NexusVisualPage?>(null)}
-    var problem by remember(reference,expected,filename,cursor,retry,started,foreground){mutableStateOf<String?>(null)}
+    var cached by remember(reference,expected,filename,byTag,cursor,retry){mutableStateOf<NexusVisualPage?>(null)}
+    var page by remember(reference,expected,filename,byTag,cursor,retry,started,foreground){mutableStateOf<NexusVisualPage?>(null)}
+    var problem by remember(reference,expected,filename,byTag,cursor,retry,started,foreground){mutableStateOf<String?>(null)}
     var opening by remember{mutableStateOf<Int?>(null)}
     var openWork by remember{mutableStateOf<Job?>(null)}
     fun cancelOpening(){
@@ -294,11 +295,12 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
         focus.clearFocus()
         filename=typed.trim();pickerCursor=null;retry++
     }
-    LaunchedEffect(reference,expected,filename,cursor,retry,started,foreground) {
+    LaunchedEffect(reference,expected,filename,byTag,cursor,retry,started,foreground) {
         if(!started)return@LaunchedEffect
         val generation=foreground
         val id=reference
         val search=if(id==null)filename else ""
+        val tagMode=id==null&&byTag
         val witness=expected
         val previous=cached
         try {
@@ -314,7 +316,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
                 // A short trip to the viewer should not rerank the entire
                 // catalogue, but a permission or analysis change must do so.
                 previous?.takeIf{it.reference?.source==selected && StandaloneRuntime.nexusVisualPageCurrent(it)}
-                    ?: StandaloneRuntime.nexusVisualPage(id,search,cursor,selected)
+                    ?: StandaloneRuntime.nexusVisualPage(id,search,cursor,selected,byTag=tagMode)
             }
             if(started && foreground==generation){cached=result;page=result}
         }catch(e:CancellationException){throw e}
@@ -351,8 +353,17 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
     }
     Column(Modifier.fillMaxSize().padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(reference==null){
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                fun mode(tag:Boolean){
+                    if(opening==null&&byTag!=tag){
+                        byTag=tag;typed="";filename="";pickerCursor=null
+                    }
+                }
+                FilterChip(selected=!byTag,onClick={mode(false)},label={Text("Name")},enabled=opening==null)
+                FilterChip(selected=byTag,onClick={mode(true)},label={Text("Tag")},enabled=opening==null)
+            }
             OutlinedTextField(value=typed,onValueChange={typed=it.take(180)},singleLine=true,enabled=opening==null,
-                modifier=Modifier.fillMaxWidth(),label={Text("Find an analysed image by name")},
+                modifier=Modifier.fillMaxWidth(),label={Text(if(byTag)"Exact saved tag or alias" else "Find an analysed image by name")},
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={submit()}),
                 trailingIcon={TextButton(onClick={submit()},enabled=opening==null){Text("Find")}})
@@ -381,11 +392,13 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
         if(result.items.isEmpty()){
             Text(when {
                 result.reference!=null->"No other available image has compatible saved appearance analysis."
+                byTag&&filename.isBlank()->"Enter a saved tag to find an analysed reference."
+                byTag->"No eligible analysed image has that saved tag."
                 filename.isNotBlank()->"No analysed filename matches. Clear the name to browse."
                 else->"No eligible descriptors yet. Open an image and choose Analyse artwork first."
             })
         } else {
-            key(result.first,reference,filename){
+            key(result.first,reference,filename,byTag){
                 LazyVerticalGrid(columns=GridCells.Adaptive(134.dp),modifier=Modifier.weight(1f),
                     state=if(reference==null)pickerGrid else rankedGrid,
                     verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){

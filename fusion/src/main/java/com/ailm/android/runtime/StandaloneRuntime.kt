@@ -5943,9 +5943,9 @@ object StandaloneRuntime {
     fun nexusVisualPageCurrent(page:NexusVisualPage):Boolean=page.stamp==artworkViewStamp()
 
     fun nexusVisualPage(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
-                        expected:NexusRatingSource?):NexusVisualPage {
+                        expected:NexusRatingSource?,byTag:Boolean=false):NexusVisualPage {
         ensureInitialized()
-        return FusionVisualSearchIndex(database.writableDatabase).page(imageId,filename,cursor,expected)
+        return FusionVisualSearchIndex(database.writableDatabase).page(imageId,filename,cursor,expected,byTag)
     }
 
     fun nexusVisualSimilar(imageId: Int, limit: Int = 40): Map<String, Any> {

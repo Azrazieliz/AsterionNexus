@@ -159,11 +159,44 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         return Result(true,compared,window.rows())
     }
 
+    // Match canonical IDs/labels and current aliases only. Old title text,
+    // character-reference tags, unreviewed output, and a prior image revision
+    // are not tag evidence. Preserve the existing exact-original scope join.
+    private val tagged="""EXISTS(SELECT 1 FROM fusion_image_canonical_tags t
+        JOIN fusion_tags g ON g.tag_id=t.tag_id
+        WHERE t.image_id=i.image_id AND t.tag_scope!='character_reference' AND
+          (t.source='manual' OR (t.confidence>=0.65 AND EXISTS(
+              SELECT 1 FROM fusion_automation_state a WHERE a.image_id=i.image_id
+              AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+              AND a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed'
+          ))) AND (nexus_collection_fold(g.tag_id)=? OR nexus_collection_fold(g.canonical_name)=?
+            OR EXISTS(SELECT 1 FROM fusion_tag_aliases al WHERE al.tag_id=g.tag_id
+                AND nexus_collection_fold(al.alias_value)=?)))""".trimIndent()
+
+    private fun tagIds(tag:String,edge:Int,backwards:Boolean,count:Int):List<Int>{
+        val term=FusionSmartCollections.foldOption(tag.trim())
+        if(term.isBlank())return emptyList()
+        if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
+        val direction=if(backwards)"<" else ">"
+        val sort=if(backwards)"DESC" else "ASC"
+        return db.rawQuery("SELECT s.image_id "+eligible+" AND "+tagged+
+            " AND s.image_id $direction ? ORDER BY s.image_id $sort LIMIT ?",
+            arrayOf(term,term,term,edge.toString(),count.toString())).use{row->
+            buildList{
+                while(row.moveToNext()){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
+                    add(row.getInt(0))
+                }
+            }
+        }
+    }
+
     /** SQLite lower() is ASCII only. Scan bounded keyset chunks from the
      * selected edge, folding actual eligible filenames before the page cut.
      * No OFFSET, wildcard interpretation, or all-catalogue list. */
-    internal fun filenameIds(filename:String,edge:Int,backwards:Boolean,count:Int):List<Int>{
+    internal fun filenameIds(filename:String,edge:Int,backwards:Boolean,count:Int,tag:String?=null):List<Int>{
         require(count in 1..101)
+        if(tag!=null)return tagIds(tag,edge,backwards,count)
         val needle=FusionSmartCollections.foldOption(filename)
         val direction=if(backwards)"<" else ">"
         val sort=if(backwards)"DESC" else "ASC"
@@ -189,9 +222,10 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     }
 
     fun page(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
-             expected:StandaloneRuntime.NexusRatingSource?):NexusVisualPage {
-        require(filename.length<=180 && (imageId==null || filename.isEmpty()))
-        val key=if(imageId==null)"filename:"+filename else "image:"+imageId
+             expected:StandaloneRuntime.NexusRatingSource?,byTag:Boolean=false):NexusVisualPage {
+        require(filename.length<=180 && filename.none{it.isISOControl()} &&
+            (imageId==null || filename.isEmpty()&&!byTag))
+        val key=if(imageId==null)(if(byTag)"tag:" else "filename:")+filename else "image:"+imageId
         if(cursor==null)recoverCached()
         if(Thread.currentThread().isInterrupted)throw InterruptedException()
         val stamp=FusionCollectionRevision.stamp(db)
@@ -226,7 +260,7 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             more=first+items.size<result.compared
         } else {
             val backwards=cursor?.reverse==true
-            val ids=filenameIds(filename,cursor?.id?:0,backwards,limit+1)
+            val ids=filenameIds(filename,cursor?.id?:0,backwards,limit+1,filename.takeIf{byTag})
             more=backwards||ids.size>limit
             items=ids.take(limit).let{if(backwards)it.reversed() else it}.map{item(it,null)}
         }
