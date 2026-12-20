@@ -19,7 +19,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -98,6 +104,45 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             var selectionSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
             DisposableEffect(profile){onDispose{exportSignal?.cancel();selectionSignal?.cancel()}}
             var message by remember{mutableStateOf("")}
+            val lifecycle=LocalLifecycleOwner.current.lifecycle
+            var mediaOpen by remember{mutableStateOf<Job?>(null)}
+            DisposableEffect(lifecycle){
+                val observer=LifecycleEventObserver{_,event->
+                    if(event==Lifecycle.Event.ON_PAUSE)mediaOpen?.cancel()
+                }
+                lifecycle.addObserver(observer)
+                onDispose{mediaOpen?.cancel();lifecycle.removeObserver(observer)}
+            }
+            fun canOpenRetained()=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)&&
+                !isFinishing&&!isDestroyed
+            fun openRetained(file:NexusIntegratedResults.Saved){
+                if(busy||pending!=null||mediaOpen!=null||!canOpenRetained())return
+                message="";busy=true
+                mediaOpen=scope.launch(start=CoroutineStart.UNDISPATCHED){
+                    try{
+                        val uri=runInterruptible(Dispatchers.IO){
+                            val exact=NexusIntegratedResults.uri(applicationContext,file)
+                            require(NexusIntegratedResults.resolve(applicationContext,exact).first==file)
+                            exact
+                        }
+                        if(!canOpenRetained())return@launch
+                        val title=file.name+"."+file.file.substringAfterLast('.')
+                        val mime=if(file.mime=="application/json")"text/plain" else file.mime
+                        val resolved=NexusFileOpen.resolveMime(mime,title)
+                        val playback=NexusFileOpen.PlaybackItem(uri,resolved,title,uri.toString())
+                        if((resolved.startsWith("audio/")||resolved.startsWith("video/"))&&!NexusQueueParcel.inline(playback)){
+                            val request=checkNotNull(coroutineContext[Job])
+                            val opened=awaitPlaybackDispatch{finished->
+                                NexusFileOpen.openPlaybackQueue(this@NexusExecutableResultsActivity,listOf(playback),
+                                    0,-1L,null,{request.isActive&&canOpenRetained()},finished)
+                            }
+                            check(opened)
+                        }else NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,mime,title)
+                    }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                    catch(_:Exception){if(canOpenRetained())message="The selected original is unavailable. Refresh Results."}
+                    finally{mediaOpen=null;busy=false}
+                }
+            }
             LaunchedEffect(filter,retry,after,focused,tab){
                 loadError=""
                 if(tab=="Learning"){
@@ -216,6 +261,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 if(loadError.isNotEmpty())Text(loadError,Modifier.padding(horizontal=16.dp),color=NexusVisual.error)
                 if(busy||loadError.isEmpty()&&(if(tab=="Learning")candidateLoading else page==null))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                mediaOpen?.let{request->TextButton(onClick={
+                    request.cancel()
+                    message="Opening stopped. The saved result is unchanged."
+                }){Text("Stop opening")}}
                 selectionSignal?.let{signal->TextButton(onClick={signal.cancel()}){Text("Stop revision check")}}
                 exportSignal?.let{signal->TextButton(onClick={signal.cancel()}){Text("Stop export")}}
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
@@ -365,22 +414,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         if(profile in setOf("E08","E09")&&file.mime=="application/json")NexusObservationReview(file,
                             profile=="E08"&&focused=="m:"+file.locator&&intent.getBooleanExtra("result.openSimilarity",false))
                         Row{
-                            TextButton(enabled=!busy&&pending==null,onClick={
-                                busy=true
-                                scope.launch{
-                                    try{
-                                        val uri=NexusIntegratedResults.uri(applicationContext,file)
-                                        withContext(Dispatchers.IO){
-                                            require(NexusIntegratedResults.resolve(applicationContext,uri).first==file)
-                                        }
-                                        NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,
-                                            if(file.mime=="application/json")"text/plain" else file.mime,
-                                            file.name+"."+file.file.substringAfterLast('.'))
-                                    }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
-                                    catch(_:Exception){message="The selected original is unavailable. Refresh Results."}
-                                    finally{busy=false}
-                                }
-                            }){Text(when(file.mime){
+                            TextButton(enabled=!busy&&pending==null,onClick={openRetained(file)}){Text(when(file.mime){
                                 "audio/wav"->"Listen"
                                 "text/plain"->"Read"
                                 "model/gltf-binary"->"Inspect in 3D"

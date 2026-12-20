@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.CancellationSignal
 import java.io.File
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,34 +30,27 @@ internal object NexusIdentificationEvidence {
     fun <T> capture(c:Context,uri:Uri,dir:File,maximum:Long,signal:CancellationSignal,block:(File,JSONObject)->T):T {
         require(maximum>0&&dir.isDirectory&&dir.canonicalFile==dir)
         val file=File.createTempFile("observed-",".pending",dir)
-        val digest=MessageDigest.getInstance("SHA-256")
-        var count=0L
         try {
-            FileOutputStream(file).use{out->
-                requireNotNull(c.contentResolver.openInputStream(uri)){"Cannot open the selected original"}.use{input->
-                    val buffer=ByteArray(65536)
-                    while(true){
-                        signal.throwIfCanceled()
-                        val n=input.read(buffer)
-                        if(n<0)break
-                        require(n>0&&n<=maximum-count){"This edition accepts at most $maximum original bytes. No thumbnail was substituted."}
-                        if(count%(4L shl 20)<buffer.size){
+            val copied=FileOutputStream(file).use{out->
+                val snapshot=requireNotNull(c.contentResolver.openInputStream(uri)){"Cannot open the selected original"}.use{input->
+                    NexusIdentificationOriginal.copy(input,out,maximum,signal::throwIfCanceled){count,block->
+                        if(count%(4L shl 20)<block){
                             require(NexusPhoneBudget.spendable(dir)>=minOf(4L shl 20,maximum-count)){"Preserve room for the original"}
                         }
-                        out.write(buffer,0,n)
-                        digest.update(buffer,0,n)
-                        count+=n
                     }
                 }
+                signal.throwIfCanceled()
                 out.fd.sync()
+                snapshot
             }
+            val count=copied.size
             val shape=BitmapFactory.Options().apply{inJustDecodeBounds=true}
             BitmapFactory.decodeFile(file.path,shape)
             require(count>0&&shape.outWidth>0&&shape.outHeight>0&&shape.outMimeType in setOf("image/png","image/jpeg","image/webp")){
                 "Select a complete PNG, JPEG or WebP original"
             }
             signal.throwIfCanceled()
-            val observation=JSONObject().put("sha256",p.hex(digest.digest())).put("size",count).put("mime",shape.outMimeType)
+            val observation=JSONObject().put("sha256",p.hex(copied.digest)).put("size",count).put("mime",shape.outMimeType)
                 .put("height",shape.outHeight).put("width",shape.outWidth)
             return block(file,observation)
         } finally { file.delete() }
@@ -77,20 +69,20 @@ internal object NexusIdentificationEvidence {
             }
         }
         current()
-        val reviewedOriginal=if(route==null)null else{
+        if(route!=null){
             if(route.spatialOnly)require((pins==null||pins.length()==0)&&rules.length()==0){
                 "This independent review covers spatial evidence without comparison Characters."
             }else require(rules.length()>=2){"Reopen the reviewed Character roster."}
-            val view=NexusVisualKnowledge.projection(c,uri,signal)
-            NexusProductionComparison.localizationTensor(view)
-            view.getString("sha256")
         }
         NexusVisualKnowledge.read(c,pin,signal){native->
             val contract=layout(native,pin)
             require(brief.isNotBlank()&&p.utf8(brief).size<=contract.getLong("maximumBrief")){"Shorten the observation brief."}
             val max=contract.getLong("maximumBytes")
             capture(c,uri,c.cacheDir.canonicalFile,max,signal){file,row->
-                require(reviewedOriginal==null||reviewedOriginal==row.getString("sha256")){"The selected original changed. Pick it again."}
+                // Keep the measured route's opaque-image admission without reopening
+                // the provider or substituting the review projection for native input.
+                if(route!=null)NexusProductionComparison.localizationTensor(
+                    NexusVisualKnowledge.stagedIdentificationProjection(c,file,row,signal))
                 val input=JSONObject().put("method","nativeImport").put("path",file.path).put("mime",row.getString("mime"))
                     .put("filename","original").put("maximumBytes",max).put("purpose","host-selected production input")
                     .put("expectedBytes",row.getLong("size")).put("expectedSha256",row.getString("sha256"))

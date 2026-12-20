@@ -6,6 +6,20 @@ final class FgCloudResponse {
 
     private FgCloudResponse() {}
 
+    /** A validated 206 body stopped before the advertised interval ended.
+     * No partial bytes from that attempt may reach an Android reader. */
+    static final class IncompleteRange extends java.io.EOFException {
+        IncompleteRange() { super("Cloud range ended prematurely"); }
+    }
+
+    static boolean retryRangeTransport(java.io.IOException failure,boolean firstAttempt,
+                                       boolean indexed,boolean scopedSelection) {
+        if(!firstAttempt)return false;
+        if(failure instanceof IncompleteRange)return scopedSelection;
+        return (indexed||scopedSelection)&&(failure instanceof java.net.SocketTimeoutException||
+            failure instanceof java.net.SocketException);
+    }
+
     private static boolean transientEdge(int status) {
         return status==502||status==503||status==504;
     }

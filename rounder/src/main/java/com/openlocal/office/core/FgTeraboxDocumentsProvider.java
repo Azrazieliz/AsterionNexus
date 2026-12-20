@@ -876,7 +876,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                                         // byte ranges. Cache a bounded 2 MiB cloud block
                                         // in memory only; do not write page data to disk.
                                         int fetch=(int)Math.min(stride,fileSize-position);
-                                        byte[] verified=selected.readRange(cloudPath,position,fetch,fileSize,revision);
+                                        byte[] verified=selected.readDocumentRange(cloudPath,position,fetch,fileSize,revision,signal);
                                         if(signal!=null&&signal.isCanceled())throw new IOException("Read cancelled");
                                         // Publish a cached block only after the actual fetch
                                         // succeeds. Failure must not mislabel the prior bytes.
