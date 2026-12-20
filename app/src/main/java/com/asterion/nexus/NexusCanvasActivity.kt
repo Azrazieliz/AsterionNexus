@@ -9,12 +9,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -28,6 +30,8 @@ internal class NexusCanvasDraft:androidx.lifecycle.ViewModel(){
     val signedCrop=mutableStateOf<NexusCanvasCrop?>(null)
     val output=mutableStateOf<NexusIntegratedResults.Saved?>(null)
 }
+
+private data class CanvasKnowledgeListing(val rows:List<JSONObject>,val complete:Boolean)
 
 class NexusCanvasActivity:ComponentActivity(){
     private val draft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusCanvasDraft::class.java]}
@@ -59,6 +63,9 @@ class NexusCanvasActivity:ComponentActivity(){
         var requestedCrop by remember{mutableStateOf<Pair<NexusCanvasCrop,String>?>(null)}
         var box by rememberSaveable(pin.sha){mutableStateOf("")}
         var options by rememberSaveable(pin.sha){mutableStateOf(false)}
+        var knowledgeOpen by rememberSaveable(pin.sha){mutableStateOf(false)}
+        var knowledgeRetry by remember(pin.sha){mutableIntStateOf(0)}
+        var knowledge by remember(pin.sha,knowledgeRetry){mutableStateOf<CanvasKnowledgeListing?>(null)}
         val simpleTask = permit == null && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
         val showDetails = !simpleTask || options
         val editing=sourceKey!=null
@@ -67,7 +74,6 @@ class NexusCanvasActivity:ComponentActivity(){
         val validArea=!editing||area!=null&&(permit==null||area.area!=pixels)
         var status by remember{mutableStateOf("")}
         var selected by draft.selected
-        var available by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var grid by remember(pin.sha){mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
         var intake by remember{mutableStateOf<CancellationSignal?>(null)}
@@ -75,7 +81,6 @@ class NexusCanvasActivity:ComponentActivity(){
         var savedImage by draft.output
         val project=intent.getStringExtra("project")
         val idle=job==null&&intake==null&&openingOutput==null
-        var knowledgeError by remember{mutableStateOf(false)}
         val oneCopy=remember{NexusCanvasCapacity.samePrivateVolume(applicationContext)}
         val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
         val validDimensions=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt())}.getOrNull()
@@ -84,11 +89,15 @@ class NexusCanvasActivity:ComponentActivity(){
             NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),editing)
         }.getOrNull()}else null
         DisposableEffect(Unit){onDispose{intake?.cancel();job?.cancel();openingOutput?.cancel()}}
-        LaunchedEffect(pin.sha){
+        LaunchedEffect(pin.sha,permit,knowledgeRetry){
             if(permit==null)try{
-                available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
+                knowledge=withContext(Dispatchers.IO){
+                    var complete=true
+                    val rows=NexusVisualKnowledge.list(applicationContext,pin.profile,unavailable={complete=false})
+                    CanvasKnowledgeListing(rows,complete)
+                }
             }catch(e:CancellationException){throw e}
-            catch(_:Exception){knowledgeError=true}
+            catch(_:Exception){knowledge=CanvasKnowledgeListing(emptyList(),false)}
         }
         fun bind(uri:Uri?,key:String?,limit:Long=0L,requested:Pair<NexusCanvasCrop,String>?=null,
                  earlier:NexusIntegratedResults.Saved?=null){
@@ -113,7 +122,6 @@ class NexusCanvasActivity:ComponentActivity(){
                     }else signedCrop?.let{box=it.coordinates}
                     source=original;sourceKey=original.sha
                     width=original.width.toString();height=original.height.toString()
-                    selected=selected.filter{it.getString("profile") in setOf("K02","K04")}
                     status=""
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){
@@ -223,22 +231,50 @@ class NexusCanvasActivity:ComponentActivity(){
                         OutlinedTextField(seed,{seed=it.take(128)},Modifier.fillMaxWidth(),enabled=idle,label={Text("Seed")})
                         Text(NexusSceneGoals.help,style=MaterialTheme.typography.bodySmall)
                     }
-                    if(knowledgeError)Text("Some Knowledge could not be read. Reopen the workspace to retry.")
-                    val rows=available.filter{!editing||it.getString("profile") in setOf("K02","K04")}
-                    if(showDetails&&rows.isNotEmpty())Text("Knowledge",style=MaterialTheme.typography.titleMedium)
-                    fun id(row:JSONObject)=listOf("profile","namespace","revision","sha256").map{row.optString(it)}
-                    for(row in rows.takeIf{showDetails}.orEmpty()){
-                        val checked=selected.any{id(it)==id(row)}
-                        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                            Checkbox(checked,{on->selected=if(on)selected.filter{it.getString("profile")!=row.getString("profile")}+row
-                                else selected.filterNot{id(it)==id(row)}},enabled=idle)
-                            Text(NexusVisualKnowledge.label(row))
+                    val currentKnowledge=knowledge
+                    val rows=currentKnowledge?.rows.orEmpty().filter{
+                        NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)
+                    }
+                    val choices=selected.filter{NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)}
+                    if(simpleTask)OutlinedButton(onClick={knowledgeOpen=!knowledgeOpen},enabled=idle){
+                        Text(if(knowledgeOpen)"Hide Knowledge files" else "Choose Knowledge files · ${choices.size} selected")
+                    }
+                    if(NexusCanvasKnowledgeScope.showChoices(simpleTask,knowledgeOpen)){
+                        Text("Knowledge files",style=MaterialTheme.typography.titleMedium)
+                        when{
+                            currentKnowledge==null->Text("Checking retained Knowledge…")
+                            !currentKnowledge.complete->{
+                                Text("Some Knowledge could not be checked. Retrying won’t change your choices.")
+                                TextButton(enabled=idle,onClick={knowledgeRetry++}){Text("Check Knowledge again")}
+                            }
+                            rows.isEmpty()->Text("No compatible Knowledge files are retained for this canvas.")
+                        }
+                        if(editing&&choices.size<selected.size)
+                            Text("Character and layout choices are kept for generation. Only regional Knowledge applies to this edit.")
+                        fun id(row:JSONObject)=listOf("profile","namespace","revision","sha256","manifestChunk")
+                            .map{row.optString(it)}
+                        for(row in rows){
+                            val checked=choices.any{id(it)==id(row)}
+                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked,enabled=idle,role=Role.Checkbox,
+                                onValueChange={on->
+                                    selected=if(on)selected.filter{it.getString("profile")!=row.getString("profile")}+row
+                                        else selected.filterNot{id(it)==id(row)}
+                                }),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                                Checkbox(checked,onCheckedChange=null,enabled=idle)
+                                Text(NexusVisualKnowledge.label(row))
+                            }
+                        }
+                        val unlisted=if(currentKnowledge==null)emptyList()
+                            else choices.filter{old->rows.none{id(it)==id(old)}}
+                        if(unlisted.isNotEmpty()){
+                            Text("Previously selected revisions, not replaced:")
+                            unlisted.forEach{Text(NexusVisualKnowledge.label(it))}
+                            if(currentKnowledge?.complete==true)
+                                TextButton(enabled=idle,onClick={selected=selected.filterNot{old->unlisted.any{id(it)==id(old)}}}){
+                                    Text("Clear unlisted selections")
+                                }
                         }
                     }
-                    if(selected.any{old->rows.none{id(it)==id(old)}})
-                        TextButton(enabled=idle,onClick={selected=selected.filter{old->rows.any{id(it)==id(old)}}}){
-                            Text("Clear unavailable Knowledge selections")
-                        }
                 }
                 if(extended&&grid==null){
                     OutlinedButton(enabled=idle,onClick={
@@ -273,7 +309,9 @@ class NexusCanvasActivity:ComponentActivity(){
                     val original=source
                     val captured=area
                     val direction=brief
-                    val chosen=selected.toList()
+                    // Keep the owner's whole-image choices in the draft;
+                    // a regional run only gets the applicable explicit roots.
+                    val chosen=selected.filter{NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)}
                     val fixedSeed=seed
                     var findings=""
                     var produced:NexusIntegratedResults.Saved?=null
