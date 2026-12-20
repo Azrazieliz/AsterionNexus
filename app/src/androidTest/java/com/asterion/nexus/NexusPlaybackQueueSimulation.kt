@@ -51,6 +51,16 @@ internal object NexusPlaybackQueueSimulation {
             FgCloudRevision.Selection(revision.path,revision.objectId,revision.size,revision.modified,checksum))
         val boundBook=NexusPlaybackHistory.boundCloudUri(strict,observed)
         check(boundBook==strict&&FgTeraboxDocumentsProvider.revisionForUri(boundBook)?.md5==checksum)
+
+        // An older playlist may describe the path without its original's
+        // revision. File actions must address the same object as playback.
+        val pathOnly=FgTeraboxDocumentsProvider.uriForAccount(scope,"/Clips/Episode.mp4",4096L)
+        val video=NexusFileOpen.PlaybackItem(pathOnly,"video/mp4","Episode",pathOnly.toString())
+        val admitted=NexusPlaybackHistory.boundCloudUri(pathOnly,observed)
+        val info=checkNotNull(NexusPlaybackHistory.Opened(observed,0L,admitted,null).info(video))
+        check(info.uri()==admitted&&info.uri()!=pathOnly&&info.mime()==video.mime()&&info.title()==video.name())
+        check(FgTeraboxDocumentsProvider.revisionForUri(info.uri())?.objectId==414L)
+        check(NexusPlaybackHistory.Opened(null,0L,pathOnly,null).info(video)==null)
         check(runCatching{NexusPlaybackHistory.boundCloudUri(pinned,NexusPlaybackHistory.Binding("cloud","$scope:415:4096:1700000000000"))}.isFailure)
         check(runCatching{NexusPlaybackHistory.boundCloudUri(legacy,NexusPlaybackHistory.Binding("cloud","other:414:4096:1700000000000"))}.isFailure)
         // Opening Assemble episodes must not collapse either alias, switch

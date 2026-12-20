@@ -2,6 +2,7 @@ package com.ailm.android.runtime
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.core.database.sqlite.transaction
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -149,22 +150,29 @@ internal class FusionVisualOnlineHead(private val db: SQLiteDatabase) {
     fun cache(imageId: Int, subjectIndex: Int?, modelHash: String, features: List<Double>): Boolean {
         if (imageId <= 0 || !hash.matches(modelHash) || features.size != FusionVisualLinearMath.FEATURE_WIDTH ||
             features.any { !it.isFinite() }) return false
-        val source = sourceHash(imageId) ?: return false
+        val selected = sourceHash(imageId) ?: return false
         val raw = FloatArray(features.size) { features[it].toFloat() }
         if (FusionVisualLinearMath.normalise(raw) == null) return false
         val scope = subjectIndex ?: -1
         if (scope < -1) return false
-        db.insertWithOnConflict("fusion_visual_feature_cache", null, ContentValues().apply {
-            put("image_id", imageId)
-            put("subject_index", scope)
-            put("source_hash", source)
-            put("encoder_hash", modelHash)
-            put("feature", encode(raw))
-            put("updated_ms", System.currentTimeMillis())
-        }, SQLiteDatabase.CONFLICT_REPLACE)
-        // Whole-image inference also supplies the separate durable retrieval index.
-        // Never mix subject-region vectors or owner-label votes into this index.
-        if (scope == -1) FusionVisualSearchIndex(db).store(imageId, source, modelHash, raw)
+        val source = db.transaction(exclusive=false) {
+            // Cache and retrieval index describe one observed model output.
+            // A replace/rebind between extraction and write cannot retarget it.
+            if(sourceHash(imageId)!=selected) return@transaction null
+            val observed=System.currentTimeMillis()
+            val inserted=insertWithOnConflict("fusion_visual_feature_cache", null, ContentValues().apply {
+                put("image_id", imageId)
+                put("subject_index", scope)
+                put("source_hash", selected)
+                put("encoder_hash", modelHash)
+                put("feature", encode(raw))
+                put("updated_ms", observed)
+            },SQLiteDatabase.CONFLICT_REPLACE)
+            if(inserted==-1L) return@transaction null
+            // Do not mix subject-region vectors or label votes into retrieval.
+            if(scope==-1) FusionVisualSearchIndex(this).store(imageId,selected,modelHash,raw,observed)
+            selected
+        } ?: return false
         // Only replay owner decisions against the original source and exact region.
         // correct() replaces the vote and removes its pending row in one transaction.
         val pending = mutableListOf<Pair<String, Boolean>>()

@@ -1455,6 +1455,14 @@ public final class FgTeraboxClient {
         Map<String,String> args=new LinkedHashMap<>();
         args.put("target",names.toString());args.put("dlink","1");
         args.put("origin","dlna");
+        if(selected&&fixedScope!=null)
+            return FgDirectoryEvidence.currentSelectedFile(safe,()->{
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original metadata read cancelled");
+                synchronized(SLOT_CHANGES){
+                    requireScope(fixedScope);
+                    return cookie();
+                }
+            },credential->api("/api/filemetas",args,credential));
         JSONObject result=api("/api/filemetas",args);
         if(selected)return FgDirectoryEvidence.selectedFileRow(result,safe);
         JSONArray info=result.optJSONArray("info");

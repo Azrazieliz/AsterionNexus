@@ -66,26 +66,34 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         }
         fun rows()=best.toList().sortedWith(ascending.reversed())
     }
+    private val hash=Regex("^[a-f0-9]{64}$")
+    private val published="""typeof(s.feature)='blob' AND length(s.feature)=${FusionVisualLinearMath.FEATURE_WIDTH}
+            AND s.feature<>zeroblob(${FusionVisualLinearMath.FEATURE_WIDTH})
+            AND length(s.encoder_hash)=64 AND s.encoder_hash NOT GLOB '*[^0-9a-f]*'""".trimIndent()
     private val eligible="""FROM fusion_visual_search_index s
             JOIN fusion_image_fingerprints f ON f.image_id=s.image_id AND f.sha256=s.source_hash
             JOIN images i ON i.image_id=s.image_id
             WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
-              AND length(s.feature)=${FusionVisualLinearMath.FEATURE_WIDTH} AND length(s.source_hash)=64
-              AND length(s.encoder_hash)>0 AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
+              AND ($published) AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
               AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
-    fun store(imageId: Int, source: String, encoder: String, raw: FloatArray) {
-        val feature = FusionVisualSimilarity.quantize(raw) ?: return
-        // Fingerprint validation and insert occur in the same SQL statement.
+    fun store(imageId:Int,source:String,encoder:String,raw:FloatArray,observedMs:Long) {
+        if(!hash.matches(source)||!hash.matches(encoder)||observedMs<=0)return
+        val feature=FusionVisualSimilarity.quantize(raw)?:return
+        // Publishing a saved observation does not make it newer. Recheck
+        // exact source, access and the winning publication in one statement.
         db.execSQL("""INSERT OR REPLACE INTO fusion_visual_search_index
             (image_id,source_hash,encoder_hash,feature,updated_ms)
             SELECT f.image_id,f.sha256,?,?,? FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id
-            WHERE f.image_id=? AND f.sha256=? AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint}
-              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
-            arrayOf(encoder, feature, System.currentTimeMillis(), imageId, source))
+            WHERE f.image_id=? AND f.sha256=? AND i.active=1 AND i.filename NOT LIKE '.%'
+              AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+              AND NOT EXISTS (SELECT 1 FROM fusion_visual_search_index s WHERE s.image_id=f.image_id
+                  AND s.source_hash=f.sha256 AND ($published) AND s.updated_ms>=?)""".trimIndent(),
+            arrayOf(encoder,feature,observedMs,imageId,source,observedMs))
     }
 
-    /** Recover still-valid whole-image vectors from the old training cache,
-     * without requesting additional inference or changing its eviction policy. */
+    /** Repair missing, unusable or older publications only from existing
+     * whole-image observations. Never run inference or read any originals. */
     fun recoverCached() {
         var after=0
         while(!Thread.currentThread().isInterrupted){
@@ -94,32 +102,34 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             after=next
         }
     }
+    private data class Cached(val id:Int,val source:String,val encoder:String,val bytes:ByteArray,val observed:Long)
     private fun recoverCachedPage(after:Int):Int? {
-        val rows = mutableListOf<Triple<Int, Pair<String,String>, ByteArray>>()
-        db.rawQuery("""SELECT c.image_id,c.source_hash,c.encoder_hash,c.feature
-            FROM fusion_visual_feature_cache c
-            JOIN fusion_image_fingerprints f ON f.image_id=c.image_id AND f.sha256=c.source_hash
-            LEFT JOIN fusion_visual_search_index s ON s.image_id=c.image_id
-            JOIN images i ON i.image_id=c.image_id
-            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
-              AND ${NexusArtworkCatalogStore.VISUAL_BINDING} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-              AND c.subject_index=-1 AND s.image_id IS NULL AND c.image_id>?
-            ORDER BY c.image_id LIMIT 2048""".trimIndent(),arrayOf(after.toString())).use { cur ->
-            while(cur.moveToNext()) rows += Triple(cur.getInt(0),
-                cur.getString(1) to cur.getString(2),cur.getBlob(3))
-        }
-        if(rows.isEmpty())return null
+        val rows=mutableListOf<Cached>()
         db.beginTransactionNonExclusive()
         try {
-            for ((id, hashes, bytes) in rows) {
-                if(bytes.size != FusionVisualLinearMath.FEATURE_WIDTH*4)continue
-                val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            db.rawQuery("""SELECT c.image_id,c.source_hash,c.encoder_hash,c.feature,c.updated_ms
+                FROM fusion_visual_feature_cache c
+                JOIN fusion_image_fingerprints f ON f.image_id=c.image_id AND f.sha256=c.source_hash
+                LEFT JOIN fusion_visual_search_index s ON s.image_id=c.image_id
+                JOIN images i ON i.image_id=c.image_id
+                WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
+                  AND ${NexusArtworkCatalogStore.VISUAL_BINDING} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+                  AND c.subject_index=-1 AND c.image_id>? AND c.updated_ms>0
+                  AND typeof(c.feature)='blob' AND length(c.feature)=${FusionVisualLinearMath.FEATURE_WIDTH}*4
+                  AND length(c.encoder_hash)=64 AND c.encoder_hash NOT GLOB '*[^0-9a-f]*'
+                  AND (s.image_id IS NULL OR s.source_hash<>c.source_hash OR NOT ($published) OR s.updated_ms<c.updated_ms)
+                ORDER BY c.image_id LIMIT 128""".trimIndent(),arrayOf(after.toString())).use { cur ->
+                while(cur.moveToNext()) rows+=Cached(cur.getInt(0),cur.getString(1),cur.getString(2),cur.getBlob(3),cur.getLong(4))
+            }
+            for(row in rows){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
+                val buffer=ByteBuffer.wrap(row.bytes).order(ByteOrder.LITTLE_ENDIAN)
                 val raw=FloatArray(FusionVisualLinearMath.FEATURE_WIDTH){buffer.float}
-                store(id, hashes.first, hashes.second, raw)
+                store(row.id,row.source,row.encoder,raw,row.observed)
             }
             db.setTransactionSuccessful()
-        } finally {db.endTransaction()}
-        return rows.last().first
+        }finally{db.endTransaction()}
+        return rows.lastOrNull()?.id
     }
 
     /** Stream only same-encoder, active, fingerprint-consistent records.

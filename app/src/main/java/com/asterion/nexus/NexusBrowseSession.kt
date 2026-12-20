@@ -428,6 +428,41 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
     },dismissButton={TextButton(enabled=!busy,onClick=dismiss){Text("Cancel")}})
 }
 
+/** The held import names the existing account; never use the default slot
+ * or open an unscoped account picker from this row. */
+internal fun showRemoteImportReconnect(owner:android.app.Activity,
+        shown:com.azrael.pixivdumpsync.TeraBoxRemoteQueue.Display,expectedBrowser:String){
+    owner.runOnUiThread{
+        if(owner.isFinishing||owner.isDestroyed)return@runOnUiThread
+        val app=owner.applicationContext
+        fun target():FgTeraboxClient.Account{
+            if(!com.azrael.pixivdumpsync.TeraBoxRemoteQueue(app).use{it.loginHoldIsCurrent(shown)}||
+                NduSettings.browserForReceipt(app,shown.accountScope)!=expectedBrowser)throw ChangedPublication()
+            return FgTeraboxClient.accounts(app).singleOrNull{it.scope==expectedBrowser}
+                ?:throw ChangedPublication()
+        }
+        val sheet=androidx.activity.ComponentDialog(owner).apply{setOwnerActivity(owner)}
+        sheet.setContentView(androidx.compose.ui.platform.ComposeView(owner).apply{
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent{NexusSkin{
+                val resolved by produceState<Result<FgTeraboxClient.Account>?>(null){
+                    value=try{Result.success(runInterruptible(Dispatchers.IO){target()})}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(failed:Exception){Result.failure(failed)}
+                }
+                val account=resolved?.getOrNull()
+                if(account!=null)BrowseReconnect(account,{sheet.dismiss()},recheck={target();Unit}){
+                    sheet.dismiss()
+                }else AlertDialog(onDismissRequest={sheet.dismiss()},title={Text("Reconnect TeraBox")},text={
+                    if(resolved==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else Text("This import or its original account changed. Refresh Downloads.")
+                },confirmButton={TextButton(onClick={sheet.dismiss()}){Text("Close")}})
+            }}
+        })
+        sheet.show()
+    }
+}
+
 private class ChangedPublication:Exception()
 private class ChangedRole:Exception()
 

@@ -547,10 +547,6 @@ class LibraryAutomationWorker(
                         SOURCE_WAIT_STREAK to if (cloudHold) streak + 1 else 0))
                     .setInitialDelay(delay, java.util.concurrent.TimeUnit.SECONDS)
                     .build()
-                if (!StandaloneRuntime.registerAutomationWork(generation) {
-                    WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                        UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next).result.get()
-                }) return Result.success()
                 val reasonText = when (reason) {
                     AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
@@ -558,8 +554,36 @@ class LibraryAutomationWorker(
                     else -> "Several originals could not be read."
                 }
                 val retained = if (cloudHold) "Cloud originals remain pending." else "Saved progress is retained."
-                status("queued", "$reasonText $retained Automatic retry in $delay seconds or later.",
-                    wait = reason)
+                // A failed or unconfirmed Android append is not a new
+                // source result. First keep the exact live wait durable.
+                status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason)
+                if (isStopped) return Result.retry()
+                val acknowledged = try {
+                    if (!StandaloneRuntime.registerAutomationWork(generation) {
+                            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                                UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next,
+                            ).result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+                        }) return Result.success()
+                    true
+                } catch (failure: Exception) {
+                    val cause = (failure as? java.util.concurrent.ExecutionException)?.cause ?: failure
+                    if (cause is CancellationException) throw cause
+                    if (cause is InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw CancellationException("Android source-wait scheduling interrupted").apply { initCause(cause) }
+                    }
+                    Log.w("AsterionAutomation", "Android did not confirm the source-wait retry: " +
+                        failure.javaClass.simpleName)
+                    false
+                }
+                if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
+                if (isStopped) return Result.retry()
+                val retry = if (acknowledged) "Automatic retry in $delay seconds or later."
+                    else "Android did not confirm a retry. The saved source wait remains active."
+                status("queued", "$reasonText $retained $retry", wait = reason)
+                // Let an appended-but-unacknowledged child become runnable.
+                // If no child was persisted the existing watchdog can restore
+                // this same queued generation; never enqueue a duplicate here.
                 return Result.success()
             }
 

@@ -13,7 +13,16 @@ import org.json.JSONObject;
  * Unbound legacy URI-only offsets are retained but are not replayed. */
 public final class NexusPlaybackHistory {
     public record Binding(String kind,String identity) {}
-    record Opened(Binding binding,long position,Uri playbackUri,String deviceTracks) {}
+    record Info(Uri uri,String mime,String title) {}
+    record Opened(Binding binding,long position,Uri playbackUri,String deviceTracks) {
+        /** File actions follow the admitted stream. A historical path-only
+         * queue entry must not rebind Info to whatever now occupies it. */
+        Info info(NexusFileOpen.PlaybackItem queued){
+            if(FgTeraboxDocumentsProvider.AUTHORITY.equals(playbackUri.getAuthority())&&
+                    (binding==null||!"cloud".equals(binding.kind())))return null;
+            return new Info(playbackUri,queued.mime(),queued.name());
+        }
+    }
     private NexusPlaybackHistory(){}
     static String retainedSha(Context context,Uri uri){
         if(!(context.getPackageName()+".library").equals(uri.getAuthority())||

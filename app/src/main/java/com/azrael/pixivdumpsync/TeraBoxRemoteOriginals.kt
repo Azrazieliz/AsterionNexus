@@ -181,6 +181,17 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             it.executeUpdateDelete()
         }
 
+    /** Read-only recheck for the specific import's original account dialog. */
+    internal fun loginHoldIsCurrent(shown:Display):Boolean{
+        if(shown.state!="HELD"||shown.loginRecovery!=1||shown.storedState !in setOf("QUEUED","SUBMITTED")||
+            shown.accountScope.isBlank())return false
+        return readableDatabase.rawQuery("SELECT 1 FROM remote_originals WHERE "+
+            "account_scope=? AND id=? AND state=? AND category=? AND filename=? AND destination=? "+
+            "AND COALESCE(task_id,'')=? AND updated_at=? AND login_recovery=1",
+            arrayOf(shown.accountScope,shown.id,shown.storedState,shown.category,shown.filename,
+                shown.destination,shown.taskId.orEmpty(),shown.updatedAt.toString())).use{it.moveToFirst()}
+    }
+
     /** A verified renewal only makes a precise owner retry possible. In
      * particular, an uncertain SUBMITTED import remains query-only. */
     fun retryAfterReconnect(shown:Display):Boolean {

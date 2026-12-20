@@ -30,6 +30,32 @@ final class FgDirectoryEvidence {
         return row;
     }
 
+    interface ScopedSession { String current()throws Exception; }
+    interface FileRead { JSONObject read(String credential)throws Exception; }
+
+    /** A rejection or success belongs to the credential that made the read.
+     * Retry the same metadata request once only after the already bound slot
+     * proves a renewal. Losing the scope, rate limits and connection errors
+     * remain terminal for this attempt; never select a different account. */
+    static JSONObject currentSelectedFile(String path,ScopedSession authority,FileRead request)throws Exception {
+        String credential=authority.current();
+        for(int attempt=0;attempt<2;attempt++){
+            JSONObject response;
+            try{response=request.read(credential);}
+            catch(FgTeraboxClient.MetadataFailure rejected){
+                String current=authority.current();
+                if(credential.equals(current))throw rejected;
+                if(attempt!=0||!rejected.sessionExpired)break;
+                credential=current;
+                continue;
+            }
+            String current=authority.current();
+            if(credential.equals(current))return selectedFileRow(response,path);
+            credential=current;
+        }
+        throw new IOException("Saved account renewed while opening this original; try again");
+    }
+
     interface PageRead { JSONArray read(int page)throws Exception; }
     interface FolderProof { void verify()throws Exception; }
 

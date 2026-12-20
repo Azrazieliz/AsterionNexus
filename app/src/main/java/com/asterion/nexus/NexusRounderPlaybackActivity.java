@@ -224,7 +224,16 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     try{
                     player=new FgMediaPlayer(this,opened.playbackUri(),item.name(),!item.mime().startsWith("audio/"),
                         this::finish,hasQueueNavigation()?this::navigate:null,
-                        ()->NexusFileDetails.show(this,item.uri(),item.mime(),item.name()),Math.max(0L,offset),
+                        ()->{
+                            if(request!=openingGeneration||player==null||!resumed||isFinishing()||isDestroyed())return;
+                            var file=opened.info(item);
+                            if(file==null){
+                                Toast.makeText(this,"File actions need a verified original. Reopen this file from its folder.",
+                                    Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            NexusFileDetails.show(this,file.uri(),file.mime(),file.title());
+                        },Math.max(0L,offset),
                         hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying,opened.deviceTracks());
                     player.includeSourceLookup(startedAt);
                     if(item.mime().startsWith("audio/")){
