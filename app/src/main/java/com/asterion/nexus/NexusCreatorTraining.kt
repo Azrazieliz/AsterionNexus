@@ -829,6 +829,11 @@ internal object NexusCreatorTraining {
         }
     }
 
+    internal fun writingNeedsFreshEnrollment(head:Int?,hasSignedFrame:Boolean):Boolean {
+        check(head==null||hasSignedFrame){"The witnessed Writing enrollment is missing. Restore the exact retained request."}
+        return !hasSignedFrame
+    }
+
     /** Caller holds the exact Creator draft lease and freshly rechecks the
      * selected originals in authorize(). A worker must supply a signed
      * existing request and may advance only its next approved slice. */
@@ -848,15 +853,28 @@ internal object NexusCreatorTraining {
         val id = NexusGenesisWriting.admit(reviewed, false)
         approve()
         val maximum=NexusCreatorSpans.approvedMaximum(reviewed)
-        NexusCreatorSpans.review(c,"E07",id,maximum,signal)
+        val base=c.noBackupFilesDir.canonicalFile
         val journal = Journal(c, id, fullWriting = true,signal=signal)
-        val recovered=journal.recover(c,"E07",maximum,signal)
-        NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
+        val enrolled=journal.head()
         val staged=journal.staged(0)
-        if(backgroundRequest!=null)require(journal.head()!=null&&staged!=null&&sha(staged.raw)==backgroundRequest){
+        if(backgroundRequest!=null)require(enrolled!=null&&staged!=null&&sha(staged.raw)==backgroundRequest){
             "A charging worker cannot open a new Writing request."
         }
+        val freshEnrollment=writingNeedsFreshEnrollment(enrolled,staged!=null)
         val signed=staged?.json()
+        if(freshEnrollment)NexusCreatorSpans.review(c,"E07",id,maximum,signal)
+        else {
+            val existing=checkNotNull(signed)
+            require(NexusGenesisWriting.admit(existing,true)==id&&NexusCreatorSpans.maximum(existing)==maximum&&
+                NexusGenesisWriting.approval(existing)==NexusGenesisWriting.approval(reviewed)){
+                "The saved Writing enrollment belongs to a different approval."
+            }
+            NexusCreatorSpans.verifyRetained(base,id,maximum,signal)
+        }
+        approve()
+        val recovered=journal.recover(c,"E07",maximum,signal)
+        if(freshEnrollment)NexusCreatorSpans.admit(base,id,maximum,signal)
+        approve()
         val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
         NexusLearningExperiment.bind(reviewed,signed,campaign,choice)
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
@@ -901,11 +919,15 @@ internal object NexusCreatorTraining {
         else if(window!=null){approve();retainAuthorization(requestSha)}
         val until=if(backgroundRequest==null)NexusGenesisWriting.STEPS else minOf(NexusGenesisWriting.STEPS,step+NexusGenesisWriting.SLICE)
         while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
-            progress("Learning on this phone · steps ${step + 1}–${step + NexusGenesisWriting.SLICE} of ${NexusGenesisWriting.STEPS}")
             approve()
             val next = step + NexusGenesisWriting.SLICE
             val pending = journal.staged(next)
-            val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
+            progress(if(pending!=null)"Confirming saved Writing checkpoint · step $next of ${NexusGenesisWriting.STEPS}"
+                else "Learning on this phone · steps ${step + 1}–$next of ${NexusGenesisWriting.STEPS}")
+            val bytes = storedSlice(pending?.raw,
+                {NexusCreatorSpans.verifyRetained(base,id,maximum,signal);approve()},
+                {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);approve()},
+                {advanceStored(journal,head.approved,previous,parent)})
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             NexusGenesisWriting.checkpoint(head.request, NexusJournalWire.decode(bytes, RESULT),
@@ -918,6 +940,9 @@ internal object NexusCreatorTraining {
             journal.commit(next, signed)
             previous = signed
             step = next
+            // Return the confirmed boundary before asking for workspace
+            // for another slice. Recovery is not a new optimizer dispatch.
+            if(pending!=null)break
         }
         writingReceipt(journal,head.copy(step=step,previous=previous),parent?.checkpointSha,signal)
         }
@@ -1574,7 +1599,7 @@ internal object NexusCreatorTraining {
     /** Storage routing only. The caller still checks lineage, the exact
      * request/owner/digests, evaluation exclusions and native proof before
      * confirming a staged frame. Invalid retained work never starts fresh. */
-    internal fun <T> libraryPhase(staged:T?,checkRetained:()->Unit,reserveNew:()->Unit,compute:()->T):T{
+    internal fun <T> storedSlice(staged:T?,checkRetained:()->Unit,reserveNew:()->Unit,compute:()->T):T{
         if(staged!=null){
             checkRetained()
             return staged
@@ -1673,7 +1698,7 @@ internal object NexusCreatorTraining {
                 method.invoke(null,raw,head.request.proof,previous?.raw,previous?.proof,key,
                     journal.spans,NexusCreatorSpans.maximum(approved)) as ByteArray
                 else method.invoke(null,raw,head.request.proof,previous?.raw,previous?.proof,key) as ByteArray
-            val bytes=if(oneStoredSlice)libraryPhase(pending?.raw,::checkRetained,::reserveNew,::runNative)
+            val bytes=if(oneStoredSlice)storedSlice(pending?.raw,::checkRetained,::reserveNew,::runNative)
                 else pending?.raw?:runNative()
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()

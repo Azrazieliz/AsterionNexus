@@ -100,7 +100,7 @@ class NexusLibraryLearningExecutionTest {
         val missing=NexusCreatorSpans.shortfall(ceiling,used,free)
         assertTrue(missing>0)
         var verified=0
-        val selected=NexusCreatorTraining.libraryPhase(signedFrame,
+        val selected=NexusCreatorTraining.storedSlice(signedFrame,
             checkRetained={verified++},
             reserveNew={throw NexusCreatorSpans.StorageUnavailable()},
             compute={error("The already staged frame was recomputed")})
@@ -112,15 +112,15 @@ class NexusLibraryLearningExecutionTest {
         val noRoom=NexusCreatorSpans.StorageUnavailable()
         val invalid=IllegalArgumentException("The exact retained stage changed")
         assertSame(noRoom,assertThrows(NexusCreatorSpans.StorageUnavailable::class.java){
-            NexusCreatorTraining.libraryPhase<ByteArray>(null,checkRetained={error("No staged frame exists")},
+            NexusCreatorTraining.storedSlice<ByteArray>(null,checkRetained={error("No staged frame exists")},
                 reserveNew={throw noRoom},compute={error("Compute ran without headroom")})
         })
         assertSame(invalid,assertThrows(IllegalArgumentException::class.java){
-            NexusCreatorTraining.libraryPhase(byteArrayOf(21,8),checkRetained={throw invalid},
+            NexusCreatorTraining.storedSlice(byteArrayOf(21,8),checkRetained={throw invalid},
                 reserveNew={error("Invalid history was replaced")},compute={error("Invalid stage was recomputed")})
         })
         var reserved=false
-        val bytes=NexusCreatorTraining.libraryPhase<ByteArray>(null,checkRetained={error("No staged frame exists")},
+        val bytes=NexusCreatorTraining.storedSlice<ByteArray>(null,checkRetained={error("No staged frame exists")},
             reserveNew={reserved=true},compute={check(reserved);byteArrayOf(12)})
         assertEquals(12,bytes.single().toInt())
     }
