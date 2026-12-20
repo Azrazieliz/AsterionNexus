@@ -23,7 +23,7 @@ import kotlinx.coroutines.*
  * It cannot draft, edit, claim an approval, share a result or pick a new
  * provider. The full sequence runner owns exact dependencies and recovery. */
 @Composable internal fun NexusSignedAnimationTask(pin:NexusPrivateReviewSource.Binding,project:String,
-                                           open:(NexusPrivateReviewSource.Binding,String,String)->Unit){
+                                           open:(NexusDirectorResultOpen.Target)->Unit){
     val app=LocalContext.current.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -33,7 +33,7 @@ import kotlinx.coroutines.*
     var loadFailed by remember(pin,project){mutableStateOf(false)}
     var revision by remember(pin,project){mutableIntStateOf(0)}
     var selected by remember(pin,project){mutableStateOf<NexusControlAnimation.OrdinaryChoice?>(null)}
-    var finished by remember(pin,project){mutableStateOf<String?>(null)}
+    var finished by remember(pin,project){mutableStateOf<NexusDirectorResultOpen.Target?>(null)}
     var shot by remember(pin,project){mutableIntStateOf(0)}
     var status by remember(pin,project){mutableStateOf("")}
     var run by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
@@ -81,9 +81,9 @@ import kotlinx.coroutines.*
                     TextButton(enabled=shot+1<chosen.shots,onClick={shot++}){Text("Next shot")}
                 }
                 key(result,shot){
-                    AnimationPlayback(pin,result,shot,true,soundExpected=chosen.timed)
+                    AnimationPlayback(pin,result.plan,shot,true,soundExpected=chosen.timed,expectedSelection=result.selection)
                 }
-                TextButton(onClick={open(pin,chosen.project,result)}){Text("Open saved animation")}
+                TextButton(onClick={open(result)}){Text("Open saved animation")}
             }else if(run!=null){
                 TextButton(onClick={run?.cancel()}){Text("Stop and keep progress")}
             }else{
@@ -95,16 +95,21 @@ import kotlinx.coroutines.*
                     run=signal;status="Rechecking the signed plan and its selected originals…"
                     scope.launch{
                         try{
-                            val id=withContext(Dispatchers.IO){
+                            val result=withContext(Dispatchers.IO){
                                 val exact=NexusControlAnimation.openApprovedTask(app,pin,project,chosen,signal)
                                 ensureActive();signal.throwIfCanceled()
                                 // This consent is attached only to the exact
                                 // choice whose Run the owner just pressed.
-                                NexusAnimationSequence.run(app,pin,exact,signal,NexusDirectorReview.gate(pin,exact)){step->
+                                val id=NexusAnimationSequence.run(app,pin,exact,signal,NexusDirectorReview.gate(pin,exact)){step->
                                     scope.launch{if(run===signal&&!signal.isCanceled)status=step}
                                 }
+                                check(id==chosen.plan)
+                                signal.throwIfCanceled()
+                                val retained=NexusIntegratedResults.sequence(app,pin,id)
+                                check(retained.take.project==chosen.project&&(retained.take.cues.isNotEmpty()==chosen.timed))
+                                NexusDirectorResultOpen.capture(pin,id,retained)
                             }
-                            check(id==chosen.plan);finished=id;shot=0
+                            finished=result;shot=0
                             status="Saved the exact animation. Play a shot to check the timing."
                         }catch(cancel:CancellationException){signal.cancel();throw cancel}
                         catch(_:LinkageError){status="This animation needs the matching native runtime."}

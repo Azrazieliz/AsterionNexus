@@ -192,30 +192,33 @@ private fun AnimationLink(f:Artifact,plan:String){
     val host=LocalContext.current
     val app=host.applicationContext
     var pin by remember(f,plan){mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
+    var target by remember(f,plan){mutableStateOf<NexusDirectorResultOpen.Target?>(null)}
     var error by remember(f,plan){mutableStateOf(false)}
     var retry by remember(f,plan){mutableIntStateOf(0)}
     LaunchedEffect(f,plan,retry){
-        error=false
+        error=false;pin=null;target=null
         try{
-            pin=runInterruptible(Dispatchers.IO){
+            val exact=runInterruptible(Dispatchers.IO){
                 val binding=NexusIntegratedExecutables.retainedBinding(app,"E04",f.producer)
-                require(binding.revision==f.revision&&NexusIntegratedResults.sequence(app,binding,plan).saved==f)
-                binding
+                val retained=NexusIntegratedResults.sequence(app,binding,plan)
+                require(binding.revision==f.revision&&retained.saved==f)
+                NexusDirectorResultOpen.capture(binding,plan,retained)
             }
+            target=exact;pin=exact.pin
         }catch(e:CancellationException){throw e}
         catch(_:Exception){error=true}
         catch(_:LinkageError){error=true}
     }
     val binding=pin
-    if(binding!=null){
+    val opened=target
+    if(binding!=null&&opened!=null){
         var editReview by rememberSaveable(plan){mutableStateOf(false)}
         TextButton(onClick={editReview=!editReview}){Text(if(editReview)"Close cut review" else "Review the saved cuts")}
         if(editReview)NexusAnimationEditorialPanel(binding,plan,f)
-        else AnimationPlayback(binding,plan,0,true,expectedSaved=f)
+        else AnimationPlayback(binding,plan,0,true,expectedSaved=f,expectedSelection=opened.selection)
         TextButton(onClick={
             try{
-                host.startActivity(Intent(host,NexusAnimationSequenceActivity::class.java)
-                    .setData(NexusPrivateReviewSource.uri(host,binding)).putExtra("project",f.project).putExtra("plan",plan))
+                host.startActivity(opened.intent(host))
             }catch(_:Exception){error=true}
         }){Text("Open this cut in Director")}
     }
