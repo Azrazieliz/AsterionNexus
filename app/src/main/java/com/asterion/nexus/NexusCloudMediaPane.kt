@@ -662,13 +662,14 @@ internal fun NexusCloudMediaPane(
     // A changed listing is not approval to act on a smaller subset.
     // Keep the unresolved selection until the owner reviews or clears it.
     val requestChrome=LocalNexusRequestChrome.current
+    val visibleVersions=rememberUpdatedState(loadedVersions)
+    fun sameRow(item:CloudMedia)=visibleVersions.value[item.version]==item
     fun toggle(item:CloudMedia){
-        if(selectionState.restoring)return
+        if(selectionState.restoring||!sameRow(item))return
         handoff.cancel()
         requestChrome()
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
     }
-    val visibleVersions=rememberUpdatedState(loadedVersions)
     var preparingQueue by remember(directoryKey,query){mutableStateOf<Any?>(null)}
     var failedQueue by remember(directoryKey,query,selectedKeys){mutableStateOf<Pair<CloudMedia,Long>?>(null)}
     fun cancelPlaylist(){
@@ -678,12 +679,15 @@ internal fun NexusCloudMediaPane(
     }
     DisposableEffect(directoryKey,query){onDispose{handoff.cancel()}}
     fun open(item: CloudMedia,position:Long=-1L) {
-        if(selectionState.restoring)return
+        when(NexusFolderSelectionPolicy.rowTap(selectionState.restoring,selectedKeys.isNotEmpty(),sameRow(item),item.folder)){
+            NexusFolderSelectionPolicy.RowTap.IGNORE->return
+            NexusFolderSelectionPolicy.RowTap.TOGGLE->{toggle(item);return}
+            NexusFolderSelectionPolicy.RowTap.OPEN_FOLDER->{navigate(item.path,item.scope,item.objectId.toLongOrNull());return}
+            NexusFolderSelectionPolicy.RowTap.OPEN_FILE->Unit
+        }
         handoff.cancel()
         failedQueue=null
-        if(selectedKeys.isNotEmpty()){
-            toggle(item)
-        }else if(item.mime.startsWith("image/")){
+        if(item.mime.startsWith("image/")){
             gallerySelection=galleryWitness(item.version)
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             // Freeze the ordered rows and the matching page cursor together,
@@ -691,8 +695,8 @@ internal fun NexusCloudMediaPane(
             val displayed=rows
             handoff.prepare(scope){ticket->
                 preparingQueue=ticket
-                fun current()=handoff.accepts(ticket)&&visibleVersions.value[item.version]==item&&
-                    selectedKeys.isEmpty()&&gallerySelection==null
+                fun current()=handoff.accepts(ticket)&&sameRow(item)&&
+                    !selectionState.active&&gallerySelection==null
                 try{
                     val cursor=directory.playbackCursor(item,path,query,viewOrder,metadataFilter,folderId)
                     val (queue,index)=runInterruptible(Dispatchers.IO){
@@ -722,7 +726,7 @@ internal fun NexusCloudMediaPane(
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
     fun details(item: CloudMedia) {
-        if(selectionState.restoring)return
+        if(selectionState.restoring||item.folder||!sameRow(item))return
         handoff.cancel()
         val expected=listOf(item.version)
         NexusFileDetails.showCloud(activity,item.uri,item.mime,item.name){
@@ -814,13 +818,13 @@ internal fun NexusCloudMediaPane(
                     },onClear={selectedKeys=emptyList()})
             }
             failedQueue?.let{(item,position)->
-                val same=visibleVersions.value[item.version]==item
+                val same=sameRow(item)
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                     Text(if(same)"Playlist unavailable. Check storage and TeraBox access." else
                         "The selected file changed. Refresh and choose it again.",
                         Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
                     if(same)TextButton(onClick={
-                        if(visibleVersions.value[item.version]==item&&selectedKeys.isEmpty())open(item,position)
+                        if(sameRow(item)&&!selectionState.active)open(item,position)
                     }){Text("Retry")}
                     else TextButton(enabled=!busy,onClick={failedQueue=null;requestMore(refresh=true)}){Text("Refresh")}
                     TextButton(onClick={failedQueue=null}){Text("Dismiss")}
@@ -868,7 +872,7 @@ internal fun NexusCloudMediaPane(
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,onlyWarm=true),
                             selected=item.version in selectedLookup,onSelect={toggle(item)}) {
-                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope,item.objectId.toLongOrNull())
+                            open(item)
                         }
                     }
                 }
@@ -888,7 +892,7 @@ internal fun NexusCloudMediaPane(
                             audioKey=if(!item.folder&&item.mime.startsWith("audio/"))
                                 remember(item.version){NexusObservedAudio.cloud(item.uri)} else null,
                             selected=item.version in selectedLookup,
-                            onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope,item.objectId.toLongOrNull()) else open(item)},
+                            onOpen={open(item)},
                             onSelect={toggle(item)},
                             onDetails=if(item.folder||selectionState.restoring)null else ({details(item)}))
                     }
@@ -920,7 +924,7 @@ internal fun NexusCloudMediaPane(
                         }.combinedClickable(onLongClick={
                             toggle(item)
                         },onClick={
-                            if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope,item.objectId.toLongOrNull()) else open(item)
+                            open(item)
                         }),contentAlignment=Alignment.Center){
                             CloudPoster(item,preview)
                             if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
@@ -941,7 +945,7 @@ internal fun NexusCloudMediaPane(
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
                             selected=item.version in selectedLookup,onSelect={toggle(item)}) {
-                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope,item.objectId.toLongOrNull())
+                            open(item)
                         }
                     }
                 }
@@ -1002,7 +1006,7 @@ internal fun NexusCloudMediaPane(
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
-                    autoplayEnabled=previewEnabled&&selectedKeys.isEmpty(),
+                    autoplayEnabled=previewEnabled&&!selectionState.active,
                     anchorScope=anchorContext,entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
@@ -1025,7 +1029,7 @@ internal fun NexusCloudMediaPane(
                     anchorScope=anchorContext,entriesComplete=allPagesLoaded,
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()},
                     animationCandidate={NexusAnimatedTile.isGif(it.mime,it.name)},
-                    allowAnimation=gallerySelection==null&&selectedKeys.isEmpty()){item,cellSize,onRatio->
+                    allowAnimation=gallerySelection==null&&!selectionState.active){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
                         val animate=LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(item.mime,item.name)
@@ -1068,7 +1072,7 @@ internal fun NexusCloudMediaPane(
                 }
                 VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].version }) { index ->
                     val item = rows[index]
-                    val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && selectedKeys.isEmpty() &&
+                    val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && !selectionState.active &&
                         !pager.isScrollInProgress && index == pager.settledPage
                     NexusVideoPage(item.name,item.uri,cloudPreviewState(item,previewDispatcher,book=false),
                         active,item.version in selectedLookup,onLong={toggle(item)},

@@ -562,7 +562,7 @@ internal object NexusCreatorTraining {
         val request = approved.json()
         val stored = request.getString("schema") == NexusCreatorSpans.SCHEMA
         require(request.getString("job") == id && (stored || request.getString("schema") == "asterion.initial-native-acquisition/1"))
-        if (stored) NexusCreatorSpans(journal.spans).recheck(request,journal::checkActive)
+        if (stored) NexusCreatorSpans(journal.spans,create=false).recheck(request,journal::checkActive)
         val requestSha = sha(approved.raw)
         val keySha = sha(journal.publicKey().encoded)
         var previous: Signed? = null
@@ -1630,7 +1630,7 @@ internal object NexusCreatorTraining {
             journal.staged(0)?.let{staged->
                 val request=staged.json()
                 checkEnrollment(request)
-                NexusCreatorSpans(journal.spans).recheck(request,signal::throwIfCanceled)
+                NexusCreatorSpans(journal.spans,create=false).recheck(request,signal::throwIfCanceled)
             }
             return null
         }
@@ -1648,6 +1648,27 @@ internal object NexusCreatorTraining {
         check(availableLibraryComponent())
         require(request.getString("profile") in setOf("E01", "E02"))
         return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,beforeNewSlice=beforeNewSlice)
+    }
+
+    /** Advance only a known committed native cursor in the same signed job.
+     * Caller holds the exact draft/custody leases and still validates whole
+     * originals. No path, sample, request or checkpoint comes from the UI. */
+    internal fun continueLibraryComponent(c:Context,previous:NexusLibraryLearningExecution.Checkpoint,
+                                          signal:CancellationSignal,stillApproved:()->Unit,
+                                          beforeNewSlice:()->Unit,checkEnrollment:(JSONObject)->Unit,
+                                          progress:(String)->Unit):JSONObject {
+        check(availableLibraryComponent())
+        stillApproved()
+        check(libraryComponentPresent(c,previous.job,signal))
+        val journal=Journal(c,previous.job,signal=signal)
+        val step=checkNotNull(journal.head())
+        val signed=journal.read(0)
+        previous.requireResume(previous.job,step,sha(signed.raw),sha(journal.read(step).raw))
+        val request=signed.json()
+        require(request.getString("profile") in setOf("E01","E02"))
+        checkEnrollment(request)
+        return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,
+            beforeNewSlice=beforeNewSlice,retained=previous)
     }
 
     /** Storage routing only. The caller still checks lineage, the exact
@@ -1687,10 +1708,12 @@ internal object NexusCreatorTraining {
 
     private fun runComponent(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
                              progress: (String) -> Unit, oneStoredSlice: Boolean,
-                             beforeNewSlice:(()->Unit)?=null): JSONObject {
+                             beforeNewSlice:(()->Unit)?=null,
+                             retained:NexusLibraryLearningExecution.Checkpoint?=null): JSONObject {
         val id = request.getString("job")
         val canStore = storedAvailable()
         require(!oneStoredSlice||(canStore&&beforeNewSlice!=null))
+        require(retained==null||oneStoredSlice)
         if (oneStoredSlice) beforeSlice()
         val maximum=if(canStore)NexusCreatorSpans.approvedMaximum(request) else 0L
         val base=c.noBackupFilesDir.canonicalFile
@@ -1703,6 +1726,7 @@ internal object NexusCreatorTraining {
         val journal = Journal(c, id,signal=signal)
         signal.throwIfCanceled()
         if (journal.head() == null) {
+            require(retained==null){"The witnessed Library request cannot be enrolled again."}
             val orphan = journal.staged(0)
             if (orphan != null) {
                 require(sameSelection(orphan.json(), request))
@@ -1733,7 +1757,11 @@ internal object NexusCreatorTraining {
         val raw = head.request.raw
         val stored = approved.getString("schema") == NexusCreatorSpans.SCHEMA
         require(!oneStoredSlice || stored)
-        if (oneStoredSlice) sameLibraryComponent(approved,request,signal)
+        if (retained!=null) {
+            // open() has already authenticated step zero, each signed
+            // predecessor, every sample span and the last native state.
+            retained.requireResume(id,step,sha(raw),sha(checkNotNull(head.previous).raw))
+        } else if (oneStoredSlice) sameLibraryComponent(approved,request,signal)
         val method = if (stored) storedBridge("advanceStored") else bridge()
         var previous = head.previous
         val key = journal.publicKey()

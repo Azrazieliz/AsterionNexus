@@ -29,6 +29,31 @@ class NexusSuggestionSelectionTest {
         assertThrows(IllegalStateException::class.java){NexusSuggestionSelection.reopen(entry.copy(filename="Another edition.epub"),row)}
     }
 
+    @Test fun exactCatalogueOriginalKeepsPublisherDistinctFromItsNeutralReferrer(){
+        val movie="https://cdn.example/selected/exact.mp4?edition=2"
+        val referrer="https://cdn.example/selected?view=full"
+        val picturePublisher="https://www.pixiv.net/artworks/42"
+        val saved=row.copy(url=movie,source=picturePublisher,referer=referrer,
+            providerName="Index",area="VIDEOS",kind="video",publisherBook=null,filename="Original.mp4")
+        // The connected website search uses this same projection. It must
+        // not treat a neutral referrer or a label as the publisher.
+        val projected=saved.nexusEntry()
+        assertEquals(listOf(movie,referrer,picturePublisher,"Index"),
+            listOf(projected.web,projected.origin,projected.indexedPublisher,projected.source))
+        assertEquals("ARTWORK",projected.area)
+        assertFalse(NexusOnlineFederationPolicy.video(projected))
+        val area=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(movie,projected.area)
+        assertEquals("VIDEOS",area) // the filename alone would still look like an ordinary video
+        fun dispatch(card:NexusUnifiedEntry)=NexusProviderDispatch.route(
+            requireNotNull(card.web),requireNotNull(area),card.kind,card.filename,card.queued,
+            recordedOrigin=card.origin,indexedPublisher=card.indexedPublisher)
+        assertThrows(IllegalArgumentException::class.java){dispatch(projected)}
+        val mixed=saved.copy(source="https://notfans.com/posts/example").nexusEntry()
+        assertTrue(NexusOnlineFederationPolicy.video(mixed))
+        assertEquals(NexusProviderDispatch.Route.WEB_VIDEO,dispatch(mixed))
+        assertEquals(referrer,mixed.origin)
+    }
+
     @Test fun homeAndSuggestionsUseTheRetainedRouteNotThePresentationGroup(){
         val selected=row.copy(area="HENTAI",kind="provider_video",title="Selected episode",
             filename=null,publisherBook=null,discoveryQuery="Selected episode")

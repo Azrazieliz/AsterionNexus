@@ -18,7 +18,8 @@ internal object NexusProviderDispatch {
             pairs.toMap()["lang"]=="en"&&pairs.toMap()["format"]=="epub"&&
             pairs.toMap()["page"].orEmpty().isNotBlank()
     }
-    fun route(url:String,area:String,kind:String,filename:String?,queued:Boolean,recordedOrigin:String?=null):Route {
+    fun route(url:String,area:String,kind:String,filename:String?,queued:Boolean,
+              recordedOrigin:String?=null,indexedPublisher:String?=null):Route {
         if(queued)return Route.ALREADY_TRACKED
         if(url.startsWith("magnet:?",true))return Route.TORRENT
         val uri=URI(url)
@@ -37,7 +38,8 @@ internal object NexusProviderDispatch {
         // The selected original may live on a neutral CDN. Its retained
         // publisher still excludes picture-only records from all video lanes.
         // This is a denial check, not a way to authorize a different origin.
-        val pictureOrigin=RegistrationMedia.pictureOnlyPublisher(recordedOrigin)
+        val pictureOrigin=RegistrationMedia.pictureOnlyPublisher(recordedOrigin)||
+            RegistrationMedia.pictureOnlyPublisher(indexedPublisher)
         if(exact!=null){
             // A signed URL with a known file suffix is still a file, even
             // when the public server-side URL-import policy rejects its token.

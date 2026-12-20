@@ -83,6 +83,18 @@ class NexusProviderDispatchTest {
                 recordedOrigin="https://example.org/"))
     }
 
+    @Test fun photoPublisherStillBlocksVideoWithANeutralExactReferrer(){
+        val url="https://cdn.example/selected/exact.mp4?edition=2"
+        val referrer="https://cdn.example/selected?view=full"
+        assertThrows(IllegalArgumentException::class.java){
+            NexusProviderDispatch.route(url,"VIDEOS","video",null,false,
+                recordedOrigin=referrer,indexedPublisher="https://www.pixiv.net/artworks/42")
+        }
+        assertEquals(NexusProviderDispatch.Route.WEB_VIDEO,
+            NexusProviderDispatch.route(url,"VIDEOS","video",null,false,
+                recordedOrigin=referrer,indexedPublisher="https://notfans.com/posts/example"))
+    }
+
     @Test fun staleCatalogueFilenameCannotTurnAnImageIntoAVideoDownload(){
         val routing=com.azrael.pixivdumpsync.SelectedOriginalDestination
         val url="https://media.example.org/Art/original%20page.webp?token=redacted"

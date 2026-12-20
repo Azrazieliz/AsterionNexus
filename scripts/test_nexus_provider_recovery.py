@@ -45,9 +45,12 @@ class CatalogueRecoveryTest(unittest.TestCase):
 
     def test_retained_search_uses_owner_assignment_without_changing_original_recipe(self):
         search = area("NexusOnlineFederation.kt", "private class RetainedWebsitePages", "internal fun NexusOnlineFederation(")
-        self.assertIn("SourceIndex.retainedWebsiteSlice", search)
+        loaded = re.search(r"val (\w+)\s*=\s*SourceIndex\.retainedWebsiteSlice", search)
+        self.assertIsNotNone(loaded)
         self.assertIn("NexusOnlineFederationPolicy.retainedModules(mode)", search)
-        self.assertIn("slice.entries.map{it.nexusEntry()}", search)
+        # Inspect the actual page returned by the pinned read, not a local
+        # variable name. Kotlin tests exercise its exact routed projection.
+        self.assertRegex(search, rf"\b{loaded[1]}\.entries\.map\s*\{{\s*it\.nexusEntry\(\)\s*\}}")
         self.assertNotIn("accepts(mode,it.area)", search)
         menu = area("NexusUnifiedWorkspace.kt", "DropdownMenu(expanded=providerOptions", "val needsAttention=scoped")
         self.assertIn("providers.forEach{provider->", menu)
