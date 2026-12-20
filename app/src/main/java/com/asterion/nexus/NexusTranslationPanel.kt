@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -18,8 +19,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class NexusTranslationPanelTurns{
     class Turn(val owner:Boolean)
     private var current:Turn?=null
+    private var contact:Any?=null
     val ownerBusy get()=current?.owner==true
     val idle get()=current==null
+    val touching get()=contact!=null
+    fun beginContact(){contact=Any()}
+    fun releaseAfterDispatch():()->Unit{
+        val ending=contact
+        return {if(contact===ending)contact=null}
+    }
+    fun mayRender(turn:Turn)=turn.owner||!touching
     fun claim(owner:Boolean):Turn?{
         if(ownerBusy || !owner&&!idle)return null
         return Turn(owner).also{current=it}
@@ -47,12 +56,29 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         setPadding(inset,inset/2,inset,inset)
         setBackgroundColor(Design.surface)
     }
-    private val dialog=AlertDialog.Builder(activity).setTitle("Offline translation")
-        .setView(ScrollView(activity).apply{addView(body)}).setNegativeButton("Close",null).create()
     private val turns=NexusTranslationPanelTurns()
+    private val scroll=object:ScrollView(activity){
+        override fun dispatchTouchEvent(event:MotionEvent):Boolean{
+            val action=event.actionMasked
+            if(action==MotionEvent.ACTION_DOWN)turns.beginContact()
+            val handled=super.dispatchTouchEvent(event)
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||
+                (action==MotionEvent.ACTION_DOWN&&!handled)){
+                // Child Views may post performClick from UP. Keep them
+                // attached until that dispatched click can claim its turn.
+                val release=turns.releaseAfterDispatch()
+                main.post{release()}
+            }
+            return handled
+        }
+    }.apply{addView(body)}
+    private val dialog=AlertDialog.Builder(activity).setTitle("Offline translation")
+        .setView(scroll).setNegativeButton("Close",null).create()
     private var shown:Display?=null
     private var selected:Target?=null
-    private val tick=Runnable{if(active() && dialog.window?.decorView?.hasWindowFocus()==true)observe() else later()}
+    private val tick=Runnable{
+        if(active()&&!turns.touching&&dialog.window?.decorView?.hasWindowFocus()==true)observe() else later()
+    }
     private data class Target(val id:Long,val sha:String,val title:String,val mime:String,val account:String,
                               val kind:String,val bytes:Long)
     private fun target(item:NexusRegistry.Item)=Target(item.locationId,item.sha256,item.displayName,
@@ -116,6 +142,9 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             }
             main.post{
                 if(!turns.complete(turn)||!active())return@post
+                // A passive read started before DOWN is not permission to
+                // remove the button the owner is still pressing.
+                if(!turns.mayRender(turn)){later();return@post}
                 if(owner)dialog.setTitle("Offline translation")
                 done(result)
                 later()

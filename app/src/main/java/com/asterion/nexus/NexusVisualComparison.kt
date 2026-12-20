@@ -68,7 +68,7 @@ internal fun showNexusExactComparison(activity:Activity,id:Int,source:Standalone
                 com.ailm.android.ui.screens.NexusSelectedExactCopies(id,source,{number,name,expected->
                     val item=NexusVisualItem(number,name,"image/*",expected,null)
                     val original=runInterruptible(Dispatchers.IO){
-                        verifiedVisualUri(activity.applicationContext,item,true)
+                        verifiedVisualUri(activity.applicationContext,item,NexusVisualSourceUse.Open)
                     }
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     check(dialog.isShowing&&!activity.isDestroyed&&!activity.isFinishing)
@@ -155,7 +155,7 @@ private data class VisualOriginal(val uri:Uri,val device:NexusObservedDeviceImag
 
 /** A similarity score belongs to the analysed bytes. A gallery label, the
  * presence of an old thumbnail or a path match cannot authorize a new copy. */
-private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean):VisualOriginal {
+private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisualSourceUse):VisualOriginal {
     val source=item.source
     check(StandaloneRuntime.nexusRatingSource(item.id)==source)
     val uri=Uri.parse(source.uri)
@@ -183,13 +183,13 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
             val key=NexusCloudPreviewKey.select(selected.path,version,
                 selected.size,selected.size,source.modified?:0L,id.toString())
             val indexed=key.modified.takeIf{it>0L}?.let{FgCloudRevision.Selection(selected.path,id,key.size,it,checksum)}
-            val revision=if(open || indexed==null){
+            val revision=use.cloudRevision(indexed){
                 val bound=NexusViewerOriginalPin().bind(account,selected.path,selected.size,indexed,
                     client.selectedFileDetails(selected.path))
                 client.requireScope(account)
                 bound.requireRetained(account,selected.path,id,selected.size,checksum)
                 bound.revision
-            }else indexed
+            }
             VisualOriginal(FgTeraboxDocumentsProvider.uriForAccountSelection(account,
                 FgCloudRevision.Selection(selected.path,id,revision.size,revision.modified,checksum)))
         }
@@ -198,7 +198,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
             val observed=checkNotNull(NexusDeviceRevision.observe(context,uri))
             val listed=NexusObservedDeviceImage(source.bytes?:-1L,source.modified?:0L)
             check(listed.matches(observed.size(),observed.modified()))
-            if(open) {
+            use.verifyLocalOriginal {
                 val digest=NexusLocalRatingSource.digest(observed.revision(uri),
                     { NexusDeviceRevision.read(context,uri) }) { context.contentResolver.openInputStream(uri) }
                 check(source.sha256==digest && observed==NexusDeviceRevision.observe(context,uri))
@@ -216,9 +216,9 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     var unavailable by remember(item.source,retry){mutableStateOf(false)}
     val image by key(item.source,retry){ produceState<Bitmap?>(null) {
         try {
-            val original=runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,false)}
+            val original=runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,NexusVisualSourceUse.Preview)}
             val thumbnail=NexusMediaPreviews.thumbnailOnly(app,original.uri)
-            if(thumbnail!=null)runInterruptible(Dispatchers.IO){check(original==verifiedVisualUri(app,item,false))}
+            if(thumbnail!=null)runInterruptible(Dispatchers.IO){check(original==verifiedVisualUri(app,item,NexusVisualSourceUse.Preview))}
             value=thumbnail; unavailable=thumbnail==null
         }catch(e:CancellationException){throw e}
         catch(_:Exception){unavailable=true}
@@ -329,7 +329,8 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
             try{
                 val verified=runInterruptible(Dispatchers.IO){
                     check(StandaloneRuntime.nexusVisualPageCurrent(result))
-                    verifiedVisualUri(app,item,true).also{
+                    val use=if(compare)NexusVisualSourceUse.Reference else NexusVisualSourceUse.Open
+                    verifiedVisualUri(app,item,use).also{
                         check(StandaloneRuntime.nexusVisualPageCurrent(result))
                     }
                 }
@@ -341,6 +342,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
                     reference=item.id;rankingCursor=null
                 }else verified.open(requireNotNull(activity),item)
             }catch(e:CancellationException){throw e}
+            catch(e:NexusVisualSourceUse.ReferenceUnavailable){problem=e.message}
             catch(_:Exception){problem="The artwork or its access changed. Reconnect or refresh the catalogue."}
             finally{if(openWork===coroutineContext[Job]){opening=null;openWork=null}}
         }
@@ -354,7 +356,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={submit()}),
                 trailingIcon={TextButton(onClick={submit()},enabled=opening==null){Text("Find")}})
-            Text("Choose an image to compare whole-image features, not descriptions or exact duplicates.",
+            Text("Choose an image to compare its saved appearance analysis. Opening an original is separate.",
                 style=MaterialTheme.typography.bodySmall)
         } else if(original==null)TextButton(onClick={backToPicker()},enabled=opening==null){Text("Choose another image")}
         val result=page
@@ -371,14 +373,14 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
                 VisualArt(chosen,Modifier.size(64.dp))
                 Column(Modifier.weight(1f)){
                     Text(chosen.name,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(result.compared.toString()+" compatible images · cosine score",
+                    Text(result.compared.toString()+" comparable images",
                         style=MaterialTheme.typography.bodySmall)
                 }
             }
         }
         if(result.items.isEmpty()){
             Text(when {
-                result.reference!=null->"No other authorised image has a descriptor from the same encoder."
+                result.reference!=null->"No other available image has compatible saved appearance analysis."
                 filename.isNotBlank()->"No analysed filename matches. Clear the name to browse."
                 else->"No eligible descriptors yet. Open an image and choose Analyse artwork first."
             })

@@ -477,6 +477,9 @@ internal object NexusProgressiveCanvas {
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
+        // A new native refinement rule starts a separate window journal.
+        // Old saved PNGs and uncompleted old journals are not rewritten.
+        NexusCanvasRefinement.bind(record)
         val workId=p.digest(record.toString())
         val dir=File(c.noBackupFilesDir,"nexus-canvas/"+workId)
         require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
@@ -533,6 +536,7 @@ internal object NexusProgressiveCanvas {
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
                     val spec=JSONObject(native.request(request("inspect").toString()))
+                    NexusCanvasRefinement.requireNative(spec)
                     val tw=spec.getInt("width");val th=spec.getInt("height")
                     val fixed=route?.let{
                         val canvas=JSONObject().put("width",width).put("height",height)
@@ -602,6 +606,7 @@ internal object NexusProgressiveCanvas {
                         }
                         val r=JSONObject(native.request(q.toString()))
                         require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
+                        if(src!=null)NexusCanvasRefinement.requireNative(r)
                         return rgba(r.getString("rgba"))
                     }
                     RandomAccessFile(windows,"rw").use{f->

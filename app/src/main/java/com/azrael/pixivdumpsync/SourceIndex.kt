@@ -1605,9 +1605,8 @@ class SourceIndexDb(context:Context):
                     RegistrationMedia.module(row.source,c.getString(13),c.getString(14),c.getString(15))
                 }
                 if(modules!=null&&module !in modules)continue
-                if((videoOnly||modules!=null&&module=="VIDEOS")&&
-                    (!RegistrationMedia.videoWatchAddress(row.source)||
-                        RegistrationMedia.pictureResult(row.url,row.kind,row.referer)))continue
+                if(!RegistrationMedia.catalogueResult(row.source,module.takeIf{modules!=null},
+                    row.url,row.kind,row.referer,videoOnly))continue
                 if(SearchExactness.catalogueMatches(term,row.title,row.filename,row.creators))out.add(row)
             }
         }
@@ -3280,8 +3279,8 @@ object SourceIndex {
             db.nexusCatalogueSlice(term.trim().take(180),modules,source,after,limit,signal=signal)
         }
     /** Bound every search and catalogue page to the same live registered
-     * placement. Video-only web search excludes picture results in the
-     * intentionally mixed Porn website category as well. */
+     * placement. Video-only search and the scoped video shelves reject
+     * picture rows without throwing away the mixed All content view. */
     internal fun retainedWebsiteSlice(context:Context,term:String,modules:Set<String>?,
             after:NexusCatalogueCursor?,limit:Int,videoOnly:Boolean=false,
             signal:android.os.CancellationSignal?=null):NexusCatalogueSlice =

@@ -4,6 +4,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusTranslationPanelTurnsTest {
+    @Test fun passiveResultCannotReplaceControlsUntilTheDispatchedTapHasRun(){
+        val turns=NexusTranslationPanelTurns()
+        val refresh=checkNotNull(turns.claim(false))
+        turns.beginContact()
+        assertTrue(turns.complete(refresh))
+        assertFalse(turns.mayRender(refresh))
+        val afterClick=turns.releaseAfterDispatch()
+        assertTrue(turns.touching)
+        val owner=checkNotNull(turns.claim(true))
+        assertTrue(turns.mayRender(owner))
+        afterClick()
+        assertFalse(turns.touching)
+        assertTrue(turns.complete(owner))
+        assertTrue(turns.mayRender(checkNotNull(turns.claim(false))))
+    }
+
+    @Test fun anOlderReleaseCannotUnfenceANewerTouch(){
+        val turns=NexusTranslationPanelTurns()
+        turns.beginContact()
+        val olderRelease=turns.releaseAfterDispatch()
+        turns.beginContact()
+        olderRelease()
+        assertTrue(turns.touching)
+        turns.releaseAfterDispatch().invoke()
+        assertFalse(turns.touching)
+    }
+
+
     @Test fun statusRefreshCannotSwallowATapOrOverwriteItsResult(){
         val turns=NexusTranslationPanelTurns()
         val tick=checkNotNull(turns.claim(false))

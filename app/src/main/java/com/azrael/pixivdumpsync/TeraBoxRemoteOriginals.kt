@@ -48,15 +48,17 @@ internal object TeraBoxRemoteOriginals {
         hasKnownFileExtension(value.path.orEmpty()) && value.path.orEmpty().substringAfterLast('/')
             .length in 5..200
     }.getOrDefault(false)
-    fun safeName(url:String,explicit:String?=null):String {
+    fun safeName(url:String):String {
         require(verifiedPublicFileLink(url)){"Not a public original HTTPS file URL"}
-        val path=URI(url).path.orEmpty()
-        val suggested=explicit?.takeIf{value->
-            value.substringAfterLast('.').lowercase(Locale.ROOT) in extensions
-        }?:path.substringAfterLast('/')
-        val normalized=suggested.replace(Regex("""[^A-Za-z0-9._-]"""),"_")
-            .take(160)
-        return NduTeraboxClient.safeFileName(normalized)
+        // TeraBox takes the source URL and destination folder, not a local
+        // rename. The expected leaf must be the exact publisher filename.
+        val rawLeaf=URI(url).rawPath.orEmpty().substringAfterLast('/')
+        val name=URI("/"+rawLeaf).path.orEmpty().removePrefix("/")
+        require(hasKnownFileExtension(name)&&name.none{it.isISOControl()||it=='�'}&&
+            runCatching{NduTeraboxClient.safeFileName(name)==name}.getOrDefault(false)){
+            "This cloud original does not have an exact safe filename"
+        }
+        return name
     }
     fun identity(url:String):String {
         require(verifiedPublicFileLink(url)){"Remote cloud URL not eligible"}
@@ -100,7 +102,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                       val category:String,val filename:String,
                       val destination:String,val state:String,
                       val taskId:String?,val attempts:Int,
-                      val retryAfter:Long)
+                      val retryAfter:Long,val updatedAt:Long)
     /** Conservative TeraBox server-side transfer admission; URL imports are
      * truly remote, not simultaneously buffered on the Android device. */
     data class Summary(val pending:Int,val active:Int,
@@ -184,10 +186,15 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         return changeLoginState(scope,2,"login_recovery=1")
     }
     private fun changeLoginState(scope:String,target:Int,condition:String):Int =
-        writableDatabase.compileStatement("UPDATE remote_originals SET login_recovery=?,updated_at=MAX(updated_at+1,?) "+
-            "WHERE account_scope=? AND "+condition).use{
-            it.bindLong(1,target.toLong());it.bindLong(2,System.currentTimeMillis());it.bindString(3,scope)
-            it.executeUpdateDelete()
+        advance("login_recovery="+target,"account_scope=? AND "+condition,scope)
+
+    /** Use this same monotonic revision for owner and worker transitions.
+     * Two UI actions within one wall-clock tick are still distinct. */
+    private fun advance(values:String,where:String,vararg args:String):Int =
+        writableDatabase.compileStatement("UPDATE remote_originals SET "+values+",updated_at=MAX(updated_at+1,?) WHERE "+where).use{statement->
+            statement.bindLong(1,System.currentTimeMillis())
+            args.forEachIndexed{index,arg->statement.bindString(index+2,arg)}
+            statement.executeUpdateDelete()
         }
 
     /** Read-only recheck for the specific import's original account dialog. */
@@ -206,39 +213,33 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     fun retryAfterReconnect(shown:Display):Boolean {
         if(shown.state!="HELD"||shown.loginRecovery!=2||shown.storedState !in setOf("QUEUED","SUBMITTED")||
             shown.accountScope !in visibleScopes())return false
-        return writableDatabase.update("remote_originals",ContentValues().apply{put("login_recovery",0)},
+        return advance("login_recovery=0",
             "account_scope=? AND id=? AND state=? AND category=? AND filename=? AND destination=? "+
                 "AND COALESCE(task_id,'')=? AND updated_at=? AND login_recovery=2",
-            arrayOf(shown.accountScope,shown.id,shown.storedState,shown.category,shown.filename,
-                shown.destination,shown.taskId.orEmpty(),shown.updatedAt.toString()))==1
+            shown.accountScope,shown.id,shown.storedState,shown.category,shown.filename,
+            shown.destination,shown.taskId.orEmpty(),shown.updatedAt.toString())==1
     }
     fun pauseQueued(id:String):Boolean=pauseQueuedScoped(id,scope())
     fun pauseQueuedScoped(id:String,account:String):Boolean =
-        account in visibleScopes() && writableDatabase.update("remote_originals",
-            ContentValues().apply{put("state","PAUSED");put("updated_at",System.currentTimeMillis())},
-            "id=? AND account_scope=? AND state='QUEUED' AND task_id IS NULL AND login_recovery=0",arrayOf(id,account))>0
+        account in visibleScopes() && advance("state='PAUSED'",
+            "id=? AND account_scope=? AND state='QUEUED' AND task_id IS NULL AND login_recovery=0",id,account)>0
     fun resume(id:String):Boolean=resumeScoped(id,scope())
     fun resumeScoped(id:String,account:String):Boolean =
-        account in visibleScopes() && writableDatabase.update("remote_originals",
-            ContentValues().apply{
-                put("state","QUEUED");put("retry_after",0L)
-                putNull("last_error");put("updated_at",System.currentTimeMillis())
-            },"id=? AND account_scope=? AND state IN ('PAUSED','ERROR') AND task_id IS NULL",arrayOf(id,account))>0
+        account in visibleScopes() && advance("state='QUEUED',retry_after=0,last_error=NULL",
+            "id=? AND account_scope=? AND state IN ('PAUSED','ERROR') AND task_id IS NULL",id,account)>0
     /** Never cancel or resubmit a potentially accepted import. */
     fun cancelUnsubmitted(id:String):Boolean=cancelUnsubmittedScoped(id,scope())
     fun cancelUnsubmittedScoped(id:String,account:String):Boolean =
-        account in visibleScopes() && writableDatabase.update("remote_originals",
-            ContentValues().apply{put("state","CANCELLED");put("updated_at",System.currentTimeMillis())},
-            "id=? AND account_scope=? AND state IN ('QUEUED','PAUSED','ERROR') AND task_id IS NULL",
-            arrayOf(id,account))>0
+        account in visibleScopes() && advance("state='CANCELLED'",
+            "id=? AND account_scope=? AND state IN ('QUEUED','PAUSED','ERROR') AND task_id IS NULL",id,account)>0
     /** A changed mapping may wake only jobs which have never been submitted
      * and have no pinned destination. Never redirect an uncertain import. */
     internal fun retryUnroutedCategory(account:String,category:String){
         require(account.isNotBlank())
-        writableDatabase.execSQL("UPDATE remote_originals SET state='QUEUED',retry_after=0,last_error=NULL,updated_at=? "+
-            "WHERE account_scope=? AND category=? AND destination='' AND task_id IS NULL "+
+        advance("state='QUEUED',retry_after=0,last_error=NULL",
+            "account_scope=? AND category=? AND destination='' AND task_id IS NULL "+
             "AND (state='QUEUED' OR (state='ERROR' AND (last_error LIKE 'Download destination:%' OR last_error LIKE 'Choose an existing TeraBox folder%')))",
-            arrayOf(System.currentTimeMillis(),account,category))
+            account,category)
     }
     fun nextDueDelayMs(now:Long=System.currentTimeMillis()):Long? {
         val accounts=if(app.packageName.startsWith("com.asterion.nexus"))
@@ -328,11 +329,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         if(!inserted){
             // Explicitly re-selecting a cancelled original reuses its
             // canonical reservation. Never duplicate an in-flight task.
-            writableDatabase.update("remote_originals",
-                ContentValues().apply{
-                    put("state","QUEUED");put("retry_after",0L)
-                    put("updated_at",System.currentTimeMillis())
-                },"id=? AND account_scope=? AND state='CANCELLED'",arrayOf(id,account))
+            advance("state='QUEUED',retry_after=0",
+                "id=? AND account_scope=? AND state='CANCELLED'",id,account)
         }
         return inserted
     }
@@ -351,7 +349,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     private fun pending(limit:Int,account:String):List<Record>{
         val out=ArrayList<Record>()
         val query="""SELECT id,url_cipher,category,filename,destination,state,
-            task_id,attempts,retry_after
+            task_id,attempts,retry_after,updated_at
             FROM remote_originals
             WHERE account_scope=? AND account_scope<>'' AND state IN ('QUEUED','SUBMITTED') AND login_recovery=0 AND retry_after<=?
             ORDER BY CASE WHEN state='SUBMITTED' THEN 0 ELSE 1 END,
@@ -361,17 +359,24 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         )).use{c->
             while(c.moveToNext())out.add(Record(c.getString(0),c.getString(1),
                 c.getString(2),c.getString(3),c.getString(4),c.getString(5),
-                c.getString(6),c.getInt(7),c.getLong(8)))
+                c.getString(6),c.getInt(7),c.getLong(8),c.getLong(9)))
         }
         return out
     }
-    @Synchronized private fun update(account:String,id:String,state:String,taskId:String?=null,
-                                    receipt:NduRemoteReceipt?=null,
-                                    error:String?=null,attempt:Int=0,
-                                    retryAfter:Long=0L,receiptBrowser:String?=null){
-        writableDatabase.update("remote_originals",ContentValues().apply{
+    private fun advanceWorker(account:String,job:Record,values:ContentValues):Long?{
+        val revision=maxOf(job.updatedAt+1,System.currentTimeMillis())
+        values.put("updated_at",revision)
+        return revision.takeIf{writableDatabase.update("remote_originals",values,
+            "id=? AND account_scope=? AND state=? AND updated_at=? AND login_recovery=0",
+            arrayOf(job.id,account,job.state,job.updatedAt.toString()))==1}
+    }
+
+    private fun update(account:String,job:Record,state:String,taskId:String?=null,
+                       receipt:NduRemoteReceipt?=null,error:String?=null,attempt:Int=0,
+                       retryAfter:Long=0L,receiptBrowser:String?=null):Boolean =
+        advanceWorker(account,job,ContentValues().apply{
             put("state",state);put("retry_after",retryAfter)
-            put("attempts",attempt);put("updated_at",System.currentTimeMillis())
+            put("attempts",attempt)
             if(taskId!=null)put("task_id",taskId)
             if(error!=null)put("last_error",error.take(150))
             else putNull("last_error")
@@ -385,8 +390,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     put("remote_md5",receipt.remoteMd5)
                 }
             }
-        },"id=? AND account_scope=?",arrayOf(id,account))
-    }
+        })!=null
     private fun minorNetwork(error:Throwable):Boolean {
         val reason=error.message.orEmpty().lowercase(Locale.ROOT)
         return Regex("""(?:timed?\s*out|timeout|connection reset|connection refused|dns|unknownhost|temporary unavailable|broken pipe|http\s+(?:408|425|429|500|502|503|504))""")
@@ -431,23 +435,30 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             var submitted=readableDatabase.rawQuery(
                 "SELECT COUNT(*) FROM remote_originals WHERE state='SUBMITTED' AND account_scope=?",
                 arrayOf(account)).use{c->if(c.moveToFirst())c.getInt(0)else 0}
-            for(job in list){
+            for(snapshot in list){
                 if(cancelled())break
-                var submittedOrUncertain=job.state=="SUBMITTED"
+                var job=snapshot
                 try{
                     val address=DirectRetryVault.reveal(job.encryptedUrl)
                     require(TeraBoxRemoteOriginals.verifiedPublicFileLink(address) &&
                         TeraBoxRemoteOriginals.identity(address)==job.id){
                         "Encrypted cloud original identity no longer matches"
                     }
+                    // Never reinterpret the identity of an accepted or
+                    // uncertain import. Correct only a still-unsubmitted row.
+                    if(job.state=="QUEUED"){
+                        val name=TeraBoxRemoteOriginals.safeName(address)
+                        if(name!=job.filename){
+                            val revision=advanceWorker(account,job,ContentValues().apply{put("filename",name)})?:continue
+                            job=job.copy(filename=name,updatedAt=revision)
+                        }
+                    }
                     var destination=job.destination
                     if(job.state=="QUEUED"&&lease!=null){
                         if(destination.isBlank()){
                             destination=com.asterion.nexus.NexusPublicationFolders.resolveForAccount(ctx,lease,job.category)
-                            writableDatabase.update("remote_originals",ContentValues().apply{put("destination",destination)},
-                                "id=? AND account_scope=? AND state='QUEUED' AND destination=''",arrayOf(job.id,account))
-                            destination=readableDatabase.rawQuery("SELECT destination FROM remote_originals WHERE id=? AND account_scope=?",
-                                arrayOf(job.id,account)).use{c->check(c.moveToFirst());c.getString(0)}
+                            val revision=advanceWorker(account,job,ContentValues().apply{put("destination",destination)})?:continue
+                            job=job.copy(destination=destination,updatedAt=revision)
                         }
                         com.asterion.nexus.NexusPublicationFolders.requireExisting(cloud!!,lease.browserScope,destination)
                     }
@@ -466,15 +477,14 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                         if(cancelled())break
                         // Persist uncertainty BEFORE the network write. A
                         // process death/timeout must never re-submit the URL.
-                        val claimed=writableDatabase.update("remote_originals",ContentValues().apply{
-                            put("state","SUBMITTED");put("retry_after",System.currentTimeMillis()+60_000L)
-                            put("updated_at",System.currentTimeMillis())
-                        },"id=? AND account_scope=? AND state='QUEUED'",arrayOf(job.id,account))==1
-                        if(!claimed)continue
-                        submittedOrUncertain=true
+                        val retryAt=System.currentTimeMillis()+60_000L
+                        val claimed=advanceWorker(account,job,ContentValues().apply{
+                            put("state","SUBMITTED");put("retry_after",retryAt)
+                        })?:continue
+                        job=job.copy(state="SUBMITTED",retryAfter=retryAt,updatedAt=claimed)
                         submitted++
                         val ticket=client.submitRemoteOriginal(address,destination,createMissing=lease==null)
-                        update(account,job.id,"SUBMITTED",ticket.taskId,
+                        update(account,job,"SUBMITTED",ticket.taskId,
                             attempt=job.attempts,
                             retryAfter=System.currentTimeMillis()+60_000L)
                         continue
@@ -486,14 +496,14 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     val linked=TeraBoxRemoteOriginals.matchingTask(
                         current,job.taskId,address,destination)
                     if(!linked){
-                        update(account,job.id,"SUBMITTED",job.taskId,
+                        update(account,job,"SUBMITTED",job.taskId,
                             attempt=job.attempts,
                             retryAfter=System.currentTimeMillis()+60_000L)
                         continue
                     }
                     val receipt=client.remoteOriginalReceipt(remotePath)
                     if(receipt==null){
-                        update(account,job.id,"SUBMITTED",job.taskId,
+                        update(account,job,"SUBMITTED",job.taskId,
                             attempt=job.attempts,
                             retryAfter=System.currentTimeMillis()+60_000L)
                     }else{
@@ -513,11 +523,12 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                             receipt.copy(remoteModifiedSeconds=selection.modified/1000L,remoteMd5=selection.md5)
                         }else receipt
                         if(cancelled())break
-                        update(account,job.id,"VERIFIED",job.taskId,
-                            receipt=exact,attempt=job.attempts,receiptBrowser=lease?.browserScope)
-                        submitted=(submitted-1).coerceAtLeast(0)
+                        if(update(account,job,"VERIFIED",job.taskId,
+                            receipt=exact,attempt=job.attempts,receiptBrowser=lease?.browserScope))
+                            submitted=(submitted-1).coerceAtLeast(0)
                     }
                 }catch(e:Exception){
+                    val submittedOrUncertain=job.state=="SUBMITTED"
                     val n=job.attempts+1
                     val throttle=(e as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
                     val mappingPending=e is com.asterion.nexus.DestinationMappingPending
@@ -526,7 +537,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                         else 0L
                     // Keep potentially submitted work visible and query-only,
                     // including after exhausted network retries.
-                    update(account,job.id,if(submittedOrUncertain)"SUBMITTED" else if(retry)"QUEUED" else "ERROR",
+                    update(account,job,if(submittedOrUncertain)"SUBMITTED" else if(retry)"QUEUED" else "ERROR",
                         job.taskId,error=if(submittedOrUncertain)"Awaiting remote task verification" else e.message?:e.javaClass.simpleName,
                         attempt=n,retryAfter=if(submittedOrUncertain)System.currentTimeMillis()+maxOf(backoff,120_000L)
                             else if(retry)maxOf(System.currentTimeMillis()+backoff,throttle?:0L) else 0L)

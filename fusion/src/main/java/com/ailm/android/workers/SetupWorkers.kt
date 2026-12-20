@@ -43,6 +43,21 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
         const val ACTION_RESUME = "com.ailm.android.AUTOMATION_RESUME"
         const val ACTION_STOP = "com.ailm.android.AUTOMATION_STOP"
         const val PAUSED_NOTIFICATION_ID = 4208
+        private const val CONTROL_GENERATION = "core_control_generation"
+
+        private fun controlIdentity(action: String, generation: Long) = "$action:$generation"
+
+        internal fun controlPending(context: Context, action: String, requestCode: Int, generation: Long): PendingIntent =
+            PendingIntent.getBroadcast(context, requestCode,
+                Intent(context, AutomationNotificationReceiver::class.java).setAction(action)
+                    .setIdentifier(controlIdentity(action, generation)).putExtra(CONTROL_GENERATION, generation),
+                PendingIntent.FLAG_IMMUTABLE)
+
+        internal fun dismissPausedNotification(context: Context) {
+            runCatching {
+                (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAUSED_NOTIFICATION_ID)
+            }
+        }
 
         fun openAutomation(context: Context): PendingIntent = PendingIntent.getActivity(
             context, 42070, Intent().setClassName(context.packageName, "com.asterion.nexus.NexusPremiumHomeActivity")
@@ -51,15 +66,11 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        fun showPausedNotification(context: Context, processed: Int, total: Int) {
+        fun showPausedNotification(context: Context, processed: Int, total: Int, generation: Long) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(NotificationChannel(
                 "asterion_automation", "AsterionCore automation", NotificationManager.IMPORTANCE_LOW,
             ))
-            fun actionPending(action: String, requestCode: Int): PendingIntent =
-                PendingIntent.getBroadcast(context, requestCode,
-                    Intent(context, AutomationNotificationReceiver::class.java).setAction(action),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notification = NotificationCompat.Builder(context, "asterion_automation")
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setContentTitle("AsterionCore automation paused")
@@ -67,8 +78,8 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
                 .setContentText("$processed / $total images · checkpoint saved")
                 .setOngoing(false)
                 .setOnlyAlertOnce(true)
-                .addAction(0, "Resume", actionPending(ACTION_RESUME, 42083))
-                .addAction(0, "Stop", actionPending(ACTION_STOP, 42082))
+                .addAction(0, "Resume", controlPending(context, ACTION_RESUME, 42083, generation))
+                .addAction(0, "Stop", controlPending(context, ACTION_STOP, 42082, generation))
                 .build()
             runCatching { manager.notify(PAUSED_NOTIFICATION_ID, notification) }
                 .onFailure { Log.w("AsterionAutomation", "Paused notification unavailable", it) }
@@ -78,57 +89,30 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (action !in setOf(ACTION_PAUSE, ACTION_RESUME, ACTION_STOP)) return
+        val expected = intent.getLongExtra(CONTROL_GENERATION, -1L)
+        if (expected < 0L || intent.identifier != controlIdentity(action, expected)) return
         val pending = goAsync()
         val appContext = context.applicationContext
         thread(name = "asterion-notification-action") {
             try {
                 StandaloneRuntime.initialize(appContext)
-                val manager = WorkManager.getInstance(appContext)
-                val current = StandaloneRuntime.automationProgress()
-                val notifications = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                when (action) {
-                    ACTION_PAUSE -> {
-                        if (current["automation_status"] !in setOf("running", "queued")) return@thread
-                        val generation = StandaloneRuntime.requestAutomationPause()
-                        StandaloneRuntime.finishAutomationControl(generation) {
-                        manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-                        manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
-                        showPausedNotification(appContext,
-                            (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                            (current["automation_total"] as? Number)?.toInt() ?: 0)
-                        }
-                    }
-                    ACTION_RESUME -> {
-                        if (current["automation_status"] != "paused") return@thread
-                        val requestedGeneration = (current["automation_generation"] as Number).toLong()
-                        runBlocking(Dispatchers.IO) { StandaloneRuntime.withAutomationAdmission {
-                            val fresh = StandaloneRuntime.automationProgress()
-                            if (fresh["automation_generation"] != requestedGeneration || fresh["automation_status"] != "paused")
-                                return@withAutomationAdmission
-                            if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
-                                manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-                                LibraryAutomationWorker.ensureRecoveryScheduled(appContext)
-                            }) return@withAutomationAdmission
-                            val forceAll = StandaloneRuntime.automationCheckpoint()["force_all"] == true
-                            val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@withAutomationAdmission
-                            notifications.cancel(PAUSED_NOTIFICATION_ID)
-                            StandaloneRuntime.registerAutomationWork(generation) { manager.enqueueUniqueWork(
-                                LibraryAutomationWorker.UNIQUE_WORK_NAME,
-                                ExistingWorkPolicy.KEEP,
-                                OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                                    .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to forceAll,
-                                        LibraryAutomationWorker.GENERATION_KEY to generation))
-                                    .build(),
-                            ).result.get() }
-                        } }
-                    }
-                    ACTION_STOP -> {
-                        val generation = StandaloneRuntime.stopAutomationRun()
-                        StandaloneRuntime.finishAutomationControl(generation) {
-                        notifications.cancel(PAUSED_NOTIFICATION_ID)
-                        manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-                        manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
-                        }
+                if (action == ACTION_RESUME) {
+                    runBlocking(Dispatchers.IO) { AutomationAdmission.resumePaused(appContext, expected) }
+                } else {
+                    val pause = action == ACTION_PAUSE
+                    val generation = StandaloneRuntime.interruptDisplayedAutomation(expected, pause) ?: return@thread
+                    StandaloneRuntime.finishAutomationControl(generation) {
+                        if (pause) {
+                            val current = StandaloneRuntime.automationProgress()
+                            showPausedNotification(appContext,
+                                (current["automation_processed"] as? Number)?.toInt() ?: 0,
+                                (current["automation_total"] as? Number)?.toInt() ?: 0, generation)
+                        } else dismissPausedNotification(appContext)
+                        val manager = WorkManager.getInstance(appContext)
+                        // The saved invalidation is authoritative. Submit the
+                        // cancellations while fenced, without waiting here.
+                        manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
+                        manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
                     }
                 }
             } catch (error: Exception) {
@@ -389,7 +373,7 @@ class LibraryAutomationWorker(
             if (StandaloneRuntime.automationMigrationActive()) {
                 val prior = StandaloneRuntime.automationProgress()
                 safeForeground((prior["automation_processed"] as Number).toInt(),
-                    (prior["automation_total"] as Number).toInt(), "Checking the artwork library")
+                    (prior["automation_total"] as Number).toInt(), "Checking the artwork library", generation)
                 val until = SystemClock.elapsedRealtime() + 60_000L
                 while (StandaloneRuntime.automationMigrationActive() && SystemClock.elapsedRealtime() < until) {
                     if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
@@ -433,7 +417,7 @@ class LibraryAutomationWorker(
                     return Result.success()
                 safeForeground((current["automation_processed"] as? Number)?.toInt() ?: 0,
                     (current["automation_total"] as? Number)?.toInt() ?: 0,
-                    "Preparing the authorised artwork catalogue")
+                    "Preparing the authorised artwork catalogue", generation)
                 val preparation = try {
                     runInterruptible(Dispatchers.IO) { StandaloneRuntime.prepareNexusArtworkCatalog(generation) }
                 } catch (cancelled: CancellationException) {
@@ -671,7 +655,7 @@ class LibraryAutomationWorker(
             val firstBatch = nextBatch(BATCH_SIZE)
             if (firstBatch.isEmpty()) return finishRun()
 
-            val foreground = safeForeground(processed, total, "Preparing library automation")
+            val foreground = safeForeground(processed, total, "Preparing library automation", generation)
             fun deferForResources(imageId: Int): Result {
                 StandaloneRuntime.releaseAutomationModelMemory()
                 status("queued", "Waiting for Android memory or thermal recovery. The next image is still pending.", imageId)
@@ -719,7 +703,7 @@ class LibraryAutomationWorker(
                     if (foreground && now - lastNotification >= 1500L) {
                         lastNotification = now
                         runCatching {
-                            val info = foregroundInfo(processed,total,"Processing image ${processed + 1} of $total")
+                            val info = foregroundInfo(processed,total,"Processing image ${processed + 1} of $total",generation)
                             applicationContext.getSystemService(NotificationManager::class.java)
                                 .notify(info.notificationId,info.notification)
                         }.onFailure { Log.w("AsterionAutomation", "Progress notification unavailable", it) }
@@ -844,11 +828,7 @@ class LibraryAutomationWorker(
 
             if (!StandaloneRuntime.automationRunIsCurrent(generation))
                 return Result.success()
-            if (StandaloneRuntime.automationPauseRequested()) {
-                status("paused", "Paused at $processed / $total; resume continues from the saved image cursor.")
-                AutomationNotificationReceiver.showPausedNotification(applicationContext, processed, total)
-                return Result.success()
-            }
+            if (StandaloneRuntime.automationPauseRequested()) return Result.success()
             if (isStopped) {
                 Log.w("AsterionAutomation", "Worker interrupted: workId=$id stopReason=$stopReason")
                 // Preserve an explicit user Stop; only resume real OS
@@ -953,9 +933,9 @@ class LibraryAutomationWorker(
      * be denied promotion, in which case its durable WorkManager checkpoint
      * remains authoritative and OS quotas still apply.
      */
-    private suspend fun safeForeground(processed: Int, total: Int, label: String): Boolean {
+    private suspend fun safeForeground(processed: Int, total: Int, label: String, generation: Long): Boolean {
         try {
-            setForeground(foregroundInfo(processed, total, label))
+            setForeground(foregroundInfo(processed, total, label, generation))
             return true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -965,7 +945,7 @@ class LibraryAutomationWorker(
         }
     }
 
-    private fun foregroundInfo(processed: Int, total: Int, text: String): ForegroundInfo {
+    private fun foregroundInfo(processed: Int, total: Int, text: String, generation: Long): ForegroundInfo {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -985,18 +965,10 @@ class LibraryAutomationWorker(
             .setOngoing(total > 0 && processed < total)
             .setProgress(max, processed.coerceIn(0, max), total <= 0)
             .setContentIntent(AutomationNotificationReceiver.openAutomation(applicationContext))
-            .addAction(0, "Pause", PendingIntent.getBroadcast(
-                applicationContext, 42071,
-                Intent(applicationContext, AutomationNotificationReceiver::class.java)
-                    .setAction(AutomationNotificationReceiver.ACTION_PAUSE),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            ))
-            .addAction(0, "Stop", PendingIntent.getBroadcast(
-                applicationContext, 42072,
-                Intent(applicationContext, AutomationNotificationReceiver::class.java)
-                    .setAction(AutomationNotificationReceiver.ACTION_STOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            ))
+            .addAction(0, "Pause", AutomationNotificationReceiver.controlPending(
+                applicationContext, AutomationNotificationReceiver.ACTION_PAUSE, 42071, generation))
+            .addAction(0, "Stop", AutomationNotificationReceiver.controlPending(
+                applicationContext, AutomationNotificationReceiver.ACTION_STOP, 42072, generation))
             .build()
         return ForegroundInfo(
             NOTIFICATION_ID,
@@ -1009,12 +981,16 @@ class LibraryAutomationWorker(
         /** Persist the existing watchdog before publishing a queued Start;
          * it can recover the intent if the process dies before main enqueue. */
         fun ensureRecoveryScheduled(context: Context) {
+            enqueueRecovery(context).result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+        }
+
+        internal fun enqueueRecovery(context: Context): androidx.work.Operation {
             val request = PeriodicWorkRequestBuilder<AutomationRecoveryWorker>(
                 15, java.util.concurrent.TimeUnit.MINUTES,
             ).setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            return WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 RECOVERY_WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request,
-            ).result.get()
+            )
         }
 
         /** First discovery is scheduled independently of UI navigation. */

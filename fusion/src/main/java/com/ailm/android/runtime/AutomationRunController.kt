@@ -36,11 +36,22 @@ internal class AutomationRunController(
         next.generation
     }
 
-    fun interrupt(paused: Boolean): State = synchronized(lock) {
+    fun interrupt(paused: Boolean): State = synchronized(lock) { interrupt(read(), paused) }
+
+    /** Notification actions name the generation of the displayed controls.
+     * A check outside this lock could stop the pass that replaced it. */
+    fun interruptDisplayed(expected: Long, paused: Boolean): State? = synchronized(lock) {
         val old = read()
+        val allowed = if (paused) setOf("queued", "running")
+            else setOf("queued", "running", "pausing", "paused")
+        if (old.generation != expected || old.status !in allowed) return null
+        interrupt(old, paused)
+    }
+
+    private fun interrupt(old: State, paused: Boolean): State {
         val next = State(Math.addExact(old.generation, 1L), if (paused) "paused" else "stopped", paused)
         write(next)
-        next
+        return next
     }
 
     fun publish(generation: Long, status: String, save: (State) -> Unit): Boolean = synchronized(lock) {
