@@ -314,8 +314,8 @@ private fun requireCurrentCollectionItem(ctx:android.content.Context,item:Collec
             "Collection item or access changed. Refresh the collection."
         }
     }
-    item.continuation?.let{checkPlaybackSource(ctx,it)}
-    val entry=item.registryEntry?:return item.uri
+    val continued=item.continuation?.let{checkedContinuationFileUri(ctx,it)}
+    val entry=item.registryEntry?:return continued?:item.uri
     val registry=NexusRegistry(ctx)
     val current=registry.findLocation(entry.locationId,entry.sha256)
     check(current!=null&&current.length==entry.length&&current.mime==entry.mime&&current.displayName==entry.displayName&&

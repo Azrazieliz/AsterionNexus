@@ -86,7 +86,7 @@ internal class FusionPreferenceReview(
                 i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),f.sha256,b.account,b.path,b.remote_id,b.checksum,
                 (a.image_id IS NULL OR (a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
                     AND a.state NOT IN ('pending','retry_required','failed') AND a.needs_review=0 AND a.pipeline_complete=1))
-            FROM images i JOIN fusion_image_profiles p ON p.image_id=i.image_id
+            FROM images i JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
             LEFT JOIN fusion_low_rating_kept k ON k.image_id=i.image_id
             LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
             LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
@@ -119,8 +119,8 @@ internal class FusionPreferenceReview(
                     val metadata=runCatching { JSONObject(row.getString(3).orEmpty()) }.getOrNull() ?: continue
                     if(metadata.optBoolean("precision_overall_set",false)) {
                         if(row.getType(4)!=Cursor.FIELD_TYPE_INTEGER || row.getLong(4) !in 0L..100L)continue
+                        score=ArtworkAutomaticEvidence.currentOwnerScore(metadata,row.getInt(4))?:continue
                         source="manual"
-                        score=row.getInt(4)
                         if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,0,0,true))continue
                     } else {
                         if(samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES || row.getInt(15)!=1 ||

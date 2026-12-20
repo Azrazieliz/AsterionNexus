@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_ACTIVE_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,18){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,19){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,connection_epoch TEXT NOT NULL DEFAULT 'legacy',UNIQUE(pkg,signer,operation_key))")
@@ -41,6 +41,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,registered_donor TEXT NOT NULL DEFAULT '',PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
+            installVerificationRetry(db)
             NexusRegisteredVerificationHistory.install(db)
             db.execSQL("CREATE INDEX inventory_entries_fs_id ON inventory_entries(inventory_id,fs_id)")
             createFacts(db)
@@ -55,6 +56,11 @@ internal object NexusCorpusInventory{
             createCatalogueOnly(db)
             createAssessmentDemand(db)
             createConnectionIndex(db)
+        }
+        private fun installVerificationRetry(db:SQLiteDatabase){
+            db.execSQL("ALTER TABLE verification ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE verification ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX verification_due ON verification(retry_at,updated,id) WHERE state IN ('PENDING','VERIFYING')")
         }
         private fun createConnectionIndex(db:SQLiteDatabase){
             db.execSQL("CREATE INDEX inventory_connection_latest ON inventory(pkg,signer,collection_id,connection_epoch,purpose,created DESC,id DESC)")
@@ -92,7 +98,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..17&&newVersion==18)
+            check(oldVersion in 1..18&&newVersion==19)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -128,6 +134,7 @@ internal object NexusCorpusInventory{
                 db.execSQL("ALTER TABLE inventory ADD COLUMN connection_epoch TEXT NOT NULL DEFAULT 'legacy'")
                 createConnectionIndex(db)
             }
+            if(oldVersion<19)installVerificationRetry(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -705,7 +712,8 @@ internal object NexusCorpusInventory{
                         P.require(priorState=="REVALIDATION_REQUIRED"||existing.getString("errorCode") in setOf("UNAVAILABLE","RESOURCE"),
                             "STALE","Only a historical or transient failed original may verify the retained revision")
                         requireVerificationCapacity(db)
-                        db.execSQL("UPDATE verification SET state='PENDING',error='',updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),existing.getString("verificationId")))
+                        db.execSQL("UPDATE verification SET state='PENDING',error='',attempts=0,retry_at=0,updated=? WHERE id=?",
+                            arrayOf<Any>(System.currentTimeMillis(),existing.getString("verificationId")))
                         existing.put("state","PENDING").put("errorCode","")
                     }
                     existing
@@ -1400,22 +1408,28 @@ internal object NexusCorpusInventory{
         }finally{db.endTransaction()}
         return true
     }
+    private data class PendingVerification(val id:String,val inventory:String,val ordinal:Long,val attempts:Int)
     private fun verifyOne(c:Context,db:SQLiteDatabase,stop:()->Boolean):Boolean{
-        val pending=db.rawQuery("SELECT id,inventory_id,ordinal FROM verification WHERE state IN ('PENDING','VERIFYING') ORDER BY updated,id LIMIT 1",null).use{
-            if(!it.moveToFirst())null else Triple(it.getString(0),it.getString(1),it.getLong(2))
+        val pending=db.rawQuery("SELECT id,inventory_id,ordinal,attempts FROM verification "+
+            "WHERE state IN ('PENDING','VERIFYING') AND retry_at<=? ORDER BY updated,id LIMIT 1",
+            arrayOf(System.currentTimeMillis().toString())).use{
+            if(!it.moveToFirst())null else PendingVerification(it.getString(0),it.getString(1),it.getLong(2),it.getInt(3))
         }?:return false
         try{
-            val i=get(db,pending.second);val p=partner(i);val s=scope(c,p,i)
-            val e=db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal=?",arrayOf(i.id,pending.third.toString())).use{
+            val i=get(db,pending.inventory);val p=partner(i);val s=scope(c,p,i)
+            val e=db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal=?",arrayOf(i.id,pending.ordinal.toString())).use{
                 P.require(it.moveToFirst(),"UNAVAILABLE","Selected inventory original no longer retained");entry(it)
             }
-            db.execSQL("UPDATE verification SET state='VERIFYING',updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),pending.first))
+            db.execSQL("UPDATE verification SET state='VERIFYING',error='',retry_at=0,updated=? WHERE id=?",
+                arrayOf<Any>(System.currentTimeMillis(),pending.id))
             var lastCheck=0L
             val stopped={
                 if(stop()||Thread.currentThread().isInterrupted)true
                 else if(android.os.SystemClock.elapsedRealtime()-lastCheck>=500){
                     lastCheck=android.os.SystemClock.elapsedRealtime()
-                    runCatching{scope(c,p,get(db,i.id))}.isFailure
+                    // Preserve the actual revoked/expired source result.
+                    // It is not a cancellation that should be replayed.
+                    scope(c,p,get(db,i.id));false
                 }else false
             }
             val sha=if(s.kind=="registry-all"){
@@ -1456,15 +1470,18 @@ internal object NexusCorpusInventory{
             }
             db.beginTransactionNonExclusive()
             try{
-                scope(c,p,get(db,i.id));P.require(!stop()&&!Thread.currentThread().isInterrupted,"REVOKED","Verification interrupted")
-                db.execSQL("UPDATE verification SET state='READY',sha=?,error='',updated=? WHERE id=? AND state='VERIFYING'",arrayOf(sha,System.currentTimeMillis(),pending.first))
+                if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification interrupted")
+                scope(c,p,get(db,i.id))
+                db.execSQL("UPDATE verification SET state='READY',sha=?,error='',attempts=0,retry_at=0,updated=? WHERE id=? AND state='VERIFYING'",
+                    arrayOf<Any>(sha,System.currentTimeMillis(),pending.id))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }catch(e:Exception){
-            val interrupted=e is InterruptedIOException||stop()
-            db.execSQL("UPDATE verification SET state=?,error=?,updated=? WHERE id=?",
-                arrayOf(if(interrupted)"PENDING" else "FAILED",if(e is NexusCorpusProtocol.Denied)e.code else "UNAVAILABLE",System.currentTimeMillis(),pending.first))
-            if(interrupted)return true
+            val now=System.currentTimeMillis()
+            val decision=NexusCorpusVerificationRetry.after(e,stop()||Thread.currentThread().isInterrupted,pending.attempts,now)
+            db.execSQL("UPDATE verification SET state=?,error=?,attempts=?,retry_at=?,updated=? WHERE id=? AND state IN ('PENDING','VERIFYING')",
+                arrayOf<Any>(decision.state,decision.error,decision.attempts,decision.retryAt,now,pending.id))
+            if(e is InterruptedException)Thread.currentThread().interrupt()
         }
         return true
     }
@@ -1475,7 +1492,7 @@ internal object NexusCorpusInventory{
             // Bound each OS invocation; selected verification has precedence
             // over further folder enumeration and never copies a cloud file.
             repeat(32){
-                if(stop())return@use true
+                if(stop()||Thread.currentThread().isInterrupted)return@use true
                 if(verifyOne(c,db,stop))return@repeat
                 val i=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state IN ('PENDING','SCANNING') ORDER BY created,id LIMIT 1",null).use{
                     if(it.moveToFirst())inventory(it)else null
@@ -1508,7 +1525,9 @@ internal object NexusCorpusInventory{
                         db.rawQuery("SELECT retry_at FROM fact_failures WHERE inventory_id=?",arrayOf(i.id)).use{
                             !it.moveToFirst()||it.getLong(0)<=now
                         }
-                    }?:return@use authorized.isNotEmpty()
+                    }?:return@use authorized.isNotEmpty()||db.rawQuery(
+                        "SELECT 1 FROM verification WHERE state IN ('PENDING','VERIFYING') LIMIT 1",null
+                    ).use{it.moveToFirst()}
                     try{
                         collectFacts(c,db,candidate,stop)
                         db.delete("fact_failures","inventory_id=?",arrayOf(candidate.id))

@@ -145,6 +145,35 @@ class RatingSourceTest(unittest.TestCase):
         self.assertNotIn("writableDatabase", body)
         self.assertNotIn("ensureArtworkRatingProfile", body)
 
+    def test_suggestion_terms_cannot_read_owner_rating_from_a_different_profile_source(self):
+        self.rating_revision()
+        self.db.executescript("""
+            ALTER TABLE images ADD COLUMN favorite INTEGER DEFAULT 0;
+            ALTER TABLE images ADD COLUMN filename TEXT DEFAULT 'original.jpg';
+            UPDATE images SET modified_at_ms=41;
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER,
+                state TEXT, pipeline_complete INTEGER, needs_review INTEGER);
+            INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
+        """)
+        sql = runtime_query("nexusRecommendationTerms")
+        metadata = '{"precision_overall_set":true,"precision_overall_score":93}'
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,93,?,?)", (metadata,CANON))
+        self.assertEqual(self.db.execute(sql).fetchall(), [(7,0,metadata,93,1)])
+        self.db.execute("UPDATE fusion_image_profiles SET source_uri=?", (GALLERY,))
+        self.assertEqual(self.db.execute(sql).fetchall(), [])
+        self.db.execute("UPDATE images SET favorite=1")
+        # A favorite is an independent signal, not authority to consume an
+        # old score from another profile source.
+        self.assertEqual(self.db.execute(sql).fetchall(), [(7,1,None,None,1)])
+        self.assertEqual(self.db.execute("SELECT rating,metadata_json FROM fusion_image_profiles").fetchone(),
+                         (93,metadata))
+        # An archived 93 cannot sneak back in as a priority adjustment to
+        # the otherwise independent list of favorites.
+        archived = metadata[:-1] + ',"precision_rating_reapproval_required":true}'
+        self.db.execute("UPDATE fusion_image_profiles SET source_uri=?,metadata_json=?",(CANON,archived))
+        self.db.execute("INSERT INTO images(image_id,uri,active,folder_uri,favorite) VALUES(8,'other',1,'root',1)")
+        self.assertEqual([row[0] for row in self.db.execute(sql)],[8,7])
+
     def rating_revision(self):
         self.db.executescript("""
             ALTER TABLE images ADD COLUMN modified_at_ms INTEGER;

@@ -51,6 +51,16 @@ internal object NexusPlaybackQueueSimulation {
             FgCloudRevision.Selection(revision.path,revision.objectId,revision.size,revision.modified,checksum))
         val boundBook=NexusPlaybackHistory.boundCloudUri(strict,observed)
         check(boundBook==strict&&FgTeraboxDocumentsProvider.revisionForUri(boundBook)?.md5==checksum)
+        // Home and the Continue collections must hand file actions an
+        // exact URI. Preserve both the cloud checksum and local-only mode.
+        check(continuationFileActionUri(legacy,observed)==pinned)
+        check(continuationFileActionUri(strict,observed)==strict)
+        check(runCatching{continuationFileActionUri(pinned,
+            NexusPlaybackHistory.Binding("cloud","$scope:415:4096:1700000000000"))}.isFailure)
+        check(runCatching{continuationFileActionUri(legacy,
+            NexusPlaybackHistory.Binding("cloud","other:414:4096:1700000000000"))}.isFailure)
+        val localReceipt=NexusLibraryProvider.uriForLocalReceipt(context,alternate)
+        check(continuationFileActionUri(localReceipt,NexusPlaybackHistory.Binding("local",alternate.sha256))==localReceipt)
 
         // An older playlist may describe the path without its original's
         // revision. File actions must address the same object as playback.

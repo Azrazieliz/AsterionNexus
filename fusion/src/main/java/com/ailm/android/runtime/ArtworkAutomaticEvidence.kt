@@ -14,6 +14,20 @@ internal object ArtworkAutomaticEvidence {
     private val fields = listOf("aesthetic_score", "aesthetic_model_source", "automatic_artwork_rating",
         "automatic_rating_origin", "artwork_visual_features_v1")
 
+    /** A preserved owner score is still displayed, but it does not endorse
+     * the replacement's visual evidence until the owner rates it again. */
+    fun currentOwnerScore(metadata:JSONObject,stored:Int):Int? {
+        if(stored !in 0..100||!metadata.optBoolean("precision_overall_set",false)||
+            metadata.optBoolean(REAPPROVAL,false))return null
+        if(metadata.has("precision_overall_score")){
+            val declared=metadata.opt("precision_overall_score") as? Number?:return null
+            if(declared.toDouble()!=stored.toDouble())return null
+        }
+        // Older profiles only recorded the explicit-overall flag and the
+        // numeric DB column. Do not lose that valid owner preference.
+        return stored
+    }
+
     fun archive(metadata:JSONObject):Boolean {
         val prior = JSONObject()
         for(key in fields) if(metadata.has(key)) prior.put(key, metadata.remove(key))

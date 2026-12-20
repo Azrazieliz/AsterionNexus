@@ -911,18 +911,19 @@ object StandaloneRuntime {
             """SELECT i.image_id,i.favorite,p.metadata_json,p.rating,
                     a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed'
                     AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
-                FROM images i LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id
+                FROM images i LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
                 LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
                 WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                 AND (i.favorite=1 OR p.rating BETWEEN 51 AND 100)
-                ORDER BY i.favorite DESC,p.rating DESC,i.image_id DESC""",null
+                ORDER BY i.favorite DESC,CASE WHEN i.favorite=1 THEN 0 ELSE p.rating END DESC,
+                    i.image_id DESC""",null
         ).use { rows ->
             while(positives.size<200&&rows.moveToNext()) {
                 if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
                 if(rows.getInt(1)!=1){
                     val json=runCatching{JSONObject(rows.getString(2).orEmpty())}.getOrNull()?:continue
-                    if(!json.optBoolean("precision_overall_set",false)||
-                        json.optInt("precision_overall_score",rows.getInt(3))!=rows.getInt(3))continue
+                    if(rows.getType(3)!=android.database.Cursor.FIELD_TYPE_INTEGER||rows.getLong(3) !in 51L..100L||
+                        ArtworkAutomaticEvidence.currentOwnerScore(json,rows.getInt(3))==null)continue
                 }
                 positives[rows.getInt(0)]=rows.getInt(4)==1
             }

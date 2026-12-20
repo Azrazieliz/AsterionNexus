@@ -50,4 +50,27 @@ class ArtworkAutomaticEvidenceTest {
         assertFalse(original.has("precision_overall_score"))
         assertFalse(ArtworkAutomaticEvidence.archive(JSONObject()))
     }
+
+    @Test fun archivedOwnerScoresCannotBecomeSuggestionsForReplacementEvidence(){
+        for(score in listOf(0,93)){
+            val metadata=JSONObject().put("precision_overall_set",true).put("precision_overall_score",score)
+                .put("aesthetic_score",7.0)
+            assertEquals(score,ArtworkAutomaticEvidence.currentOwnerScore(metadata,score))
+            assertTrue(ArtworkAutomaticEvidence.archive(metadata))
+            val reopened=JSONObject(metadata.toString()).put("aesthetic_score",4.1)
+            assertEquals(score,reopened.getInt("precision_overall_score"))
+            assertNull(ArtworkAutomaticEvidence.currentOwnerScore(reopened,score))
+            // An explicit successful rating of the new original removes the
+            // marker; obtaining a new automatic observation alone did not.
+            reopened.remove(ArtworkAutomaticEvidence.REAPPROVAL)
+            assertEquals(score,ArtworkAutomaticEvidence.currentOwnerScore(reopened,score))
+        }
+        val legacy=JSONObject().put("precision_overall_set",true)
+        assertEquals(83,ArtworkAutomaticEvidence.currentOwnerScore(legacy,83))
+        assertNull(ArtworkAutomaticEvidence.currentOwnerScore(JSONObject().put("aesthetic_score",9.0),90))
+        for(unproven in listOf("83",83.9,82,JSONObject.NULL)){
+            assertNull(ArtworkAutomaticEvidence.currentOwnerScore(
+                JSONObject(legacy.toString()).put("precision_overall_score",unproven),83))
+        }
+    }
 }

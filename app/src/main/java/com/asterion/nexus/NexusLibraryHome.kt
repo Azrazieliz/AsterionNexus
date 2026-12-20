@@ -288,6 +288,21 @@ internal fun NexusLibraryHome(
             }
         }
     }
+    fun continuationDetails(entry:NexusRegistry.Continuation){
+        if(opening)return
+        homeHandoff.prepare(tasks){ticket->
+            opening=true;resumeFailure=""
+            try{
+                val exact=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                    checkedContinuationFileUri(activity.applicationContext,entry)
+                }
+                if(canOpen(ticket))NexusFileDetails.show(activity,exact,entry.mime(),entry.name())
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){if(canOpen(ticket))
+                resumeFailure="This original changed or is unavailable. Check access and refresh."}
+            finally{opening=false}
+        }
+    }
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
         title={Text("Home settings")},
@@ -970,9 +985,8 @@ internal fun NexusLibraryHome(
                     NexusHomeAnchor(strip,keys,"continue:"+visibleFilter.name,refresh,resumeEpoch)
                     LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         itemsIndexed(entries,key={index,_->keys[index]}){_,(entry,video)->
-                            ContinuationPreview(entry,video,!opening){
-                                resume(entry,video)
-                            }
+                            ContinuationPreview(entry,video,!opening,
+                                onOpen={resume(entry,video)},onDetails={continuationDetails(entry)})
                         }
                     }
                 }
@@ -1363,9 +1377,9 @@ private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boole
 /** Actual existing media covers, never a downloaded library duplicate. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,onOpen:()->Unit){
+private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,
+                                onOpen:()->Unit,onDetails:()->Unit){
     val context=LocalContext.current
-    val activity=context as Activity
     val uri=entry.uri()
     val cloudFile=remember(entry.identity(),uri){
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
@@ -1404,9 +1418,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(6.dp))
         .combinedClickable(enabled=enabled,role=Role.Button,
             onClickLabel=if(video)"Continue watching" else "Continue reading",onLongClickLabel="File details",
-            onClick=onOpen,onLongClick={
-            NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
-        })){
+            onClick=onOpen,onLongClick=onDetails)){
         val mediaKind=if(video)"video" else if(entry.mime()=="application/pdf")"pdf" else "book"
         HomeMediaFrame(preview,entry.name(),mediaKind,state.loading,
             Modifier.fillMaxWidth().height(132.dp),state.retry,state.failed)
@@ -1423,6 +1435,14 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
 
 internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) =
     homePlaybackBinding(context,entry)
+
+/** File actions consume the selected revision, not the original history
+ * key. Some old TeraBox keys contain only a path and file extent. */
+internal fun continuationFileActionUri(uri:Uri,binding:NexusPlaybackHistory.Binding):Uri =
+    if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)NexusPlaybackHistory.boundCloudUri(uri,binding) else uri
+
+internal fun checkedContinuationFileUri(context:Context,entry:NexusRegistry.Continuation):Uri =
+    continuationFileActionUri(entry.uri(),checkPlaybackSource(context,entry))
 
 private fun homePlaybackBinding(context: Context, entry: NexusRegistry.Continuation):NexusPlaybackHistory.Binding {
     val uri=entry.uri()
