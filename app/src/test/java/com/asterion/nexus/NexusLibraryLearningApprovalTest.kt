@@ -40,12 +40,12 @@ class NexusLibraryLearningApprovalTest {
 
     private data class Candidate(val id:Long,val sha:String,val present:Boolean=true)
     private fun scan(catalogue:List<Candidate>,maximum:Int,check:()->Unit={},sameRevision:()->Unit={},
-        calls:MutableList<Long?> = mutableListOf()):NexusLibraryLearningApproval.ReviewSelection<Candidate> =
+        calls:MutableList<Long?> = mutableListOf(),before:Long?=null):NexusLibraryLearningApproval.ReviewSelection<Candidate> =
         NexusLibraryLearningApproval.selectReviewOriginals(maximum,check,sameRevision,{before,limit->
             assertTrue(limit in 1..128)
             calls.add(before)
             catalogue.asSequence().filter{before==null||it.id<before}.take(limit).toList()
-        },{it.id},{it.sha},{it.present})
+        },{it.id},{it.sha},before,{it.present})
 
     @Test fun unavailableNewerRowsDoNotHideOlderExactOriginals() {
         val missing=(950L downTo 101L).map { Candidate(it,"missing-"+it,false) }
@@ -87,7 +87,30 @@ class NexusLibraryLearningApprovalTest {
         assertEquals(2,calls.size)
         val reused=(900L downTo 773L).map{Candidate(it,"absent",false)}
         assertThrows(IllegalArgumentException::class.java){
-            NexusLibraryLearningApproval.selectReviewOriginals(1,{},{},{_,_->reused},{it.id},{it.sha},{it.present})
+            NexusLibraryLearningApproval.selectReviewOriginals(1,{},{},{_,_->reused},{it.id},{it.sha}){it.present}
+        }
+    }
+
+    @Test fun olderBrowsingDoesNotSkipTheExtraLookaheadOrChangeWhatCanBeSigned(){
+        val catalogue=(39L downTo 1L).map{Candidate(it,"exact-"+it)}
+        fun review(candidates:NexusLibraryLearningApproval.ReviewSelection<Candidate>,before:Long?=null)=
+            Review(Profile.DRAWING,"",16,128L shl 20,"c".repeat(32)+":7",now,
+                candidates.originals.map{Preview(photo(it.id),"image-"+it.id)},
+                candidates.selectionLimited,beforeLocationId=before)
+        val first=review(scan(catalogue,16))
+        val cursor=checkNotNull(first.withSelected(setOf(39L)).nextBeforeLocationId)
+        assertEquals(24L,cursor)
+        val second=review(scan(catalogue,16,before=cursor),cursor)
+        assertEquals((23L downTo 8L).toList(),second.entries.map{it.pin.locationId})
+        assertEquals(8L,checkNotNull(second.nextBeforeLocationId))
+        val last=review(scan(catalogue,16,before=second.nextBeforeLocationId),second.nextBeforeLocationId)
+        assertEquals((7L downTo 1L).toList(),last.entries.map{it.pin.locationId})
+        assertNull(last.nextBeforeLocationId)
+        assertThrows(IllegalArgumentException::class.java){second.withSelected(setOf(39L))}
+        assertThrows(IllegalArgumentException::class.java){manifest((first.entries+second.entries).map{it.pin})}
+        NexusLibraryLearningApproval.requireReviewFrontier(first.registryRevision,second.registryRevision)
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java){
+            NexusLibraryLearningApproval.requireReviewFrontier(first.registryRevision,"c".repeat(32)+":8")
         }
     }
 

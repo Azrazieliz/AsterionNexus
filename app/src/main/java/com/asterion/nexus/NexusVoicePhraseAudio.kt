@@ -62,6 +62,72 @@ internal object NexusVoicePhraseAudio {
             .also{require(file.filePointer==end)}
     }
 
+    /** Read actual finalized bytes once, while rejoining every exact native
+     * phrase, owner pause and clock. Do not bind a new file hash to stale
+     * phrase evidence, even if a changed sample preserves the WAV extent. */
+    fun finalizedDigest(file:RandomAccessFile,frames:Int,rate:Int,channels:Int,gap:Long,revision:String,
+                        work:String,expectedChain:String,rows:JSONArray,pad:Int,block:ByteArray,
+                        check:()->Unit):String{
+        require(gap>=0L&&p.sha.matches(revision)&&p.sha.matches(work)&&p.sha.matches(expectedChain)&&
+            rows.length() in 1..1024&&block.isNotEmpty())
+        check()
+        val left=NexusSoundWaveContainer.requireSavedExtent(frames.toLong(),channels,file.length(),pad.takeIf{it!=0})
+        require(left==pad)
+        val header=NexusSoundWaveContainer.expectedHeader(NexusArrangement.header(frames,rate,channels),pad)
+        val whole=MessageDigest.getInstance("SHA-256")
+        file.seek(0)
+        val read=ByteArray(header.size).also(file::readFully)
+        require(read.contentEquals(header)){"The final Voice WAV header changed."}
+        whole.update(read)
+        val stride=3L*channels
+        var end=0L
+        var chain=work
+        for(i in 0 until rows.length()){
+            check()
+            val row=rows.getJSONObject(i)
+            val silence=if(i==0)0L else gap
+            val start=Math.addExact(end,silence)
+            val n=p.integer(row.getJSONObject("timeline"),"end",1L,frames.toLong())
+            require(row.get("revision")==revision&&row.getInt("channels")==channels&&row.getInt("sampleRate")==rate&&
+                row.get("previous")==chain&&p.sha.matches(row.getString("request"))&&
+                row.getLong("offset")==file.filePointer&&file.filePointer==44L+end*stride&&
+                row.getLong("startFrame")==start&&start<=frames-n){
+                "The final Voice phrase clock differs from its retained render."
+            }
+            val piece=MessageDigest.getInstance("SHA-256")
+            fun range(bytes:Long,silent:Boolean){
+                var missing=bytes
+                while(missing>0L){
+                    check()
+                    val count=minOf(missing,block.size.toLong()).toInt()
+                    file.readFully(block,0,count)
+                    if(silent)for(k in 0 until count)require(block[k]==0.toByte()){
+                        "The final Voice pause changed. Resume the same take to restore it."
+                    }
+                    whole.update(block,0,count)
+                    piece.update(block,0,count)
+                    missing-=count
+                }
+            }
+            range(silence*stride,true)
+            range(n*stride,false)
+            require(p.hex(piece.digest())==row.getString("pcmDigest")){
+                "The final Voice samples changed. Resume the same take to restore the phrase."
+            }
+            end=start+n
+            chain=p.digest(row)
+        }
+        check()
+        require(end==frames.toLong()&&chain==expectedChain&&file.filePointer==44L+end*stride)
+        if(pad!=0){
+            require(file.readUnsignedByte()==0){"The final Voice WAV pad changed."}
+            whole.update(0.toByte())
+        }
+        require(file.filePointer==NexusSoundWaveContainer.alignedBytes(frames.toLong(),channels)&&file.read()==-1)
+        check()
+        return p.hex(whole.digest())
+    }
+
     /** A legacy signed prefix can be interrupted while replacing its
      * unchanged sample-clock header; both exact representations still
      * identify the same PCM. No other header can adopt that journal. */

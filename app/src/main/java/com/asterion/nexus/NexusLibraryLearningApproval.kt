@@ -109,15 +109,18 @@ internal object NexusLibraryLearningApproval {
         entries: List<Preview>,
         /** The review does not promise a complete census beyond its bounded selection. */
         val selectionLimited: Boolean,
-        observedEntries: List<Preview> = entries
+        observedEntries: List<Preview> = entries,
+        internal val beforeLocationId:Long? = null
     ) {
         val entries = java.util.Collections.unmodifiableList(entries.toList())
         internal val observedEntries = java.util.Collections.unmodifiableList(observedEntries.toList())
         val totalSourceBytes get() = entries.sumOf { it.pin.length }
         val count get() = entries.size
+        internal val nextBeforeLocationId get()=if(selectionLimited)observedEntries.last().pin.locationId else null
 
         init {
             require(maximumOriginals in 1..MAX_ORIGINALS && this.observedEntries.size in 1..maximumOriginals)
+            require(beforeLocationId==null || beforeLocationId>this.observedEntries.first().pin.locationId)
             require(this.observedEntries.zipWithNext().all { (left, right) -> left.pin.locationId > right.pin.locationId })
             require(this.observedEntries.distinctBy { it.pin.sha256 }.size == this.observedEntries.size)
             val chosen = this.entries.map { it.pin.locationId }.toSet()
@@ -135,7 +138,7 @@ internal object NexusLibraryLearningApproval {
             val retained = entries.filter { it.pin.locationId in selected }
             require(retained.size == selected.size) { "A selected original was not in this reviewed group." }
             return Review(profile, nameContains, maximumOriginals, approvedStorageBytes, registryRevision,
-                capturedAtUtcMs, retained, selectionLimited, observedEntries)
+                capturedAtUtcMs, retained, selectionLimited, observedEntries,beforeLocationId)
         }
     }
 
@@ -285,11 +288,12 @@ internal object NexusLibraryLearningApproval {
      * only at the end of the coherent catalogue or one additional genuinely
      * eligible original; the signed native lesson size is unchanged. */
     internal fun <T> selectReviewOriginals(maximum:Int,check:()->Unit,sameRevision:()->Unit,
-        readPage:(Long?,Int)->List<T>,location:(T)->Long,hash:(T)->String,locallyPresent:(T)->Boolean):ReviewSelection<T>{
-        require(maximum in 1..MAX_ORIGINALS)
+        readPage:(Long?,Int)->List<T>,location:(T)->Long,hash:(T)->String,beforeLocationId:Long?=null,
+        locallyPresent:(T)->Boolean):ReviewSelection<T>{
+        require(maximum in 1..MAX_ORIGINALS && (beforeLocationId==null || beforeLocationId>0L))
         val chosen=ArrayList<T>(maximum)
         val selectedHashes=HashSet<String>(maximum)
-        var before:Long?=null
+        var before:Long?=beforeLocationId
         while(true){
             check();sameRevision()
             val rows=readPage(before,REVIEW_PAGE_SIZE)
@@ -310,10 +314,28 @@ internal object NexusLibraryLearningApproval {
         }
     }
 
+    internal fun requireReviewFrontier(expected:String,actual:String) {
+        if(expected!=actual)throw Unavailable("Library changed during review. Start again from the newest originals.")
+    }
+
     /** Preview does not take a permission, read teaching payloads, refresh an
      * account or resolve a mutable filename to an arbitrary cloud equivalent. */
     fun review(c: Context, profile: String, nameContains: String, maxOriginals: Int,
-               approvedStorageBytes: Long, signal: CancellationSignal): Review {
+               approvedStorageBytes: Long, signal: CancellationSignal): Review =
+        reviewPage(c,profile,nameContains,maxOriginals,approvedStorageBytes,signal,null,null)
+
+    /** Another group is a new review, not continuation of an approval.
+     * Browse the same catalogue frontier with a strict older location bound. */
+    fun older(c:Context,previous:Review,signal:CancellationSignal):Review {
+        val before=previous.nextBeforeLocationId ?: throw Unavailable("No older eligible originals in this review.")
+        return reviewPage(c,previous.profile.code,previous.nameContains,previous.maximumOriginals,
+            previous.approvedStorageBytes,signal,before,previous.registryRevision)
+    }
+
+    private fun reviewPage(c:Context,profile:String,nameContains:String,maxOriginals:Int,
+                           approvedStorageBytes:Long,signal:CancellationSignal,beforeLocationId:Long?,
+                           expectedRevision:String?):Review {
+        require((beforeLocationId==null)==(expectedRevision==null))
         require(maxOriginals in 1..MAX_ORIGINALS)
         NexusCreatorSpans.range(approvedStorageBytes)
         val mode = Profile.parse(profile)
@@ -323,16 +345,14 @@ internal object NexusLibraryLearningApproval {
         signal.throwIfCanceled()
         registry.corpusReadDatabase().use { db ->
             val start = NexusCorpusProofRevision.stamp(db)
+            if(expectedRevision!=null)requireReviewFrontier(expectedRevision,start)
             if (start == NexusCorpusProofRevision.EMPTY)
                 throw Unavailable("No local originals are saved in Library yet.")
             if (!STAMP.matches(start))
                 throw Unavailable("Open Library once to finish updating the local catalogue.")
             val formatArgs = mode.mime.sorted()
             val binds = formatArgs.joinToString(",") { "?" }
-            fun checkRevision(){
-                if(start!=NexusCorpusProofRevision.stamp(db))
-                    throw Unavailable("Library changed during review. Refresh the selection before approving.")
-            }
+            fun checkRevision()=requireReviewFrontier(start,NexusCorpusProofRevision.stamp(db))
             fun page(before:Long?,limit:Int):List<NexusRegistry.Item>{
                 val prior=if(before==null)"" else "AND l.id<CAST(? AS INTEGER)"
                 val sql="""
@@ -340,10 +360,14 @@ internal object NexusLibraryLearningApproval {
                     FROM locations l JOIN originals o ON o.sha256=l.sha256
                     WHERE o.mime IN ($binds) AND o.byte_length BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER)
                       AND instr(l.display_name,?)>0 AND $LOCAL_ONLY $prior
+                      AND NOT EXISTS (
+                          SELECT 1 FROM locations newer WHERE newer.sha256=l.sha256 AND newer.id>l.id
+                            AND newer.source_kind<>'cloud-verified' AND newer.source_kind NOT LIKE 'nexus-%'
+                            AND instr(newer.display_name,?)>0)
                     ORDER BY l.id DESC LIMIT ?
                 """.trimIndent()
                 val args=(formatArgs+listOf(mode.minimumSourceBytes.toString(),mode.maximumSourceBytes.toString(),filter)+
-                    listOfNotNull(before?.toString())+limit.toString()).toTypedArray()
+                    listOfNotNull(before?.toString())+listOf(filter,limit.toString())).toTypedArray()
                 return db.rawQuery(sql,args,signal).use{rows->buildList{
                     while(rows.moveToNext()){
                         signal.throwIfCanceled()
@@ -351,7 +375,11 @@ internal object NexusLibraryLearningApproval {
                     }
                 }}
             }
-            val candidates=selectReviewOriginals(maxOriginals,signal::throwIfCanceled,::checkRevision,::page,{it.locationId},{it.sha256}){
+            // The local byte store and exclusions are keyed by digest. Keep
+            // the same newest eligible catalogue location for that digest
+            // across all pages; an older alias cannot reappear in the next group.
+            val candidates=selectReviewOriginals(maxOriginals,signal::throwIfCanceled,::checkRevision,::page,
+                {it.locationId},{it.sha256},beforeLocationId){
                 // No content opened during review. Approval/execution still
                 // reopen and verify the exact selected extent and digest.
                 try {registry.original(it);true} catch(_:IOException){false}
@@ -361,7 +389,7 @@ internal object NexusLibraryLearningApproval {
                 throw Unavailable("No eligible local ${mode.format} originals match this Library selection.")
             signal.throwIfCanceled()
             return Review(mode, filter, maxOriginals, approvedStorageBytes, start, System.currentTimeMillis(),
-                chosen, candidates.selectionLimited)
+                chosen,candidates.selectionLimited,beforeLocationId=beforeLocationId)
         }
     }
 

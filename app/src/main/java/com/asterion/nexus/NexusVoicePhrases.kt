@@ -15,7 +15,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
-import java.security.MessageDigest
 
 /** The producer owns phonology, performance and waveform synthesis. The
  * host assembles explicit phrase breaks from verified exported samples. */
@@ -97,7 +96,7 @@ internal object NexusVoicePhrases {
             var frames=0
             var chain=key
             var firstLanguage:String?=null
-            RandomAccessFile(wave,"rw").use{out->
+            val finalWaveDigest=RandomAccessFile(wave,"rw").use{out->
                 var offset=44L
                 for((index,line) in lines.withIndex()){
                     signal.throwIfCanceled()
@@ -191,26 +190,14 @@ internal object NexusVoicePhrases {
                 val pad=NexusSoundWaveContainer.finalizePcm(out,frames.toLong(),channels,
                     NexusArrangement.header(frames,rate,channels),signal::throwIfCanceled)
                 if(pad!=0)identity.put("wavePadBytes",pad)
+                NexusVoicePhraseAudio.finalizedDigest(out,frames,rate,channels,gap,pin.revision,key,chain,
+                    records,pad,block,signal::throwIfCanceled)
             }
             signal.throwIfCanceled()
             // The grant is for this explicit render, not part of the seeded
             // synthesis. A larger approved retry can reuse the exact prefix.
             identity.put("maximumWaveBytes",maximumWave)
-            val expectedExtent=NexusSoundWaveContainer.alignedBytes(frames.toLong(),channels)
-            val finalWaveDigest=MessageDigest.getInstance("SHA-256")
-            wave.inputStream().use{input->
-                val block=ByteArray(65536)
-                var used=0L
-                while(true){
-                    signal.throwIfCanceled()
-                    val n=input.read(block)
-                    if(n<0)break
-                    finalWaveDigest.update(block,0,n);used+=n
-                    require(used<=expectedExtent)
-                }
-                require(used==expectedExtent)
-            }
-            identity.put("audioWork",key).put("waveSha256",p.hex(finalWaveDigest.digest()))
+            identity.put("audioWork",key).put("waveSha256",finalWaveDigest)
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
