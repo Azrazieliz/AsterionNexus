@@ -295,9 +295,12 @@ class NduTeraboxClient(private val ndus: String,
                               account:String,plan:NduBoundUpload.Plan,cancelled:()->Boolean,
                               progress:(Long,Long)->Unit,destinationFolderId:Long?=null,
                               finalName:String?=null,destinationCheck:()->Unit={},
-                              openPrivate:(()->InputStream)?=null):NduRemoteReceipt{
+                              openPrivate:(()->InputStream)?=null,sharedVideoKey:String?=null):NduRemoteReceipt{
         val name=safeFileName(fileName);val folder=NduSettings.validateDirectory(categoryPath)
-        NduBoundUpload.requireStageName(name,plan.sha256,destinationFolderId,finalName)
+        if(sharedVideoKey==null)NduBoundUpload.requireStageName(name,plan.sha256,destinationFolderId,finalName)
+        else require(openPrivate!=null&&destinationFolderId!=null&&destinationFolderId>0&&finalName!=null&&
+            name==NduBoundUpload.operationStageName(destinationFolderId,plan.sha256,finalName,sharedVideoKey)){
+            "Exact shared video staging path required"}
         return NduBoundUpload.Session.open(context,account,canonicalHost,folder+"/"+name,plan).use{session->
             transfer(context,uri,name,folder,plan,session,cancelled,progress,destinationCheck,openPrivate)
         }

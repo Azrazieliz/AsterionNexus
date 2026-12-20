@@ -59,6 +59,14 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         val sealed=inputData.getString("sealedAddress") ?: return Result.failure(workDataOf("problem" to "Direct request is missing."))
         val root=try{inputData.getString("originalJob")?.let(UUID::fromString)?:id}
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
+        val sharedTags=tags.filter{it.startsWith(SHARED)}
+        val sharedKey=sharedTags.singleOrNull()?.removePrefix(SHARED)
+        if(sharedTags.isNotEmpty()){
+            if(sharedKey==null||!sharedKey.matches(Regex("[0-9a-f]{64}")))return Result.failure()
+            try{observeSharedStart(app,root,sharedKey,sealed)}catch(interrupted:InterruptedException){
+                Thread.currentThread().interrupt();return Result.retry()
+            }catch(_:Exception){return Result.retry()}
+        }
         if(DirectTransferControl.hidden(app,root)||DirectTransferControl.stopped(app,id))
             return Result.failure(workDataOf("problem" to "Request stopped by owner."))
         val power=AppPower.ticket(app)
@@ -81,6 +89,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         val submitted=try{DirectSubmission.decode(root,revealed)}catch(_:Exception){
             return Result.failure(workDataOf("problem" to "The saved selection no longer matches this download."))
         }
+        if(submitted.shared?.key()!=sharedKey)return Result.failure(workDataOf("problem" to "Shared video choice no longer matches."))
         val address=submitted.address
         val selected=try{SelectedPageTransfer.parse(address)}catch(_:Exception){
             return Result.failure(workDataOf("problem" to "Selected item is no longer supported. Check its provider."))
@@ -161,17 +170,33 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     "bytes" to saved.bytes,"publication" to detail))
             }
             val registry=NexusRegistry(app)
+            val shared=submitted.shared
+            val exactFolder=shared?.let{
+                val owner=checkNotNull(registry.sharedPublicVideo(root.toString()))
+                check(TAG in tags&&tags.singleOrNull{tag->tag.startsWith(ROOT)}==ROOT+root&&
+                    DirectTransferControl.read(app,id,root)==sealed){"Shared video worker identity changed"}
+                SharedDirectVideo.route(app,root,it,sealed,owner)
+            }
             val origin=origin(root,address)
             var lastAt=0L
             var previous=-1L
             var total:Long?=null
-            val existing=if(submitted.destination!=null)
+            val existing=if(shared!=null)
+                registry.findSourceIdentity("downloader/videos",shared.upload,origin)
+            else if(submitted.destination!=null)
                 registry.findSourceIdentity("downloader-direct",submitted.destination,origin)
             else registry.findSourceIdentity("device-direct","device",origin)
                 ?:registry.findSourceIdentity("downloader-direct","owner",origin)
             val item=if(existing!=null){
                 // A restart after the registry commit must not fetch changed bytes for this ID.
-                check(registry.verifyOriginal(existing)) { "Retained original no longer verifies" }
+                val local=registry.verifyOriginal(existing)
+                if(!local){
+                    val pin=checkNotNull(exactFolder){"Retained original no longer verifies"}
+                    val proof=com.asterion.nexus.NexusSavedOriginal.registered(app,registry,existing,existing.sha256,
+                        existing.length,com.asterion.nexus.NexusSavedOriginal.Reservation(pin.accountScope,pin.category,
+                            pin.destination,pin.folderObject,existing.locationId),preferLocal=false)
+                    check(proof.openable){"Retained original no longer verifies"}
+                }
                 NexusDirectAcquisition.releaseVerified(app,origin,address,existing)
                 if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
                 registry.job(origin,"INDEXED",existing.length,null)
@@ -191,7 +216,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                             total=expected
                             progress(received,expected,received>0&&received!=expected)
                         }
-                    },destination=submitted.destination,watch=transport::watch)
+                    },destination=submitted.destination,watch=transport::watch,exactFolder=exactFolder,
+                    exactBinding=shared?.let{plan->{folder->SharedDirectVideo.bind(app,plan,folder)}})
             }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
             // Publication is separate from durable verified acquisition. A failure there
@@ -229,6 +255,23 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
     }
 
+    /** The scheduler reached this exact immutable root. Persist positive
+     * evidence before power/state exits, foreground or publisher requests.
+     * The lock ends here, before any transfer or WorkManager await. */
+    private fun observeSharedStart(app:Context,root:UUID,key:String,sealed:String){
+        com.asterion.nexus.NexusPublicationLock.withFolderLock(app.noBackupFilesDir,"shared-direct-admission","/$key",{isStopped}){
+            val registry=NexusRegistry(app)
+            val owner=checkNotNull(registry.sharedPublicVideo(root.toString()))
+            val stamp=tags.singleOrNull{it.startsWith(TIME)}?.removePrefix(TIME)?.toLongOrNull()
+            check(stamp!=null&&stamp>0L&&owner.key()==key&&owner.seal()==sealed&&TAG in tags&&
+                tags.singleOrNull{it.startsWith(ROOT)}==ROOT+root&&
+                tags.singleOrNull{it.startsWith(INPUT)}==inputTag(id,root,stamp,sealed)&&
+                (id!=root||stamp==owner.stamp()))
+            if(owner.phase()==1&&id==root)check(registry.advanceSharedPublicVideo(key,owner.job(),1))
+            else check(owner.phase()==2)
+        }
+    }
+
     companion object {
         internal const val LEGACY_TAG="nexus-direct-original"
         internal const val TAG="nexus-direct-indexed-original"
@@ -238,6 +281,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val TIME="nexus-direct-at:"
         private const val ROOT="nexus-direct-root:"
         private const val INPUT="nexus-direct-bound:"
+        private const val SHARED="nexus-direct-shared:"
         internal fun transferProgress(received:Long,expected:Long?,receiving:Boolean,unit:String?=null):Data =
             Data.Builder().putBoolean("receiving",receiving).apply {
                 unit?.let{putString("selectionUnit",it)}
@@ -327,10 +371,112 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             // Fail before allocating a sealed job if this new transfer
             // cannot use the saved egress. This performs no DNS or HTTP.
             NetworkRoute.acquisitionRoute(context,address)
+            val shared=SharedDirectVideo.prepare(context,address,title(address),null,null,fromSearch=false)
+            if(shared!=null)submitSharedPublic(context,shared,job,fromSearch=false)?.let{return it}
             val destination=NexusCloudPublication.directDestination(context)
             val sealed=DirectRetryVault.protect(DirectSubmission(job,address,destination).encode())
             return enqueue(context,address,sealed,job,job,destination!=null)
         }
+        /** Selected Search result reaches this only after the actual
+         * provider route and explicit origin/file choice have been checked. */
+        internal fun submitSharedPublicResult(context:Context,address:String,label:String,
+                                              referer:String?,filename:String?):UUID?{
+            if(!SharedDirectVideoPlan.compatible(address,referer,filename,anonymous=true,video=true))return null
+            val shared=SharedDirectVideo.prepare(context,address,label,referer,filename,fromSearch=true)?:return null
+            return submitSharedPublic(context,shared,UUID.randomUUID(),fromSearch=true)
+        }
+
+        internal fun matchesSharedInfo(info:WorkInfo,owner:NexusRegistry.SharedPublicVideo,stamp:Long):Boolean{
+            val root=UUID.fromString(owner.job())
+            return owner.phase()>0&&TAG in info.tags&&order(info)==stamp&&
+                info.tags.singleOrNull{it.startsWith(ROOT)}==ROOT+root&&
+                info.tags.singleOrNull{it.startsWith(SHARED)}==SHARED+owner.key()&&
+                info.tags.singleOrNull{it.startsWith(INPUT)}==inputTag(info.id,root,stamp,owner.seal())
+        }
+
+        private fun submitSharedPublic(context:Context,plan:SharedDirectVideoPlan,proposed:UUID,fromSearch:Boolean):UUID?{
+            val power=NexusDownloadRecovery.power(context)
+            val registry=NexusRegistry(context)
+            val sealed=DirectRetryVault.protect(DirectSubmission(proposed,plan.url,plan.upload,plan).encode())
+            val key=plan.key()
+            val work=WorkManager.getInstance(context)
+            var operation:androidx.work.Operation?=null
+            var confirmed:UUID?=null
+            val owner=com.asterion.nexus.NexusPublicationLock.withFolderLock(
+                context.noBackupFilesDir,"shared-direct-admission","/$key",{!AppPower.current(context,power)}){
+                var current=registry.sharedPublicVideoForPlan(key)
+                if(current!=null&&DirectTransferControl.hidden(context,UUID.fromString(current.job()))){
+                    registry.forgetSharedPublicVideo(current.job())
+                    current=null
+                }
+                // Both entries first look for the exact shared plan. Only
+                // if absent do they leave old VideoFlow jobs on their path.
+                if(current==null&&VideoDb(context).use{it.stateForUrl(plan.url)}!=null)return@withFolderLock null
+                val retained=current?:registry.reserveSharedPublicVideo(key,proposed.toString(),origin(proposed,plan.url),
+                    sealed,System.currentTimeMillis(),plan.upload,plan.path,plan.folder)
+                val root=UUID.fromString(retained.job())
+                val exact=DirectSubmission.decode(root,DirectRetryVault.reveal(retained.seal()))
+                check(exact.shared==plan&&retained.key()==key&&!DirectTransferControl.hidden(context,root)){
+                    "The saved video ownership is unavailable"}
+                SharedDirectVideo.route(context,root,plan,retained.seal(),retained,dispatched=false)
+                try{
+                    DirectTransferIndex(context).use{index->
+                        index.currentShared(root)?.let{
+                            check(retained.phase()>0)
+                            registry.advanceSharedPublicVideo(key,retained.job(),1)
+                            confirmed=it.id
+                            return@use
+                        }
+                        // A failed/timed-out query, foreign WorkInfo, or
+                        // prior worker/terminal evidence is never absence.
+                        val observed=work.getWorkInfoById(root).get(5,TimeUnit.SECONDS)
+                        if(observed!=null){
+                            check(observed.id==root&&matchesSharedInfo(observed,retained,retained.stamp()))
+                            index.confirm(root,observed)
+                            confirmed=checkNotNull(index.currentShared(root)).id
+                            return@use
+                        }
+                        check(retained.phase() in 0..1)
+                        if(retained.phase()==0){
+                            DirectTransferControl.keepRetry(context,root,root,retained.seal())
+                            if(!index.pendingSharedFirst(root,retained.stamp()))
+                                index.offer(root,root,retained.stamp(),title(plan.url),null,publication=true,sharedOwner=true)
+                        }
+                        check(index.pendingSharedFirst(root,retained.stamp())&&
+                            DirectTransferControl.read(context,root,root)==retained.seal())
+                        SharedDirectVideo.recheckNewAdmission(context,plan,fromSearch)
+                        check(AppPower.current(context,power))
+                        if(retained.phase()==0)check(registry.advanceSharedPublicVideo(key,retained.job(),0))
+                        // WorkManager 2.10.0's unnamed WorkSpec insertion
+                        // is IGNORE on the UUID key. Named KEEP can delete
+                        // terminal work; never use it for this crash replay.
+                        operation=work.enqueue(buildDirect(plan.url,retained.seal(),root,root,retained.stamp(),key))
+                    }
+                }catch(problem:Exception){
+                    if(problem is InterruptedException)Thread.currentThread().interrupt()
+                    throw Unconfirmed(root)
+                }
+                retained
+            }?:return null
+            confirmed?.let{return it}
+            val root=UUID.fromString(owner.job())
+            try{
+                // No scheduler operation await while the worker's start
+                // lock is held. A late commit still owns this same UUID.
+                checkNotNull(operation).result.get(8,TimeUnit.SECONDS)
+                val latest=checkNotNull(registry.sharedPublicVideo(owner.job()))
+                val info=checkNotNull(work.getWorkInfoById(root).get(5,TimeUnit.SECONDS))
+                check(info.id==root&&matchesSharedInfo(info,latest,latest.stamp()))
+                DirectTransferIndex(context).use{
+                    it.confirm(root,info)
+                    return checkNotNull(it.currentShared(root)).id
+                }
+            }catch(problem:Exception){
+                if(problem is InterruptedException)Thread.currentThread().interrupt()
+                throw Unconfirmed(root)
+            }finally{DownloadStateSignals.changed(context)}
+        }
+
         internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
             NexusDownloadRecovery.power(context)
             val selected=SelectedPageTransfer.request(context,address,area)
@@ -391,9 +537,17 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             return info
         }
         /** An older notification cannot stop, hide or change a newer attempt. */
-        private fun attemptsFor(context:Context,root:UUID)=
-            WorkManager.getInstance(context).getWorkInfosForUniqueWork(uniqueName(root)).get(5,TimeUnit.SECONDS)
+        private fun attemptsFor(context:Context,root:UUID):List<WorkInfo>{
+            val work=WorkManager.getInstance(context)
+            val named=work.getWorkInfosForUniqueWork(uniqueName(root)).get(5,TimeUnit.SECONDS)
+            val shared=if(DirectTransferIndex(context).use{it.sharedRoot(root)})
+                NexusRegistry(context).sharedPublicVideo(root.toString()) else null
+            val first=if(shared==null)null else work.getWorkInfoById(root).get(5,TimeUnit.SECONDS)?.also{
+                check(it.id==root&&matchesSharedInfo(it,shared,shared.stamp())){"Shared video scheduler input changed"}
+            }
+            return (named+listOfNotNull(first)).distinctBy{it.id}
                 .filter{belongs(it)&&logicalId(it)==root}.sortedByDescending(::order)
+        }
         private fun latest(context:Context,info:WorkInfo):Boolean=
             attemptsFor(context,logicalId(info)).firstOrNull()?.id==info.id
 
@@ -427,7 +581,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val selected=SelectedPageTransfer.parse(address)
             if(selected==null)NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             return enqueue(context,address,sealed,UUID.randomUUID(),root,
-                selected!=null||submission.destination!=null,prior.stamp,previous)
+                selected!=null||submission.destination!=null,prior.stamp,previous,sharedKey=submission.shared?.key())
         }
 
         @Synchronized internal fun pause(context:Context,job:UUID){
@@ -468,6 +622,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             if(shown.phase!="DONE")CrossSourceDedup(context).use{it.dismissWorker(root)}
             DirectTransferControl.dismiss(context,root,(attempts.map{it.id}+job).distinct())
             DirectTransferIndex(context).use{it.forget(root)}
+            runCatching{NexusRegistry(context).forgetSharedPublicVideo(root.toString())}
             runCatching{SelectedPageTransfer.releaseSelection(context,root,waitForWriter=true)}
             DownloadStateSignals.changed(context)
             // Dismissing a job must not remove an indexed file, a verified
@@ -480,12 +635,13 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
         internal fun inputTag(job:UUID,root:UUID,stamp:Long,sealed:String)=
             INPUT+DirectRangeJournal.digest("direct/1\n$job\n$root\n$stamp\n$sealed")
-        private fun buildDirect(address:String,sealed:String,job:UUID,root:UUID,stamp:Long)=
+        private fun buildDirect(address:String,sealed:String,job:UUID,root:UUID,stamp:Long,sharedKey:String?=null)=
             OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
                 .setInputData(workDataOf("sealedAddress" to sealed,"originalJob" to root.toString()))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+stamp)
                 .addTag(ROOT+root).addTag(inputTag(job,root,stamp,sealed))
+                .apply{sharedKey?.let{addTag(SHARED+it)}}
                 .keepResultsForAtLeast(30,TimeUnit.DAYS).build()
 
         /** The emergency stop cancels OS jobs, including Android's wake
@@ -536,7 +692,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         if(!allowed()||index.pending(root)||index.exact(job)?.finished!=false)return@wakeCandidates
                         // updateWork cannot revive cancelled or finished work;
                         // a racing active run is not stopped or replaced.
-                        val existing=buildDirect(plan.address,sealed,job,root,row.stamp)
+                        val existing=buildDirect(plan.address,sealed,job,root,row.stamp,plan.shared?.key())
                         if(!allowed())return@wakeCandidates
                         val updated=work.updateWork(existing)
                             .get(8,TimeUnit.SECONDS)
@@ -548,14 +704,15 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
 
         @Synchronized private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID,
-                                          publication:Boolean,previousOrder:Long=0L,previous:UUID?=null):UUID{
+                                          publication:Boolean,previousOrder:Long=0L,previous:UUID?=null,
+                                          sharedKey:String?=null):UUID{
             val power=NexusDownloadRecovery.power(context)
             val stamp=maxOf(System.currentTimeMillis(),Math.addExact(previousOrder,1L))
-            val request=buildDirect(address,sealed,job,root,stamp)
+            val request=buildDirect(address,sealed,job,root,stamp,sharedKey)
             val work=WorkManager.getInstance(context)
             DirectTransferControl.retain(context,job,root,sealed)
             try{
-                DirectTransferIndex(context).use{it.offer(job,root,stamp,title(address),previous,publication)}
+                DirectTransferIndex(context).use{it.offer(job,root,stamp,title(address),previous,publication,sharedKey!=null)}
             }catch(e:Exception){
                 DirectTransferControl.release(context,job)
                 throw e
@@ -580,6 +737,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     DirectTransferControl.release(context,job)
                     return retained.id
                 }
+                if(sharedKey!=null)check(matchesSharedInfo(saved,checkNotNull(
+                    NexusRegistry(context).sharedPublicVideo(root.toString())),stamp)){"Shared video scheduler input changed"}
                 DirectTransferIndex(context).use{it.confirm(job,saved)}
             }catch(e:Exception){
                 if(e is InterruptedException)Thread.currentThread().interrupt()

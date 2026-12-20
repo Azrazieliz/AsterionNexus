@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * The only replay input stays in DirectTransferControl's sealed receipt.
  */
 internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.applicationContext,
-    "nexus-direct-history.sqlite",null,5){
+    "nexus-direct-history.sqlite",null,6){
     private val app=context.applicationContext
     private val worker=NexusDirectAcquisitionWorker
     init{setWriteAheadLoggingEnabled(true)}
@@ -35,6 +35,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             expected INTEGER NOT NULL DEFAULT -1, percent INTEGER NOT NULL DEFAULT -1,
             publication INTEGER, selection_unit TEXT,
             seen_bytes INTEGER NOT NULL DEFAULT -1, seen_total INTEGER NOT NULL DEFAULT -1, seen_unit TEXT,
+            shared_owner INTEGER NOT NULL DEFAULT 0,
             UNIQUE(root,listed))""")
         db.execSQL("CREATE INDEX direct_phase ON attempts(listed,phase,stamp DESC,root DESC)")
         db.execSQL("CREATE INDEX direct_order ON attempts(listed,stamp DESC,root DESC)")
@@ -81,6 +82,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         }
         if(oldVersion<4)createMembers(db)
         if(oldVersion<5)createFrozenSelections(db)
+        if(oldVersion<6)db.execSQL("ALTER TABLE attempts ADD COLUMN shared_owner INTEGER NOT NULL DEFAULT 0")
     }
 
     /** A last observation, never a resumable extent, live rate or receipt.
@@ -98,7 +100,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?,
                     val selections:Map<UUID,Selection> = emptyMap())
     private data class Ticket(val seq:Long,val job:UUID,val root:UUID,val stamp:Long,
-                              val offered:Long,val rev:Long,val listed:Boolean)
+                              val offered:Long,val rev:Long,val listed:Boolean,val shared:Boolean)
     private val columns="""job,root,stamp,name,phase,finished,problem,blocked,retry,uri,mime,bytes,
         expected,percent,receiving,publication,selection_unit,seen_bytes,seen_total,seen_unit"""
     private fun row(c:Cursor)=Record(UUID.fromString(c.getString(0)),UUID.fromString(c.getString(1)),
@@ -121,7 +123,8 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     }
     /** Reserve before the scheduler IPC. The unique pending slot also
      * protects concurrent Retry taps from different Android processes. */
-    fun offer(job:UUID,root:UUID,stamp:Long,name:String,previous:UUID?,publication:Boolean?=null){
+    fun offer(job:UUID,root:UUID,stamp:Long,name:String,previous:UUID?,publication:Boolean?=null,
+              sharedOwner:Boolean=false){
         write{db->
             check(!DirectTransferControl.hidden(app,root))
             val prior=db.rawQuery("SELECT job FROM attempts WHERE root=? AND listed=1",
@@ -129,6 +132,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             check(prior==previous?.toString()){"Direct selection changed"}
             db.insertOrThrow("attempts",null,fields(job,root,stamp,name).apply{
                 publication?.let{put("publication",it)}
+                if(sharedOwner)put("shared_owner",1)
             })
         }
     }
@@ -320,9 +324,24 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         "SELECT $columns FROM attempts WHERE job=? AND listed=1",arrayOf(job.toString())).use{
         if(it.moveToFirst())row(it).takeUnless{r->DirectTransferControl.hidden(app,r.root)}else null
     }
+    internal fun currentShared(root:UUID):Record?{
+        if(DirectTransferControl.hidden(app,root)||pending(root))return null
+        return readableDatabase.rawQuery("SELECT $columns FROM attempts WHERE root=? AND listed=1 AND shared_owner=1",
+            arrayOf(root.toString())).use{if(it.moveToFirst())row(it)else null}
+    }
+    internal fun sharedRoot(root:UUID):Boolean=DatabaseUtils.longForQuery(readableDatabase,
+        "SELECT EXISTS(SELECT 1 FROM attempts WHERE root=? AND shared_owner=1)",arrayOf(root.toString()))!=0L
+
+    internal fun pendingSharedFirst(root:UUID,stamp:Long):Boolean{
+        val uuid=root.toString()
+        return DatabaseUtils.longForQuery(readableDatabase,
+            """SELECT COUNT(*) FROM attempts WHERE job=? AND root=? AND stamp=? AND shared_owner=1
+               AND listed=0 AND finished=0 AND NOT EXISTS (SELECT 1 FROM attempts WHERE root=? AND listed=1)""",
+            arrayOf(uuid,uuid,stamp.toString(),uuid))==1L
+    }
     private fun ticket(c:Cursor)=Ticket(c.getLong(0),UUID.fromString(c.getString(1)),UUID.fromString(c.getString(2)),
-        c.getLong(3),c.getLong(4),c.getLong(5),c.getInt(6)!=0)
-    private val identity="seq,job,root,stamp,offered,rev,listed"
+        c.getLong(3),c.getLong(4),c.getLong(5),c.getInt(6)!=0,c.getInt(7)!=0)
+    private val identity="seq,job,root,stamp,offered,rev,listed,shared_owner"
 
     private fun observe(info:WorkInfo):ContentValues{
         val phase=worker.phase(app,info)
@@ -356,9 +375,21 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         val root=t.root.toString()
         val id=t.job.toString()
         if(DirectTransferControl.hidden(app,t.root)){forget(t.root);return}
-        if(info!=null)check(info.id==t.job&&worker.belongs(info)&&worker.logicalId(info)==t.root&&
-            worker.order(info)==t.stamp){"Direct scheduler identity changed"}
-        if(info==null&&!t.listed&&System.currentTimeMillis()-t.offered<2*60*60*1000L)return
+        if(info!=null){
+            check(info.id==t.job&&worker.belongs(info)&&worker.logicalId(info)==t.root&&
+                worker.order(info)==t.stamp){"Direct scheduler identity changed"}
+            if(t.shared){
+                val registry=com.asterion.nexus.NexusRegistry(app)
+                val owned=checkNotNull(registry.sharedPublicVideo(root))
+                check(worker.matchesSharedInfo(info,owned,t.stamp)){"Shared direct input changed"}
+                registry.advanceSharedPublicVideo(owned.key(),root,1)
+            }
+        }
+        // Only the stable first UUID has an exact shared IPC replay.
+        // Named Retry/Resume successors keep the existing aged-empty
+        // recovery; a failed WorkInfo query never reaches this method.
+        if(info==null&&!t.listed&&(t.shared&&t.job==t.root||
+                System.currentTimeMillis()-t.offered<2*60*60*1000L))return
         val state=info?.let(::observe)
         val retired=write{db->
             val changed=DatabaseUtils.longForQuery(db,

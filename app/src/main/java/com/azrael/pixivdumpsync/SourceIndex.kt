@@ -1102,6 +1102,17 @@ class SourceIndexDb(context:Context):
     }
     fun sources():List<IndexedSource> = readSources(null)
     internal fun exactSource(address:String):IndexedSource?=readSources(address).singleOrNull()
+    internal fun hasRegisteredVideoPublisher(address:String):Boolean {
+        val key=SiteControls.key(address)
+        require(key.isNotBlank())
+        return readableDatabase.rawQuery("SELECT url FROM sources",null).use{rows->
+            while(rows.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                if(SiteControls.key(rows.getString(0))==key)return@use true
+            }
+            false
+        }
+    }
     /** Exact URLs use the primary index. The fallback covers only legacy
      * URL spellings and approved native aliases, never another feed on the
      * same host. Two matches suffice to report ambiguity without choosing. */

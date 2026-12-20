@@ -294,9 +294,10 @@ internal object NetworkRoute {
      * staging receipts remain available for the next authorized attempt. */
     class AcquisitionBinding internal constructor(private val context:Context,
             private val publisher:String,private val selected:String,
-            private val route:Route,private val vpn:android.net.Network?){
+            private val route:Route,private val vpn:android.net.Network?,
+            private val exactConfiguration:(()->Boolean)?=null){
         fun checkCurrent(){
-            if(requestedAcquisitionRoute(context,publisher,selected)!=route)
+            if(exactConfiguration?.invoke()==false||requestedAcquisitionRoute(context,publisher,selected)!=route)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
             if(vpn!=null){
                 val now=try{activeVpnNetwork(context)}catch(lost:NexusDownloadBlocked){
@@ -308,6 +309,13 @@ internal object NetworkRoute {
         fun open(address:String):HttpURLConnection{
             checkCurrent()
             return openOnAcquisitionRoute(context,route,URL(address),vpn)
+        }
+        private val anonymous by lazy{PublicVideoConnection.onNetwork(checkNotNull(vpn))}
+        internal fun openAnonymous(address:String):HttpURLConnection{
+            checkCurrent()
+            require(route.mode=="vpn"&&vpn!=null&&PublicVideoConnection.samePublicOrigin(selected,address)){
+                "Anonymous video redirect outside the selected HTTPS origin"}
+            return PublicVideoConnection(anonymous,URL(address))
         }
         fun extractorProxy():String?{
             checkCurrent()
@@ -322,6 +330,25 @@ internal object NetworkRoute {
     private fun bindRoute(app:Context,publisher:String,selected:String,route:Route):AcquisitionBinding{
         val network=if(route.mode=="vpn")activeVpnNetwork(app)else null
         return AcquisitionBinding(app,publisher,selected,route,network).also{it.checkCurrent()}
+    }
+    /** The public direct lane must not join work prepared on another VPN
+     * or proxy generation, or silently resume through a changed exit. */
+    internal fun bindSharedPublic(context:Context,address:String):Pair<String,AcquisitionBinding>{
+        val app=context.applicationContext
+        val site=siteKey(address)
+        require(site.isNotBlank())
+        val configured=try{configuredSnapshot(app,site)}
+            catch(problem:Exception){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,problem)}
+        val desired=configured.route
+        if(acquisitionMode(desired.mode)!="vpn")throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+        val route=Route("vpn")
+        val network=activeVpnNetwork(app)
+        val boot=android.provider.Settings.Global.getInt(app.contentResolver,"boot_count",-1)
+        if(boot<0)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
+        val witness=DirectRangeJournal.digest(listOf("shared-egress/1",site,desired.mode,desired.host,
+            desired.port,configured.generation.orEmpty(),boot,network.networkHandle).joinToString("\n"))
+        return witness to AcquisitionBinding(app,address,address,route,network){configuredSnapshot(app,site)==configured}
+            .also{it.checkCurrent()}
     }
     fun acquisitionConnection(context:Context,publisher:String,selected:String):HttpURLConnection =
         bindAcquisition(context,publisher,selected).open(selected)

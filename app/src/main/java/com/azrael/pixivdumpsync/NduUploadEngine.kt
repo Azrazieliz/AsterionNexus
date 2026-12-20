@@ -208,7 +208,7 @@ object NduUploadEngine {
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
                         attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
-                            "videos"->videos.publicationAllowed(job)
+                            "videos"->if(job.editionLocation!=null)edition?.current()==true else videos.publicationAllowed(job)
                             "comics"->ChapterPublication.allowed(chapters,job)
                             "books"->runCatching{NovelPublication.allowed(novels,job)}.getOrDefault(false)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
@@ -374,15 +374,32 @@ object NduUploadEngine {
                     sweep=queue.advance(sweep,location.fsId)
                     if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
-                    val approval=com.asterion.nexus.NexusRegistry.StagingAuthorization(location,account.scope){phoneOwned,required->
+                    val approval=com.asterion.nexus.NexusRegistry.StagingAuthorization.withExact(
+                        location,account.scope){phoneOwned,legacy,shared,knownCloud->
+                        var selectedShared:Long?=null
                         !stopped()&&location.account==account.browserScope&&
                             NduSettings.browserForReceipt(context,account.scope)==location.account&&
                             !queue.hasPendingPublication(uri)&&
-                            required.all{scope->
+                            legacy.all{scope->
                                 val receipt=queue.receiptForScoped(uri,scope)
                                 receipt!=null&&receipt.fullReadbackVerified&&receipt.size==location.length&&
                                     receipt.readbackSha256==location.sha256
-                            }&&queue.exactStagingReceipt(uri,account.scope,location,phoneOwned,oneOff)&&!stopped()
+                            }&&shared.all{required->
+                                val browser=NduSettings.browserForReceipt(context,required.scope())?:return@all false
+                                val row=queue.savedOriginalPublication(uri,required.scope(),"videos",required.name(),
+                                    required.destination(),required.folder(),required.location())?:return@all false
+                                val id=row.fsId?:return@all false
+                                val path=row.path?:return@all false
+                                val md5=row.md5?.lowercase(java.util.Locale.ROOT)?:return@all false
+                                val valid=row.state=="VERIFIED"&&row.receiptValid&&row.sha256==location.sha256&&
+                                    row.size==location.length&&row.destination==required.destination()&&
+                                    knownCloud.matches(browser,id,path,row.size,md5)&&
+                                    NduSettings.browserForReceipt(context,required.scope())==browser
+                                if(valid&&required.scope()==account.scope&&browser==location.account&&
+                                    id==location.fsId&&path==location.path&&md5==location.md5)
+                                    selectedShared=required.location()
+                                valid
+                            }&&queue.exactStagingReceipt(uri,account.scope,location,phoneOwned,oneOff,selectedShared)&&!stopped()
                     }
                     if(location.sha256 in inspected||!registry.canReleaseStaging(location,approval))continue
                     inspected+=location.sha256

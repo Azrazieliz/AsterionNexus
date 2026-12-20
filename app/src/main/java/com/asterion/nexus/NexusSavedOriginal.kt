@@ -37,7 +37,8 @@ internal object NexusSavedOriginal {
             State.MISSING->"Saved device original is missing. Receipt kept."
         }
     }
-    data class Reservation(val scope:String?,val category:String,val destination:String?=null,val folder:Long?=null)
+    data class Reservation(val scope:String?,val category:String,val destination:String?=null,val folder:Long?=null,
+                           val sharedVideoLocation:Long?=null)
     val unavailable=Evidence(State.UNAVAILABLE)
     fun localReceipt(context:Context,item:NexusRegistry.Item):Uri=NexusLibraryProvider.uriForLocalReceipt(context,item)
 
@@ -49,6 +50,12 @@ internal object NexusSavedOriginal {
                    outbox:(()->NduCloudQueue)?=null):Evidence{
         if(item==null||item.sha256!=sha||item.length<=0||bytes!=null&&item.length!=bytes)
             return Evidence(State.UNAVAILABLE,binding=reservation.scope?.let{binding(context,it)})
+        if(reservation.sharedVideoLocation!=null){
+            val route=registry.galleryRouteForLocation(item.locationId)
+            if(item.locationId!=reservation.sharedVideoLocation||route==null||route.accountScope!=reservation.scope||
+                route.category!=reservation.category||route.destination!=reservation.destination||
+                route.folderObject==null||route.folderObject!=reservation.folder)return unavailable
+        }
         // A valid local receipt does not depend on a working network, an
         // automatic-saving setting, or a temporarily unreadable outbox.
         val local=preferLocal&&registry.localPresent(item)&&try{Files.isReadable(registry.original(item).toPath())}
@@ -70,7 +77,7 @@ internal object NexusSavedOriginal {
             return Evidence(State.ON_DEVICE,Local(localReceipt(context,item),item.length))
         val uri=NexusLibraryProvider.uriFor(context,sha).toString()
         fun publication(queue:NduCloudQueue)=queue.savedOriginalPublication(uri,reservation.scope,reservation.category,
-            item.displayName,reservation.destination,reservation.folder)
+            item.displayName,reservation.destination,reservation.folder,reservation.sharedVideoLocation)
         val row=if(outbox!=null)publication(outbox())else NduCloudQueue(context).use(::publication)
         val exact=(row?.scope?:reservation.scope)?.let{binding(context,it)}
         if(row==null)return Evidence(State.UNAVAILABLE,binding=exact)

@@ -72,6 +72,22 @@ object SiteSession {
             cookie(url)?.split(';')?.any{it.trim().startsWith("auth_token=")}==true
         else true // Accessible browser session saved; cookies are optional.
     }
+    /** Affirmative local evidence for the narrow public direct-file lane.
+     * A failed remote-process read is not "no session". Never read or copy
+     * cookies when deciding whether this request is anonymous. */
+    internal fun mayUseAnonymousDirect(context:Context,url:String):Boolean{
+        require(validLoginUrl(url))
+        if(android.os.Build.VERSION.SDK_INT>=28&&android.app.Application.getProcessName()!=context.packageName){
+            val result=context.contentResolver.call(
+                Uri.parse("content://"+context.packageName+".session-cookies"),
+                "is_direct_anonymous",url,null)
+            check(result?.containsKey("eligible")==true){"Publisher session state is unavailable"}
+            return result.getBoolean("eligible")
+        }
+        val state=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).all
+        val key=host(url)
+        return state[key]!=true&&state["disconnected:"+key]!=true
+    }
     /** Explicit revocation differs from an anonymous/never-connected site.
      * Keep the owner's browser cookies untouched, but prevent a revoked
      * source's preview request from reusing those credentials. */

@@ -37,12 +37,14 @@ object NexusDirectAcquisition {
         route:NetworkRoute.AcquisitionBinding?=null,onBytesComplete:()->Unit={},
         measured:((Long,Long?)->Unit)?=null,
         destination:String?=com.asterion.nexus.NexusCloudPublication.directDestination(context),
-        watch:DirectRequestWatch?=null
+        watch:DirectRequestWatch?=null,
+        exactFolder:NexusRegistry.GalleryRoute?=null,
+        exactBinding:((verifyFolder:Boolean)->NetworkRoute.AcquisitionBinding)?=null
     ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
         return withStage(context,origin,url,referer,cancelled){privateStage->
-            receive(context,url,referer,origin,cancelled,progress,publish,route,onBytesComplete,privateStage,measured,destination,watch)
+            receive(context,url,referer,origin,cancelled,progress,publish,route,onBytesComplete,privateStage,measured,destination,watch,exactFolder,exactBinding)
         }
     }
 
@@ -112,7 +114,8 @@ object NexusDirectAcquisition {
                         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
                         route:NetworkRoute.AcquisitionBinding?,onBytesComplete:()->Unit,
                         privateStage:File,measured:((Long,Long?)->Unit)?,destination:String?,
-                        watch:DirectRequestWatch?):NexusRegistry.Item{
+                        watch:DirectRequestWatch?,exactFolder:NexusRegistry.GalleryRoute?,
+                        exactBinding:((verifyFolder:Boolean)->NetworkRoute.AcquisitionBinding)?):NexusRegistry.Item{
         check(privateStage.isDirectory || privateStage.mkdirs()){"Private transfer staging unavailable"}
         fun retained()=privateStage.listFiles()?.firstOrNull{
             it.name.endsWith(".part") || (it.name.startsWith("selected-original.") &&
@@ -123,9 +126,10 @@ object NexusDirectAcquisition {
         // Only WorkManager's immutable request has a recovery identity.
         // Keep the existing stream path for non-job synchronous callers.
         val job=referer==null&&origin.startsWith("nexus-direct-job:")
+        require(exactFolder==null||job&&exactBinding!=null)
         fun intake():NexusRegistry.Item {
             if(job){
-                val prior=registry.adoptDirect(origin,url,destination,0L,null){cancelled()}
+                val prior=registry.adoptDirect(origin,url,destination,0L,null,{cancelled()},exactFolder)
                 if(prior!=null){
                     onBytesComplete()
                     registry.job(origin,"BYTES_COMPLETE",prior.length,null)
@@ -137,13 +141,19 @@ object NexusDirectAcquisition {
             // own the authorized route before entering the downloader.
             if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
             val binding=try{
-                (route?:NetworkRoute.bindAcquisition(context,referer?:url,url)).also{it.checkCurrent()}
+                (exactBinding?.invoke(true)?:route?:NetworkRoute.bindAcquisition(context,referer?:url,url)).also{it.checkCurrent()}
             }catch(e:Exception){throw RouteRequired(e)}
+            if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
             registry.job(origin, "RECEIVING", retained(), null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
                 filenameStem = "selected-original",progress=progress,
-                cancelled=cancelled,connection=binding::open,durableDirect=true,measured=measured,watch=watch)
-            try{binding.checkCurrent()}catch(e:Exception){throw RouteRequired(e)}
+                cancelled=cancelled,connection={selected->
+                    if(exactFolder!=null)binding.openAnonymous(selected) else binding.open(selected)
+                },durableDirect=true,measured=measured,watch=watch)
+            try{
+                binding.checkCurrent()
+                exactBinding?.invoke(false)?.checkCurrent()
+            }catch(e:Exception){throw RouteRequired(e)}
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")
             val receipt = File(privateStage, media.name + ".receipt")
@@ -160,7 +170,7 @@ object NexusDirectAcquisition {
             }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct intake cancelled")
             registry.job(origin, "BYTES_COMPLETE", media.length(), null)
-            val result=if(job)checkNotNull(registry.adoptDirect(origin,url,destination,media.length(),sha){cancelled()})
+            val result=if(job)checkNotNull(registry.adoptDirect(origin,url,destination,media.length(),sha,{cancelled()},exactFolder))
             else media.inputStream().use { input ->
                 val title=URI(url).path.substringAfterLast('/').ifBlank { media.name }
                 val mime="video/" + when(media.extension.lowercase()) {

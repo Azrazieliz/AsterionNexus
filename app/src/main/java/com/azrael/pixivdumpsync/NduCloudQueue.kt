@@ -272,7 +272,9 @@ class NduCloudQueue(context: Context) :
     }
     @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String,pinnedDestination:String?=null,
                                               pinnedFolderId:Long?=null,editionLocation:Long?=null) {
-        if(editionLocation!=null)require(editionLocation>0L&&category in setOf("books","phone-upload")&&
+        val sharedVideoLocation=editionLocation?.takeIf{category=="videos"}
+        if(editionLocation!=null)require(editionLocation>0L&&
+            (category in setOf("books","phone-upload")||sharedVideoLocation!=null&&pinnedFolderId!=null&&pinnedDestination!=null)&&
             uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,requireNotNull(uri.lastPathSegment)))
         require(category in setOf("kuroha","kyora","x","comics","videos",
             "books","games","assets","koikatsu","images","torrents","creators","audio","originals","phone-upload"))
@@ -288,7 +290,7 @@ class NduCloudQueue(context: Context) :
             ?:if(app.packageName.startsWith("com.asterion.nexus"))
                 com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category) else null
         require(pinnedFolderId==null||pinnedFolderId>0&&pinnedDestination!=null&&scope.isNotBlank()){"Exact folder identity requires an account and destination"}
-        val obligation=publicationObligation(name,destination,pinnedFolderId)
+        val obligation=publicationObligation(name,destination,pinnedFolderId,sharedVideoLocation)
         val row=ContentValues().apply {
             put("account_scope",scope)
             put("category",category);put("name",name);put("content_uri",uri.toString())
@@ -315,8 +317,11 @@ class NduCloudQueue(context: Context) :
             val args=if(destination==null) arrayOf(category,uri.toString(),scope,name)
                 else if(pinnedFolderId!=null)arrayOf(category,uri.toString(),scope,name,pinnedFolderId.toString())
                 else arrayOf(category,uri.toString(),scope,name,destination)
-            val existing=db.rawQuery("SELECT edition_location FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=?"+predicate+" LIMIT 1",
-                args).use{cursor->
+            val locationFilter=if(category=="videos"){
+                if(sharedVideoLocation==null)" AND edition_location IS NULL" else " AND edition_location=?"
+            }else ""
+            val existing=db.rawQuery("SELECT edition_location FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=?"+
+                predicate+locationFilter+" LIMIT 1",args+listOfNotNull(sharedVideoLocation?.toString())).use{cursor->
                     if(!cursor.moveToFirst())false else{
                         if(category=="phone-upload"||editionLocation!=null)
                             check((if(cursor.isNull(0))null else cursor.getLong(0))==editionLocation){"Another edition already uses this upload name"}
@@ -332,9 +337,11 @@ class NduCloudQueue(context: Context) :
         internal const val PHONE_NAME_HOLD="Waiting for review of this TeraBox filename"
         internal fun reviewRequired(error:String?)=error==EDITION_HOLD||error==PHONE_NAME_HOLD
         private const val ELIGIBLE_PUBLICATION=" AND (last_error IS NULL OR last_error NOT IN ('$EDITION_HOLD','$PHONE_NAME_HOLD'))"
-        internal fun publicationObligation(name:String,destination:String?,folderId:Long?):String {
+        internal fun publicationObligation(name:String,destination:String?,folderId:Long?,sharedVideoLocation:Long?=null):String {
             require(folderId==null||folderId>0&&destination!=null)
-            val key=name+"\n"+destination.orEmpty()+(folderId?.let{"\nfolder-id="+it}.orEmpty())
+            require(sharedVideoLocation==null||sharedVideoLocation>0L&&folderId!=null)
+            val key=name+"\n"+destination.orEmpty()+(folderId?.let{"\nfolder-id="+it}.orEmpty())+
+                (sharedVideoLocation?.let{"\nshared-video-location="+it}.orEmpty())
             return com.asterion.nexus.NexusOriginalStore.sourceKey(key)
         }
     }
@@ -674,7 +681,8 @@ class NduCloudQueue(context: Context) :
     @Synchronized internal fun relocatePinnedDestination(scope:String,folderId:Long,oldPath:String,newPath:String){
         require(scope.isNotBlank()&&folderId>0&&oldPath!=newPath)
         val old=NduSettings.validateDirectory(oldPath);val next=NduSettings.validateDirectory(newPath)
-        writableDatabase.execSQL("UPDATE jobs SET destination_folder=?,retry_after=0 WHERE account_scope=? AND destination_folder_id=? AND destination_folder=? AND remote_path IS NULL AND receipt_path IS NULL",
+        writableDatabase.execSQL("UPDATE jobs SET destination_folder=?,retry_after=0 WHERE account_scope=? AND destination_folder_id=? AND destination_folder=? AND remote_path IS NULL AND receipt_path IS NULL "+
+            "AND NOT (category='videos' AND edition_location IS NOT NULL)",
             arrayOf(next,scope,folderId.toString(),old))
     }
     /** VERIFIED always has a read-after-write TeraBox receipt. */
@@ -696,7 +704,9 @@ class NduCloudQueue(context: Context) :
     }
     internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=receiptForPublication(uri,scope)
     internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null,
-                                       destination:String?=null,folderId:Long?=null):NduRemoteReceipt? {
+                                       destination:String?=null,folderId:Long?=null,
+                                       sharedVideoLocation:Long?=null):NduRemoteReceipt? {
+        require(sharedVideoLocation==null||sharedVideoLocation>0L&&category=="videos"&&folderId!=null)
         // Android binds rawQuery selectionArgs via bindString; null is illegal.
         // Build only the optional predicates actually requested, identically in
         // the receipt and outstanding-obligation queries. Empty strings remain
@@ -706,8 +716,10 @@ class NduCloudQueue(context: Context) :
             name?.let{add("name" to it)}
             destination?.let{NduSettings.validateDirectory(it);if(folderId==null)add("destination_folder" to it)}
             folderId?.let{require(it>0&&destination!=null);add("destination_folder_id" to it.toString())}
+            sharedVideoLocation?.let{add("edition_location" to it.toString())}
         }
-        fun predicates(alias:String)=filters.joinToString(""){(column,_)->" AND "+alias+"."+column+"=?"}
+        fun predicates(alias:String)=filters.joinToString(""){(column,_)->" AND "+alias+"."+column+"=?"}+
+            (if(sharedVideoLocation==null)" AND ($alias.category<>'videos' OR $alias.edition_location IS NULL)" else "")
         val values=filters.map{it.second}
         val args=(listOf(uri,scope)+values+values).toTypedArray()
         return readableDatabase.rawQuery(
@@ -933,19 +945,25 @@ class NduCloudQueue(context: Context) :
     /** Multiple destinations can share one library URI. Cleanup must name
      * the actual remote object in a valid readback receipt for this scope. */
     internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,
-                                     phoneOwned:Boolean,oneOff:Long=0L):Boolean{
+                                     phoneOwned:Boolean,oneOff:Long=0L,sharedVideoLocation:Long?=null):Boolean{
+        if(sharedVideoLocation!=null&&(sharedVideoLocation<=0L||phoneOwned||oneOff!=0L))return false
         if(scope.isBlank()||remote.fsId<=0L||remote.length<=0L||
             uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
         if(oneOff!=0L&&!phoneOwned)return false
         // Only a picker intake can authorize staging cleanup. An in-place
         // Library or edition receipt is not a grant over identical bytes.
-        val owner=if(phoneOwned)" AND category='phone-upload' AND edition_location IS NULL" else " AND category<>'phone-upload'"
+        val owner=when{
+            phoneOwned->" AND category='phone-upload' AND edition_location IS NULL"
+            sharedVideoLocation!=null->" AND category='videos' AND edition_location=?"
+            else->" AND category<>'phone-upload' AND (category<>'videos' OR edition_location IS NULL)"
+        }
         return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
             " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
             " AND NOT ("+invalidReceipt("")+")"+owner+phoneFilter(oneOff)+
             " AND NOT EXISTS (SELECT 1 FROM jobs pending WHERE pending.content_uri=jobs.content_uri AND "+
             "(pending.state<>'VERIFIED' OR "+invalidReceipt("pending")+")) LIMIT 1",
-            arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
+            arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)+
+                listOfNotNull(sharedVideoLocation?.toString())).use{it.moveToFirst()}
     }
     /** A manual selection is never silently reported as a new transfer if
      * an earlier request was paused, cancelled or verified. */
@@ -961,26 +979,34 @@ class NduCloudQueue(context: Context) :
      * the newest upload sharing its digest. Older rows without a destination
      * or scope may recover only when the exact original has one candidate. */
     internal fun savedOriginalPublication(uri:String,scope:String?,category:String,name:String,
-                                         destination:String?,folderId:Long?):NexusPublication?{
+                                         destination:String?,folderId:Long?,sharedVideoLocation:Long?=null):NexusPublication?{
         require(folderId==null||folderId>0&&destination!=null)
+        require(sharedVideoLocation==null||sharedVideoLocation>0L&&category=="videos"&&folderId!=null)
         val filters=buildList{
             add("content_uri" to uri);add("category" to category);add("name" to name)
             scope?.let{add("account_scope" to it)}
             if(folderId!=null)add("destination_folder_id" to folderId.toString())
             else destination?.let{add("destination_folder" to NduSettings.validateDirectory(it))}
+            sharedVideoLocation?.let{add("edition_location" to it.toString())}
         }
-        return publicationRows(filters.joinToString(""){" AND "+it.first+"=?"}+" AND edition_location IS NULL",
+        return publicationRows(filters.joinToString(""){" AND "+it.first+"=?"}+
+            (if(sharedVideoLocation==null)" AND edition_location IS NULL" else ""),
             filters.map{it.second},false,2).singleOrNull()
     }
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,
-                                           destination:String?=null,folderId:Long?=null):Boolean{
+                                           destination:String?=null,folderId:Long?=null,
+                                           sharedVideoLocation:Long?=null):Boolean{
         require(folderId==null||folderId>0&&destination!=null)
+        require(sharedVideoLocation==null||sharedVideoLocation>0L&&category=="videos"&&folderId!=null)
         val checked=destination?.let(NduSettings::validateDirectory)
-        val args=listOf(uri,scope,category,name)+listOfNotNull(checked?.takeIf{folderId==null},folderId?.toString())
+        val args=listOf(uri,scope,category,name)+listOfNotNull(checked?.takeIf{folderId==null},folderId?.toString(),
+            sharedVideoLocation?.toString())
         return readableDatabase.rawQuery(
             "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?"+
                 (if(checked!=null&&folderId==null)" AND destination_folder=?" else "")+
-                (if(folderId!=null)" AND destination_folder_id=?" else "")+" LIMIT 1",
+                (if(folderId!=null)" AND destination_folder_id=?" else "")+
+                (if(sharedVideoLocation!=null)" AND edition_location=?" else
+                    if(category=="videos")" AND edition_location IS NULL" else "")+" LIMIT 1",
             args.toTypedArray()).use{it.moveToFirst()}
     }
     /** State of one reservation, not the latest job sharing its bytes. */

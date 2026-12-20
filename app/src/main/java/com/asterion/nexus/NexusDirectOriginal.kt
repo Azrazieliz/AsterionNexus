@@ -46,7 +46,8 @@ internal object NexusDirectOriginal {
         val registry=NexusRegistry(context)
         val route=registry.galleryRouteForLocation(item.locationId)
         val reservation=when{
-            route!=null->NexusSavedOriginal.Reservation(route.accountScope,route.category,route.destination)
+            route!=null->NexusSavedOriginal.Reservation(route.accountScope,route.category,route.destination,route.folderObject,
+                route.folderObject?.let{item.locationId})
             item.sourceKind=="downloader-direct"&&item.mime.startsWith("video/")&&
                 item.accountKey.matches(Regex("[0-9a-f-]{36}"))->
                 NexusSavedOriginal.Reservation(item.accountKey,"videos")

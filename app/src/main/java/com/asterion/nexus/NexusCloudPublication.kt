@@ -262,7 +262,8 @@ object NexusCloudPublication {
             val current=registry.galleryRouteForLocation(item.locationId)
             if(route!=null){
                 if(current==null||current.originKey!=route.originKey||current.destination!=route.destination||
-                    current.accountScope!=scope||current.category!=category)return@withArtworkIntakeLock
+                    current.accountScope!=scope||current.category!=category||
+                    current.folderObject!=route.folderObject)return@withArtworkIntakeLock
             }else if(current!=null||targetUploadScope(context,item)!=scope)return@withArtworkIntakeLock
             if(item.sourceKind!="nexus-translation"&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock
             if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock
@@ -277,7 +278,8 @@ object NexusCloudPublication {
             // Existing paused/cancelled jobs, including another account's
             // explicitly assigned derivative, must not be re-routed or reset.
             val assigned=when {
-                route!=null -> queue.hasPublicationObligation(key,scope,category,item.displayName,route.destination)
+                route!=null -> queue.hasPublicationObligation(key,scope,category,item.displayName,route.destination,route.folderObject,
+                    route.folderObject?.let{item.locationId})
                 recordedUploadScope(item)!=null -> queue.hasPublicationObligation(key,scope,category,item.displayName)
                 independentEdition(item) -> queue.publicationScopes(key,category,item.displayName).isNotEmpty()
                 else -> queue.hasAnyPublication(key)
@@ -289,7 +291,8 @@ object NexusCloudPublication {
                 if(targetUploadScope(context,book)!=scope)return@withArtworkIntakeLock
                 queue.approvedBook(scope,key,book.displayName,book.locationId,registry.publicationEdition(book.sha256)==book.locationId)
             }
-            if(!assigned)queue.enqueueScoped(category,item.displayName,uri,scope,route?.destination,editionLocation=book?.locationId)
+            if(!assigned)queue.enqueueScoped(category,item.displayName,uri,scope,route?.destination,route?.folderObject,
+                editionLocation=book?.locationId?:route?.folderObject?.let{item.locationId})
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
         }
@@ -507,7 +510,8 @@ object NexusCloudPublication {
             scopes.any{scope->
                 // The immutable receipt_path proves the original destination.
                 // remote_path may legitimately change after a verified move.
-                val proof=queue.receiptForPublication(uri,scope,this.category(item),item.displayName,route?.destination)
+                val proof=queue.receiptForPublication(uri,scope,this.category(item),item.displayName,route?.destination,route?.folderObject,
+                    route?.folderObject?.let{item.locationId})
                 publicationProven(proof,item.sha256,item.length)
             }
         }
@@ -528,7 +532,8 @@ object NexusCloudPublication {
         if(item.sha256!=sha||item.length<=0L||expectedBytes!=null&&expectedBytes!=item.length)return false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         NduCloudQueue(context).use{queue->
-            if(!queue.hasPublicationObligation(uri,route.accountScope,route.category,item.displayName,route.destination))
+            if(!queue.hasPublicationObligation(uri,route.accountScope,route.category,item.displayName,route.destination,route.folderObject,
+                route.folderObject?.let{item.locationId}))
                 return false
             if(registry.localPresent(item)){
                 // The bytes were SHA-verified at ingestion. Check the
@@ -542,7 +547,8 @@ object NexusCloudPublication {
             // receipt when its account or network is temporarily offline.
             // Actual reads still require NexusCloudRetention authorization
             // and current remote object verification; no access is granted here.
-            val proof=queue.receiptForPublication(uri,route.accountScope,route.category,item.displayName,route.destination)
+            val proof=queue.receiptForPublication(uri,route.accountScope,route.category,item.displayName,route.destination,route.folderObject,
+                route.folderObject?.let{item.locationId})
             return publicationProven(proof,item.sha256,item.length)
         }
     }
@@ -721,7 +727,8 @@ object NexusCloudPublication {
                 }
                 val scope=route?.accountScope?:approved?:targetUploadScope(context,item)?:return@withArtworkIntakeLock false
                 if(approved!=null&&approved!=scope)return@withArtworkIntakeLock false
-                queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination,editionLocation=book?.locationId)
+                queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination,route?.folderObject,
+                editionLocation=book?.locationId?:route?.folderObject?.let{item.locationId})
             }
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
@@ -755,8 +762,11 @@ object NexusCloudPublication {
                 }
                 val scope=route?.accountScope?:assigned.singleOrNull()?:targetUploadScope(context,item)
                     ?:return@use "Waiting for TeraBox publication · "+item.displayName
-                val proof=it.receiptForPublication(uri,scope,category(item),item.displayName,route?.destination)
-                val state=it.publicationState(uri,scope,category(item),item.displayName,route?.destination)
+                val proof=it.receiptForPublication(uri,scope,category(item),item.displayName,route?.destination,route?.folderObject,
+                    route?.folderObject?.let{item.locationId})
+                val state=if(route?.folderObject==null)it.publicationState(uri,scope,category(item),item.displayName,route?.destination)
+                    else it.savedOriginalPublication(uri,scope,category(item),item.displayName,route.destination,
+                        route.folderObject,item.locationId)?.state
                 when{
                     publicationProven(proof,item.sha256,item.length)->"TeraBox verified · "+item.displayName
                     state=="VERIFIED"->"TeraBox receipt requires rechecking · "+item.displayName
@@ -827,6 +837,21 @@ object NexusCloudPublication {
         val registry=NexusRegistry(context)
         val sha=checkNotNull(uri.lastPathSegment)
         val id=job.editionLocation?:registry.publicationEdition(sha)
+        if(job.category=="videos"&&job.editionLocation!=null){
+            val original=registry.findLocation(id,sha)
+            return EditionLease(job,original){
+                val selected=registry.findLocation(id,sha)
+                val route=registry.galleryRouteForLocation(id)
+                original!=null&&selected!=null&&NexusRegistry.sameDeviceChoice(original,selected)&&
+                    selected.sourceKind=="downloader/videos"&&selected.mime=="video/mp4"&&
+                    selected.accountKey==account.scope&&selected.displayName==job.name&&
+                    uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
+                    NduSettings.browserForReceipt(context,account.scope)==account.browserScope&&
+                    route!=null&&route.category=="videos"&&route.accountScope==job.accountScope&&
+                    route.destination==job.destination&&route.folderObject!=null&&route.folderObject==job.destinationFolderId&&
+                    registry.publicationEdition(sha)==0L
+            }
+        }
         if(id==0L&&job.editionLocation==null){
             // Preserve read-only recovery of historical receipts. A new
             // phone send, unlike a readback, must rejoin its original
@@ -902,7 +927,9 @@ object NexusCloudPublication {
         check(!stop()){"TeraBox publication account not aligned"}
         val sha=uri.lastPathSegment?:throw IllegalArgumentException("Original identity missing")
         val registry=NexusRegistry(context)
-        val item=if(phoneSource)checkNotNull(edition?.original){"Selected phone original is no longer available"}
+        val sharedVideo=edition?.job?.let{it.category=="videos"&&it.editionLocation!=null}==true
+        val privateSource=phoneSource||sharedVideo
+        val item=if(privateSource)checkNotNull(edition?.original){"Selected original is no longer available"}
             else registry.find(sha)?:throw IllegalArgumentException("Original unavailable")
         check(item.sha256==sha)
         fun requireEdition(){
@@ -917,12 +944,12 @@ object NexusCloudPublication {
         // cloud. Direct uploads authorize the local bytes only, including
         // every reopen for multipart replay and rejected-session recovery.
         fun privateOriginal():InputStream{
-            check(!stop()&&phoneSource&&edition?.current(true)==true&&
+            check(!stop()&&privateSource&&edition?.current(true)==true&&
                 uri==NexusLibraryProvider.uriFor(context,item.sha256))
             check(registry.localPresent(item)){"Selected phone original is no longer available"}
             return registry.original(item).inputStream()
         }
-        val localPlan=if(phoneSource&&local){
+        val localPlan=if(privateSource&&local){
             // The manifest already verifies the full length, SHA and EOF.
             // Do not hash a multi-GB original a second time before transfer.
             require(item.length in 1..128L*1024*1024*1024)
@@ -933,7 +960,7 @@ object NexusCloudPublication {
                 }
             }
         }else null
-        if(local&&!phoneSource)check(NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){bytes->
+        if(local&&!privateSource)check(NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){bytes->
             if(stop())throw java.io.InterruptedIOException("Publication paused")
             observe(TransferPhase.SOURCE,bytes,item.length)
         }){"Original bytes no longer match their verified identity"}
@@ -961,7 +988,10 @@ object NexusCloudPublication {
                 return existing.withReadback(item.sha256,at)
             }
         }
-        val plan=if(phoneSource)checkNotNull(localPlan) else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
+        // An evicted shared location may only reverify this exact final.
+        // Never reopen the digest URI's same-byte Library aliases for upload.
+        val plan=if(privateSource)checkNotNull(localPlan){"Selected private original is unavailable"}
+            else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
         val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
@@ -982,14 +1012,17 @@ object NexusCloudPublication {
         val legacyFolder=folder+"/Nexus publishing"
         val legacy=if(destinationFolderId==null&&cloud.existingDirectory(legacyFolder))
             client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
-        val stageName=destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
+        val sharedVideoKey=if(sharedVideo)checkNotNull(edition).job.obligationKey else null
+        val stageName=if(sharedVideoKey!=null)
+            NduBoundUpload.operationStageName(checkNotNull(destinationFolderId),sha,safeName,sharedVideoKey)
+            else destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
         val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop,settle=!phoneSource)
             // Direct phone uploads never used the old truncated-name stage.
             // Do not claim a matching legacy object's move for this request.
-            ?:(if(!phoneSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
+            ?:(if(!privateSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
             ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
-                destinationFolderId,safeName,::folderCheck,if(phoneSource) ::privateOriginal else null)}
+                destinationFolderId,safeName,::folderCheck,if(privateSource) ::privateOriginal else null,sharedVideoKey)}
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         // A provider MD5 receipt cannot admit a move of unproven bytes.
         verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)

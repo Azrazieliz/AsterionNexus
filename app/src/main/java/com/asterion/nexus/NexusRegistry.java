@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,24);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,25);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -116,7 +116,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=24||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=25||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -144,6 +144,12 @@ public final class NexusRegistry {
             // A manually selected destination has an ID before intake. Never
             // promote a historical path-only route to a phone upload.
             db.execSQL("CREATE TABLE IF NOT EXISTS phone_upload_folders(origin_key TEXT PRIMARY KEY REFERENCES gallery_routes(origin_key) ON DELETE CASCADE,browser_scope TEXT NOT NULL,folder_id INTEGER NOT NULL CHECK(folder_id>0))");
+            boolean folderColumn=false;
+            try(Cursor c=db.rawQuery("PRAGMA table_info(gallery_routes)",null)){
+                while(c.moveToNext())if("folder_object".equals(c.getString(1)))folderColumn=true;
+            }
+            if(!folderColumn)db.execSQL("ALTER TABLE gallery_routes ADD COLUMN folder_object INTEGER CHECK(folder_object IS NULL OR folder_object>0)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS shared_public_video(plan_key TEXT PRIMARY KEY NOT NULL CHECK(length(plan_key)=64),job TEXT UNIQUE NOT NULL,origin_key TEXT UNIQUE NOT NULL REFERENCES gallery_routes(origin_key),seal TEXT NOT NULL,stamp INTEGER NOT NULL CHECK(stamp>0),phase INTEGER NOT NULL DEFAULT 0 CHECK(phase IN(0,1,2)))");
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_outbox_due ON gallery_route_outbox(queued_at,location_id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
@@ -604,13 +610,27 @@ public final class NexusRegistry {
      * ingest apply, without duplicating a multi-gigabyte private video. */
     public Item adoptDirect(String request,String address,String destination,long length,String sha,
                             java.util.function.BooleanSupplier stopped)throws IOException{
+        return adoptDirect(request,address,destination,length,sha,stopped,null);
+    }
+
+    /** Existing atomic native intake, with a pre-scheduler, exact folder
+     * reservation installed instead of the legacy scope-only obligation. */
+    public Item adoptDirect(String request,String address,String destination,long length,String sha,
+                            java.util.function.BooleanSupplier stopped,GalleryRoute exactFolder)throws IOException{
         if(stopped.getAsBoolean())throw new InterruptedIOException("Direct acquisition paused");
         NexusOriginalStore.DirectVideo video=NexusOriginalStore.directVideo(
             app.getNoBackupFilesDir(),request,address,destination,length,sha);
         if(video==null)return null;
         return NexusPublicationLock.withLock(app.getFilesDir(),()->{
-            String kind=destination==null?"device-direct":"downloader-direct";
+            String kind=destination==null?"device-direct":exactFolder==null?"downloader-direct":"downloader/videos";
             String account=destination==null?"device":destination;
+            if(exactFolder!=null){
+                GalleryRoute currentRoute=galleryRoute(request);
+                if(currentRoute==null||!currentRoute.category.equals("videos")||!currentRoute.accountScope.equals(account)||
+                        !currentRoute.originKey.equals(exactFolder.originKey)||!currentRoute.destination.equals(exactFolder.destination)||
+                        currentRoute.folderObject==null||!currentRoute.folderObject.equals(exactFolder.folderObject))
+                    throw new IOException("Direct video folder changed");
+            }
             Item current=findSourceIdentity(kind,account,request);
             if(current!=null&&(!current.sha256.equals(video.sha)||current.length!=video.length))
                 throw new IOException("Direct intake revision changed");
@@ -1075,9 +1095,11 @@ public final class NexusRegistry {
     }
     public static final class GalleryRoute {
         public final String originKey,category,accountScope,destination;
+        public final Long folderObject;
         GalleryRoute(Cursor c){this(c,0);}
         private GalleryRoute(Cursor c,int start){
             originKey=c.getString(start);category=c.getString(start+1);accountScope=c.getString(start+2);destination=c.getString(start+3);
+            folderObject=c.isNull(start+4)?null:c.getLong(start+4);
         }
     }
     public record GalleryOwner(GalleryRoute route,Item item){}
@@ -1091,7 +1113,7 @@ public final class NexusRegistry {
             String origin=NexusOriginalStore.sourceKey(source);
             try(Cursor c=helper.getReadableDatabase().rawQuery(
                 "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length,"+
-                "r.origin_key,r.category,r.account_scope,r.destination FROM (SELECT ? AS origin_key) s "+
+                "r.origin_key,r.category,r.account_scope,r.destination,r.folder_object FROM (SELECT ? AS origin_key) s "+
                 "LEFT JOIN gallery_routes r ON r.origin_key=s.origin_key "+
                 "LEFT JOIN locations l ON l.origin_key=s.origin_key AND l.source_kind='downloader/'||coalesce(r.category,'kyora') "+
                 "AND l.account_key=coalesce(r.account_scope,'device') LEFT JOIN originals o ON o.sha256=l.sha256 "+
@@ -1106,11 +1128,87 @@ public final class NexusRegistry {
     public GalleryRoute galleryRoute(String source){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT origin_key,category,account_scope,destination FROM gallery_routes WHERE origin_key=?",
+            "SELECT origin_key,category,account_scope,destination,folder_object FROM gallery_routes WHERE origin_key=?",
             new String[]{NexusOriginalStore.sourceKey(source)})){
             return c.moveToFirst()?new GalleryRoute(c):null;
         }finally{helper.close();}
     }
+    public record SharedPublicVideo(String key,String job,String originKey,String seal,long stamp,int phase){}
+    private SharedPublicVideo sharedPublicVideo(SQLiteDatabase db,String column,String identity){
+        try(Cursor c=db.rawQuery("SELECT plan_key,job,origin_key,seal,stamp,phase FROM shared_public_video WHERE "+column+"=?",new String[]{identity})){
+            return c.moveToFirst()?new SharedPublicVideo(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getInt(5)):null;
+        }
+    }
+    public SharedPublicVideo sharedPublicVideo(String job){
+        try(Database helper=new Database(app)){
+            return sharedPublicVideo(helper.getReadableDatabase(),"job",job);
+        }
+    }
+    public SharedPublicVideo sharedPublicVideoForPlan(String key){
+        try(Database helper=new Database(app)){
+            return sharedPublicVideo(helper.getReadableDatabase(),"plan_key",key);
+        }
+    }
+    /** The encrypted plan, scheduler UUID and folder object become visible
+     * together. A historical path-only route can never acquire this slot. */
+    public SharedPublicVideo reserveSharedPublicVideo(String key,String job,String source,String sealed,long stamp,
+                                                      String scope,String path,long folder){
+        if(!key.matches("[a-f0-9]{64}")||!UUID.fromString(job).toString().equals(job)||
+                !source.startsWith("nexus-direct-job:"+job+"\n")||!scope.matches("[0-9a-f-]{36}")||
+                folder<=0||path.length()<2||!path.startsWith("/")||sealed.isBlank()||sealed.length()>8192)
+            throw new IllegalArgumentException("Invalid direct video reservation");
+        String origin=NexusOriginalStore.sourceKey(source);
+        try(Database helper=new Database(app)){
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                SharedPublicVideo existing=sharedPublicVideo(db,"plan_key",key);
+                if(existing==null){
+                    db.execSQL("INSERT INTO gallery_routes(origin_key,category,account_scope,destination,folder_object) VALUES(?,'videos',?,?,?)",
+                        new Object[]{origin,scope,path,folder});
+                    db.execSQL("INSERT INTO shared_public_video(plan_key,job,origin_key,seal,stamp) VALUES(?,?,?,?,?)",
+                        new Object[]{key,job,origin,sealed,stamp});
+                    existing=sharedPublicVideo(db,"plan_key",key);
+                    if(existing==null)throw new IllegalStateException("Public video was not retained");
+                }
+                db.setTransactionSuccessful();
+                return existing;
+            }finally{db.endTransaction();}
+        }
+    }
+    public boolean advanceSharedPublicVideo(String key,String job,int before){
+        if(before<0||before>1)throw new IllegalArgumentException("Invalid direct video phase");
+        try(Database helper=new Database(app)){
+            ContentValues row=new ContentValues();
+            row.put("phase",before+1);
+            return helper.getWritableDatabase().update("shared_public_video",row,"plan_key=? AND job=? AND phase=?",
+                new String[]{key,job,Integer.toString(before)})==1;
+        }
+    }
+    public void forgetSharedPublicVideo(String job)throws IOException{
+        NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            try(Database helper=new Database(app)){
+                SQLiteDatabase db=helper.getWritableDatabase();
+                db.beginTransactionNonExclusive();
+                try{
+                    SharedPublicVideo found=sharedPublicVideo(db,"job",job);
+                    if(found!=null){
+                        db.delete("shared_public_video","job=?",new String[]{job});
+                        // Remove only the abandoned empty reservation. A
+                        // verified Library location and its independent
+                        // exact outbox survive explicit activity removal.
+                        db.execSQL("DELETE FROM gallery_routes WHERE origin_key=? AND category='videos' AND folder_object>0 "+
+                            "AND NOT EXISTS (SELECT 1 FROM locations l WHERE l.origin_key=gallery_routes.origin_key "+
+                            "AND l.source_kind='downloader/videos' AND l.account_key=gallery_routes.account_scope)",
+                            new Object[]{found.originKey()});
+                    }
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                return null;
+            }
+        });
+    }
+
     /** First reservation wins, even when two workers finish mapping concurrently.
      * A later account selection or folder mapping cannot redirect this item. */
     public GalleryRoute reserveGalleryRoute(String source,String category,String scope,String destination){
@@ -1240,7 +1338,7 @@ public final class NexusRegistry {
     public GalleryRoute galleryRouteForLocation(long id){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT r.origin_key,r.category,r.account_scope,r.destination FROM gallery_routes r JOIN locations l ON "+
+            "SELECT r.origin_key,r.category,r.account_scope,r.destination,r.folder_object FROM gallery_routes r JOIN locations l ON "+
             "l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope WHERE l.id=?",
             new String[]{Long.toString(id)})){
             return c.moveToFirst()?new GalleryRoute(c):null;
@@ -1252,7 +1350,7 @@ public final class NexusRegistry {
                                     java.util.function.Function<GalleryRoute,String> owner){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT r.origin_key,r.category,r.account_scope,r.destination FROM locations l JOIN gallery_routes r "+
+            "SELECT r.origin_key,r.category,r.account_scope,r.destination,r.folder_object FROM locations l JOIN gallery_routes r "+
             "ON l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
             "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.display_name=? ORDER BY l.id",
             new String[]{sha,"downloader/"+category,scope,name})){
@@ -1269,11 +1367,14 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getWritableDatabase();
             ContentValues accepted=new ContentValues();
             accepted.put("queued_at",System.currentTimeMillis());
+            ArrayList<String> args=new ArrayList<>(List.of(Long.toString(locationId),route.originKey,route.category,
+                route.accountScope,route.destination));
+            if(route.folderObject!=null)args.add(route.folderObject.toString());
             int changed=db.update("gallery_route_outbox",accepted,
                 "location_id=? AND EXISTS (SELECT 1 FROM locations l JOIN gallery_routes r ON l.origin_key=r.origin_key "+
                 "AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
-                "WHERE l.id=gallery_route_outbox.location_id AND r.origin_key=? AND r.category=? AND r.account_scope=? AND r.destination=?)",
-                new String[]{Long.toString(locationId),route.originKey,route.category,route.accountScope,route.destination});
+                "WHERE l.id=gallery_route_outbox.location_id AND r.origin_key=? AND r.category=? AND r.account_scope=? AND r.destination=?"+
+                (route.folderObject==null?" AND r.folder_object IS NULL)":" AND r.folder_object=?)"),args.toArray(new String[0]));
             if(changed!=1)throw new IllegalStateException("Gallery outbox acknowledgement does not match the stored reservation");
         }finally{helper.close();}
     }
@@ -1872,16 +1973,57 @@ public final class NexusRegistry {
         }
         return out;
     }
+    public record SharedVideoStaging(long location,String scope,String name,String destination,long folder){}
+    private record StagingRequirements(Set<String> legacy,List<SharedVideoStaging> shared){}
+    private StagingRequirements stagingRequirements(SQLiteDatabase db,String sha){
+        Set<String> legacy=new HashSet<>();
+        List<SharedVideoStaging> shared=new ArrayList<>();
+        // Same bytes do not merge legacy/modern obligations, even if both
+        // use the same upload account. A completed activity may be removed
+        // without deleting this exact Library-to-folder registration.
+        try(Cursor c=db.rawQuery(
+            "SELECT l.id,l.account_key,l.display_name,r.destination,r.folder_object FROM locations l "+
+            "LEFT JOIN gallery_routes r ON r.origin_key=l.origin_key AND r.account_scope=l.account_key "+
+            "AND r.category='videos' AND l.source_kind='downloader/videos' AND r.folder_object>0 "+
+            "WHERE l.sha256=? AND (l.source_kind LIKE 'downloader/%' OR l.source_kind='downloader-direct')",
+            new String[]{sha})){
+            while(c.moveToNext()){
+                String scope=c.getString(1);
+                if(scope==null||!scope.matches("[0-9a-f-]{36}"))continue;
+                if(c.isNull(4))legacy.add(scope);
+                else shared.add(new SharedVideoStaging(c.getLong(0),scope,c.getString(2),c.getString(3),c.getLong(4)));
+            }
+        }
+        return new StagingRequirements(legacy,shared);
+    }
     /** The outbox gate may read only its own ledger and local settings. All
-     * Registry facts are projected on this connection, never by reopening
-     * Registry while an eviction writer already owns its transaction. */
+     * Registry facts are projected/checked on this connection, never by
+     * reopening Registry while an eviction writer owns its transaction. */
+    @FunctionalInterface public interface StagingCloudProof {
+        boolean matches(String browser,long fsId,String path,long bytes,String md5);
+    }
+    @FunctionalInterface public interface ExactStagingGate {
+        boolean allows(boolean phoneOwned,Set<String> legacy,List<SharedVideoStaging> shared,StagingCloudProof proof);
+    }
     @FunctionalInterface public interface StagingGate {
         boolean allows(boolean phoneOwned,Set<String> requiredAccounts);
+        default boolean allowsExact(boolean phoneOwned,Set<String> legacy,List<SharedVideoStaging> shared,StagingCloudProof proof){
+            return shared.isEmpty()&&allows(phoneOwned,legacy);
+        }
     }
     public record StagingAuthorization(RemoteLocation selected,String uploadScope,StagingGate gate){
         public StagingAuthorization{
             if(selected==null||uploadScope==null||!uploadScope.matches("[0-9a-f-]{36}")||gate==null)
                 throw new IllegalArgumentException("Missing exact staging authorization");
+        }
+        public static StagingAuthorization withExact(RemoteLocation selected,String uploadScope,ExactStagingGate gate){
+            Objects.requireNonNull(gate);
+            return new StagingAuthorization(selected,uploadScope,new StagingGate(){
+                @Override public boolean allows(boolean phoneOwned,Set<String> legacy){return false;}
+                @Override public boolean allowsExact(boolean phoneOwned,Set<String> legacy,List<SharedVideoStaging> shared,StagingCloudProof proof){
+                    return gate.allows(phoneOwned,legacy,shared,proof);
+                }
+            });
         }
     }
     public boolean canReleaseStaging(RemoteLocation remote,StagingAuthorization approval){
@@ -1894,12 +2036,14 @@ public final class NexusRegistry {
     }
     private boolean canReleaseStaging(SQLiteDatabase db,RemoteLocation remote,StagingAuthorization approval){
         RemoteLocation selected=approval.selected();
-        return selected.fsId==remote.fsId&&selected.length==remote.length&&selected.account.equals(remote.account)&&
+        if(!(selected.fsId==remote.fsId&&selected.length==remote.length&&selected.account.equals(remote.account)&&
             selected.path.equals(remote.path)&&selected.md5.equals(remote.md5)&&selected.sha256.equals(remote.sha256)&&
             !selected.pinned&&!remote.pinned&&releasableStage(db,remote.sha256)&&
-            verifiedLocation(db,remote.account,remote.fsId,remote.path,remote.length,remote.md5,remote.sha256,true)&&
-            approval.gate().allows(phoneOwnedStage(db,remote.sha256,remote.account,approval.uploadScope()),
-                recordedPublicationAccounts(db,remote.sha256));
+            verifiedLocation(db,remote.account,remote.fsId,remote.path,remote.length,remote.md5,remote.sha256,true)))return false;
+        StagingRequirements required=stagingRequirements(db,remote.sha256);
+        return approval.gate().allowsExact(phoneOwnedStage(db,remote.sha256,remote.account,approval.uploadScope()),
+            required.legacy(),required.shared(),(browser,id,path,bytes,md5)->
+                bytes==remote.length&&verifiedLocation(db,browser,id,path,bytes,md5,remote.sha256,true));
     }
     public boolean isPublicationStaging(String sha){
         Database helper=new Database(app);

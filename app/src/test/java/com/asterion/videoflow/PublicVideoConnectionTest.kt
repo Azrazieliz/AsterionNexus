@@ -1,0 +1,95 @@
+package com.asterion.videoflow
+
+import okhttp3.Authenticator as OkAuthenticator
+import okhttp3.CookieJar
+import org.junit.Assert.*
+import org.junit.Test
+import java.net.Authenticator
+import java.net.CookieHandler
+import java.net.PasswordAuthentication
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+class PublicVideoConnectionTest{
+    @Test fun noAmbientCookiesOrAuthenticatorAndNoAutoRedirect(){
+        val cookies=CookieHandler.getDefault()
+        val authentication=Authenticator.getDefault()
+        val cookieReads=AtomicInteger(0)
+        val authReads=AtomicInteger(0)
+        try{
+            CookieHandler.setDefault(object:CookieHandler(){
+                override fun get(uri:URI,headers:MutableMap<String,MutableList<String>>):MutableMap<String,MutableList<String>>{
+                    cookieReads.incrementAndGet()
+                    return linkedMapOf("Cookie" to mutableListOf("synthetic-owner-secret=never-send"))
+                }
+                override fun put(uri:URI,headers:MutableMap<String,MutableList<String>>)=Unit
+            })
+            Authenticator.setDefault(object:Authenticator(){
+                override fun getPasswordAuthentication():PasswordAuthentication{
+                    authReads.incrementAndGet()
+                    return PasswordAuthentication("synthetic-owner","never-send".toCharArray())
+                }
+            })
+            val client=PublicVideoConnection.builder().build()
+            assertSame(CookieJar.NO_COOKIES,client.cookieJar)
+            assertSame(OkAuthenticator.NONE,client.authenticator)
+            assertSame(OkAuthenticator.NONE,client.proxyAuthenticator)
+            assertFalse(client.followRedirects)
+            assertFalse(client.followSslRedirects)
+            val redirected=oneResponse(client,302,"Location: /should-not-be-requested")
+            val challenged=oneResponse(client,401,"WWW-Authenticate: Basic realm=\"synthetic\"")
+            assertEquals(0,cookieReads.get())
+            assertEquals(0,authReads.get())
+            assertFalse((redirected+challenged).any{line->line.startsWith("Cookie:",true)||
+                line.startsWith("Authorization:",true)||line.startsWith("Proxy-Authorization:",true)||
+                line.startsWith("Referer:",true)})
+        }finally{
+            CookieHandler.setDefault(cookies)
+            Authenticator.setDefault(authentication)
+        }
+    }
+
+    private fun oneResponse(client:okhttp3.OkHttpClient,status:Int,responseHeader:String):List<String>{
+        ServerSocket(0,8,java.net.InetAddress.getByName("127.0.0.1")).use{server->
+            server.soTimeout=2_000
+            val result=java.util.concurrent.FutureTask<List<String>>{
+                val lines=server.accept().use{socket->
+                    socket.soTimeout=2_000
+                    val input=socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    val request=generateSequence(input::readLine).takeWhile(String::isNotEmpty).toList()
+                    socket.getOutputStream().write(
+                        "HTTP/1.1 $status Synthetic\r\n$responseHeader\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .toByteArray(Charsets.US_ASCII))
+                    request
+                }
+                server.soTimeout=250
+                try{server.accept().close();fail("Unexpected second network request")}
+                catch(_:SocketTimeoutException){}
+                lines
+            }
+            thread(name="offline-http-fixture",isDaemon=true){result.run()}
+            val connection=PublicVideoConnection(client, URI("http://127.0.0.1:"+server.localPort+"/original.mp4").toURL())
+            try{
+                assertFalse(runCatching{connection.setRequestProperty("Cookie","secret")}.isSuccess)
+                assertFalse(runCatching{connection.setRequestProperty("Authorization","secret")}.isSuccess)
+                assertEquals(status,connection.responseCode)
+            }finally{connection.disconnect()}
+            return result.get(3,TimeUnit.SECONDS)
+        }
+    }
+
+    @Test fun originMustStayOnTheExactSelectedPublicHttpsOrigin(){
+        val original="https://media.example.org/approved.mp4?v=one"
+        assertTrue(PublicVideoConnection.samePublicOrigin(original,"https://media.example.org/renewed.mp4?v=two"))
+        assertFalse(PublicVideoConnection.samePublicOrigin(original,"https://pixiv.net/original.mp4"))
+        assertFalse(PublicVideoConnection.samePublicOrigin(original,"http://media.example.org/original.mp4"))
+        assertFalse(PublicVideoConnection.samePublicOrigin(original,"https://media.example.org:444/original.mp4"))
+        assertFalse(PublicVideoConnection.samePublicOrigin(original,"https://owner@media.example.org/original.mp4"))
+        assertFalse(PublicVideoConnection.samePublicOrigin(original,"https://media.example.org/previous/../original.mp4"))
+        assertFalse(PublicVideoConnection.samePublicOrigin(original,"https://media.example.org:443/original.mp4"))
+    }
+}

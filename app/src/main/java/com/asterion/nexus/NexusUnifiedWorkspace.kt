@@ -1450,6 +1450,11 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
             return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
         }
         NexusProviderDispatch.Route.WEB_VIDEO->{
+            if(area=="VIDEOS"&&item.indexedPublisher==null){
+                val shared=com.asterion.videoflow.NexusDirectAcquisitionWorker.submitSharedPublicResult(
+                    activity.applicationContext,url,item.title,item.origin,item.filename)
+                if(shared!=null)return "Selected video is tracked in Downloads"
+            }
             return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
         }
         NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL->{
