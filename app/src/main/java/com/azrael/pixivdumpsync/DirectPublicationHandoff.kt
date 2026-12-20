@@ -45,8 +45,13 @@ internal data class DirectPublicationHandoff(
         val item=original(app,request)
         val registry=NexusRegistry(app)
         if(registry.localPresent(item)){
-            check(registry.verifyOriginal(item)){"Original could not be reopened"}
-            return item
+            val verified=try{registry.verifyOriginal(item)}catch(problem:java.io.IOException){
+                if(problem is InterruptedIOException||Thread.currentThread().isInterrupted)throw problem
+                false
+            }
+            if(verified)return item
+            // A damaged private staging file is neither a usable copy nor
+            // evidence against an independently verified cloud receipt.
         }
         val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
         // The upload ledger is keyed by the upload scope, whereas the
