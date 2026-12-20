@@ -628,7 +628,7 @@ internal fun NexusLibraryHome(
                             // composition or take the place of a local tile.
                             item.uri()
                             NexusHomeShelves.MediaRevision(item.scope,item.path,id,item.size,
-                                com.openlocal.office.core.FgCloudRevision.canonicalMillis(item.modified))
+                                com.openlocal.office.core.FgCloudRevision.canonicalMillis(item.modified),item.checksum)
                         }catch(cancel:CancellationException){throw cancel}
                         catch(_:Exception){failures+=item.scope;null}
                     }
@@ -1231,7 +1231,9 @@ internal fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Un
 private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,String,String,Int)->Unit,
                               width:androidx.compose.ui.unit.Dp){
     val context=LocalContext.current
-    val uri=remember(homeMediaKey(entry)){entry.uri()}
+    // Scroll identity stays stable; the actual Open/Details capability
+    // must change when a fresh observation supplies a different checksum.
+    val uri=remember(homeMediaKey(entry),entry.checksum){entry.uri()}
     val mime=remember(entry.kind,entry.path){
         when(entry.kind){
             "comic"->if(entry.path.endsWith(".cbr",true))"application/vnd.comicbook-rar" else "application/vnd.comicbook+zip"

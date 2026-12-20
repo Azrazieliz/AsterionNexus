@@ -439,68 +439,42 @@ object KeywordSources {
     /** Recover selected Bing organic publisher URLs, never index tracking URLs. */
     internal fun organicPublisherDestination(raw:String,label:String):String? {
         if(label!="Bing Web")return null
-        val outer=runCatching{URI(raw)}.getOrNull()?:return null
-        val outerHost=outer.host.orEmpty().lowercase(Locale.ROOT)
-        val destination=when {
-            label=="Bing Web" &&
-                outerHost in setOf("bing.com","www.bing.com") -> {
-                if(outer.path!="/ck/a" || outer.rawFragment!=null)return null
-                val tokens=outer.rawQuery.orEmpty().split('&').filter{
-                    it.startsWith("u=")
-                }
-                if(tokens.size!=1)return null
-                val encoded=tokens.single().removePrefix("u=")
-                if(!encoded.startsWith("a1") ||
-                    encoded.length !in 14..4000 ||
-                    !encoded.drop(2).matches(Regex("""[A-Za-z0-9_-]+={0,2}""")))
-                    return null
-                runCatching {
-                    String(Base64.getUrlDecoder().decode(encoded.drop(2)),
-                        Charsets.UTF_8)
-                }.getOrNull()?:return null
-            }
-            else -> raw
-        }
+        val destination=unwrapOrganicLink(raw)?:return null
         val uri=runCatching{URI(destination)}.getOrNull()?:return null
-        if(uri.scheme!="https" || uri.host.isNullOrBlank() ||
-            uri.userInfo!=null || uri.port!=-1 || uri.rawFragment!=null)
-            return null
-        val host=uri.host.lowercase(Locale.ROOT).removePrefix("www.")
-        if(host=="bing.com" || host.endsWith(".bing.com") ||
-            host=="yahoo.com" || host.endsWith(".yahoo.com") ||
-            host in setOf("google.com","duckduckgo.com","brave.com"))
-            return null
-        return destination.takeIf{
-            eligibleDiscoveryUrl(it) && SearchRanking.isDiscoverablePage(it)
-        }
+        // A video discovery card links to the whole selection. Do not
+        // remove a seek fragment or broaden configured publisher policy.
+        if(uri.scheme!="https"||uri.host.isNullOrBlank()||uri.userInfo!=null||uri.port!=-1||uri.rawFragment!=null)return null
+        val host=uri.host.lowercase(Locale.ROOT).trimEnd('.').removePrefix("www.")
+        if(host=="bing.com"||host.endsWith(".bing.com")||host=="yahoo.com"||host.endsWith(".yahoo.com")||
+            host in setOf("google.com","duckduckgo.com","brave.com"))return null
+        return destination.takeIf{eligibleDiscoveryUrl(it)&&SearchRanking.isDiscoverablePage(it)}
     }
 
-    /**
-     * Broad web discovery in addition to individual adapters. These results
-     * are source-page candidates, never proof that a file is downloadable.
-     * Bing discovery is enriched by existing publisher search adapters.
-     */
-    internal fun parseWebIndex(html:String,base:String,
-                               label:String):List<RankedHit> =
-        parseWebDocument(Jsoup.parse(html,base),label)
-    private fun parseWebDocument(doc:Document,label:String):List<RankedHit>{
-        val hits=ArrayList<RankedHit>()
+    /** Broad public video results are publisher candidates, not proof of a
+     * playable original. Share the public organic heading boundary, then
+     * require real markup rather than a generic metadata duration label. */
+    internal fun parseWebIndex(html:String,base:String,label:String):List<RankedHit> =
+        parseWebDocument(Jsoup.parse(html,base),base,label)
+
+    private fun parseWebDocument(doc:Document,base:String,label:String):List<RankedHit>{
         if(label!="Bing Web")return emptyList()
-        val entries=doc.select("li.b_algo h2 a[href]")
-        for(a in entries.take(120)){
-            val href=a.absUrl("href").ifBlank{a.attr("href")}
-            val url=organicPublisherDestination(href,label)?:continue
-            val title=a.text().trim().take(220)
-            if(title.length<3)continue
-            val parent=a.closest("li.b_algo")
-            val snippet=parent?.selectFirst(
-                ".compText,.compText p,.b_caption p")
+        val hits=ArrayList<RankedHit>()
+        for(card in organicCards(doc,120)){
+            val (literal,caption)=organicHeadline(card)?:continue
+            val url=organicPublisherDestination(resolveLiteral(base,literal)?:continue,label)?:continue
+            val title=caption.trim().take(220)
+            if(title.length<3||title.any{it.isISOControl()})continue
+            val snippet=card.select(".compText,.b_caption p").firstOrNull{ownCardPart(card,it)}
                 ?.text().orEmpty().take(400)
-            val video=parent?.selectFirst("[itemtype*=VideoObject],video[src],video[poster],[itemprop=duration]")
+            val video=card.select("[itemtype],video[src],video[poster]").firstOrNull{node->
+                ownCardPart(card,node)&&(node.tagName()=="video"||node.attr("itemtype").split(Regex("\\s+")).any{
+                    it.equals("https://schema.org/VideoObject",true)||it.equals("http://schema.org/VideoObject",true)
+                })
+            }
             val poster=video?.let{node->
-                sequenceOf(node.attr("poster"),node.selectFirst("[itemprop=thumbnailUrl]")?.attr("content").orEmpty(),
-                    parent?.selectFirst("img[src]")?.absUrl("src").orEmpty())
-                    .firstOrNull{SearchRanking.validUrl(it)}
+                sequenceOf(node.attr("poster"),node.select("[itemprop=thumbnailUrl]").firstOrNull{ownCardPart(card,it)}
+                    ?.attr("content").orEmpty(),card.select("img[src]").firstOrNull{ownCardPart(card,it)}?.attr("src").orEmpty())
+                    .filter{it.isNotBlank()}.mapNotNull{resolveLiteral(base,it)}.firstOrNull{SearchRanking.validUrl(it)}
             }
             hits+=RankedHit(title,url,label,snippet,thumbnail=poster,videoEvidence=video!=null)
         }
@@ -543,11 +517,11 @@ object KeywordSources {
             "&adlt=strict&count=30&first="+first
     }
 
-    /** Organic links only; allow publisher home pages as well as articles. */
-    internal fun generalPublisherUrl(raw:String):String? {
+    /** Decode a first-party public result wrapper once, never follow it. */
+    private fun unwrapOrganicLink(raw:String):String? {
         val outer=runCatching{URI(raw)}.getOrNull()?:return null
         val host=outer.host.orEmpty().lowercase(Locale.ROOT)
-        val candidate=if(host=="bing.com"||host=="www.bing.com"){
+        return if(host=="bing.com"||host=="www.bing.com"){
             if(outer.scheme!="https"||outer.rawPath!="/ck/a"||outer.userInfo!=null||
                 outer.port!=-1||outer.rawFragment!=null)return null
             val token=runCatching {
@@ -565,6 +539,11 @@ object KeywordSources {
                     Base64.getUrlDecoder().decode(token.drop(2)))).toString()
             }.getOrNull()?:return null
         }else raw
+    }
+
+    /** Organic links only; allow publisher home pages as well as articles. */
+    internal fun generalPublisherUrl(raw:String):String? {
+        val candidate=unwrapOrganicLink(raw)?:return null
         val uri=runCatching{URI(candidate)}.getOrNull()?:return null
         val domain=uri.host.orEmpty().lowercase(Locale.ROOT).trimEnd('.').removePrefix("www.")
         if(uri.scheme!="https"||uri.userInfo!=null||uri.port!=-1||
@@ -589,6 +568,12 @@ object KeywordSources {
     internal fun publicPageKey(url:String):String=url
 
     private fun sponsored(node:Element)=node.hasClass("b_ad")||node.hasClass("b_sponsored")
+    private fun organicCards(doc:Document,limit:Int)=doc.select(PUBLIC_ORGANIC).asSequence()
+        .filterNot{card->sponsored(card)||card.parents().any(::sponsored)}.take(limit)
+    private fun ownCardPart(card:Element,node:Element)=!sponsored(node)&&
+        node.parents().takeWhile{it!==card}.none{it.hasClass("b_algo")||sponsored(it)}
+    private fun resolveLiteral(base:String,raw:String):String? =
+        runCatching{URI(base).resolve(URI(raw)).toString()}.getOrNull()
 
     /** The publisher can wrap the heading or be linked inside it. Resolve
      * only the unambiguous heading destination, never the first nearby
@@ -597,7 +582,7 @@ object KeywordSources {
         val candidates=linkedMapOf<String,String>()
         for(heading in card.select("h2")){
             val ancestors=heading.parents().takeWhile{it!==card}
-            if(sponsored(heading)||ancestors.any{it.hasClass("b_algo")||sponsored(it)})continue
+            if(!ownCardPart(card,heading))continue
             val inside=heading.select("a[href]").filterNot(::sponsored)
             val wrapper=ancestors.firstOrNull{it.tagName()=="a"&&it.hasAttr("href")}
             if(inside.size>1||inside.isNotEmpty()&&wrapper!=null)return null
@@ -611,8 +596,8 @@ object KeywordSources {
 
     private fun organicLinks(doc:Document,base:String,rss:Boolean):List<RankedHit>{
         val hits=linkedMapOf<String,RankedHit>()
-        for(node in doc.select(if(rss)"rss > channel > item" else PUBLIC_ORGANIC).take(60)){
-            if(!rss&&(sponsored(node)||node.parents().any(::sponsored)))continue
+        val candidates=if(rss)doc.select("rss > channel > item").asSequence().take(60) else organicCards(doc,60)
+        for(node in candidates){
             val (raw,caption)=if(rss){
                 val link=node.selectFirst("link")?:continue
                 link.text().trim() to node.selectFirst("title")?.text().orEmpty()
@@ -621,7 +606,7 @@ object KeywordSources {
             // validation. Resolve the literal attribute using URI instead,
             // so malformed or credential-bearing destinations fail closed.
             if(raw.isEmpty())continue
-            val resolved=runCatching{URI(base).resolve(URI(raw)).toString()}.getOrNull()?:continue
+            val resolved=resolveLiteral(base,raw)?:continue
             val url=generalPublisherUrl(resolved)?:continue
             val title=caption.trim().take(220)
             if(title.isBlank()||title.any{it.isISOControl()})continue
@@ -754,8 +739,12 @@ object KeywordSources {
     internal fun videoIndexPage(html:String,keyword:String,area:VideoSearchArea,first:Long):WebIndexPage{
         val address=webIndexAddress(keyword,area,first)
         val doc=Jsoup.parse(html,address)
-        val step=indexStep(doc,address,webQuery(keyword,area),first,50)
-        return WebIndexPage(parseWebDocument(doc,"Bing Web"),step.next!=null,step)
+        if(doc.selectFirst(PUBLIC_CHALLENGE)!=null)throw PublicWebFailure(PublicWebProblem.ACCESS)
+        val hits=parseWebDocument(doc,address,"Bing Web")
+        if(hits.isEmpty()&&doc.selectFirst("input[type=password]")!=null)
+            throw PublicWebFailure(PublicWebProblem.SIGN_IN)
+        val step=indexStep(doc,address,webQuery(keyword,area),first,50,PUBLIC_ORGANIC)
+        return WebIndexPage(hits,step.next!=null,step)
     }
     private fun broadWebIndex(context:Context,keyword:String,
                               area:VideoSearchArea,first:Long):WebIndexPage{

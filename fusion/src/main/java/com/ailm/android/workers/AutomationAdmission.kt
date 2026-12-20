@@ -98,11 +98,7 @@ internal object AutomationAdmission {
             (previous["automation_$key"] as Number).toInt()
         // The watchdog covers process death between preference commit and
         // enqueue. Neither its I/O nor the model cache holds the control lock.
-        var watchdog: androidx.work.Operation? = null
-        if (!StandaloneRuntime.finishAutomationControl(expected) {
-                watchdog = LibraryAutomationWorker.enqueueRecovery(app)
-            }) return@withAutomationAdmission Outcome.SUPERSEDED
-        checkNotNull(watchdog).result.get(5L, TimeUnit.SECONDS)
+        if (!ensureCurrentWatchdog(app, expected)) return@withAutomationAdmission Outcome.SUPERSEDED
         val generation = StandaloneRuntime.prepareAutomationRun(
             expectedGeneration = expected, resetCheckpoint = policy.resetCheckpoint,
             forceAll = policy.forceAll, failedOnly = policy.failedOnly,
@@ -143,19 +139,47 @@ internal object AutomationAdmission {
             if (savedAt == null || savedAt !in 1L..now) ceiling
             else (ceiling - (now - savedAt)).coerceAtLeast(0L)
         }
-        if (ensureWatchdog && !StandaloneRuntime.registerAutomationWork(generation) {
-                LibraryAutomationWorker.ensureRecoveryScheduled(app)
-            }) return Outcome.SUPERSEDED
+        if (ensureWatchdog && !ensureCurrentWatchdog(app, generation)) return Outcome.SUPERSEDED
         return enqueueConfirmed(app, generation, saved["force_all"] == true, delayMillis)
     }
 
+    /** Called with both the worker execution gate and admission held. A
+     * rejected replacement must leave the existing delayed request valid.
+     * Its exact generation, wait and both cursors are not changed here. */
+    internal fun retryHeldSource(app: Context, generation: Long, observedUpdate: Long, forceAll: Boolean): Outcome {
+        val tag = "asterion-core-source-retry:$generation:$observedUpdate"
+        val query = WorkQuery.Builder.fromUniqueWorkNames(listOf(LibraryAutomationWorker.UNIQUE_WORK_NAME))
+            .addTags(listOf(tag)).addStates(confirmedStates).build()
+        val manager = WorkManager.getInstance(app.applicationContext)
+        val prior = manager.getWorkInfos(query).get(5L, TimeUnit.SECONDS)
+        if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Outcome.SUPERSEDED
+        // This wait has not changed yet. A previous tap may have submitted
+        // this exact request even though Android's acknowledgment was lost.
+        if (prior.any { tag in it.tags && it.state in confirmedStates }) return Outcome.QUEUED
+        if (!ensureCurrentWatchdog(app, generation)) return Outcome.SUPERSEDED
+        return enqueueConfirmed(app, generation, forceAll, policy = ExistingWorkPolicy.REPLACE, tag = tag)
+    }
+
+    private fun ensureCurrentWatchdog(app: Context, expected: Long): Boolean {
+        var watchdog: androidx.work.Operation? = null
+        if (!StandaloneRuntime.finishAutomationControl(expected) {
+                watchdog = LibraryAutomationWorker.enqueueRecovery(app)
+            }) return false
+        checkNotNull(watchdog).result.get(5L, TimeUnit.SECONDS)
+        return true
+    }
+
+    private val confirmedStates = listOf(
+        WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED, WorkInfo.State.SUCCEEDED)
+
     private fun enqueueConfirmed(app: Context, generation: Long, forceAll: Boolean,
-                                 delayMillis: Long = 0L): Outcome {
+                                 delayMillis: Long = 0L, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+                                 tag: String? = null): Outcome {
         val manager = WorkManager.getInstance(app.applicationContext)
         val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
             .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to forceAll,
                 LibraryAutomationWorker.GENERATION_KEY to generation))
-            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS).build()
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS).apply { if (tag != null) addTag(tag) }.build()
         // KEEP can acknowledge another job without persisting ours. An
         // uncertain acknowledgment never causes an automatic second enqueue.
         fun propagateCancellation(failure: Exception) {
@@ -172,7 +196,7 @@ internal object AutomationAdmission {
             var operation: androidx.work.Operation? = null
             if (!StandaloneRuntime.registerAutomationWork(generation) {
                     operation = manager.enqueueUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME,
-                        ExistingWorkPolicy.KEEP, request)
+                        policy, request)
                 }) return Outcome.SUPERSEDED
             // Never make Pause/Stop wait for an Android acknowledgment.
             checkNotNull(operation).result.get(5L, TimeUnit.SECONDS)
@@ -187,8 +211,8 @@ internal object AutomationAdmission {
             throw IllegalStateException("Android could not confirm Core’s job. Your saved pass was preserved.", failure)
         }
         if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Outcome.SUPERSEDED
-        if (persisted == null || persisted.id != request.id || persisted.state !in setOf(
-                WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED, WorkInfo.State.SUCCEEDED))
+        if (persisted == null || persisted.id != request.id || persisted.state !in confirmedStates ||
+            (tag != null && tag !in persisted.tags))
             throw IllegalStateException("Android did not confirm Core’s job. Your saved pass was preserved.", ackFailure)
         // This also clears a stale paused notice when a watchdog confirms
         // the worker after a prior Resume's acknowledgment was unavailable.

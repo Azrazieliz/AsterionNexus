@@ -172,29 +172,51 @@ object NexusCloudRetention{
             }
         }
     }
-    private fun locations(registry:NexusRegistry,item:NexusRegistry.Item)=
+    // Only the historic digest-only URI can try alternate verified copies.
+    private fun legacyLocations(registry:NexusRegistry,item:NexusRegistry.Item)=
         (listOfNotNull(registry.evictedLocation(item))+registry.verifiedCloudLocations(item.sha256))
             .distinctBy{it.account to it.fsId}
 
+    private fun selectedBacking(registry:NexusRegistry,item:NexusRegistry.Item)=
+        NexusSelectedCloudBacking.recorded(item.sourceKind=="cloud-verified",
+            {registry.exactVerifiedCloudLocation(item)},{registry.corpusEvictedLocation(item)})
+
+    private fun NexusRegistry.RemoteLocation.witness()=
+        NexusSelectedCloudBacking.Witness(account,fsId,path,length,sha256,md5)
+
+    private class SelectedSource(context:Context,private val item:NexusRegistry.Item){
+        private val registry=NexusRegistry(context)
+        private fun current():NexusRegistry.RemoteLocation {
+            val actual=registry.findLocation(item.locationId,item.sha256)?:throw SourceUnavailable()
+            if(actual.length!=item.length||actual.sourceKind!=item.sourceKind||actual.accountKey!=item.accountKey||
+                actual.mime!=item.mime)throw SourceUnavailable()
+            return selectedBacking(registry,actual)?.takeIf{it.sha256==item.sha256&&it.length==item.length}
+                ?:throw SourceUnavailable()
+        }
+        val remote=current()
+        private val selected=remote.witness()
+        fun confirm(){if(current().witness()!=selected)throw SourceUnavailable()}
+    }
+
+    private fun <T:Closeable> openSelected(context:Context,item:NexusRegistry.Item,open:(ReadBinding)->T):T {
+        val selected=SelectedSource(context,item)
+        val result=open(ReadBinding(context,selected.remote))
+        try{selected.confirm();return result}
+        catch(error:Exception){
+            try{result.close()}catch(cleanup:Exception){error.addSuppressed(cleanup)}
+            throw error
+        }
+    }
+
     @JvmStatic fun requireProcessingSource(context:Context,item:NexusRegistry.Item){
         val registry=NexusRegistry(context)
-        if(item.sourceKind=="cloud-verified"){
-            val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
-            ReadBinding(context,exact).checkPrefix()
-            return
-        }
-        if(registry.localPresent(item)){
+        if(item.sourceKind!="cloud-verified"&&registry.localPresent(item)){
             if(registry.verifyOriginal(item))return
             if(registry.localPresent(item))throw IOException("Local original failed integrity verification")
         }
-        val recorded=locations(registry,item)
-        if(recorded.isEmpty())throw IOException("Verified original unavailable")
-        var failure:Exception?=null
-        for(remote in recorded)try{
-            ReadBinding(context,remote).checkPrefix()
-            return
-        }catch(error:Exception){failure=error}
-        throw SourceUnavailable(failure)
+        val selected=SelectedSource(context,item)
+        ReadBinding(context,selected.remote).checkPrefix()
+        selected.confirm()
     }
 
     @JvmStatic fun openRar(context:Context,item:NexusRegistry.Item):NexusRarBook=openRar(context,item,false)
@@ -202,26 +224,11 @@ object NexusCloudRetention{
         fun openCloud(binding:ReadBinding)=if(cover)NexusRarBook.scopedCloudCover(context,binding.uri())
             else NexusRarBook.scopedCloud(context,binding.uri())
         val registry=NexusRegistry(context)
-        if(item.sourceKind=="cloud-verified"){
-            val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
-            return openCloud(ReadBinding(context,exact))
-        }
-        if(registry.localPresent(item))try{
+        if(item.sourceKind!="cloud-verified"&&registry.localPresent(item))try{
             check(registry.verifyOriginal(item)){"CBR source verification failed"}
             return NexusRarBook(registry.original(item))
         }catch(error:Exception){if(registry.localPresent(item))throw error}
-        val recorded=locations(registry,item)
-        if(recorded.isEmpty())throw IOException("Verified CBR original unavailable")
-        var failure:Exception?=null
-        var archiveError:Exception?=null
-        for(remote in recorded){
-            val binding=try{ReadBinding(context,remote)}
-            catch(error:Exception){failure=error;continue}
-            try{return openCloud(binding)}
-            catch(error:Exception){archiveError=error}
-        }
-        archiveError?.let{throw IOException("Could not read the verified TeraBox CBR original",it)}
-        throw SourceUnavailable(failure)
+        return openSelected(context,item,::openCloud)
     }
 
     /** File-based adapters get a short-lived verified input. The original can
@@ -282,8 +289,7 @@ object NexusCloudRetention{
     }
 
     internal fun archiveLocation(registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? {
-        val remote=(if(item.sourceKind=="cloud-verified")registry.exactVerifiedCloudLocation(item)
-            else registry.evictedLocation(item))?:return null
+        val remote=selectedBacking(registry,item)?:return null
         if(remote.length!=item.length||remote.sha256!=item.sha256||remote.fsId<=0||
             !remote.md5.matches(Regex("[0-9a-f]{32}")))return null
         return remote
@@ -298,8 +304,7 @@ object NexusCloudRetention{
         val registry=NexusRegistry(context)
         fun current():NexusRegistry.RemoteLocation {
             val selected=registry.findLocation(item.locationId,item.sha256)?:throw SourceUnavailable()
-            val actual=if(selected.sourceKind=="cloud-verified")registry.exactVerifiedCloudLocation(selected)
-                else registry.evictedLocation(selected)
+            val actual=selectedBacking(registry,selected)
             if(actual==null||selected.length!=item.length||selected.sourceKind!=item.sourceKind||
                 selected.accountKey!=item.accountKey||actual.account!=expected.account||actual.fsId!=expected.fsId||
                 actual.path!=expected.path||actual.length!=item.length||actual.sha256!=item.sha256||
@@ -322,14 +327,12 @@ object NexusCloudRetention{
         return ReadBinding(context,remote).uri()
     }
 
-    @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
-        val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
-        return ReadBinding(context,remote).open(context)
-    }
+    @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor=
+        openSelected(context,item){it.open(context)}
 
     @JvmStatic fun openEvicted(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val registry=NexusRegistry(context)
-        for(remote in locations(registry,item)){
+        for(remote in legacyLocations(registry,item)){
             val opened=runCatching{ReadBinding(context,remote).open(context)}.getOrNull()
             if(opened!=null)return opened
         }

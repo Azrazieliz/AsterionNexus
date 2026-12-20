@@ -11,9 +11,6 @@ import java.io.File
 internal object NexusSoundArrangementLookup{
     private val p=NexusCorpusProtocol
     private const val SCHEMA="nexus.sound-publication-locator/1"
-    fun basis(inputs:JSONObject,project:String?,search:Boolean,limit:Long):String =
-        p.digest(JSONObject().put("inputs",inputs).put("project",project.orEmpty())
-            .put("search",search).put("maximumWaveBytes",limit))
     private fun file(c:Context,basis:String):AtomicFile{
         require(p.sha.matches(basis))
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement-publications")

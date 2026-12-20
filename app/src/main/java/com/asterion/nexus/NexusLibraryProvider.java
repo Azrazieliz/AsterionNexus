@@ -121,12 +121,14 @@ public final class NexusLibraryProvider extends ContentProvider {
             }
             if(uri.getQueryParameter("location")!=null&&NexusDeviceEpisodes.KIND.equals(item.sourceKind))
                 throw new FileNotFoundException("Restore the selected episode from its device folder");
-            // `find` already verifies the package signer and expiring grant.
-            // Only Nexus opens the authorized cloud location. The reader gets
-            // a read-only descriptor for the selected verified original.
+            // An explicit Library row can follow only its recorded survivor.
+            // Only the old digest-only address retains content-addressed lookup.
             long identity=android.os.Binder.clearCallingIdentity();
-            try{return NexusCloudRetention.openEvicted(getContext(),item);}
-            finally{android.os.Binder.restoreCallingIdentity(identity);}
+            try{
+                if(uri.getQueryParameter("location")!=null)
+                    return NexusCloudRetention.openExactRemote(getContext(),item);
+                return NexusCloudRetention.openEvicted(getContext(),item);
+            }finally{android.os.Binder.restoreCallingIdentity(identity);}
         }catch(Exception problem){throw new FileNotFoundException("Verified original unavailable: "+problem.getClass().getSimpleName());}
     }
     @Override public Uri insert(Uri uri,ContentValues values){
