@@ -238,6 +238,38 @@ data class AiModelDescriptor(
     }
 }
 
+/** Public version labels can be reused by an exact package registration.
+ * They are not sufficient identity for a previously computed result. */
+internal data class AiExecutionCacheModelPin(
+    val modelId: String,
+    val version: String,
+    val artifactSha256: String,
+    val packageSha256: String,
+    val installPath: String,
+    val registrationMs: Long,
+) {
+    companion object {
+        private val sha = Regex("[0-9a-f]{64}")
+
+        fun from(model: AiModelDescriptor?): AiExecutionCacheModelPin? {
+            if (model == null || !model.installed || model.modelId.isBlank() || model.version.isBlank() ||
+                model.installPath.isBlank() || model.updatedAtMs <= 0L) return null
+            val artifact = model.hashSha256.lowercase()
+            val packageField = model.metadata["package_hash_sha256"]
+            if (packageField != null && packageField !is String) return null
+            val pack = (packageField as? String)?.lowercase().orEmpty()
+            if (!sha.matches(artifact) || (pack.isNotEmpty() && !sha.matches(pack))) return null
+            return AiExecutionCacheModelPin(model.modelId, model.version, artifact, pack,
+                model.installPath, model.updatedAtMs)
+        }
+    }
+
+    fun toMap(): Map<String, Any> = mapOf(
+        "model_id" to modelId, "version" to version, "artifact_sha256" to artifactSha256,
+        "package_sha256" to packageSha256, "install_path" to installPath, "registration_ms" to registrationMs,
+    )
+}
+
 data class AiInstallRunRecord(
     val installId: String,
     val modelId: String,

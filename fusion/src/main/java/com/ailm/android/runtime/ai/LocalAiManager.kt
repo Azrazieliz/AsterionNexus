@@ -64,7 +64,9 @@ class LocalAiManager(
         settingsProvider = { settingsManager.getSettings() },
     )
     private val modelCache = LocalAiModelCache(repository)
-    private val executionCache = LocalAiExecutionCache(appContext, modelCache)
+    private val executionCache = LocalAiExecutionCache(appContext, modelCache, resultValidator) { id, version ->
+        repository.getModel(id, version)
+    }
     private val sessionCache = LocalAiSessionCache(modelCache)
     private val executionHistory = LocalAiExecutionHistory(repository)
     private val progressManager = LocalAiProgressManager(executionQueue, executionHistory)

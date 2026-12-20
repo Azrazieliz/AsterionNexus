@@ -1343,40 +1343,49 @@ class LocalAiResultValidator {
 class LocalAiExecutionCache(
     context: Context,
     private val modelCache: LocalAiModelCache,
+    private val resultValidator: LocalAiResultValidator,
+    private val installedModel: (String, String) -> AiModelDescriptor?,
 ) {
     private val cacheRoot = File(context.filesDir, "local_ai_execution_cache").apply { mkdirs() }
 
     fun lookup(context: AiExecutionContext): AiExecutionResult? {
-        val key = resultCacheKey(context)
+        val pin = currentPin(context) ?: return null
+        val key = resultCacheKey(context, pin)
         val entry = modelCache.getEntry(key) ?: return null
-        val metadataFile = File(entry.artifactPath)
-        if (!metadataFile.exists()) {
-            modelCache.removeEntry(key)
-            return null
-        }
+        val metadataFile = File(cacheRoot, "$key.json")
+        if (entry.modelId != pin.modelId || entry.artifactPath != metadataFile.absolutePath ||
+            entry.sizeBytes <= 0L) return null
 
-        val payload = runCatching {
-            LocalAiJson.decodeMap(metadataFile.readText())
-        }.getOrElse {
-            modelCache.removeEntry(key)
+        val candidate = try {
+            if (!metadataFile.isFile || metadataFile.length() != entry.sizeBytes ||
+                metadataFile.canonicalFile.parentFile != cacheRoot.canonicalFile) return null
+            val payload = LocalAiJson.decodeMap(metadataFile.readText())
+            if (payload["cache_key"] != key) return null
+            val result = AiExecutionResult(
+                ok = payload["ok"] == true,
+                status = payload["status"] as? String ?: return null,
+                message = payload["message"] as? String ?: return null,
+                details = payload["details"].toStringMap(),
+            )
+            if (!resultValidator.validate(context, result).valid) return null
+            result
+        } catch (_: java.io.IOException) {
+            // Eviction or damaged cache metadata is not a failed inference.
+            // Do not delete the entry here; another attempt may be replacing it.
             return null
         }
         modelCache.touch(key)
-
-        val details = payload["details"].toStringMap()
-        return AiExecutionResult(
-            ok = payload["ok"].toBooleanValue(defaultValue = false),
-            status = payload["status"]?.toString().orEmpty(),
-            message = payload["message"]?.toString().orEmpty(),
-            details = details + mapOf("cache_hit" to true),
-        )
+        if (!stillInstalled(pin)) return null
+        return candidate.copy(details = candidate.details + ("cache_hit" to true))
     }
 
     fun store(context: AiExecutionContext, result: AiExecutionResult): Map<String, Any> {
-        val key = resultCacheKey(context)
+        val pin = currentPin(context) ?: return emptyMap()
+        val key = resultCacheKey(context, pin)
         val now = System.currentTimeMillis()
         val metadataFile = File(cacheRoot, "$key.json")
         val payload = linkedMapOf<String, Any>(
+            "cache_key" to key,
             "ok" to result.ok,
             "status" to result.status,
             "message" to result.message,
@@ -1384,9 +1393,10 @@ class LocalAiExecutionCache(
             "cached_at_ms" to now,
         )
         metadataFile.writeText(LocalAiJson.encodeMap(payload))
+        if (!stillInstalled(pin)) return emptyMap()
 
         modelCache.upsertEntry(
-            modelId = context.task.modelId.ifBlank { "_global" },
+            modelId = pin.modelId,
             cacheKey = key,
             artifactPath = metadataFile.absolutePath,
             sizeBytes = metadataFile.length(),
@@ -1543,12 +1553,17 @@ class LocalAiExecutionCache(
         }
     }
 
-    private fun resultCacheKey(context: AiExecutionContext): String {
+    private fun currentPin(context: AiExecutionContext): AiExecutionCacheModelPin? =
+        AiExecutionCacheModelPin.from(context.model)?.takeIf(::stillInstalled)
+
+    private fun stillInstalled(pin: AiExecutionCacheModelPin): Boolean =
+        AiExecutionCacheModelPin.from(installedModel(pin.modelId, pin.version)) == pin
+
+    private fun resultCacheKey(context: AiExecutionContext, pin: AiExecutionCacheModelPin): String {
         val canonicalPayload = LocalAiJson.encodeMap(
             mapOf(
                 "task_type" to context.task.taskType,
-                "model_id" to context.task.modelId,
-                "version" to context.task.version,
+                "installed_model" to pin.toMap(),
                 "runtime_id" to context.runtimeId,
                 "payload" to context.task.payload,
             ),
@@ -1556,7 +1571,9 @@ class LocalAiExecutionCache(
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(canonicalPayload.toByteArray(Charsets.UTF_8))
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
-        return "execution_result:$hash"
+        // Old entries had no model artifact identity. Do not treat them as
+        // evidence for the current package; normal cache pruning can retire them.
+        return "execution_result:v2:$hash"
     }
 
     private fun Any?.toStringMap(): Map<String, Any> {
@@ -1565,14 +1582,6 @@ class LocalAiExecutionCache(
                 .filter { it.key != null }
                 .associate { it.key.toString() to (it.value ?: "") }
             else -> emptyMap()
-        }
-    }
-
-    private fun Any?.toBooleanValue(defaultValue: Boolean): Boolean {
-        return when (this) {
-            is Boolean -> this
-            is Number -> this.toInt() != 0
-            else -> this?.toString()?.equals("true", ignoreCase = true) ?: defaultValue
         }
     }
 
@@ -2088,7 +2097,7 @@ class LocalAiTaskDispatcher(
             // saved cannot turn that result into another task attempt.
             runCatching {
                 val cache = executionCache.store(context, runtimeResult)
-                repository.attachSuccessfulDispatchCache(runningTask, sessionId, cache)
+                if (cache.isNotEmpty()) repository.attachSuccessfulDispatchCache(runningTask, sessionId, cache)
                 sessionCache.markCompiledSession(sessionId, runningTask.modelId, runtimeId, backendSelection.backend.runtimeId)
                 keepCompiledSessionCache = true
                 runtimeHealthMonitor.capture(backendSelection.backend, phase = "after_execute")
