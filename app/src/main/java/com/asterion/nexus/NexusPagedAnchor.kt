@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.PagerState
@@ -21,7 +23,7 @@ internal object NexusPagedAnchorPolicy {
 
 @Composable
 private fun NexusRestorePagedAnchor(
-    owner:Any,keys:List<String>,scope:String,complete:Boolean,canPage:Boolean,onMore:()->Unit,
+    owner:Any,interactions:InteractionSource,keys:List<String>,scope:String,complete:Boolean,canPage:Boolean,onMore:()->Unit,
     position:()->Pair<Int,Int>?,scrolling:()->Boolean,move:suspend (Int,Int)->Unit
 ):Boolean {
     var saved by rememberSaveable(scope){mutableStateOf<String?>(null)}
@@ -30,16 +32,28 @@ private fun NexusRestorePagedAnchor(
     val currentMove by rememberUpdatedState(move)
     val inGesture by rememberUpdatedState(scrolling)
     val requestMore by rememberUpdatedState(onMore)
-    val pending=NexusPagedAnchorPolicy.resolve(saved,keys,complete)==NexusPagedAnchorPolicy.WAIT
-    LaunchedEffect(owner,keys,scope,complete,canPage){
-        when(val target=NexusPagedAnchorPolicy.resolve(saved,keys,complete)){
+    var ownerMoved by remember(owner,interactions,scope){mutableStateOf(false)}
+    // The observer lives independently of WAIT, which can span many pages.
+    // DragInteraction starts after scroll slop; taps and the restoration's
+    // own programmatic scroll cannot claim the owner's viewport.
+    LaunchedEffect(owner,interactions,scope){
+        interactions.interactions.collect{event->
+            if(event is DragInteraction.Start&&!ownerMoved){
+                ownerMoved=true
+                saved=null;offset=0
+            }
+        }
+    }
+    val pending=!ownerMoved&&NexusPagedAnchorPolicy.resolve(saved,keys,complete)==NexusPagedAnchorPolicy.WAIT
+    LaunchedEffect(owner,keys,scope,complete,canPage,ownerMoved){
+        when(val target=NexusPagedAnchorPolicy.resolve(if(ownerMoved)null else saved,keys,complete)){
             NexusPagedAnchorPolicy.WAIT->{
                 if(canPage)requestMore()
                 return@LaunchedEffect
             }
-            NexusPagedAnchorPolicy.MISSING->{if(complete&&saved!=null){saved=null;offset=0}}
+            NexusPagedAnchorPolicy.MISSING->{if(!ownerMoved&&complete&&saved!=null){saved=null;offset=0}}
             else->{
-                if(!inGesture()&&currentPosition()!=Pair(target,offset))currentMove(target,offset)
+                if(!ownerMoved&&!inGesture()&&currentPosition()!=Pair(target,offset))currentMove(target,offset)
             }
         }
         snapshotFlow{currentPosition()}.collect{current->
@@ -55,7 +69,7 @@ private fun NexusRestorePagedAnchor(
 @Composable
 internal fun NexusRestoreListAnchor(state:LazyListState,keys:List<String>,scope:String,
     complete:Boolean,canPage:Boolean,onMore:()->Unit):Boolean =
-    NexusRestorePagedAnchor(state,keys,scope,complete,canPage,onMore,
+    NexusRestorePagedAnchor(state,state.interactionSource,keys,scope,complete,canPage,onMore,
         position={
             val i=state.firstVisibleItemIndex
             if(state.isScrollInProgress||state.layoutInfo.visibleItemsInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
@@ -65,7 +79,7 @@ internal fun NexusRestoreListAnchor(state:LazyListState,keys:List<String>,scope:
 @Composable
 internal fun NexusRestoreGridAnchor(state:LazyGridState,keys:List<String>,scope:String,
     complete:Boolean,canPage:Boolean,onMore:()->Unit):Boolean =
-    NexusRestorePagedAnchor(state,keys,scope,complete,canPage,onMore,
+    NexusRestorePagedAnchor(state,state.interactionSource,keys,scope,complete,canPage,onMore,
         position={
             val i=state.firstVisibleItemIndex
             if(state.isScrollInProgress||state.layoutInfo.visibleItemsInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
@@ -75,9 +89,9 @@ internal fun NexusRestoreGridAnchor(state:LazyGridState,keys:List<String>,scope:
 @Composable
 internal fun NexusRestorePagerAnchor(state:PagerState,keys:List<String>,scope:String,
     complete:Boolean,canPage:Boolean,onMore:()->Unit):Boolean =
-    NexusRestorePagedAnchor(state,keys,scope,complete,canPage,onMore,
+    NexusRestorePagedAnchor(state,state.interactionSource,keys,scope,complete,canPage,onMore,
         position={
             val i=state.settledPage
-            if(state.isScrollInProgress||state.layoutInfo.visiblePagesInfo.none{it.index==i}||i !in keys.indices)null
+            if(state.isScrollInProgress||state.layoutInfo.visiblePagesInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
             else Pair(i,0)
         },scrolling={state.isScrollInProgress},move={i,_->state.scrollToPage(i)})
