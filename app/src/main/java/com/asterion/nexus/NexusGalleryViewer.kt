@@ -172,6 +172,23 @@ internal fun NexusGalleryDialog(
     val target=items[at]
     val checked=remember(target.key,target.uri){mutableStateOf<Uri?>(null)}
     val current=if(checkReceipt==null)target else checked.value?.let{target.copy(uri=it)}
+    // A folder row may know the object and clock but not its checksum.
+    // Review actions must use the exact qualification learned by the active
+    // decoder, not reopen the listing's weaker address.
+    val cloudOriginal=remember(target.key,target.uri){mutableStateOf<Uri?>(null)}
+    val latestTarget by rememberUpdatedState(current)
+    val latestCloudOriginal by rememberUpdatedState(cloudOriginal)
+    fun sameSlot(left:NexusGalleryItem?,right:NexusGalleryItem)=left!=null&&left.key==right.key&&left.uri==right.uri
+    fun cloudOriginalFor(slot:NexusGalleryItem):Uri?=
+        cloudOriginal.value.takeIf{selectedKey==slot.key&&sameSlot(current,slot)}
+    fun cloudHandoff(slot:NexusGalleryItem):((Uri)->Unit)?{
+        if(slot.uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
+        return publish@{exact->
+            if(latestCloudOriginal!==cloudOriginal||selectedKey!=slot.key||!sameSlot(latestTarget,slot))
+                return@publish
+            if(cloudOriginal.value==null)cloudOriginal.value=exact
+        }
+    }
     fun admitted(slot:NexusGalleryItem)=if(checkReceipt==null)slot else current?.takeIf{it.key==slot.key}
     fun witness(item:NexusGalleryItem)=if(checkReceipt==null)galleryWitness(item.uri.toString())
         else NexusOriginalStore.sourceKey(item.uri.toString())
@@ -258,8 +275,12 @@ internal fun NexusGalleryDialog(
                     val item=original?:items[index]
                     val thumbnail=if(located)preview(item)else null
                     if(located&&index==pager.settledPage&&original!=null)key(item.key){
-                        NexusImageSurface(item,Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
-                            feedbackVisible=feedbackVisible,
+                        // Preserve the first pin on a remount (e.g. a viewing
+                        // mode change), without reopening the current decode
+                        // merely because it just published its own pin.
+                        val source=remember(item.key,item.uri){cloudOriginalFor(item)?:item.uri}
+                        NexusImageSurface(item.copy(uri=source),Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
+                            feedbackVisible=feedbackVisible,onCloudOriginal=cloudHandoff(item),
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onPageTap={fraction->
                                 if(metadataKey!=null)metadataKey=null
@@ -366,7 +387,9 @@ internal fun NexusGalleryDialog(
                             NexusImageRegion.slice(horizontal,rtl,entry.offset,entry.size,
                                 info.viewportStartOffset,info.viewportEndOffset)
                         }}
-                        NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
+                        val source=remember(item.key,item.uri){cloudOriginalFor(item)?:item.uri}
+                        NexusImageSurface(item.copy(uri=source),dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
+                            onCloudOriginal=cloudHandoff(item),
                             visibleSlice=if(item.key==target.key)visible else NexusImageRegion.hidden,
                             onTap=select,
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
@@ -419,11 +442,20 @@ internal fun NexusGalleryDialog(
                 val bottom=if(pane==NexusViewerPane.Details)horizontal else !wide
                 val width=if(pane==NexusViewerPane.Details)panelWidth
                     else (maxWidth*.58f).coerceAtMost(380.dp)
-                NexusViewerMetadata(activity,metadataItem,
-                    if(bottom)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
-                    else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width),
-                    bottom,"${indexOffset+items.indexOfFirst{it.key==metadataItem.key}+1} / ${indexOffset+items.size}"+if(hasMore)"+" else "",
-                    pane=pane,onPane={pane=it}){metadataKey=null}
+                val position=if(bottom)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
+                    else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width)
+                val exact=if(metadataItem.uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+                    cloudOriginalFor(metadataItem) else metadataItem.uri
+                if(exact!=null){
+                    NexusViewerMetadata(activity,metadataItem.copy(uri=exact),position,
+                        bottom,"${indexOffset+items.indexOfFirst{it.key==metadataItem.key}+1} / ${indexOffset+items.size}"+if(hasMore)"+" else "",
+                        pane=pane,onPane={pane=it}){metadataKey=null}
+                }else Surface(position,color=NexusVisual.panel){
+                    Column(Modifier.padding(12.dp)){
+                        Text("File actions need the exact original. Close to finish opening or retry.")
+                        TextButton(onClick={metadataKey=null}){Text("Close")}
+                    }
+                }
             }
             if(chrome&&(loading||failed)&&(at>=items.lastIndex-1||indexOffset>0&&at<=1)){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp),
