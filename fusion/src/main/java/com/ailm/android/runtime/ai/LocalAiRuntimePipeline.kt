@@ -2237,7 +2237,7 @@ class LocalAiExecutionScheduler(
     private val dispatchAdmission = Any()
 
     @Volatile
-    private var schedulerPaused = false
+    private var ownerPaused = false
 
     // A foreground automation run owns model execution while it is probing
     // and processing. Background queue resumes cannot override this barrier.
@@ -2247,22 +2247,20 @@ class LocalAiExecutionScheduler(
     @Volatile
     private var schedulerStarted = false
 
-    private var schedulerJob: Job? = null
-
-    fun start() {
+    fun start(initialOwnerPause: Boolean) {
         // Called once under LocalAiManager initialization, before any direct
         // engine can publish a live inline journal that recovery could steal.
+        synchronized(dispatchAdmission) { ownerPaused = initialOwnerPause }
         queue.recoverInterruptedTasks()
-        resume()
+        wake()
     }
 
-    fun pause() {
-        schedulerPaused = true
+    fun pause() = synchronized(dispatchAdmission) {
+        ownerPaused = true
     }
 
     fun pauseForAutomation() = synchronized(dispatchAdmission) {
         automationExclusive = true
-        schedulerPaused = true
     }
 
     suspend fun awaitAutomationIdle(timeoutMs: Long): Boolean {
@@ -2283,24 +2281,28 @@ class LocalAiExecutionScheduler(
     }
 
     fun resumeAfterAutomation() {
-        automationExclusive = false
-        resume()
+        synchronized(dispatchAdmission) { automationExclusive = false }
+        wake()
     }
 
     fun resume() {
-        if (automationExclusive) return
-        schedulerPaused = false
-        if (schedulerStarted) {
-            return
-        }
+        synchronized(dispatchAdmission) { ownerPaused = false }
+        wake()
+    }
+
+    /** Discovery, enqueues and Core lease release may wake the engine, but
+     * only an explicit owner Resume may clear the separate owner pause. */
+    fun wake() {
+        if (ownerPaused || automationExclusive || schedulerStarted) return
         scope.launch {
-            schedulerMutex.withLock {
-                if (schedulerStarted) {
-                    return@withLock
+            val admitted = schedulerMutex.withLock {
+                if (ownerPaused || automationExclusive || schedulerStarted) false
+                else {
+                    schedulerStarted = true
+                    true
                 }
-                schedulerStarted = true
             }
-            schedulerJob = launchSchedulerLoop()
+            if (admitted) launchSchedulerLoop()
         }
     }
 
@@ -2326,7 +2328,7 @@ class LocalAiExecutionScheduler(
             dependencyTaskIds = dependencyTaskIds,
             payload = payload,
         )
-        resume()
+        wake()
         return task
     }
 
@@ -2345,7 +2347,7 @@ class LocalAiExecutionScheduler(
     fun resumeTask(taskId: String): Boolean {
         val resumed = queue.resumeTask(taskId)
         if (resumed) {
-            resume()
+            wake()
         }
         return resumed
     }
@@ -2353,7 +2355,7 @@ class LocalAiExecutionScheduler(
     fun retryTask(taskId: String): Boolean {
         val retried = queue.retryTask(taskId)
         if (retried) {
-            resume()
+            wake()
         }
         return retried
     }
@@ -2362,7 +2364,7 @@ class LocalAiExecutionScheduler(
         return scope.launch {
             try {
                 while (isActive) {
-                    if (schedulerPaused || automationExclusive) {
+                    if (ownerPaused || automationExclusive) {
                         delay(settingsProvider().schedulerPollIntervalMs)
                         continue
                     }
@@ -2385,7 +2387,7 @@ class LocalAiExecutionScheduler(
                         // A foreground run can claim exclusivity after this
                         // batch was fetched. Never start another background
                         // model job once that barrier has been raised.
-                        if (automationExclusive || schedulerPaused) return@forEach
+                        if (automationExclusive || ownerPaused) return@forEach
                         if (launched >= launchSlots) {
                             return@forEach
                         }
@@ -2416,7 +2418,7 @@ class LocalAiExecutionScheduler(
                         // Core lease. Recheck at the actual admission point,
                         // registering the reservation before any model starts.
                         val job = synchronized(dispatchAdmission) {
-                            if (automationExclusive || schedulerPaused || activeJobs.containsKey(task.taskId)) null
+                            if (automationExclusive || ownerPaused || activeJobs.containsKey(task.taskId)) null
                             else scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                                 dispatcher.dispatch(task)
                             }.also { admitted ->

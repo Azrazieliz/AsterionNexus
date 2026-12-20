@@ -108,13 +108,37 @@ class InlineOwnershipTest(unittest.TestCase):
     def test_startup_and_owner_dispatch_wiring(self):
         self.assertIn('addColumnIfMissing(db, TABLE_TASK_QUEUE, "dispatch_owner", "INTEGER NOT NULL DEFAULT 0")', SCHEMA)
         start = SCHEDULER.split("class LocalAiExecutionScheduler(", 1)[1].split("fun pause()", 1)[0]
-        self.assertLess(start.index("queue.recoverInterruptedTasks()"), start.index("resume()"))
+        self.assertLess(start.index("ownerPaused = initialOwnerPause"), start.index("wake()"))
+        self.assertLess(start.index("queue.recoverInterruptedTasks()"), start.index("wake()"))
         loop = SCHEDULER.split("private fun launchSchedulerLoop()", 1)[1]
         self.assertNotIn("recoverInterruptedTasks()", loop)
         self.assertIn("taskDispatcher.dispatch(task, inlineArtwork = true)", MANAGER)
         self.assertIn("inlineArtwork = true", MANAGER.split("val task = if (inlineAutomation)", 1)[1].split("} else", 1)[0])
         self.assertIn("if (!AiTaskDispatchOwner.isBackground(task)) return false",
                       REPO.split("fun resumePausedTask(", 1)[1].split("fun retryTask(", 1)[0])
+
+
+    def test_owner_pause_survives_startup_and_automation_queue_wakes(self):
+        manager_start = MANAGER.split("fun initialize()", 1)[1].split("fun ", 1)[0]
+        self.assertIn("queueOwnerPreferences().all[QUEUE_OWNER_PAUSE]", manager_start)
+        self.assertIn("savedQueuePause != null && savedQueuePause != false", manager_start)
+        owner_pause = MANAGER.split("fun pauseQueue()", 1)[1].split("fun listInstallRuns", 1)[0]
+        self.assertIn("retainQueueOwnerPause(true)", owner_pause)
+        self.assertIn("queueOwnerPreferences().edit().putBoolean(QUEUE_OWNER_PAUSE, paused).commit()", owner_pause)
+        self.assertNotIn("repository.setSetting", owner_pause)
+        owner_resume = MANAGER.split("fun resumeQueue()", 1)[1].split("internal fun wakeQueue", 1)[0]
+        self.assertIn("retainQueueOwnerPause(false)", owner_resume)
+        release = SCHEDULER.split("fun resumeAfterAutomation()", 1)[1].split("fun resume()", 1)[0]
+        self.assertIn("wake()", release)
+        self.assertNotIn("ownerPaused", release)
+        self.assertNotIn("resume()", release)
+        wake = SCHEDULER.split("fun wake()", 1)[1].split("fun enqueue(", 1)[0]
+        self.assertIn("if (admitted) launchSchedulerLoop()", wake)
+        self.assertGreaterEqual(wake.count("ownerPaused || automationExclusive || schedulerStarted"), 2)
+        worker = (AI.parent.parent / "workers/SetupWorkers.kt").read_text()
+        startup = worker.split("class InitialSetupWorker(", 1)[1].split("class ModelDownloadWorker", 1)[0]
+        self.assertIn("StandaloneRuntime.wakeAiQueue()", startup)
+        self.assertNotIn("StandaloneRuntime.resumeAiQueue()", startup)
 
 
 if __name__ == "__main__":

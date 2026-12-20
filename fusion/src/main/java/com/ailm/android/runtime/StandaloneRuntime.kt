@@ -1990,6 +1990,11 @@ object StandaloneRuntime {
         return true
     }
 
+    internal fun wakeAiQueue() {
+        ensureInitialized()
+        localAiManager.wakeQueue()
+    }
+
     fun pauseAiQueueForAutomation() {
         ensureInitialized()
         localAiManager.pauseQueueForAutomation()

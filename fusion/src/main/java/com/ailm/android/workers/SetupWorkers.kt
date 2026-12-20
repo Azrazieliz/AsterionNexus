@@ -136,7 +136,7 @@ class InitialSetupWorker(
             delay(15_000L)
             StandaloneRuntime.detectAiHardwareProfile()
             StandaloneRuntime.validateLocalAiInfrastructure()
-            StandaloneRuntime.resumeAiQueue()
+            StandaloneRuntime.wakeAiQueue()
             Result.success()
         }.getOrElse { failure ->
             if (failure is CancellationException) throw failure
