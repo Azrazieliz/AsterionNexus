@@ -43,7 +43,8 @@ internal object GalleryRangePolicy{
         if(kind==MediaKind.FILE){
             if(count<32||format==null||!format.matchesPrefix(if(count==target)bytes else bytes.copyOf(count)))
                 throw AdapterException("Original does not match the selected format")
-        }else OriginalPayloadVerifier.verify(kind,count.toLong(),bytes,minOf(40,count))
+        }else OriginalPayloadVerifier.verify(kind,total.takeIf{it>0}?:count.toLong(),bytes,
+            minOf(OriginalPayloadVerifier.PREFIX_BYTES,count))
         input.reset()
         active()
         return count

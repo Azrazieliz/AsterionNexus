@@ -2,6 +2,7 @@ package com.azrael.pixivdumpsync
 
 import android.app.DownloadManager
 import android.content.Context
+import com.azrael.galleryflow.OriginalPayloadVerifier
 import java.io.EOFException
 import java.io.FileInputStream
 import java.io.IOException
@@ -45,15 +46,6 @@ internal object OriginalFileReceipt {
             if(i+22+comment==bytes.size)return true
         }
         return false
-    }
-    private fun avif(head:ByteArray,total:Long):Boolean{
-        if(head.size<16||!ascii(head,4,"ftyp"))return false
-        val extent=(0..3).fold(0L){n,i->(n shl 8) or (head[i].toLong() and 255L)}
-        if(extent<16L||extent>total||(extent-16L)%4L!=0L)return false
-        fun brand(offset:Int)=ascii(head,offset,"avif")||ascii(head,offset,"avis")
-        if(brand(8))return true
-        val visible=minOf(extent,head.size.toLong()).toInt()
-        return (16..(visible-4) step 4).any(::brand)
     }
     /** A complete simple WebP can be below the generic 64-byte floor.
      * Permit only a fully present RIFF with one complete image chunk here.
@@ -109,7 +101,7 @@ internal object OriginalFileReceipt {
             "jpg","jpeg" -> first(head,0xff,0xd8,0xff)
             "gif" -> ascii(head,0,"GIF87a") || ascii(head,0,"GIF89a")
             "webp" -> ascii(head,0,"RIFF") && ascii(head,8,"WEBP")
-            "avif" -> avif(head,total)
+            "avif" -> OriginalPayloadVerifier.avif(head,head.size,total)
             "mp4","m4a","m4v","mov" -> ascii(head,4,"ftyp")
             "webm","mkv" -> first(head,0x1a,0x45,0xdf,0xa3)
             "avi" -> ascii(head,0,"RIFF") && ascii(head,8,"AVI ")

@@ -98,7 +98,7 @@ internal class GalleryTransferJournal private constructor(
         // MessageDigest.clone is not required on Android. Rebuild only
         // this last, bounded chunk's continuation while verifying its hash.
         val tailDigest=MessageDigest.getInstance("SHA-256")
-        val prefix=ByteArray(40)
+        val prefix=ByteArray(OriginalPayloadVerifier.PREFIX_BYTES)
         var prefixSize=0
         val buf=ByteArray(128*1024)
         var valid=true
