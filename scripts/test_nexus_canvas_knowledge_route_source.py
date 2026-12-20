@@ -33,7 +33,8 @@ assert 'files.requireStudySelection(c,it)==pin' in reader and 'pr.isEmpty()||pr=
 assert 'getJSONObject("asterion.profile").getString("object")' in reader and 'data.optJSONObject("knowledgeRun")' in reader
 assert 'data.opt("schema")!="asterion.knowledge-run/1" || data.opt("tool")!=tool' in signed
 assert 'data.getJSONArray("originals").length()==0' in signed and 'meta.getJSONArray("dependencies").length()==0' in reader
-assert 'read(c,chosen.pin,producer.profile,project,s)==chosen' in signed
+assert 'NexusSignedTaskReader.readNative(c,chosen.pin,producer.profile,project,s,roles,::resolve)==chosen' in signed
+assert 'require(resolve(data,t,p,n)==chosen)' in signed
 assert 'NexusProgressiveCanvas.run(c,producer,chosen.direction,chosen.width,chosen.height' in signed
 assert 'signedSource=chosen.pin' in signed and 'record.put("signedTask"' in production
 assert "permit!=null&&NexusCorpusProtocol.sha.matches(permit)" in canvas
