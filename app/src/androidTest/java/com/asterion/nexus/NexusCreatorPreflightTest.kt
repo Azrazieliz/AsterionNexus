@@ -34,6 +34,7 @@ class NexusCreatorPreflightTest {
     @Test fun requiresAuthenticatedBytesAndReadOnlyNativeClosure(){
         val p=pin("K03")
         val structural=JSONObject().put("state","structurally-admissible")
+            .put("profile",p.profile).put("revision",p.revision).put("scope","content-and-native-action-bindings")
         assertEquals(ref,NexusCreatorPreflight.referenceProof(p,ref,capabilities(p),closure(p),structural).closure)
         val invalid=listOf("compute" to true,"tasks" to true,"authority" to "unsigned",
             "preservedBaselineSha256" to "bad","profile" to "K04")
@@ -43,5 +44,11 @@ class NexusCreatorPreflightTest {
         bad.getJSONObject("report").put("physicalBytes",p.bytes+1)
         assertTrue(runCatching{NexusCreatorPreflight.referenceProof(p,ref,capabilities(p),bad,structural)}.isFailure)
         assertTrue(runCatching{NexusCreatorPreflight.referenceProof(p,ref,capabilities(p),closure(p),JSONObject())}.isFailure)
+        val incomplete=JSONObject(structural.toString()).put("state","incomplete")
+        assertTrue(runCatching{NexusCreatorPreflight.referenceProof(p,ref,capabilities(p),closure(p),incomplete)}
+            .exceptionOrNull() is NexusCreatorPreflight.IncompleteDerivative)
+        assertFalse(runCatching{NexusCreatorPreflight.referenceProof(p,ref,
+            capabilities(p).put("authority","Unsigned"),closure(p),incomplete)}
+            .exceptionOrNull() is NexusCreatorPreflight.IncompleteDerivative)
     }
 }

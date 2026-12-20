@@ -22,6 +22,8 @@ assert 'files.requireStudySelection(c,r)==pin' in gate
 assert 'cap.get("preservedBaselineSha256")==pin.sha' in gate
 assert 'report.getLong("ignoredTailBytes")==0L' in gate
 assert 'query("derivativeValidate")' in gate
+assert 'derivative.get("profile")==pin.profile&&derivative.get("revision")==pin.revision' in gate
+assert 'if(derivative.get("state")=="incomplete")throw IncompleteDerivative()' in gate
 assert 'require(p.same(row,current()))' in gate
 assert 'getJSONObject("discovery").getJSONObject("knowledgeProducer")' in gate
 assert 'integrated.retainedBinding(c,"E09",origin.getString("sha256"))' in gate
