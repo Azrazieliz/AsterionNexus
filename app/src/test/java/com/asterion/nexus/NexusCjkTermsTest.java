@@ -41,6 +41,14 @@ public class NexusCjkTermsTest {
         assertFalse(actual.text.contains("c304b"));
         assertEquals("一か한",actual.scripts);
     }
+    @Test public void aSinglePrivateLibraryLetterUsesExistingCjkUnigrams(){
+        for(String word:Arrays.asList("猫","あ","ア","한","𠮷")){
+            assertTrue(word,NexusCjkTerms.singleLibraryLetter(word));
+            assertEquals("c"+Integer.toHexString(word.codePointAt(0)),NexusCjkTerms.query(word));
+        }
+        for(String unsupported:Arrays.asList(null,""," ","A","1","%","。","・","猫犬","\uD842"))
+            assertFalse(unsupported,NexusCjkTerms.singleLibraryLetter(unsupported));
+    }
     @Test public void ftsSyntaxNeverPassedThrough(){
         String q=NexusCjkTerms.query("漢 OR * \"字\"");
         assertTrue(q.matches("[a-z0-9 ]+"));

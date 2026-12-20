@@ -57,6 +57,20 @@ internal object LocalModelEligibility {
             .filterValues { it.isNotEmpty() }
     }
 
+    /** Re-delivery of a completed download is not a new package selection.
+     * The archive hash can differ from its verified runtime artifact hash. */
+    fun currentDownloadReceipt(model: AiModelDescriptor, run: AiInstallRunRecord): Boolean {
+        val sha = Regex("[0-9a-f]{64}")
+        return run.action == "download" && run.status == "succeeded" && model.installed &&
+            run.modelId == model.modelId && run.version == model.version && run.sourceUri == model.sourceUri &&
+            run.startedAtMs > 0L && model.updatedAtMs in run.startedAtMs..run.finishedAtMs &&
+            model.installPath.isNotBlank() && run.details["artifact_path"] == model.installPath &&
+            sha.matches(run.expectedHash) && sha.matches(run.actualHash) &&
+            model.metadata["package_hash_sha256"] == run.expectedHash &&
+            model.metadata["artifact_hash_sha256"] == run.actualHash &&
+            model.hashSha256 == run.actualHash
+    }
+
     fun currentVerification(model: AiModelDescriptor, run: AiInstallRunRecord?): Boolean {
         if (run == null || run.action != "verify" || run.status != "succeeded" ||
             run.modelId != model.modelId || run.version != model.version ||

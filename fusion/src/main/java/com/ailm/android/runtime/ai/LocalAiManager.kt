@@ -981,6 +981,20 @@ class LocalAiManager(
         }
     }
 
+    private fun ownsDownloadInstallPath(installId: String, path: String): Boolean? {
+        if (path.isBlank()) return false
+        return try {
+            val root = File(appContext.filesDir, "model-packages").canonicalFile
+            val installation = File(root, installId).canonicalFile
+            installation.parentFile == root && installation.name == installId &&
+                File(path).canonicalPath.startsWith(installation.path + File.separator)
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     fun downloadRegisteredModel(installId: String): Map<String, Any> {
         ensureInitialized()
         val run = repository.getInstallRun(installId)
@@ -988,6 +1002,30 @@ class LocalAiManager(
         if (run.action != "download") {
             return mapOf("ok" to false, "message" to "Install run is not a model download", "retryable" to false)
         }
+
+        val installed = repository.getModel(run.modelId, run.version)
+        val ownsInstalledPath = if (installed?.installed == true)
+            ownsDownloadInstallPath(run.installId, installed.installPath) else false
+        if (run.status == "succeeded") {
+            // Android can retry after the exact package and journal were
+            // committed but before the worker delivered Result.success().
+            // Re-importing the raw file under this same ID rejects the existing
+            // directory, and the importer's cleanup could delete that model.
+            if (installed != null && ownsInstalledPath == true && LocalModelEligibility.currentDownloadReceipt(installed, run) &&
+                modelArtifactsPresent(installed) &&
+                repository.getModel(run.modelId, run.version) == installed && repository.getInstallRun(installId) == run) {
+                return mapOf("ok" to true, "status" to "already_installed", "install_id" to run.installId,
+                    "model" to installed.toMap())
+            }
+            return mapOf("ok" to false, "status" to "installed_receipt_unconfirmed", "retryable" to false,
+                "message" to "This download already finished. Check the current installed model before retrying.")
+        }
+        // Older versions could register the package before finishing the
+        // install journal. Never reopen or delete that published directory.
+        if (ownsInstalledPath != false) return mapOf(
+            "ok" to false, "status" to "installed_receipt_unconfirmed", "retryable" to false,
+            "message" to "The installed files were retained. Check the exact model in Models before retrying.",
+        )
 
         return runCatching {
             val downloaded = downloadPackage(run)

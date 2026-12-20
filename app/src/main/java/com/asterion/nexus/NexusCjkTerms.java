@@ -24,6 +24,13 @@ public final class NexusCjkTerms {
     public static boolean contains(String value){
         return value!=null&&value.codePoints().anyMatch(NexusCjkTerms::cjk);
     }
+    /** One written character can be a whole private Library word/title.
+     * Only letters already eligible for the CJK unigram index qualify. */
+    static boolean singleLibraryLetter(String value){
+        if(value==null||value.isEmpty()||value.codePointCount(0,value.length())!=1)return false;
+        int cp=value.codePointAt(0);
+        return Character.isLetter(cp)&&cjk(cp);
+    }
     /** Language evidence uses actual observed characters, not the
      * potentially truncated posting list. At most one per script. */
     static final class Scripts {
