@@ -18,7 +18,7 @@ internal object NexusProviderDispatch {
             pairs.toMap()["lang"]=="en"&&pairs.toMap()["format"]=="epub"&&
             pairs.toMap()["page"].orEmpty().isNotBlank()
     }
-    fun route(url:String,area:String,kind:String,filename:String?,queued:Boolean):Route {
+    fun route(url:String,area:String,kind:String,filename:String?,queued:Boolean,recordedOrigin:String?=null):Route {
         if(queued)return Route.ALREADY_TRACKED
         if(url.startsWith("magnet:?",true))return Route.TORRENT
         val uri=URI(url)
@@ -34,11 +34,15 @@ internal object NexusProviderDispatch {
         val actual=if(exact==null)area else SelectedOriginalDestination.areaForName(exact,area)
             ?:error("Choose a specialist category for this original archive")
         if(actual=="COSPLAY"||exact==null&&ApprovedCosplayActions.isApprovedSelection(url))return Route.GALLERY
+        // The selected original may live on a neutral CDN. Its retained
+        // publisher still excludes picture-only records from all video lanes.
+        // This is a denial check, not a way to authorize a different origin.
+        val pictureOrigin=RegistrationMedia.pictureOnlyPublisher(recordedOrigin)
         if(exact!=null){
             // A signed URL with a known file suffix is still a file, even
             // when the public server-side URL-import policy rejects its token.
             if(RegistrationMedia.videoArea(actual)){
-                require(RegistrationMedia.mayUseModule(url,actual)){RegistrationMedia.PICTURE_WEBSITE}
+                require(!pictureOrigin&&RegistrationMedia.mayUseModule(url,actual)){RegistrationMedia.PICTURE_WEBSITE}
                 // VideoDb stores a whole original, not an excerpt. Do not
                 // silently strip an owner-visible fragment at normalization.
                 require(uri.rawFragment==null){"Choose the complete video file, not a fragment."}
@@ -51,12 +55,12 @@ internal object NexusProviderDispatch {
         if(actual=="BOOKS"&&kind.equals("epub",true)&&wikiEpub(uri,filename))return Route.PUBLIC_FILE
         if(actual=="COMICS")return Route.COMIC_SERIES
         if(actual=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL
-        require(!RegistrationMedia.pictureResult(url)||!RegistrationMedia.videoArea(actual)){
+        require(!RegistrationMedia.videoArea(actual)||!pictureOrigin&&!RegistrationMedia.pictureResult(url)){
             RegistrationMedia.PICTURE_WEBSITE
         }
         if(SelectedVideoRouter.isSelectedVideo(actual,url,kind))return Route.NATIVE_VIDEO
         if(kind=="video"||actual=="VIDEOS"){
-            require(!RegistrationMedia.pictureOnlyPublisher(url)){RegistrationMedia.PICTURE_WEBSITE}
+            require(!pictureOrigin&&!RegistrationMedia.pictureOnlyPublisher(url)){RegistrationMedia.PICTURE_WEBSITE}
             return Route.WEB_VIDEO
         }
         require(actual in ModuleOriginalAgents.MODULES||actual in setOf("KOIKATSU","GALLERY","VIDEO")){"No supported acquisition category"}

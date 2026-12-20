@@ -1410,7 +1410,7 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
         return AdaptiveProviderActions.acquire(activity, source, url, item.title)
     if (AdultGalleryActions.isAlbum(source, url))
         return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
-    val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued)
+    val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued,recordedOrigin=source)
     when(plan){
         NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."
         NexusProviderDispatch.Route.TORRENT->{
