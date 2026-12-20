@@ -1,0 +1,24 @@
+name: Nexus integrated offline regressions
+on:
+  push:
+    branches: [dot/nexus-release-source-check-20261220]
+permissions:
+  contents: read
+jobs:
+  source-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retained signer and in-place version checks
+        run: python3 scripts/test_nexus_first_release_signing.py -v
+      - name: Runtime admission fixtures and syntax
+        run: |
+          bash -n scripts/build_asterion_runtime.sh
+          python3 scripts/test_admit_asterion_runtime.py -v
+      - name: Exact original SQLite lease and retry
+        run: python3 scripts/test_nexus_remote_import_revision.py -v
+      - name: Selected cut lifecycle wiring
+        run: node scripts/test_nexus_animation_selection_scope.mjs
