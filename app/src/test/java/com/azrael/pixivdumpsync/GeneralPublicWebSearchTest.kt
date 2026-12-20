@@ -227,6 +227,35 @@ class GeneralPublicWebSearchTest {
         assertEquals(listOf(first,second),page.hits.map{it.url})
     }
 
+    @Test fun explicitPublicWebFindsAOneCharacterJapaneseTitleWithoutEnrollingAWatch(){
+        val query="猫"
+        val first="https://publisher.example/journal/cats"
+        val second="https://publisher.example/journal/catalogue"
+        val requested=mutableListOf<String>()
+        fun page(ordinal:Long,publisher:String,next:Boolean)=
+            KeywordSources.readGeneralWeb(query,ordinal){url,rss->
+                assertFalse(rss)
+                requested+=url
+                "<li class=b_algo><h2><a href='$publisher'>猫</a></h2></li>"+
+                    if(next) "<a class=sb_pagN href='?q=%E7%8C%AB&amp;first=11'>Next</a>" else ""
+            }
+        val start=NexusPublicWebAction(query,1)
+        val initial=page(start.first,first,true)
+        val more=checkNotNull(start.after(initial))
+        val final=page(more.first,second,false)
+        assertEquals(listOf(1L,11L).map{
+            "https://www.bing.com/search?q=%E7%8C%AB&adlt=strict&count=30&first=$it"
+        },requested)
+        assertEquals(listOf(first,second),more.merge(start.merge(emptyList(),initial),final).map{it.web})
+        assertNull(more.after(final))
+        assertFalse(AsterionSearchHub.watchable(query))
+        for(invalid in listOf(" ","?","猫 https://example.com/private","猫 %253Fsig%253Dx")){
+            assertThrows(IllegalArgumentException::class.java){
+                KeywordSources.generalWebIndexUrl(invalid,0)
+            }
+        }
+    }
+
     @Test fun noVideoOrRegisteredProviderFilter(){
         val url=KeywordSources.generalWebIndexUrl("open source astronomy",2)
         assertTrue(url.contains("q=open+source+astronomy&"))

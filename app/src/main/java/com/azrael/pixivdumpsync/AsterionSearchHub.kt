@@ -66,6 +66,11 @@ object AsterionSearchHub {
         return !privateLocator.containsMatchIn(inspected)&&!inspected.any{it.isISOControl()}&&
             escape.findAll(inspected).none{it.groupValues[1].toInt(16)<128}
     }
+    /** A single letter or ideograph can be a meaningful manually submitted
+     * Public web query. Do not use this one-shot rule for provider watches. */
+    internal fun publicWebQuery(term:String)=term==term.trim()&&publicDraft(term)&&
+        (term.length>=2||term.singleOrNull()?.isLetterOrDigit()==true)
+
     internal fun watchable(term:String)=term==term.trim()&&term.length in 2..180&&publicDraft(term)
 
     internal data class Found(val title:String,val url:String,val source:String,
