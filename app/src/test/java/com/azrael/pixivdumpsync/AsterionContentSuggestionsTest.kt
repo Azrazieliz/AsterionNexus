@@ -42,6 +42,32 @@ class AsterionContentSuggestionsTest {
             feedback=listOf(chosen)).single()
         assertEquals("Related to a suggestion you preferred",preference.reason)
     }
+    @Test fun aPrivatePhraseNeverJoinsSeparateCreatorCreditsOrUnrelatedWords(){
+        val split=IndexedItem("https://publisher.example/split","Evening study",null,
+            "https://publisher.example/","ARTWORK","image",1L,false,creators=listOf("Tina Ray","Mika Ito"))
+        val notAdjacent=split.copy(url="https://publisher.example/distant",title="Tina and Naomi Ito",creators=emptyList())
+        val exact=split.copy(url="https://publisher.example/exact",creators=listOf("ＴＩＮＡ・ＩＴＯ"))
+        val inTitle=split.copy(url="https://publisher.example/title",title="Tina Ito retrospective",creators=emptyList())
+        val byUrl=AsterionContentSuggestions.rankDiscovery(listOf(split,notAdjacent,exact,inTitle),
+            emptyList(),emptyList(),personal=listOf("Tina Ito")).associateBy{it.url}
+        for(item in listOf(split,notAdjacent)){
+            assertEquals(0,byUrl.getValue(item.url).relevance)
+            assertFalse(byUrl.getValue(item.url).reason.contains("Your interests"))
+        }
+        for(item in listOf(exact,inTitle)){
+            val pick=byUrl.getValue(item.url)
+            assertTrue(pick.relevance>0)
+            assertEquals("Your interests: Tina Ito",pick.reason)
+            assertEquals(item,pick.observation)
+        }
+        val watched=split.copy(discoveryQuery="Evening study")
+        val unrelatedInterest=AsterionContentSuggestions.rankDiscovery(listOf(watched),emptyList(),emptyList(),
+            personal=listOf("Tina Ito")).single()
+        assertTrue(unrelatedInterest.relevance>0)
+        assertEquals("Related to your search: Evening study",unrelatedInterest.reason)
+        assertEquals(watched,unrelatedInterest.observation)
+    }
+
     @Test fun privateInterestEditorRejectsTheWholeInvalidList(){
         for(value in listOf("Moon, https://private.example/file","Moon, videos",
             "tokyo; %68ttps%3A%2F%2Fprivate.test", "a".repeat(121),
