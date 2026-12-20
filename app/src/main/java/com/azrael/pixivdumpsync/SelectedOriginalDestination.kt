@@ -17,6 +17,19 @@ internal object SelectedOriginalDestination {
         val parsed=AdaptiveProviderUrl.parse(url)?:return null
         return parsed.pathSegments.lastOrNull()?.takeIf{TeraBoxRemoteOriginals.hasKnownFileExtension(it)}
     }
+    /** A catalogue label can rename an original, not change its named format.
+     * Extensionless routes keep their reviewed names and all payload checks. */
+    fun filenameForSelection(address:String,reported:String?,fallback:String):String{
+        val candidate=reported?.takeIf{it.isNotBlank()}
+        val exact=exactFilename(address)?:return candidate?:fallback
+        fun suffix(name:String):String {
+            val value=name.lowercase(Locale.ROOT)
+            return listOf("model3.json","motion3.json","physics3.json").firstOrNull{value.endsWith("."+it)}
+                ?:value.substringAfterLast('.',missingDelimiterValue="").let{if(it=="jpeg")"jpg" else it}
+        }
+        return candidate?.takeIf{suffix(it)==suffix(exact)}?:exact
+    }
+
     fun areaForName(filename:String,requested:String):String?{
         val area=requested.uppercase(Locale.ROOT)
         val name=filename.lowercase(Locale.ROOT)

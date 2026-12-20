@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
@@ -587,19 +588,42 @@ object KeywordSources {
     // URLs here were already checked, with any tracker wrapper unwrapped.
     internal fun publicPageKey(url:String):String=url
 
+    private fun sponsored(node:Element)=node.hasClass("b_ad")||node.hasClass("b_sponsored")
+
+    /** The publisher can wrap the heading or be linked inside it. Resolve
+     * only the unambiguous heading destination, never the first nearby
+     * anchor (feedback, sitelinks, tracking or another nested result). */
+    private fun organicHeadline(card:Element):Pair<String,String>?{
+        val candidates=linkedMapOf<String,String>()
+        for(heading in card.select("h2")){
+            val ancestors=heading.parents().takeWhile{it!==card}
+            if(sponsored(heading)||ancestors.any{it.hasClass("b_algo")||sponsored(it)})continue
+            val inside=heading.select("a[href]").filterNot(::sponsored)
+            val wrapper=ancestors.firstOrNull{it.tagName()=="a"&&it.hasAttr("href")}
+            if(inside.size>1||inside.isNotEmpty()&&wrapper!=null)return null
+            val link=inside.singleOrNull()?:wrapper?:continue
+            val address=link.attr("href").trim()
+            val title=if(link===wrapper)heading.text() else link.text()
+            if(address.isNotEmpty()&&title.isNotBlank())candidates.putIfAbsent(address,title)
+        }
+        return candidates.entries.singleOrNull()?.let{it.key to it.value}
+    }
+
     private fun organicLinks(doc:Document,base:String,rss:Boolean):List<RankedHit>{
         val hits=linkedMapOf<String,RankedHit>()
         for(node in doc.select(if(rss)"rss > channel > item" else PUBLIC_ORGANIC).take(60)){
-            if(!rss&&(node.hasClass("b_ad")||node.hasClass("b_sponsored")))continue
-            val link=node.selectFirst(if(rss)"link" else "h2 a[href]")?:continue
+            if(!rss&&(sponsored(node)||node.parents().any(::sponsored)))continue
+            val (raw,caption)=if(rss){
+                val link=node.selectFirst("link")?:continue
+                link.text().trim() to node.selectFirst("title")?.text().orEmpty()
+            }else organicHeadline(node)?:continue
             // Jsoup's URL normalization can discard user-info before
             // validation. Resolve the literal attribute using URI instead,
             // so malformed or credential-bearing destinations fail closed.
-            val raw=if(rss)link.text().trim() else link.attr("href").trim()
             if(raw.isEmpty())continue
             val resolved=runCatching{URI(base).resolve(URI(raw)).toString()}.getOrNull()?:continue
             val url=generalPublisherUrl(resolved)?:continue
-            val title=(if(rss)node.selectFirst("title")?.text() else link.text()).orEmpty().trim().take(220)
+            val title=caption.trim().take(220)
             if(title.isBlank()||title.any{it.isISOControl()})continue
             val snippet=node.selectFirst(if(rss)"description" else ".b_caption p,.compText")?.text().orEmpty().take(400)
             hits.putIfAbsent(publicPageKey(url),RankedHit(title,url,"Public web index",snippet))

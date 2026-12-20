@@ -2254,6 +2254,7 @@ class LocalAiExecutionScheduler(
 ) {
     private val schedulerMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val dispatchAdmission = Any()
 
     @Volatile
     private var schedulerPaused = false
@@ -2276,7 +2277,7 @@ class LocalAiExecutionScheduler(
         schedulerPaused = true
     }
 
-    fun pauseForAutomation() {
+    fun pauseForAutomation() = synchronized(dispatchAdmission) {
         automationExclusive = true
         schedulerPaused = true
     }
@@ -2429,13 +2430,19 @@ class LocalAiExecutionScheduler(
                             DependencyState.READY -> Unit
                         }
 
-                        val job = scope.launch {
-                            dispatcher.dispatch(task)
-                        }
-                        activeJobs[task.taskId] = job
-                        job.invokeOnCompletion {
-                            activeJobs.remove(task.taskId)
-                        }
+                        // Dependency lookup can outlast acquisition of the
+                        // Core lease. Recheck at the actual admission point,
+                        // registering the reservation before any model starts.
+                        val job = synchronized(dispatchAdmission) {
+                            if (automationExclusive || schedulerPaused || activeJobs.containsKey(task.taskId)) null
+                            else scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                dispatcher.dispatch(task)
+                            }.also { admitted ->
+                                activeJobs[task.taskId] = admitted
+                                admitted.invokeOnCompletion { activeJobs.remove(task.taskId, admitted) }
+                            }
+                        } ?: return@forEach
+                        job.start()
                         launched += 1
                     }
 
@@ -2454,10 +2461,11 @@ class LocalAiExecutionScheduler(
     }
 
     private fun cleanupInactiveJobs() {
-        val finishedTaskIds = activeJobs.entries
-            .filter { (_, job) -> !job.isActive }
-            .map { (taskId, _) -> taskId }
-        finishedTaskIds.forEach { activeJobs.remove(it) }
+        // A reserved lazy job, or a cancelled job still unwinding native
+        // work, is not idle. Remove only the exact completed reservation.
+        activeJobs.forEach { (taskId, job) ->
+            if (job.isCompleted) activeJobs.remove(taskId, job)
+        }
     }
 
     private fun resolveDependencyState(task: AiTaskRecord): DependencyState {

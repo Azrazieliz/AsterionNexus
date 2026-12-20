@@ -92,7 +92,7 @@ internal object TeraBoxRemoteOriginals {
 
 internal class TeraBoxRemoteQueue(ctx:Context):
     SQLiteOpenHelper(ctx.applicationContext,
-        "asterion_terabox_remote_originals.sqlite",null,3) {
+        "asterion_terabox_remote_originals.sqlite",null,4) {
     private val app=ctx.applicationContext
     private fun scope()=NduSettings.currentAccountScope(app)
 
@@ -111,7 +111,14 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                        val state:String,val error:String?,val updatedAt:Long,
                        val accountScope:String="",val destination:String="",val receiptPath:String?=null,
                        val receiptSize:Long=0,val taskId:String?=null,
-                       val loginRecovery:Int=0,val storedState:String=state)
+                       val loginRecovery:Int=0,val storedState:String=state,
+                       val receiptFsId:Long=0,val receiptModified:Long=0,val receiptMd5:String?=null,
+                       val receiptBrowser:String?=null){
+        fun exactRevision(browser:String?)=if(state=="VERIFIED")
+            NduRemoteImportProof.retained(browser,receiptBrowser,receiptPath,receiptSize,
+                receiptFsId,receiptModified,receiptMd5)
+            else null
+    }
     fun stateForId(id:String):String?{
         if(!id.matches(Regex("[0-9a-f]{64}")))return null
         return readableDatabase.rawQuery(
@@ -144,12 +151,14 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         val where=if(states.isEmpty())"" else " AND ("+displayState+") IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
             "SELECT id,category,filename,("+displayState+"),last_error,updated_at,account_scope,destination,"+
-                "CASE WHEN state='VERIFIED' AND "+receiptEvidence+" THEN remote_path END,remote_size,task_id,login_recovery,state "+
+                "CASE WHEN state='VERIFIED' AND "+receiptEvidence+" THEN remote_path END,remote_size,task_id,login_recovery,state,"+
+                "remote_fs_id,remote_modified,remote_md5,remote_browser_scope "+
                 "FROM remote_originals WHERE state!='CANCELLED' AND account_scope IN ("+
                 scopes.joinToString(","){"?"}+")"+where+" ORDER BY updated_at DESC,id LIMIT ?",
             (scopes+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
             while(c.moveToNext())found.add(Display(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
-                c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getLong(9),c.getString(10),c.getInt(11),c.getString(12)))
+                c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getLong(9),c.getString(10),
+                c.getInt(11),c.getString(12),c.getLong(13),c.getLong(14),c.getString(15),c.getString(16)))
         }
         return found
     }
@@ -257,6 +266,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             remote_path TEXT,
             remote_size INTEGER,
             remote_fs_id INTEGER,
+            remote_modified INTEGER NOT NULL DEFAULT 0,
+            remote_md5 TEXT,
+            remote_browser_scope TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             login_recovery INTEGER NOT NULL DEFAULT 0,
@@ -265,9 +277,12 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         db.execSQL("CREATE INDEX remote_original_state ON remote_originals(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-        check(new==3&&old in 1..2){"Unknown cloud queue migration $old -> $new"}
-        if(old==2){
-            db.execSQL("ALTER TABLE remote_originals ADD COLUMN login_recovery INTEGER NOT NULL DEFAULT 0")
+        check(new==4&&old in 1..3){"Unknown cloud queue migration $old -> $new"}
+        if(old>=2){
+            if(old==2)db.execSQL("ALTER TABLE remote_originals ADD COLUMN login_recovery INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_modified INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_md5 TEXT")
+            db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_browser_scope TEXT")
             return
         }
         db.execSQL("ALTER TABLE remote_originals RENAME TO remote_originals_legacy")
@@ -353,7 +368,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     @Synchronized private fun update(account:String,id:String,state:String,taskId:String?=null,
                                     receipt:NduRemoteReceipt?=null,
                                     error:String?=null,attempt:Int=0,
-                                    retryAfter:Long=0L){
+                                    retryAfter:Long=0L,receiptBrowser:String?=null){
         writableDatabase.update("remote_originals",ContentValues().apply{
             put("state",state);put("retry_after",retryAfter)
             put("attempts",attempt);put("updated_at",System.currentTimeMillis())
@@ -364,6 +379,11 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 put("remote_path",receipt.path)
                 put("remote_size",receipt.size)
                 put("remote_fs_id",receipt.fsId)
+                if(receiptBrowser!=null){
+                    put("remote_browser_scope",receiptBrowser)
+                    put("remote_modified",receipt.remoteModifiedSeconds)
+                    put("remote_md5",receipt.remoteMd5)
+                }
             }
         },"id=? AND account_scope=?",arrayOf(id,account))
     }
@@ -395,7 +415,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             val list=pending(limit,account)
             if(list.isEmpty()||cancelled())continue
             val cloud=try{
-                lease?.let{com.openlocal.office.core.FgTeraboxClient.forScope(ctx,it.browserScope).also{client->client.requireScope(it.browserScope)}}
+                lease?.let{com.openlocal.office.core.FgTeraboxClient.forScope(ctx,it.browserScope).also{client->
+                    check(client.sameAuthorizedSession(it.browserScope,it.token)){"Browsing and upload accounts no longer match"}
+                }}
             }catch(_:Exception){continue}
             val client=NduTeraboxClient(lease?.token?:session!!.token,lease?.host?:NduSettings.domain(ctx))
             try{client.connect()}catch(rejected:NduTeraboxClient.SessionRejected){
@@ -475,17 +497,24 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                             attempt=job.attempts,
                             retryAfter=System.currentTimeMillis()+60_000L)
                     }else{
-                        if(cloud!=null&&lease!=null){
-                            cloud.requireScope(lease.browserScope)
-                            val bytes=minOf(4096L,receipt.size).toInt()
-                            check(cloud.readRange(receipt.path,0,bytes).size==bytes){
+                        val exact=if(cloud!=null&&lease!=null){
+                            check(cloud.sameAuthorizedSession(lease.browserScope,lease.token)){
+                                "Browsing and upload accounts no longer match"
+                            }
+                            val selection=NduRemoteImportProof.pin(receipt,cloud.selectedFileDetails(receipt.path))
+                            val bytes=minOf(4096L,selection.size).toInt()
+                            check(cloud.readRange(selection.path,0L,bytes,selection.size,selection).size==bytes){
                                 "Matching TeraBox original cannot be reopened"
                             }
-                            cloud.requireScope(lease.browserScope)
-                        }
+                            selection.requireDetails(cloud.selectedFileDetails(selection.path))
+                            check(cloud.sameAuthorizedSession(lease.browserScope,lease.token)){
+                                "Browsing and upload accounts no longer match"
+                            }
+                            receipt.copy(remoteModifiedSeconds=selection.modified/1000L,remoteMd5=selection.md5)
+                        }else receipt
                         if(cancelled())break
                         update(account,job.id,"VERIFIED",job.taskId,
-                            receipt=receipt,attempt=job.attempts)
+                            receipt=exact,attempt=job.attempts,receiptBrowser=lease?.browserScope)
                         submitted=(submitted-1).coerceAtLeast(0)
                     }
                 }catch(e:Exception){

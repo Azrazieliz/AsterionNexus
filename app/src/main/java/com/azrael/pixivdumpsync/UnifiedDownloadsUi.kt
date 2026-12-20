@@ -1076,9 +1076,10 @@ object UnifiedDownloadsUi {
                 val account=accounts[record.accountScope]
                 val loginHeld=record.state=="HELD"&&record.loginRecovery!=0
                 val mappingNeeded=nexus&&record.state=="HELD"&&record.destination.isBlank()&&record.error!=null&&!loginHeld
-                val saved=if(nexus&&record.state=="VERIFIED"&&account!=null&&record.receiptPath!=null)
-                    com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,record.receiptPath,record.receiptSize).toString()
-                    else null
+                val browser=account?.browserScope
+                val saved=if(nexus&&browser!=null)record.exactRevision(browser)?.let{revision->
+                    com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountSelection(browser,revision).toString()
+                }else null
                 val mime=com.openlocal.office.core.FgTeraboxClient.mime(record.filename)
                 val state=when(record.state){
                     "VERIFIED"->State.DONE
@@ -1088,7 +1089,11 @@ object UnifiedDownloadsUi {
                     else->State.QUEUED
                 }
                 val info=when(record.state){
-                    "VERIFIED"->"TeraBox remote file confirmed"
+                    "VERIFIED"->when{
+                        nexus&&record.receiptBrowser==null->"Import history kept. Exact original revision was not recorded."
+                        nexus&&saved==null->"Saved original is unavailable for this account."
+                        else->"TeraBox remote file confirmed"
+                    }
                     "SUBMITTED"->"TeraBox remote import accepted; verification pending"
                     "ERROR"->record.error?:"Cloud import failed"
                     "PAUSED"->"Cloud request paused"

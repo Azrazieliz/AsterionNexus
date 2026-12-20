@@ -58,4 +58,22 @@ class NexusProviderDispatchTest {
             NexusProviderDispatch.route(original+"#t=45","VIDEOS","video",null,false)
         }
     }
+
+    @Test fun staleCatalogueFilenameCannotTurnAnImageIntoAVideoDownload(){
+        val routing=com.azrael.pixivdumpsync.SelectedOriginalDestination
+        val url="https://media.example.org/Art/original%20page.webp?token=redacted"
+        val stale="Stale title.mp4"
+        assertEquals(NexusProviderDispatch.Route.PUBLIC_FILE,
+            NexusProviderDispatch.route(url,"VIDEOS","video",stale,false))
+        assertEquals(NexusProviderDispatch.Route.PUBLIC_FILE,
+            NexusProviderDispatch.route(url,"VIDEOS","torrent","Stale title.torrent",false))
+        val filename=routing.filenameForSelection(url,stale,"Fallback")
+        assertEquals("original page.webp",filename)
+        assertEquals("ARTWORK",routing.areaForName(filename,"VIDEOS"))
+        assertEquals("Curated title.WEBP",routing.filenameForSelection(url,"Curated title.WEBP","Fallback"))
+        assertEquals("download.epub",routing.filenameForSelection(
+            "https://example.org/download.epub","Page.jpg","Fallback"))
+        assertEquals("Collected edition.epub",routing.filenameForSelection(
+            "https://ws-export.wmcloud.org/?lang=en&format=epub&page=Example","Collected edition.epub","Fallback"))
+    }
 }

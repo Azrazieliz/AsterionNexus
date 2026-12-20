@@ -527,10 +527,12 @@ object NexusFileDetails {
             body.addView(android.widget.Button(activity).apply{
                 text="Offline translation & book tools"
                 setOnClickListener{
-                    closeSheet()
                     NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
-                        showInternal(activity,NexusLibraryProvider.uriForItem(activity,item),
-                            item.mime,item.displayName,open)
+                        if(visible()){
+                            closeSheet()
+                            showInternal(activity,NexusLibraryProvider.uriForItem(activity,item),
+                                item.mime,item.displayName,open)
+                        }
                     }
                 }
             })

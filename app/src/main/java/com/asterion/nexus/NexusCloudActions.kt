@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.widget.*
 import com.azrael.pixivdumpsync.AppPower
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.asterion.nexus.NexusCloudTreeActions.literal
 import java.util.concurrent.Executors
@@ -101,9 +102,23 @@ object NexusCloudActions {
                 progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{stop.set(true);future.cancel(true);progress.dismiss()}
             }.show()
     }
+    /** File Details can also be opened from old path-and-size links. A fresh
+     * lookup there would identify today's occupant, not the book the owner saw. */
+    internal fun selectedBookRevision(uri:Uri):FgCloudRevision.Selection?=runCatching{
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        FgTeraboxDocumentsProvider.revisionForUri(uri)?.takeIf{
+            it.path==file.path&&it.size>0L&&it.size==file.size
+        }
+    }.getOrNull()
+
     /** Open the same existing processing tools for an exact cloud original.
      * Hashing is streamed and cancellable; the file is not pinned or exported. */
     fun withVerifiedOriginal(a:Activity,uri:Uri,title:String,mime:String,complete:(NexusRegistry.Item)->Unit){
+        if(!active(a))return
+        if(selectedBookRevision(uri)==null){
+            error(a,"Refresh the TeraBox folder and reopen this book. This selection has no exact file revision.")
+            return
+        }
         val stop=java.util.concurrent.atomic.AtomicBoolean(false)
         val progress=AlertDialog.Builder(a).setTitle("Preparing cloud original")
             .setMessage("Checking existing file identity").setCancelable(false)

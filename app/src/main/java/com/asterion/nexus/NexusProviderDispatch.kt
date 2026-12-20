@@ -25,12 +25,12 @@ internal object NexusProviderDispatch {
         require(uri.scheme.equals("https",true)&&uri.userInfo==null&&uri.host!=null){"Invalid selected HTTPS source"}
         val path=uri.path.orEmpty().lowercase(Locale.ROOT)
         if(path.endsWith(".torrent"))return Route.TORRENT
-        if(kind.equals("torrent",true)||filename.orEmpty().endsWith(".torrent",true)){
+        val exact=SelectedOriginalDestination.exactFilename(url)
+        if(exact==null&&(kind.equals("torrent",true)||filename.orEmpty().endsWith(".torrent",true))){
             // A result without a concrete descriptor is not an automatic transfer.
             // The donor's metadata resolver opens the actual selection flow.
             return Route.TORRENT
         }
-        val exact=SelectedOriginalDestination.exactFilename(url)
         val actual=if(exact==null)area else SelectedOriginalDestination.areaForName(exact,area)
             ?:error("Choose a specialist category for this original archive")
         if(actual=="COSPLAY"||exact==null&&ApprovedCosplayActions.isApprovedSelection(url))return Route.GALLERY

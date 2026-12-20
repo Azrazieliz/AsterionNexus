@@ -1440,7 +1440,8 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
             return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
         }
         NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL->{
-            val suggested=item.filename ?: Uri.parse(url).lastPathSegment ?: item.title
+            val suggested=com.azrael.pixivdumpsync.SelectedOriginalDestination.filenameForSelection(
+                url,item.filename,Uri.parse(url).lastPathSegment?:item.title)
             val name=if(plan==NexusProviderDispatch.Route.MODEL_ORIGINAL)
                 com.azrael.pixivdumpsync.ModelOriginalPayloadFormat.filename(activity.applicationContext,url,item.title,suggested)
                 else suggested

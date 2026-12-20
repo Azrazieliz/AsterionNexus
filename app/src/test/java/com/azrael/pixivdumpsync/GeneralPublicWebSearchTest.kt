@@ -242,6 +242,40 @@ class GeneralPublicWebSearchTest {
         }
         assertEquals("https://www.nasa.gov/",KeywordSources.generalPublisherUrl("https://www.nasa.gov/"))
     }
+    @Test fun firstOrganicResultMayHaveThePublisherLinkWrappingItsHeading(){
+        val selected="https://www.publisher.example/guide/?edition=1&edition=2#observations"
+        val second="https://publisher.example/second"
+        var calls=0
+        val result=KeywordSources.readGeneralWeb("public astronomy",1L){_,rss->
+            calls++
+            assertFalse(rss)
+            """<main id="b_results">
+              <article class="b_algo">
+                <a href="https://actions.example/feedback">Feedback</a>
+                <a href="${selected.replace("&","&amp;")}"><span>Publisher</span><h2>Astronomy atlas</h2></a>
+                <a href="https://actions.example/help">Help</a>
+              </article>
+              <article class="b_algo"><h2><a href="$second">Second result</a></h2></article>
+              <aside class="b_sponsored"><article class="b_algo">
+                <a href="https://sponsor.example/offer"><h2>Sponsored</h2></a>
+              </article></aside>
+              <article class="b_algo">
+                <a href="https://ambiguous.example/first"><h2>First option</h2></a>
+                <h2><a href="https://ambiguous.example/second">Other option</a></h2>
+              </article>
+              <article class="b_algo"><h2>Unlinked heading</h2>
+                <a href="https://actions.example/navigation">Navigation</a>
+              </article>
+              <article class="b_algo">
+                <a href="https://owner@publisher.example/private"><h2>Credential address</h2></a>
+              </article>
+            </main>""".trimIndent()
+        }
+        assertEquals(1,calls)
+        assertEquals(listOf(selected,second),result.hits.map{it.url})
+        assertEquals(listOf("Astronomy atlas","Second result"),result.hits.map{it.title})
+    }
+
     @Test fun ordinaryPublisherHomepageAndArticleAreAdmitted(){
         val hits=KeywordSources.parseGeneralWeb("""
             <li class="b_algo"><h2><a href="https://www.nasa.gov/">NASA</a></h2></li>

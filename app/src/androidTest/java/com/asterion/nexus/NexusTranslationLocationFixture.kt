@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.openlocal.office.core.FgTeraboxDocumentsProvider as TeraBox
 
 internal object NexusTranslationLocationFixture {
     private fun coverage(){
@@ -151,7 +152,32 @@ internal object NexusTranslationLocationFixture {
         }
     }
 
+    private fun cloudBookSelection(){
+        val scope="11223344-5566-7788-99aa-bbccddeeff00"
+        val path="/Books/Original.epub"
+        val checksum="a".repeat(32)
+        val clock=1_755_123_456L
+        fun revision(uri:android.net.Uri)=NexusCloudActions.selectedBookRevision(uri)
+        check(revision(TeraBox.uriForAccount(scope,path,4096L))==null)
+        check(revision(TeraBox.uriForAccountVersion(scope,path,4096L,"51",0L,checksum))==null)
+        check(revision(TeraBox.uriForAccountVersion(scope,path,0L,"51",clock,checksum))==null)
+        check(revision(TeraBox.folderUriForAccount(scope,"/Books"))==null)
+        val selected=checkNotNull(revision(TeraBox.uriForAccountVersion(scope,path,4096L,"51",clock,checksum)))
+        check(selected.path==path&&selected.objectId==51L&&selected.size==4096L&&
+            selected.modified==clock*1000L&&selected.md5==checksum)
+        val metadata=org.json.JSONObject().put("path",path).put("isdir",0).put("fs_id","51")
+            .put("size",4096L).put("server_mtime",clock).put("md5",checksum)
+        selected.requireDetails(metadata)
+        // The size and path did not change; neither object replacement nor
+        // a different checksum may be accepted for this selected book.
+        metadata.put("fs_id","52")
+        check(runCatching{selected.requireDetails(metadata)}.isFailure)
+        metadata.put("fs_id","51").put("md5","b".repeat(32))
+        check(runCatching{selected.requireDetails(metadata)}.isFailure)
+    }
+
     fun checkAliases(context:Context){
+        cloudBookSelection()
         NexusProcessingScratchFixture.checkLeases(context)
         pauseOwnership(context)
         coverage()
