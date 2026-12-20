@@ -12,6 +12,7 @@ import java.util.Collections
 /** Distinct foreground E07 authorization. A legacy component task is not a
  * source of consent; it can never reach this entry by resuming its journal. */
 internal object NexusCreatorWriting {
+    const val CONTINUATION_SCHEMA = "nexus.writing-continuation/1"
     class Invalid(reason: String) : IllegalArgumentException(reason)
 
     class Selection internal constructor(originals: List<Uri>, val boundaries: String,
@@ -23,7 +24,7 @@ internal object NexusCreatorWriting {
         val binding = inspected.binding
         val maximumStorageBytes = inspected.maximumStorageBytes
         internal val pin = inspected.copy(hashes = hashes)
-        internal fun continuation()=JSONObject().put("schema","nexus.writing-continuation/1")
+        internal fun continuation()=JSONObject().put("schema",CONTINUATION_SCHEMA)
             .put("profile","E07").put("job",job).put("binding",binding).put("maximum",maximumStorageBytes)
             .put("references",JSONArray(originals.map{it.toString()})).put("boundaries",boundaries)
     }
@@ -92,7 +93,7 @@ internal object NexusCreatorWriting {
     }
 
     internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
-        require(row.get("schema")=="nexus.writing-continuation/1"&&row.get("profile")=="E07")
+        require(row.get("schema")==CONTINUATION_SCHEMA&&row.get("profile")=="E07")
         val values = row.getJSONArray("references")
         require(values.length() == NexusFirstWriting.Role.entries.size)
         val originals = List(values.length()) { index ->

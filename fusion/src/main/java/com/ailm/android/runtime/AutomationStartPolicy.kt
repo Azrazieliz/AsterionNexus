@@ -45,6 +45,15 @@ internal object AutomationStartPolicy {
     fun retainsExistingPage(status: String): Boolean =
         status in setOf("queued", "running", "paused", "failed", "blocked", "interrupted")
 
+    private val discoveryAfterPass = setOf(
+        "no_work", "completed", "completed_with_errors", "more_pending", "review_pending",
+    )
+
+    /** Stop from a still-displayed notification also stops the next daily
+     * pass if this exact generation finished while the tap was dispatched. */
+    fun allowsDisplayedStop(status: String): Boolean =
+        status == "pausing" || retainsExistingPage(status) || status in discoveryAfterPass
+
     /** Old epoch-zero work can bootstrap only a proven pristine pass whose
      * request agrees with both retained scope flags. Defaults are not proof. */
     fun legacyInitialPage(checkpoint: Map<String, Any>, requestForceAll: Any?): Boolean =
@@ -102,15 +111,14 @@ internal object AutomationStartPolicy {
      */
     fun backgroundPlan(status: String, ownerPaused: Boolean, checkpoint: Map<String, Any>): BackgroundPlan? {
         if (ownerPaused || status in setOf("pausing", "stopped")) return null
-        return when (status) {
-            "running", "queued", "paused", "failed", "blocked", "interrupted" ->
+        return when {
+            retainsExistingPage(status) ->
                 if (!savedPageScope(checkpoint)) null else BackgroundPlan(
                     resetCheckpoint = false,
                     forceAll = checkpoint["force_all"] == true,
                     failedOnly = checkpoint["failed_only"] == true,
                 )
-            "idle", "no_work", "completed", "completed_with_errors",
-            "more_pending", "review_pending" ->
+            status == "idle" || status in discoveryAfterPass ->
                 BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)
             else -> null
         }

@@ -64,6 +64,13 @@ internal object NexusGalleryReceiptRecoveryFixture {
             journal.payload.writeBytes(encoded)
             journal.commit(receipt)
         }
+        // Simulate an unreadable metadata entry without permissions or a
+        // filesystem race. The real receipt and bytes are restored verbatim.
+        blockedCheckpoint(c, media, "verified.json") { journal ->
+            GalleryReceiptRecovery.resume(recover = { journal.recover(::offline) },
+                beforeFetch = { error("Live folder checked for unreadable receipt") },
+                fetch = { error("Publisher read attempted for unreadable receipt") })
+        }
         GalleryTransferJournal.open(c, media).use { journal ->
             val saved = GalleryReceiptRecovery.resume(recover = { journal.recover(::offline) },
                 beforeFetch = { error("Live folder checked for sealed receipt") },
@@ -89,8 +96,38 @@ internal object NexusGalleryReceiptRecoveryFixture {
             check(!journal.verifiedFile().exists())
             status("GALLERY_CHANGED_BYTES_REQUIRE_EXACT_LIVE_FOLDER_BEFORE_REFETCH")
         }
+        val partialMedia = media.copy(stableId = "neutral-partial")
+        val prefix = encoded.copyOf(40)
+        val pin = GalleryRangePin(0L, encoded.size.toLong(), "\"neutral-range-tag\"", digest(address.toByteArray()))
+        GalleryTransferJournal.open(c, partialMedia).use { journal ->
+            journal.payload.writeBytes(prefix)
+            journal.checkpoint(pin, emptyList(), prefix.size.toLong(), digest(prefix))
+        }
+        blockedCheckpoint(c, partialMedia, "partial.json") { journal -> journal.partial(::offline) }
+        GalleryTransferJournal.open(c, partialMedia).use { journal ->
+            check(journal.partial(::offline)?.pin?.offset == prefix.size.toLong())
+            check(journal.payload.readBytes().contentEquals(prefix))
+            journal.complete()
+        }
+        status("GALLERY_UNREADABLE_CHECKPOINT_RETAINS_VERIFIED_AND_PARTIAL_BYTES")
         illustrated(c, ::offline, status)
         offline()
+    }
+
+    private fun blockedCheckpoint(c:Context,media:MediaRef,name:String,read:(GalleryTransferJournal)->Unit) {
+        GalleryTransferJournal.open(c,media).use { journal ->
+            val original=journal.payload.readBytes()
+            val active=File(journal.payload.parentFile,name)
+            val parked=File(journal.payload.parentFile,name+".fixture")
+            check(active.renameTo(parked)&&active.mkdir())
+            try{
+                check(runCatching { read(journal) }.exceptionOrNull() is IOException)
+                journal.discardUncommitted()
+                check(active.isDirectory&&journal.payload.readBytes().contentEquals(original))
+            }finally{
+                check(active.delete()&&parked.renameTo(active))
+            }
+        }
     }
 
     private fun png(color: Int): ByteArray {

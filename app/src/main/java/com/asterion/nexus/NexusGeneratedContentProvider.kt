@@ -21,7 +21,7 @@ class NexusGeneratedContentProvider:ContentProvider(){
     override fun onCreate()=true
     private fun selected(uri:Uri):Pair<NexusIntegratedResults.Saved,java.io.File>{
         require(Binder.getCallingUid()==Process.myUid())
-        return NexusIntegratedResults.resolve(checkNotNull(context),uri)
+        return NexusGeneratedAudioPlayback.selected(checkNotNull(context),uri)
     }
     override fun getType(uri:Uri)=selected(uri).first.mime
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{

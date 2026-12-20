@@ -59,6 +59,30 @@ class NexusProviderDispatchTest {
         }
     }
 
+    @Test fun neutralCdnCannotMoveAPicturePublishersCardIntoVideoFlow(){
+        val origin="https://www.pixiv.net/artworks/42"
+        val file="https://cdn.example.org/item/exact.mp4?edition=2"
+        val extensionless="https://cdn.example.org/item/43?id=1"
+        for((url,area) in listOf(file to "VIDEOS",extensionless to "HENTAI",extensionless to "ARTWORK")){
+            val blocked=assertThrows(IllegalArgumentException::class.java){
+                NexusProviderDispatch.route(url,area,"video",null,false,recordedOrigin=origin)
+            }
+            assertEquals(com.azrael.pixivdumpsync.RegistrationMedia.PICTURE_WEBSITE,blocked.message)
+        }
+        assertEquals(NexusProviderDispatch.Route.WEB_VIDEO,
+            NexusProviderDispatch.route(file,"VIDEOS","video",null,false,
+                recordedOrigin="https://notfans.com/posts/example"))
+        assertEquals(NexusProviderDispatch.Route.WEB_VIDEO,
+            NexusProviderDispatch.route(file,"VIDEOS","video",null,false,
+                recordedOrigin="https://pixiv.net.publisher.example.org/story"))
+        assertEquals(NexusProviderDispatch.Route.PUBLIC_FILE,
+            NexusProviderDispatch.route("https://cdn.example.org/item/exact.webp","ARTWORK","original",null,false,
+                recordedOrigin=origin))
+        assertEquals(NexusProviderDispatch.Route.GALLERY,
+            NexusProviderDispatch.route("https://example.org/gallery/example","COSPLAY","gallery",null,false,
+                recordedOrigin="https://example.org/"))
+    }
+
     @Test fun staleCatalogueFilenameCannotTurnAnImageIntoAVideoDownload(){
         val routing=com.azrael.pixivdumpsync.SelectedOriginalDestination
         val url="https://media.example.org/Art/original%20page.webp?token=redacted"

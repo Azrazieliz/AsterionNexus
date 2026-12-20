@@ -6,12 +6,16 @@ import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusRegistry
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
@@ -39,9 +43,25 @@ internal class GalleryTransferJournal private constructor(
     data class Resume(val pin:GalleryRangePin,val chunks:MutableList<String>,
                       val digest:MessageDigest,val prefix:ByteArray,
                       val tailBytes:Long,val tailDigest:MessageDigest)
-    private fun json(file:AtomicFile):JSONObject?=try{JSONObject(file.readFully().toString(Charsets.UTF_8))}
-        catch(_:java.io.FileNotFoundException){null}
+    // File.exists/isFile and AtomicFile's FileNotFoundException also cover
+    // local read failures. Only an observed missing entry may become a miss.
+    private fun attributes(file:File):BasicFileAttributes?=try{
+        Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+    }catch(_:NoSuchFileException){null}
+    private fun length(file:File):Long?=attributes(file)?.takeIf{it.isRegularFile}?.size()
+    private fun backup(file:AtomicFile)=File(file.baseFile.path+".bak")
+    private fun hasRecord(file:AtomicFile)=attributes(file.baseFile)!=null||attributes(backup(file))!=null
+    private fun json(file:AtomicFile):JSONObject?{
+        val bytes=try{file.readFully()}catch(e:FileNotFoundException){
+            if(hasRecord(file))throw IOException("Saved Gallery checkpoint is not readable",e)
+            return null
+        }
+        // A legacy backup still present after openRead was not restored.
+        // Do not mistake the possibly stale base for the retained checkpoint.
+        if(attributes(backup(file))!=null)throw IOException("Saved Gallery checkpoint backup was not restored")
+        return try{JSONObject(bytes.toString(Charsets.UTF_8))}
         catch(_:org.json.JSONException){null}
+    }
     private fun atomic(file:AtomicFile,data:JSONObject){
         val out=file.startWrite()
         try{out.write(data.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
@@ -65,7 +85,7 @@ internal class GalleryTransferJournal private constructor(
             !url.matches(Regex("[0-9a-f]{64}"))||hashes==null||count !in 0..MAX_CHUNKS||
             tail !in 0L until CHUNK_BYTES||
             (if(tail==0L)tailHash.isNotEmpty() else !tailHash.matches(Regex("[0-9a-f]{64}")))||
-            offset<=0L||offset>=total||!payload.isFile||payload.length()<offset){
+            offset<=0L||offset>=total||(length(payload)?:-1L)<offset){
             complete();return null
         }
         val chunks=ArrayList<String>(count)
@@ -83,7 +103,9 @@ internal class GalleryTransferJournal private constructor(
         val buf=ByteArray(128*1024)
         var valid=true
         RandomAccessFile(payload,"rw").use{input->
-            if(input.length()!=offset){input.setLength(offset);input.fd.sync()}
+            val currentLength=input.length()
+            if(currentLength<offset){valid=false;return@use}
+            if(currentLength>offset){input.setLength(offset);input.fd.sync()}
             for(i in 0 until count+(if(tail>0)1 else 0)){
                 val suffix=i==count
                 val chunk=MessageDigest.getInstance("SHA-256")
@@ -123,22 +145,38 @@ internal class GalleryTransferJournal private constructor(
 
     /** Existing transport receipts remain readable after a process died
      * during the durable Library/outbox handoff. */
-    fun verifiedFile():File=if(Files.exists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS))sealed else payload
+    fun verifiedFile():File=if(attributes(sealed)!=null)sealed else payload
+
+    private fun matches(file:File,expected:Receipt,check:()->Unit):Boolean{
+        if(length(file)!=expected.bytes)return false
+        val digest=MessageDigest.getInstance("SHA-256")
+        var read=0L
+        var checked=0L
+        Files.newInputStream(file.toPath(),LinkOption.NOFOLLOW_LINKS).use{input->
+            val buffer=ByteArray(256*1024)
+            while(true){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Original verification cancelled")
+                val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                if(n>expected.bytes-read)return false
+                digest.update(buffer,0,n);read+=n
+                if(read-checked>=4L*1024*1024){check();checked=read}
+            }
+        }
+        check()
+        return read==expected.bytes&&length(file)==expected.bytes&&hex(digest.digest())==expected.sha
+    }
 
     fun recover(check:()->Unit):Receipt?{
         check()
         val saved=json(record)?:run{
             // A ready inode with no authentic matching receipt cannot be
             // used as the new .part, even if a separate partial record exists.
-            if(Files.exists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS))complete()
+            if(attributes(sealed)!=null)complete()
             return null
         }
         val expected=receipt(saved)
         val file=verifiedFile()
-        if(expected==null||!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||file.length()!=expected.bytes){
-            complete();return null
-        }
-        if(!NexusOriginalStore.matches(file,expected.bytes,expected.sha){check()}){complete();return null}
+        if(expected==null||!matches(file,expected,check)){complete();return null}
         check()
         committed=true
         return expected
@@ -175,7 +213,11 @@ internal class GalleryTransferJournal private constructor(
         partialRecord.delete()
     }
     fun discardUncommitted(){
-        if(!committed&&!partialRecord.baseFile.isFile){record.delete();payload.delete()}
+        if(committed)return
+        // Cleanup is optional; do not hide the original failure or delete
+        // bytes when either completed or partial evidence may still exist.
+        val absent=try{!hasRecord(record)&&!hasRecord(partialRecord)}catch(_:IOException){false}
+        if(absent){record.delete();payload.delete()}
     }
     fun replacementOpened(){
         check(!committed&&Files.notExists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS)&&

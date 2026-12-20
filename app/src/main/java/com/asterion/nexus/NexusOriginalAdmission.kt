@@ -98,6 +98,8 @@ internal class NexusOriginalAdmission:ViewModel(){
                 "The item belongs to a different provider"->"Source changed. Refresh its catalogue and select the item again."
                 "Select the complete comic series, not one chapter"->"Select the complete comic series, not one chapter."
                 "Choose the exact publisher gallery, not a preview"->"Choose the publisher’s original gallery, not a preview."
+                com.azrael.pixivdumpsync.RegistrationMedia.PICTURE_WEBSITE->
+                    "This item belongs to a picture source. Open its original in Artwork or Cosplay."
                 "No original source selected","Only HTTPS or supported torrent originals",
                 "A valid HTTPS original is required","Invalid video source"->"Select an HTTPS original or a supported torrent."
                 "Selected series is unavailable","Selected video is unavailable"->"That selection is unavailable. Refresh the source."

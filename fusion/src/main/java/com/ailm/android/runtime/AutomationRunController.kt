@@ -42,9 +42,10 @@ internal class AutomationRunController(
      * A check outside this lock could stop the pass that replaced it. */
     fun interruptDisplayed(expected: Long, paused: Boolean): State? = synchronized(lock) {
         val old = read()
-        val allowed = if (paused) setOf("queued", "running")
-            else setOf("queued", "running", "pausing", "paused")
-        if (old.generation != expected || old.status !in allowed) return null
+        if (old.generation != expected) return null
+        val allowed = if (paused) old.status in setOf("queued", "running")
+            else AutomationStartPolicy.allowsDisplayedStop(old.status)
+        if (!allowed) return null
         interrupt(old, paused)
     }
 

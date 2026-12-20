@@ -262,8 +262,8 @@ internal object NexusWritingSequence {
             require(p.sha.matches(sha))
             val extent=row.getLong("bytes")
             previous?.spans?.get(sha to extent)?.let{return it}
-            val file=File(base,"$sha.txt")
-            require(file.isFile&&file.canonicalFile==file&&file.length()==extent&&extent>0)
+            val file=NexusWritingSectionScratch.location(base,sha)
+            require(file.isFile&&file.length()==extent&&extent>0)
             return Span(file,0L,extent)
         }
         fun literal(row:JSONObject):String{
@@ -315,12 +315,12 @@ internal object NexusWritingSequence {
             }
         }
         NexusVisualKnowledge.read(c,pin,signal){native->
-            fun render(mode:String,index:Int,direction:String?,opening:String?,previous:String?,draft:String?,change:String?=null,
+            fun render(mode:String,index:Int,direction:String?,opening:String?,previousText:String?,draft:String?,change:String?=null,
                        earlier:JSONArray?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
                 val request=JSONObject().put("method","nativeWritingSection").put("mode",mode).put("expected",pin.revision)
                     .put("brief",plan.brief).put("direction",direction).put("opening",opening)
-                    .put("previous",previous).put("draft",draft).put("knowledge",knowledge).apply{
+                    .put("previous",previousText).put("draft",draft).put("knowledge",knowledge).apply{
                         if(change!=null)put("change",change)
                         if(earlier!=null&&earlier.length()>0)put("earlierContinuity",earlier).put("sectionOrdinal",index+1)
                     }
@@ -329,14 +329,22 @@ internal object NexusWritingSequence {
                 val existing=NexusPhoneReview.load(grant)
                 if(existing!=null){
                     require(existing.getString("owner")==pin.sha&&existing.getString("sectionKey")==key&&
-                        existing.getString("revision")==pin.revision&&existing.getString("schema")=="asterion.writing-section/1")
+                        existing.getString("namespace")==pin.namespace&&existing.getString("revision")==pin.revision&&
+                        existing.getString("schema")=="asterion.writing-section/1"&&
+                        existing.get("qualityAccepted")==false&&existing.get("canonicalWrite")==false)
                     if(mode=="revise-context")require(existing.getInt("revisedContextBytes")>0)
                     checkEarlier(existing,earlier)
-                    literal(existing)
-                    return existing
+                    val span=existing.getString("literalSha256") to p.integer(existing,"bytes",1L,max)
+                    if(previous?.spans?.containsKey(span)==true){
+                        literal(existing) // immutable retained parent, never repaired
+                        return existing
+                    }
+                    if(NexusWritingSectionScratch.retained(base,existing,signal::throwIfCanceled))return existing
+                    progress("Recovering the exact native Writing section "+(index+1))
                 }
                 val wire=request.toString()
                 admit(p.utf8(wire).size.toLong())
+                current()
                 val observed=JSONObject(native.request(wire))
                 require(observed.getString("schema")=="asterion.writing-section/1"&&observed.getString("namespace")==pin.namespace&&
                     observed.getString("revision")==pin.revision&&!observed.getBoolean("qualityAccepted")&&!observed.getBoolean("canonicalWrite"))
@@ -348,21 +356,23 @@ internal object NexusWritingSequence {
                 val bytes=p.utf8(text);val digest=observed.getString("literalSha256")
                 require(p.digest(text)==digest&&text.isNotBlank())
                 admit(bytes.size.toLong())
-                val dest=File(base,"$digest.txt")
-                require(dest.canonicalFile==dest)
-                signal.throwIfCanceled()
-                if(!dest.exists()){
-                    require(NexusPhoneBudget.spendable(base)>=bytes.size){"Free storage and resume the same plan"}
-                    val pending=File.createTempFile("section-",null,base)
-                    try{
-                        FileOutputStream(pending).use{it.write(bytes);it.fd.sync()}
-                        require(pending.renameTo(dest))
-                    }finally{pending.delete()}
-                }
                 observed.put("bytes",bytes.size).put("sectionKey",key).put("owner",pin.sha)
-                literal(observed)
-                NexusPhoneReview.save(grant,observed)
-                return observed
+                if(existing!=null)NexusWritingSectionScratch.requireReproduction(existing,observed)
+                current()
+                NexusWritingSectionScratch.store(base,observed,bytes,signal::throwIfCanceled,
+                    admit={extent->
+                        require(NexusPhoneBudget.spendable(base)>=extent){"Free storage and resume the same plan"}
+                    },replacePrivate={file->
+                        require(android.system.Os.lstat(file.path).st_nlink.toLong()==1L)
+                    },syncDirectory={
+                        val fd=android.system.Os.open(base.path,android.system.OsConstants.O_RDONLY,0)
+                        try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+                    })
+                if(existing==null){
+                    current()
+                    NexusPhoneReview.save(grant,observed)
+                }
+                return existing?:observed
             }
             if(previous!=null)previous.rows.forEach{original.put(it)}
             else for(i in 0..plan.directions.size){

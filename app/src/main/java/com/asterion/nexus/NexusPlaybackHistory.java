@@ -12,7 +12,9 @@ import org.json.JSONObject;
  * by the playback activity's serial I/O executor, never its UI thread.
  * Unbound legacy URI-only offsets are retained but are not replayed. */
 public final class NexusPlaybackHistory {
-    public record Binding(String kind,String identity) {}
+    public record Binding(String kind,String identity) {
+        boolean sessionOnly(){return "generated-audio".equals(kind);}
+    }
     record Info(Uri uri,String mime,String title) {}
     record Opened(Binding binding,long position,Uri playbackUri,String deviceTracks) {
         /** File actions follow the admitted stream. A historical path-only
@@ -129,6 +131,10 @@ public final class NexusPlaybackHistory {
         Uri uri=item.uri();String selected=item.identity();
         Uri playbackUri=uri;
         Binding binding;
+        if(item.mime().startsWith("audio/")&&NexusGeneratedAudioPlayback.isSource(context,uri)){
+            var exact=NexusGeneratedAudioPlayback.resolve(context,uri,restoredRevision);
+            return new Opened(new Binding("generated-audio",exact.getIdentity()),0L,exact.getUri(),null);
+        }
         // Bracket the existing live provider observation and resume lookup
         // with the same persisted read grant. No metadata work on the UI.
         NexusDeviceRevision.Grant grant=selected!=null&&selected.startsWith("device-revision:")?
@@ -167,7 +173,7 @@ public final class NexusPlaybackHistory {
         return new Opened(binding,Math.max(0L,position),playbackUri,tracks);
     }
     static void save(Context context,NexusFileOpen.PlaybackItem item,Binding binding,long offset,long duration){
-        if(binding==null)return;
+        if(binding==null||binding.sessionOnly())return;
         NexusRegistry registry=new NexusRegistry(context);
         switch(binding.kind()){
             case "local"->registry.notePlaybackProgress(binding.identity(),offset,duration,item.uri());

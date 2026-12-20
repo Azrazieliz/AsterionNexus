@@ -41,6 +41,8 @@ internal class NexusWritingDraft : androidx.lifecycle.ViewModel() {
     val documents = mutableStateOf(List<Uri?>(Role.entries.size) { null })
     val editor = mutableStateOf<Editor?>(null)
     val authored = mutableStateOf<Map<Role, NexusWrittenOriginal>>(emptyMap())
+    val reopened = mutableStateOf<NexusWritingReviewLocator.Saved?>(null)
+    val reviewedHashes = mutableStateOf<Map<Role, String>>(emptyMap())
     val limits = mutableStateOf("")
     val storageMiB = mutableStateOf((NexusCreatorSpans.LEGACY_BYTES / (1L shl 20)).toString())
     val picking = mutableStateOf<Role?>(null)

@@ -435,7 +435,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     }
 
     private void saveProgress() {
-        if(player==null||queue.isEmpty()||openedBinding==null||progressIO.isShutdown())return;
+        if(player==null||queue.isEmpty()||openedBinding==null||openedBinding.sessionOnly()||progressIO.isShutdown())return;
         long duration=player.durationMs(),position=player.checkpointPositionMs();
         if(duration<=0||position<0||position>duration)return;
         long offset=player.completedPlayback()?0L:position;
