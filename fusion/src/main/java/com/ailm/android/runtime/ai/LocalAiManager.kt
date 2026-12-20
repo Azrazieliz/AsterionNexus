@@ -1584,9 +1584,9 @@ class LocalAiManager(
         executionScheduler.pauseForAutomation()
     }
 
-    fun awaitAutomationQueueIdle(timeoutMs: Long): Boolean {
+    internal suspend fun awaitAutomationQueueIdle(timeoutMs: Long, keepWaiting: () -> Boolean): Boolean {
         ensureInitialized()
-        return runBlocking { executionScheduler.awaitAutomationIdle(timeoutMs) }
+        return executionScheduler.awaitAutomationIdle(timeoutMs, keepWaiting)
     }
 
     fun resumeQueueAfterAutomation() {

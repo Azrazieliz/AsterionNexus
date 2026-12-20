@@ -200,6 +200,16 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIn('if (stored == -1L) throw SQLiteException("Could not persist artwork processing outcome.")',
                       RESOLUTION)
 
+    def test_native_queue_drain_stays_in_the_worker_cancellation_scope(self):
+        manager = (RUNTIME / "runtime/ai/LocalAiManager.kt").read_text()
+        drain = manager.split("suspend fun awaitAutomationQueueIdle", 1)[1].split("fun resumeQueue", 1)[0]
+        self.assertIn("executionScheduler.awaitAutomationIdle(timeoutMs, keepWaiting)", drain)
+        self.assertNotIn("runBlocking", drain)
+        preflight = WORKER.split("val backgroundIdle = withContext(Dispatchers.IO)", 1)[1].split(
+            "val startedAt", 1)[0]
+        self.assertIn("!isStopped && StandaloneRuntime.automationRunIsCurrent(generation)", preflight)
+        self.assertLess(preflight.index("return Result.success()"), preflight.index("if (!backgroundIdle)"))
+
     def test_watchdog_receipt_does_not_hold_owner_control(self):
         watchdog = WORKER.split("private suspend fun scheduleDeferredRecovery(", 1)[1].split(
             "private suspend fun safeForeground", 1)[0]

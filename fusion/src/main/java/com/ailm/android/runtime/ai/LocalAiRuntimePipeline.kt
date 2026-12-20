@@ -2272,21 +2272,23 @@ class LocalAiExecutionScheduler(
         automationExclusive = true
     }
 
-    suspend fun awaitAutomationIdle(timeoutMs: Long): Boolean {
-        // Do not kill or discard user-initiated tasks: give in-flight work
-        // enough time to release model reservations before the OCR preflight.
+    suspend fun awaitAutomationIdle(timeoutMs: Long, keepWaiting: () -> Boolean): Boolean {
+        // Do not kill ordinary tasks. Only the Core caller's wait is
+        // cancellable, and a superseded generation cannot keep its lease.
         val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (!keepWaiting()) return false
             cleanupInactiveJobs()
             if (activeJobs.isEmpty()) {
                 delay(250)
+                if (!keepWaiting()) return false
                 cleanupInactiveJobs()
                 if (activeJobs.isEmpty()) return true
             }
             delay(250)
         }
         cleanupInactiveJobs()
-        return activeJobs.isEmpty()
+        return keepWaiting() && activeJobs.isEmpty()
     }
 
     fun resumeAfterAutomation() {
