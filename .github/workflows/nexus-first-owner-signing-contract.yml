@@ -1,7 +1,7 @@
 name: Nexus first-owner signing contract
 on:
   push:
-    branches: [work/nexus-completion-20261128b]
+    branches: [work/nexus-completion-20261128b, dot/nexus-signed-update-gate-20261220]
     paths:
       - 'scripts/deliver_verified_nexus_owner_windows.py'
       - 'scripts/test_nexus_first_release_signing.py'

@@ -70,6 +70,47 @@ class SigningContract(unittest.TestCase):
                         source.index("signed=sign(unsigned)"))
         self.assertIn('"installed":False', source)
 
+    def update_badging(self, version=10011, package="com.asterion.nexus"):
+        return f"package: name='{package}' versionCode='{version}' versionName='0.1.10'"
+
+    def update_resources(self, revision="a" * 40):
+        return ("  resource 0x7f010001 com.asterion.nexus:string/nexus_source_revision\n"
+                f'    () "{revision}"\n'
+                "  resource 0x7f010002 string/not_the_source\n")
+
+    def test_update_compiled_identity_matches_source_and_advances_installed_version(self):
+        verify = self.ns.get("require_compiled_update_identity")
+        self.assertIsNotNone(verify, "The signed in-place update must check compiled identity")
+        self.assertEqual(verify(self.update_badging(), self.update_resources(), "a" * 40, 10010),
+                         (10011, "0.1.10"))
+        for badging, resources, version in (
+            (self.update_badging(10010), self.update_resources(), 10010),
+            (self.update_badging(10009), self.update_resources(), 10010),
+            (self.update_badging(package="com.asterion.nexus.acceptance"), self.update_resources(), 10010),
+            (self.update_badging(), self.update_resources("b" * 40), 10010),
+            (self.update_badging(), self.update_resources() * 2, 10010),
+            (self.update_badging(), self.update_resources(), 0),
+        ):
+            with self.subTest(badging=badging, resources=resources, installed=version):
+                with self.assertRaises((ValueError, AssertionError)):
+                    verify(badging, resources, "a" * 40, version)
+
+    def test_update_requires_retained_signer_even_on_first_release_branch(self):
+        locked = self.ns["_ensure_owner_signing_identity_locked"]
+        module = locked.__globals__
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as cwd:
+            path = Path(cwd)
+            tool = path / "jbr" / "bin" / "keytool.exe"
+            tool.parent.mkdir(parents=True)
+            tool.touch()
+            with patch.dict(module, {"os": SimpleNamespace(name="nt"), "OWNER": path / "owner",
+                                     "TOOLS": path, "BRANCH": module["FIRST_RELEASE_BRANCH"]}):
+                self.assertIn("allow_initial_provision", __import__("inspect").signature(locked).parameters)
+                with self.assertRaisesRegex((AssertionError, ValueError), "Existing owner signing identity"):
+                    locked({}, allow_initial_provision=False)
+                self.assertFalse((path / "owner" / "nexus-release.p12").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
