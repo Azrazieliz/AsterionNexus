@@ -1257,6 +1257,7 @@ object StandaloneRuntime {
     fun getReviewQueue(): List<Map<String, Any>> {
         ensureInitialized()
         repository.relabelLegacyVisualDuplicates()
+        reconcileOwnerReviewNotices()
         return repository.reviewQueue()
     }
 
@@ -6075,6 +6076,82 @@ object StandaloneRuntime {
                     row.getString(4),row.getString(5),number(6),row.getString(7))
             }
         }
+
+    /** Read no payload from an unrelated Review row or a replacement at this
+     * URI. The renderer never opens a thumbnail or original by a stale ID. */
+    data class OwnerReviewObservation(val score:Double?,val tags:List<String>,val abstained:Boolean)
+    fun ownerReviewObservation(id:Long,updated:Long):OwnerReviewObservation? {
+        ensureInitialized()
+        if(id<=0L||updated<=0L)return null
+        val choice=currentOwnerChoice() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
+        val db=database.readableDatabase
+        val row=CoreOwnerArtworkEvidence.notice(db,id,updated) ?: return null
+        val src=readNexusRatingSource(db,row.id)?.takeIf { it.uri==row.uri && it.sha256!=null } ?: return null
+        val rev=ReviewProcessing.revision(row.id,src) ?: return null
+        val proof=CoreOwnerArtworkEvidence.read(db,row.id,rev,choice.ref) ?: return null
+        if(row.payload != CoreOwnerArtworkEvidence.noticePayload(rev,choice.ref,proof.receipt))return null
+        return OwnerReviewObservation(proof.score,proof.suggestions,proof.abstained).takeIf {
+            currentOwnerChoice()==choice && !nexusArtworkCatalogStore().hasSourceConflict(row.id) &&
+                readNexusRatingSource(db,row.id)==src && CoreOwnerArtworkEvidence.notice(db,id,updated)==row
+        }
+    }
+
+    private val ownerReviewReplay=java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Old editions stored the result but no ordinary Review notice. A page
+     * only reads existing local evidence for the *currently* approved edition.
+     * Do not infer, start a run, authorize a model, or fetch any originals. */
+    private fun recoverOwnerReviewPage(ref:CoreOwnerArtworkAnalysis.Ref):Boolean {
+        val prefs=coreModelPrefs()
+        val key=ref.encode()
+        val after=if(prefs.getString("owner_review_replay_pin",null)==key)
+            prefs.getInt("owner_review_replay_after",0) else 0
+        val db=database.writableDatabase
+        val ids=db.rawQuery("""SELECT DISTINCT image_id FROM fusion_owner_analysis_evidence
+            WHERE edition=? AND authority=? AND image_id>? ORDER BY image_id LIMIT 32""",
+            arrayOf(ref.edition,ref.authority.toString(),after.toString())).use { row->
+                buildList { while(row.moveToNext())add(row.getInt(0)) }
+            }
+        if(ids.isEmpty())return false
+        for(id in ids) {
+            // Keep each control critical section local and short. A change of
+            // edition does not adopt progress for the new receiver.
+            if(withOwnerArtworkAnalysis(ref,null) {
+                db.transaction(exclusive=false) {
+                    val src=readNexusRatingSource(this,id)?.takeIf { it.sha256!=null } ?: return@transaction
+                    val rev=ReviewProcessing.revision(id,src) ?: return@transaction
+                    if(nexusArtworkCatalogStore().hasSourceConflict(id))return@transaction
+                    val stored=CoreOwnerArtworkEvidence.read(this,id,rev,ref) ?: return@transaction
+                    CoreOwnerArtworkEvidence.publishNotice(this,id,rev,ref,stored.receipt)
+                }
+                true
+            } != true)return false
+        }
+        if(withOwnerArtworkAnalysis(ref,null) {
+            prefs.edit().putString("owner_review_replay_pin",key).putInt("owner_review_replay_after",ids.last()).commit()
+        } != true)return false
+        return ids.size==32
+    }
+
+    private fun reconcileOwnerReviewNotices() {
+        val selected=currentOwnerChoice() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return
+        if(!ownerReviewReplay.compareAndSet(false,true))return
+        var continuing=false
+        try {
+            if(recoverOwnerReviewPage(selected.ref)) {
+                runtimeScope.launch(Dispatchers.IO) {
+                    try {
+                        while(recoverOwnerReviewPage(selected.ref)) kotlinx.coroutines.yield()
+                    } finally { ownerReviewReplay.set(false) }
+                }
+                continuing=true
+            }
+        } catch(e:Exception) {
+            // Previous releases did not need this replay to open Review.
+            // Leave its durable cursor intact and keep the ordinary inbox usable.
+            Log.w("AsterionAutomation","Saved owner result replay deferred: "+e.javaClass.simpleName)
+        } finally { if(!continuing)ownerReviewReplay.set(false) }
+    }
 
     private fun retainedOwnerArtworkEvidence(db: SQLiteDatabase, imageId: Int, uri: String): CoreOwnerArtworkEvidence.Saved? {
         val port = ownerArtworkAnalysis ?: return null

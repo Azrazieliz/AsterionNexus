@@ -5,7 +5,7 @@ package com.ailm.android.runtime
 internal object ReviewProcessing {
     val analysis = setOf("source_unavailable", "unreadable_image", "runtime_failure")
     private val technical = analysis + setOf("organization_failure", "organization_unresolved",
-        "relocation_interrupted", "source_cleanup_pending")
+        "relocation_interrupted", "source_cleanup_pending",CoreOwnerArtworkEvidence.NOTICE_TYPE)
     private val technicalSql = technical.joinToString(",") { "'$it'" }
     fun processing(type:String) = type in technical
     fun bulkAllowed(type:String) = type == "generic"
@@ -69,6 +69,7 @@ internal object ReviewProcessing {
     }
 
     fun guidance(type:String) = when(type){
+        CoreOwnerArtworkEvidence.NOTICE_TYPE -> "Read the saved observations for this exact original. Dismissing the notice keeps the result."
         "source_unavailable" -> "Restore access to the original, then retry analysis. No recognition decision is needed."
         "unreadable_image" -> "The decoder could not read this image. Check the original and format before trying again."
         "runtime_failure" -> "Analysis stopped before all required stages finished. Existing observations are not a complete result."

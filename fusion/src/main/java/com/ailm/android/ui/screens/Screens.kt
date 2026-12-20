@@ -85,6 +85,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.ailm.android.runtime.ArtworkFolderPage
@@ -128,6 +129,7 @@ import com.ailm.android.R
 import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.RoundSyncBridge
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.CoreOwnerArtworkEvidence
 import com.ailm.android.runtime.ReviewProcessing
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.FolderUriUtils
@@ -3600,6 +3602,7 @@ private fun ReviewQueueScreen(
                     "visual_variant"->"Related artwork"
                     "junk_candidate"->"Confirm routing"
                     "visual_observation_review","visual_tag_role"->"Confirm visual details"
+                    CoreOwnerArtworkEvidence.NOTICE_TYPE->"Asterion Analysis result"
                     "source_unavailable"->"Original unavailable"
                     "unreadable_image"->"Image could not be decoded"
                     "runtime_failure"->"Analysis incomplete"
@@ -3622,7 +3625,13 @@ private fun ReviewQueueScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            Card(modifier = Modifier.fillMaxWidth()) {
+            if(reviewType==CoreOwnerArtworkEvidence.NOTICE_TYPE) {
+                val stamp=(item["updated_at_ms"] as? Number)?.toLong() ?: 0L
+                val notice=id.toLongOrNull() ?: 0L
+                key(id,stamp) {
+                    OwnerAnalysisReviewCard(notice,stamp,busy) { onDismissProcessing(id,reviewType,stamp) }
+                }
+            } else Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
                     val sourceAvailable = currentImageId > 0 && item["uri"]?.toString().orEmpty().isNotBlank()
