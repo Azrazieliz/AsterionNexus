@@ -13,11 +13,13 @@ object NexusVideoCloudEdit{
     fun open(a:Activity,uri:Uri,title:String,mime:String)=open(
         a,listOf(NexusFileOpen.PlaybackItem(uri,mime,title,uri.toString())),false)
 
-    fun openAssembly(a:Activity,selected:List<NexusFileOpen.PlaybackItem>){
-        if(selected.size>=2)open(a,selected,true)
+    fun openAssembly(a:Activity,selected:List<NexusFileOpen.PlaybackItem>)=openAssembly(a,selected,emptyList())
+    internal fun openAssembly(a:Activity,selected:List<NexusFileOpen.PlaybackItem>,locations:List<String>){
+        require(locations.isEmpty()||locations.size==selected.size)
+        if(selected.size>=2)open(a,selected,true,locations.toList())
     }
 
-    private fun open(a:Activity,files:List<NexusFileOpen.PlaybackItem>,assemble:Boolean){
+    private fun open(a:Activity,files:List<NexusFileOpen.PlaybackItem>,assemble:Boolean,locations:List<String> = emptyList()){
         val selection=runCatching{
             files.map{item->
                 require(item.mime().startsWith("video/"))
@@ -37,7 +39,7 @@ object NexusVideoCloudEdit{
                 }.show()
             return
         }
-        chooseOrder(a,selection.map{it.name()}){indices,title,export->
+        chooseOrder(a,selection.map{it.name()},locations){indices,title,export->
             NexusVideoEditActivity.openCloud(a,indices.map{selection[it]},title,true,export)
         }
     }
@@ -58,7 +60,7 @@ object NexusVideoCloudEdit{
         }
     }
 
-    private fun chooseOrder(a:Activity,names:List<String>,commit:(List<Int>,String,Boolean)->Unit){
+    private fun chooseOrder(a:Activity,names:List<String>,locations:List<String> = emptyList(),commit:(List<Int>,String,Boolean)->Unit){
         if(names.size !in 2..100){
             AlertDialog.Builder(a).setMessage("Choose 2–100 originals for one assembly.")
                 .setPositiveButton("Close",null).show()
@@ -84,7 +86,8 @@ object NexusVideoCloudEdit{
         if(plan.changesOrder)content.addView(toggle)
         val lines=label("")
         fun refresh(){
-            lines.text=ordered.mapIndexed{index,item->(index+1).toString()+". "+names[item]}.joinToString("\n\n")
+            lines.text=ordered.mapIndexed{index,item->(index+1).toString()+". "+names[item]+
+                (locations.getOrNull(item)?.let{"\n"+it}?:"")}.joinToString("\n\n")
         }
         toggle.setOnClickListener{
             val numeric=ordered===selection

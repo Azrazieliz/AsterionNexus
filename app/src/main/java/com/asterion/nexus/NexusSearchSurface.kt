@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,12 +51,13 @@ internal fun NexusSearchReadout(count:Int,detail:String,partial:Boolean,working:
 @Composable
 internal fun NexusSearchOriginal(name:String,kind:String,source:String,location:String,
         mime:String,bytes:Long,modified:Long,bitmap:Bitmap?,tile:Boolean,onOpen:()->Unit,
-        fileActions:(()->Unit)?=null){
+        fileActions:(()->Unit)?=null,selection:Boolean?=null){
     var details by remember(name,location,source,modified,bytes){mutableStateOf(false)}
     val title=if(kind=="Folder")name else name.replace('_',' ')
     val visual=kind in setOf("Book","Video","Image")
     val ratio=when(kind){"Video"->16f/9f;"Book"->.74f;else->1f}
-    val openLabel=if(kind=="Folder")"Open folder" else "Open original"
+    val openLabel=when(selection){true->"Remove from assembly";false->"Select for assembly"
+        null->if(kind=="Folder")"Open folder" else "Open original"}
     @Composable fun picture(frame:Modifier){
         Box(frame.clip(RoundedCornerShape(9.dp)).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(bitmap!=null){
@@ -78,12 +80,15 @@ internal fun NexusSearchOriginal(name:String,kind:String,source:String,location:
                 if(source.isNotBlank())Text(source,color=NexusVisual.muted,fontSize=12.sp,
                     maxLines=if(tile)1 else 2,overflow=TextOverflow.Ellipsis)
             }
+            selection?.let{Checkbox(checked=it,onCheckedChange=null,modifier=Modifier.padding(end=4.dp))}
             IconButton(onClick={details=true}){
                 NexusActionMark("Info",NexusVisual.silver,17,"Details for "+name)
             }
         }
     }
-    val target=Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClickLabel=openLabel,onClick=onOpen)
+    val surface=Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+    val target=if(selection==null)surface.clickable(onClickLabel=openLabel,onClick=onOpen)
+        else surface.toggleable(value=selection,role=androidx.compose.ui.semantics.Role.Checkbox,onValueChange={onOpen()})
     if(tile&&visual)Column(target){
         picture(Modifier.fillMaxWidth().aspectRatio(ratio))
         caption(Modifier.fillMaxWidth())
