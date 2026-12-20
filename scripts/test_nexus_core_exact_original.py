@@ -11,6 +11,7 @@ STORE = (RUNTIME / "runtime/NexusArtworkCatalogStore.kt").read_text()
 ORDER = (RUNTIME / "runtime/FusionArtworkOrder.kt").read_text()
 POLICY = (RUNTIME / "runtime/AutomationSourcePolicy.kt").read_text()
 COMPLETION = (RUNTIME / "runtime/CoreAutomationCompletionStore.kt").read_text()
+VISUAL = (RUNTIME / "runtime/VisualStageCheckpoint.kt").read_text()
 WORKER = (RUNTIME / "workers/SetupWorkers.kt").read_text()
 ADMISSION = (RUNTIME / "workers/AutomationAdmission.kt").read_text()
 
@@ -225,6 +226,26 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIn("waitingReason(automationProgress()) != reason", notice)
         self.assertEqual(notice.count(".put"), 1)
         self.assertIn(".putString(AUTOMATION_MESSAGE_KEY, message)", notice)
+
+    def test_visual_checkpoint_writes_share_the_force_all_owner_fence(self):
+        opening = SOURCE.split("val checkpoint = VisualStageCheckpoint.open(", 1)[1].split(
+            "val classifierResponse = runVisualStage(", 1)[0]
+        self.assertIn("sourceCurrent = ::runCurrent", opening)
+        self.assertIn("commitAutomationResult(generation)", opening)
+        self.assertIn("if (!Thread.currentThread().isInterrupted) operation()", opening)
+        force_all = SOURCE.split("fun prepareAutomationRun(", 1)[1].split("fun requestAutomationPause(", 1)[0]
+        self.assertLess(force_all.index("automationRuns.begin(expectedGeneration)"),
+                        force_all.index('delete("fusion_visual_checkpoints"'))
+        save = VISUAL.split("fun save(", 1)[1].split("fun finish(", 1)[0]
+        self.assertLess(save.index("payload.toString()"), save.index("mutateOwned {"))
+        self.assertLess(save.index("mutateOwned {"), save.index("transaction(exclusive = false)"))
+        self.assertLess(save.index("if (!sourceCurrent()) return@transaction"), save.index("insertWithOnConflict("))
+        finish = VISUAL.split("fun finish(", 1)[1]
+        self.assertLess(finish.index("mutateOwned {"), finish.index("db.writableDatabase.delete("))
+        # Reading the exact earlier evidence remains possible after Resume.
+        read = VISUAL.split("fun read(", 1)[1].split("fun save(", 1)[0]
+        self.assertNotIn("generation", read)
+        self.assertIn("WHERE image_id=? AND stage=? AND revision=?", read)
 
     def test_native_queue_drain_stays_in_the_worker_cancellation_scope(self):
         manager = (RUNTIME / "runtime/ai/LocalAiManager.kt").read_text()

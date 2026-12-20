@@ -2428,7 +2428,17 @@ object StandaloneRuntime {
         stage("Image #$imageId: native Fusion visual classification")
         if (!runCurrent()) return interruptedAutomationResult()
         val checkpoint = VisualStageCheckpoint.open(database, imageId, input.sha256, nativeTagger.packageHash,
-            nativeTagger.id, nativeTagger.version, FusionVisualLabelMapper.candidateHeadLabels(installedTaxonomy, nativeTagger.labels))
+            nativeTagger.id, nativeTagger.version, FusionVisualLabelMapper.candidateHeadLabels(installedTaxonomy, nativeTagger.labels),
+            sourceCurrent = ::runCurrent,
+            mutateOwned = { operation ->
+                // The same control fence owns the explicit Force All reset.
+                // Keep already committed evidence readable on exact Resume,
+                // but an old worker may no longer change it after Pause/Stop.
+                commitAutomationResult(generation) {
+                    if (!Thread.currentThread().isInterrupted) operation()
+                }
+            },
+        )
         val classifierResponse = runVisualStage(checkpoint, "image",
             preparedBase + mapOf(
                 "task_type" to "tag_prediction",

@@ -87,6 +87,36 @@ public class NexusPivotStudyTest {
         assertEquals(3,rest.display().getFloat(offset),0);
         assertArrayEquals(before,bytes);
     }
+    @Test public void turningThroughOpposingWeightsUsesTheActualPosedFaceNormal()throws Exception{
+        byte[] source=fivePivots(),unchanged=source.clone();
+        var doc=NexusGltfAdmission.inspect(source);
+        var posed=NexusPivotStudy.project(doc,source,new NexusPivotStudy.Turn(3,0,180,0));
+        ByteBuffer display=posed.display();
+        var result=NexusGltfAdmission.inspect(display);
+        int start=result.offset();
+        // Noncollapsed world-space triangle (-1,0) -> (1,2) -> (1,0).
+        // The middle vertex has equal rest and turned normals which cancel.
+        assertEquals(-1,display.getFloat(start),0);
+        assertEquals(1,display.getFloat(start+12),0);
+        assertEquals(2,display.getFloat(start+16),0);
+        assertEquals(1,display.getFloat(start+24),0);
+        assertEquals(0,display.getFloat(start+36+12),0);
+        assertEquals(0,display.getFloat(start+36+16),0);
+        assertEquals(-1,display.getFloat(start+36+20),0);
+        // Existing nonsingular transformed normals and all weights stay exact.
+        assertEquals(-1,display.getFloat(start+36+8),0);
+        assertEquals(1,display.getFloat(start+36+32),0);
+        assertEquals(2,posed.rig().sets());
+        assertArrayEquals(unchanged,source);
+    }
+    @Test public void aGenuinelyCollapsedFaceCannotInventAMissingNormal()throws Exception{
+        byte[] source=fivePivots();
+        var doc=NexusGltfAdmission.inspect(source);
+        var failure=assertThrows(IOException.class,
+            ()->NexusPivotStudy.project(doc,source,new NexusPivotStudy.Turn(3,180,0,0)));
+        assertEquals("The pose has no consistent incident surface normal",failure.getMessage());
+    }
+
     @Test public void noHiddenWeightOrBindChangeIsIgnored()throws Exception{
         byte[] bytes=fivePivots();
         NexusGltfAdmission.Document doc=NexusGltfAdmission.inspect(bytes);
