@@ -433,17 +433,29 @@ internal object NexusPhoneUpload {
      * authorizes a new send only if there really was a matching private
      * intake. Keep the original route through a verified folder rename:
      * the reviewed obligation is immutable and the folder object is pinned. */
-    internal fun pickerSource(registry:NexusRegistry,job:NduCloudQueue.Job,browser:String,sha:String):Boolean{
-        val folder=job.destinationFolderId?:return false
-        if(job.editionLocation!=null||job.category!=CATEGORY||folder<=0L)return false
-        val size=registry.find(sha)?.length?:return false
+    internal fun pickerSource(registry:NexusRegistry,job:NduCloudQueue.Job,browser:String,sha:String):Boolean=
+        pickerOriginal(registry,job,browser,sha)!=null
+
+    internal fun pickerOriginal(registry:NexusRegistry,job:NduCloudQueue.Job,browser:String,sha:String):NexusRegistry.Item?{
+        val folder=job.destinationFolderId?:return null
+        if(job.editionLocation!=null||job.category!=CATEGORY||folder<=0L)return null
+        // Size is a content fact. This lookup supplies no authority to open
+        // whichever Library location happens to be returned for the digest.
+        val size=registry.find(sha)?.length?:return null
         val key=registry.firstGalleryOwner(sha,CATEGORY,job.accountScope,job.name){route->
             if(NduCloudQueue.publicationObligation(job.name,route.destination,folder)!=job.obligationKey)null
             else source(browser,job.accountScope,route.destination,folder,job.name,size,sha)
                 .takeIf{NexusOriginalStore.sourceKey(it)==route.originKey}
-        }?:return false
-        val route=registry.galleryRoute(key)?:return false
-        return registry.phoneUploadFolder(route,browser)==folder
+        }?:return null
+        val original=registry.findSourceIdentity(KIND,job.accountScope,key)?:return null
+        val route=registry.galleryRouteForLocation(original.locationId)?:return null
+        return original.takeIf{
+            it.sha256==sha&&it.length==size&&it.displayName==job.name&&registry.localPresent(it)&&
+                route.category==CATEGORY&&route.accountScope==job.accountScope&&
+                route.originKey==NexusOriginalStore.sourceKey(key)&&
+                NduCloudQueue.publicationObligation(job.name,route.destination,folder)==job.obligationKey&&
+                registry.phoneUploadFolder(route,browser)==folder
+        }
     }
 
     /** Reused by process-death recovery. Do not rely on the current default

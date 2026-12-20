@@ -310,7 +310,7 @@ object NduUploadEngine {
                             }
                         }
                         if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
-                            context,uri,account,retained,::stopped,::record,oneOff,::observe)
+                            context,uri,account,retained,::stopped,::record,oneOff,::observe,edition?.original)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
                             oneOff,job.category=="phone-upload",::observe,edition)

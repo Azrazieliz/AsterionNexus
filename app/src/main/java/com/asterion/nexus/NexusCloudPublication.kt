@@ -775,7 +775,8 @@ object NexusCloudPublication {
     /** Refresh before every provider mutation and receipt. During long
      * hash/read loops, use a short check interval, not a DB reopen for
      * every 128 KiB. Once withdrawn the current lease cannot revive. */
-    internal class EditionLease(val job:NduCloudQueue.Job,private val authorize:()->Boolean){
+    internal class EditionLease(val job:NduCloudQueue.Job,val original:NexusRegistry.Item?=null,
+                               private val authorize:()->Boolean){
         private var nextCheck=0L
         var denied=false
             private set
@@ -805,15 +806,22 @@ object NexusCloudPublication {
             // phone send, unlike a readback, must rejoin its original
             // picker approval; never infer a Library or MP4 location by SHA.
             if(job.category!=NexusPhoneUpload.CATEGORY||retained!=null)return null
-            return EditionLease(job){
+            val original=NexusPhoneUpload.pickerOriginal(registry,job,account.browserScope,sha)
+            return EditionLease(job,original){
                 uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
-                    registry.publicationEdition(sha)==0L&&
-                    NexusPhoneUpload.pickerSource(registry,job,account.browserScope,sha)
+                    registry.publicationEdition(sha)==0L&&original!=null&&
+                    NexusPhoneUpload.pickerOriginal(registry,job,account.browserScope,sha)?.let{
+                        NexusRegistry.sameDeviceChoice(original,it)
+                    }==true
             }
         }
-        return EditionLease(job){
+        val phone=job.category==NexusPhoneUpload.CATEGORY
+        val original=if(phone&&job.editionLocation!=null)registry.findLocation(id,sha) else null
+        return EditionLease(job,original){
             val selected=registry.findLocation(id,sha)
-            selected!=null&&uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
+            selected!=null&&(!phone||original!=null&&NexusRegistry.sameDeviceChoice(original,selected)&&
+                (retained!=null||registry.localPresent(selected)))&&
+                uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
                 editionRoute(selected.sourceKind,selected.mime,job.category,selected.locationId,job.editionLocation,
                     registry.publicationEdition(sha),selected.displayName,job.name)&&
                 when(selected.sourceKind){
@@ -867,8 +875,10 @@ object NexusCloudPublication {
                 destinationFolderId:Long?,phoneSource:Boolean,observe:(TransferPhase,Long,Long)->Unit,edition:EditionLease?):NduRemoteReceipt{
         check(!stop()){"TeraBox publication account not aligned"}
         val sha=uri.lastPathSegment?:throw IllegalArgumentException("Original identity missing")
-        val item=NexusRegistry(context).find(sha)?:throw IllegalArgumentException("Original unavailable")
         val registry=NexusRegistry(context)
+        val item=if(phoneSource)checkNotNull(edition?.original){"Selected phone original is no longer available"}
+            else registry.find(sha)?:throw IllegalArgumentException("Original unavailable")
+        check(item.sha256==sha)
         fun requireEdition(){
             if(edition==null)check(registry.publicationEdition(sha)==0L){"Translation review required"}
             else check(edition.job.uri==uri.toString()&&edition.job.accountScope==account.scope&&
@@ -876,11 +886,13 @@ object NexusCloudPublication {
         }
         requireEdition()
         val local=registry.localPresent(item)
+        check(!phoneSource||local){"Selected phone original is no longer available"}
         // A Library URI can ordinarily resolve an evicted original in the
         // cloud. Direct uploads authorize the local bytes only, including
         // every reopen for multipart replay and rejected-session recovery.
         fun privateOriginal():InputStream{
-            check(!stop()&&phoneSource&&uri==NexusLibraryProvider.uriFor(context,item.sha256))
+            check(!stop()&&phoneSource&&edition?.current(true)==true&&
+                uri==NexusLibraryProvider.uriFor(context,item.sha256))
             check(registry.localPresent(item)){"Selected phone original is no longer available"}
             return registry.original(item).inputStream()
         }
@@ -922,9 +934,6 @@ object NexusCloudPublication {
                 recordLocation(context,item,account.browserScope,existing,at)
                 return existing.withReadback(item.sha256,at)
             }
-            // A manual upload approved only the reviewed local bytes. Never
-            // substitute a remote alias through the Library provider here.
-            check(!phoneSource){"Reopen the selected local original to upload it"}
         }
         val plan=if(phoneSource)checkNotNull(localPlan) else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
@@ -1057,7 +1066,7 @@ object NexusCloudPublication {
     internal fun reverifyRetained(context:Context,uri:Uri,account:NduSettings.UploadAccount,
             retained:NduCloudQueue.RetainedPublication,cancelled:()->Boolean,
             record:(NduRemoteReceipt)->Unit={},oneOff:Long=0L,
-            observe:(TransferPhase,Long,Long)->Unit={_,_,_->}):NduRemoteReceipt{
+            observe:(TransferPhase,Long,Long)->Unit={_,_,_->},selected:NexusRegistry.Item?=null):NduRemoteReceipt{
         fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,retained.remote.path.substringBeforeLast('/').ifEmpty{"/"},{stop()}){
             check(!stop()){"Publication authorization changed"}
@@ -1066,7 +1075,9 @@ object NexusCloudPublication {
             val actual=NexusCloudOperations.inspect(context,account.browserScope,old.path)
             check(actual.fsId==old.fsId&&actual.bytes==old.size&&actual.md5.equals(old.remoteMd5,true)){"Retained remote object changed; original preserved"}
             val proof=if(uri.authority==context.packageName+".library"){
-                val item=NexusRegistry(context).find(uri.lastPathSegment?:error("Missing original identity"))?:error("Registered original unavailable")
+                val sha=uri.lastPathSegment?:error("Missing original identity")
+                val item=selected?:NexusRegistry(context).find(sha)?:error("Registered original unavailable")
+                check(item.sha256==sha)
                 val at=verifyKnownOriginal(cloud,account.browserScope,old,item.sha256,item.length,::stop,observe)
                 recordLocation(context,item,account.browserScope,old,at)
                 old.withReadback(item.sha256,at)
