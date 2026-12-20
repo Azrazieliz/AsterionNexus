@@ -162,7 +162,7 @@ class ModelDownloadWorker(
             // A persisted Android job can be delivered before the async
             // Application bootstrap has initialized the model directory.
             StandaloneRuntime.initialize(applicationContext)
-            val result = StandaloneRuntime.downloadAiModel(installId)
+            val result = runInterruptible(Dispatchers.IO) { StandaloneRuntime.downloadAiModel(installId) }
             when {
                 result["ok"] == true -> Result.success()
                 result["retryable"] == true && runAttemptCount < MAX_RETRY_ATTEMPTS -> Result.retry()

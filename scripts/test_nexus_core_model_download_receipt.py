@@ -62,8 +62,23 @@ class DownloadReceiptTest(unittest.TestCase):
         self.assertLess(cold.index("StandaloneRuntime.initialize(applicationContext)"),
                         cold.index("StandaloneRuntime.downloadAiModel("))
 
+    def test_an_obsolete_physical_worker_cannot_overlap_the_exact_model_transfer(self):
+        owner = MODEL.split("fun downloadRegisteredModel(", 1)[1].split("fun downloadRegisteredModelOwned(", 1)[0]
+        self.assertLess(owner.index("activeModelDownloads.add(installId)"),
+                        owner.index("downloadRegisteredModelOwned(installId)"))
+        self.assertIn('"retryable" to true', owner)
+        self.assertIn("finally {", owner)
+        self.assertIn("activeModelDownloads.remove(installId)", owner)
+        copy = MODEL.split("private fun downloadPackage(", 1)[1].split(
+            "private fun ownsDownloadInstallPath(", 1)[0]
+        self.assertIn("requireModelTransferActive()\n                        val count = input.read(buffer)\n"
+                      "                        requireModelTransferActive()", copy)
+        self.assertIn("requireModelTransferActive()\n            target.delete()", copy)
+        worker = WORKER.split("class ModelDownloadWorker(", 1)[1].split("class CharacterSheetIndexWorker(", 1)[0]
+        self.assertIn("runInterruptible(Dispatchers.IO) { StandaloneRuntime.downloadAiModel(installId) }", worker)
+
     def test_completed_work_never_reenters_provider_or_destructive_import(self):
-        dispatch = MODEL.split("fun downloadRegisteredModel(", 1)[1].split("fun removeModel(", 1)[0]
+        dispatch = MODEL.split("fun downloadRegisteredModelOwned(", 1)[1].split("fun removeModel(", 1)[0]
         before_provider = dispatch.split("val downloaded = downloadPackage(run)", 1)[0]
         self.assertIn('if (run.status == "succeeded")', before_provider)
         self.assertIn("ownsDownloadInstallPath(run.installId, installed.installPath)", before_provider)
