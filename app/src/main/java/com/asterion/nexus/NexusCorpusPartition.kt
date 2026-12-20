@@ -34,10 +34,35 @@ internal object NexusCorpusPartition {
             db.execSQL("CREATE INDEX partition_intersection ON partition_nodes(audit,kind,value,role)")
         }
     }
-    data class Stamp(val evidence:String,val relations:String,val receipt:JSONObject)
-    private data class Admission(val role:String,val name:String,val inventory:String,val snapshot:String,val digest:String,val count:Long){
+    data class Stamp(val evidence:String,val relations:String,val receipt:JSONObject,
+                     internal val admissions:List<Admission>)
+    internal data class Admission(val role:String,val name:String,val inventory:String,val snapshot:String,
+                                  val revision:String,val digest:String,val count:Long){
         fun json()=JSONObject().put("role",role).put("name",name).put("inventory",inventory)
-            .put("snapshot",snapshot).put("digest",digest).put("count",count)
+            .put("snapshot",snapshot).put("revision",revision).put("digest",digest).put("count",count)
+
+        fun requireCurrent(actual:JSONObject){
+            // Per-original population digests do not cover the snapshot-level
+            // revision. Sealed/development never enter the constructor's native
+            // opening, so this host audit must independently bind that revision.
+            P.require(actual.opt("complete")==true&&actual.getString("inventoryId")==inventory&&
+                actual.getString("snapshotId")==snapshot&&revision.isNotBlank()&&actual.getString("revision")==revision&&
+                actual.getString("digest")==digest&&actual.getLong("count")==count&&count>0L,
+                "STALE","Independent partition source admission changed")
+        }
+    }
+
+    /** Read only the already verified admissions, never an evaluator asset,
+     * page of originals, label or protected truth payload. */
+    internal fun checkEvaluationAdmissions(stamp:Stamp,check:()->Unit,
+                                           read:(String,String)->JSONObject){
+        check()
+        for(admission in stamp.admissions){
+            if(admission.role !in setOf("development","sealed"))continue
+            check()
+            admission.requireCurrent(read(admission.inventory,admission.snapshot))
+        }
+        check()
     }
     private fun protectedKeys(a:JSONArray):Set<String>{
         val values=HashSet<String>()
@@ -80,11 +105,10 @@ internal object NexusCorpusPartition {
             val inventory=f.getJSONObject("inventory").getString("inventoryId")
             val snapshot=f.getString("snapshotId")
             val retained=f.getJSONObject("admission")
-            val admitted=store.requireObservedAdmission(client,inventory,snapshot)
-            P.require(admitted.getString("digest")==retained.getString("digest")&&
-                admitted.getLong("count")==retained.getLong("count")&&admitted.getLong("count")>0,
-                "STALE","Independent partition source admission changed")
-            Admission(role,name,inventory,snapshot,admitted.getString("digest"),admitted.getLong("count"))
+            Admission(role,name,inventory,snapshot,retained.getString("revision"),retained.getString("digest"),
+                retained.getLong("count")).also{expected->
+                expected.requireCurrent(store.requireObservedAdmission(client,inventory,snapshot))
+            }
         }.toList()
     }
     @Synchronized fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,
@@ -107,7 +131,7 @@ internal object NexusCorpusPartition {
             try{
                 NexusCorpusEvidence.Reader(c).use{evidence->
                     val relationStamp=relationRevision(registry)
-                    val manifest=JSONObject().put("schema","nexus-independent-partitions/2")
+                    val manifest=JSONObject().put("schema","nexus-independent-partitions/3")
                         .put("admissions",JSONArray(admitted.map{it.json()}))
                         .put("protected",JSONArray(excluded.sorted())).put("evidenceRevision",evidence.revision)
                         .put("relations",relationStamp)
@@ -207,7 +231,7 @@ internal object NexusCorpusPartition {
                         .put("auditId",id).put("sourceIdentityDisjoint",true).put("allThreePartitionsAdmitted",completePartitions)
                         .put("locationCounts",counts).put("evidenceRevision",evidence.revision)
                         .put("relationRevision",relationStamp).put("evaluationExecuted",false)
-                        .put("sealedTruthProvidedToConstructor",false))
+                        .put("sealedTruthProvidedToConstructor",false),admitted)
                 }
             }finally{registry.endTransaction()}
         }

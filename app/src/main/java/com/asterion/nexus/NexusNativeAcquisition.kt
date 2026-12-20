@@ -136,6 +136,20 @@ internal object NexusNativeAcquisition {
         }
         return result
     }
+    private fun requireCurrentEvaluation(c:Context,g:Grant,audit:NexusCorpusPartition.Stamp,
+                                         client:NexusCorpusClient,store:NexusCorpusStore,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        // Refresh each independently prepared scope from its exact retained
+        // job and owner binding. This neither renews nor opens evaluator originals.
+        for(role in g.evaluationBindings.keys()){
+            signal.throwIfCanceled()
+            frontiers(c,g.evaluationBindings.getJSONObject(role))
+        }
+        NexusCorpusPartition.checkEvaluationAdmissions(audit,signal::throwIfCanceled){inventory,snapshot->
+            store.requireObservedAdmission(client,inventory,snapshot)
+        }
+    }
+
     fun importWorking(c:Context,uri:Uri,g:Grant,s:CancellationSignal)=
         NexusNativeMigration.importWorkingPackage(c,uri,"E09",g.namespace,g.revision,g.trust,s)
 
@@ -185,7 +199,8 @@ internal object NexusNativeAcquisition {
                                 signal.throwIfCanceled();signal.setOnCancelListener(runtime::cancel)
                                 try{
                                     NexusNativeCreator.run(c,runtime,g,selection,target,operation,partition,signal,
-                                        creator.getString("nexusHostBinding"),continueUntilBoundary,onProgress)
+                                        creator.getString("nexusHostBinding"),continueUntilBoundary,onProgress,
+                                        requireEvaluation={requireCurrentEvaluation(c,g,partition,client,store,signal)})
                                 }
                                 finally{signal.setOnCancelListener(null)}
                             }
@@ -257,7 +272,10 @@ internal object NexusNativeAcquisition {
                                 }
                                 fun checkPartition(){
                                     live()
-                                    partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
+                                    partition?.let{
+                                        NexusCorpusPartition.assertCurrent(c,it)
+                                        requireCurrentEvaluation(c,g,it,client,store,signal)
+                                    }
                                     live()
                                 }
                                 // Only the existing exact, admitted runtime can
@@ -288,7 +306,7 @@ internal object NexusNativeAcquisition {
                                         }
                                         validated
                                     },
-                                    finish={id,validated->NexusAcquisitionReceipts.finish(c,target,g,id,validated,::live)},
+                                    finish={id,validated->NexusAcquisitionReceipts.finish(c,target,g,id,validated,::checkPartition)},
                                     uncertain={id,failure->NexusAcquisitionReceipts.uncertain(c,target,g,id,failure)}
                                 )
                                 if(!continueUntilBoundary)invoke(operation)

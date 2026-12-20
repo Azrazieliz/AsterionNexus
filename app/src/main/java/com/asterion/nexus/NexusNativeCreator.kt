@@ -256,11 +256,11 @@ internal object NexusNativeCreator {
             JSONObject(bytes.toByteArray().toString(Charsets.UTF_8))
         }
     }
-    private fun write(file:AtomicFile,state:JSONObject){
+    private fun write(file:AtomicFile,state:JSONObject,beforeCommit:()->Unit={}){
         val bytes=P.utf8(state.toString())
         require(bytes.size<=5*1024*1024)
         val out=file.startWrite()
-        try{out.write(bytes);file.finishWrite(out)}catch(e:Throwable){file.failWrite(out);throw e}
+        try{out.write(bytes);beforeCommit();file.finishWrite(out)}catch(e:Throwable){file.failWrite(out);throw e}
     }
     /** Historical UI evidence only. Never authorizes an operation or grants
      * continued access to a revoked corpus, evaluator or signing key. */
@@ -360,17 +360,24 @@ internal object NexusNativeCreator {
     }
     fun run(c:Context,runtime:NativePackage,g:NexusNativeAcquisition.Grant,selection:Selection,target:File,
             operation:String,audit:NexusCorpusPartition.Stamp,signal:CancellationSignal,scopeBinding:String,
-            continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject{
+            continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={},requireEvaluation:()->Unit):JSONObject{
         require(!continueUntilBoundary||operation=="advance")
         val grant=selection.grant
         require(audit.receipt.getBoolean("allThreePartitionsAdmitted")&&audit.receipt.getBoolean("sourceIdentityDisjoint"))
-        fun invoke(op:String):JSONObject{
+        fun current(){
+            signal.throwIfCanceled()
             NexusNativeAcquisition.requireLiveGrant(g)
-            NexusCorpusPartition.assertCurrent(c,audit);signal.throwIfCanceled()
+            NexusCorpusPartition.assertCurrent(c,audit)
+            requireEvaluation()
+            NexusNativeAcquisition.requireLiveGrant(g)
+            signal.throwIfCanceled()
+        }
+        fun invoke(op:String):JSONObject{
+            current()
             val q=JSONObject().put("method","nativeCreator").put("job",grant.job).put("operation",op)
             if(op=="start")q.put("request",grant.request)
             val actual=checked(JSONObject(runtime.request(q.toString())),g,grant)
-            NexusCorpusPartition.assertCurrent(c,audit);signal.throwIfCanceled()
+            current()
             return actual
         }
         val journal=journal(c,g,grant)
@@ -403,7 +410,7 @@ internal object NexusNativeCreator {
             }
     
             val saved=JSONObject().put("binding",scopeBinding).put("pending",JSONObject.NULL).put("receipt",receipt)
-            write(journal,saved);prior=saved
+            write(journal,saved,::current);prior=saved
             return receipt
         }
         if(operation=="start"){
