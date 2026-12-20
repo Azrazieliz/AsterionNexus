@@ -9,8 +9,8 @@ assert 'retainedEdit=source' in task and 'signedSource=chosen.pin' in task
 assert 'data.has("edit")' in task
 edit = (src / "NexusSignedCanvasEdit.kt").read_text()
 assert 'put("mode","signed-edit")' in edit
-assert 'native.range(RESOURCE,position,end)' in edit
-assert 'p.hex(hash.digest())==selected.sha' in edit
+assert 'native.range(resource,position,end)' in edit
+assert 'p.hex(hash.digest())==expected' in edit
 assert 'NexusCanvasOriginal.signedStage' in edit
 orig = (src / "NexusCanvasOriginal.kt").read_text()
 assert 'private val ephemeralSigned:Boolean=false' in orig
