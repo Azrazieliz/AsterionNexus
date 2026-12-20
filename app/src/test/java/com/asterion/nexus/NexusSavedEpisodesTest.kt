@@ -22,6 +22,19 @@ class NexusSavedEpisodesTest {
     }
     private fun fails(read:()->Any){assertTrue(runCatching{read()}.isFailure)}
 
+    @Test fun savedViewWitnessDistinguishesLocationAndIssuedRenderEvenWithSameBytes(){
+        val item=output(true)
+        val saved=NexusSavedEpisodes.Saved(item,"1".repeat(64))
+        fun row(id:Long=item.locationId,name:String=item.displayName,bytes:Long=item.length)=
+            NexusRegistry.Item(id,item.sha256,name,item.mime,item.sourceKind,item.accountKey,bytes)
+        assertEquals(item.locationId,NexusRegistry.Item.selectionLocation(saved.selection.substringBeforeLast('/')))
+        assertEquals(saved.selection,saved.copy(item=row()).selection)
+        assertTrue(saved.selection!=saved.copy(item=row(id=91L)).selection)
+        assertTrue(saved.selection!=saved.copy(item=row(name="Renamed.mp4")).selection)
+        assertTrue(saved.selection!=saved.copy(item=row(bytes=201L)).selection)
+        assertTrue(saved.selection!=saved.copy(origin="2".repeat(64)).selection)
+    }
+
     @Test fun exactProjectCannotBorrowAnotherLocationsCopyOrProof(){
         val locations=JSONArray(pins)
         val id=NexusOriginalStore.sourceKey(NexusEpisodeAssembly.identity("Series",ids,locations))

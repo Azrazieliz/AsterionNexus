@@ -28,8 +28,13 @@ class NexusAcquisitionReceiptTest {
         .put("corpus","corpus").put("source",source()).put("count",7L).put("nextOrdinal",4L)
         .put("pageSize",4).put("complete",false).put("indexDigest",JSONObject.NULL)
         .put("canonicalWrite",false).put("originalMediaCopied",false)
-    private fun validate(result:JSONObject,operation:String)=
-        NexusAcquisitionReceipts.validate(result,operation,"job","source",revision,request,bindings,4,"nexus",signer)
+    private fun frontier(indexes:JSONArray=JSONArray().put(index()))=
+        JSONObject().put("protocol","asterion.nexus-acquisition-index-frontier/1")
+            .put("job","job").put("sourceNamespace","source").put("sourceRevision",revision)
+            .put("status","source-index-pending").put("nativeAcquisitionAdvanced",false)
+            .put("complete",false).put("originalMediaCopied",false).put("pagesAdvanced",1).put("indexes",indexes)
+    private fun validate(result:JSONObject,operation:String,admitted:JSONObject=bindings)=
+        NexusAcquisitionReceipts.validate(result,operation,"job","source",revision,request,admitted,4,"nexus",signer)
     private fun rejects(block:()->Unit){
         try{block();fail("Expected native receipt rejection")}catch(_:IllegalArgumentException){}
     }
@@ -42,9 +47,7 @@ class NexusAcquisitionReceiptTest {
         assertEquals("cancelled",validate(summary().put("phase","cancelled"),"cancel").getString("phase"))
     }
     @Test fun sourceIndexPendingCannotBecomeAnAcquisitionAdvance(){
-        val r=JSONObject().put("protocol","asterion.nexus-acquisition-index-frontier/1")
-            .put("job","job").put("status","source-index-pending").put("nativeAcquisitionAdvanced",false)
-            .put("complete",false).put("originalMediaCopied",false).put("pagesAdvanced",1).put("indexes",JSONArray().put(index()))
+        val r=frontier()
         assertFalse(validate(r,"advance").getBoolean("nativeAcquisitionAdvanced"))
         rejects{validate(r,"start")}
         rejects{validate(JSONObject(r.toString()).put("nativeAcquisitionAdvanced",true),"advance")}
@@ -59,6 +62,26 @@ class NexusAcquisitionReceiptTest {
             .put("indexDigest",digest)
         rejects{validate(complete,"advance")}
     }
+    @Test fun verifiedBanksOutsideTheCurrentNativePhaseAreNotRequiredInAPendingReceipt(){
+        val admitted=JSONObject(bindings.toString()).put("later-audio",
+            JSONObject(binding.toString()).put("snapshotId","audio-snapshot"))
+        // The native proposal phase selected only its bound image-bank subset.
+        val returned=validate(frontier(),"advance",admitted)
+        assertFalse(returned.getBoolean("nativeAcquisitionAdvanced"))
+        assertFalse(returned.getBoolean("complete"))
+        assertEquals(1,returned.getJSONArray("indexes").length())
+        val later=index().put("corpus","later-audio")
+        later.getJSONObject("source").put("snapshotId","audio-snapshot")
+        assertFalse(validate(frontier(JSONArray().put(later)),"advance",admitted).getBoolean("complete"))
+        rejects{validate(frontier(JSONArray()),"advance",admitted)}
+        rejects{validate(frontier(JSONArray().put(index().put("corpus","unbound"))),"advance",admitted)}
+        rejects{validate(frontier(JSONArray().put(index()).put(index())),"advance",admitted)}
+        rejects{validate(frontier(JSONArray().put(later)).put("sourceRevision","different"),"advance",admitted)}
+        rejects{validate(frontier(JSONArray().put(later)).put("sourceNamespace","unrelated"),"advance",admitted)}
+        later.getJSONObject("source").put("snapshotId","snapshot")
+        rejects{validate(frontier(JSONArray().put(later)),"advance",admitted)}
+    }
+
     @Test fun candidateKeepsActualProjectionReceiptWithoutPrivateSpanPaths(){
         // Candidate is a different actual upstream variant, not a phase summary.
         val r=JSONObject().put("job","job").put("sourceRevision",revision).put("derivative","E08")

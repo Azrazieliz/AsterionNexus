@@ -13,8 +13,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Durable cooldown avoids hammering the same blocked host after a JobService
  * restart. Separate hosts can still download on independent workers.
  */
-internal class NovelRateLimited(val retryAtEpochMs:Long):
-    IOException("Novel source HTTP 429; retry scheduled after server cooldown")
+internal class NovelRateLimited(val retryAtEpochMs:Long,val requestMade:Boolean=true):
+    IOException(if(requestMade)"Novel source HTTP 429; retry scheduled after server cooldown"
+        else "Waiting for the novel publisher's cooldown; saved chapters retained")
 
 internal object NovelHttpPacing {
     private const val PREFS="asterion_epub_host_rate_limit_v1"
@@ -112,11 +113,10 @@ internal object NovelHttpPacing {
         val key=host(url)
         val guard=locks.getOrPut(key){Any()}
         synchronized(guard){
-            val remaining=context.applicationContext.getSharedPreferences(
-                PREFS,Context.MODE_PRIVATE).getLong(key,0L)-
-                System.currentTimeMillis()
-            if(remaining>0L)
-                throw NovelRateLimited(System.currentTimeMillis()+remaining)
+            val deadline=context.applicationContext.getSharedPreferences(
+                PREFS,Context.MODE_PRIVATE).getLong(key,0L)
+            if(deadline>System.currentTimeMillis())
+                throw NovelRateLimited(deadline,requestMade=false)
             val now=SystemClock.elapsedRealtime()
             val strikes=context.applicationContext.getSharedPreferences(
                 PREFS,Context.MODE_PRIVATE).getInt(key+"#strikes",0)

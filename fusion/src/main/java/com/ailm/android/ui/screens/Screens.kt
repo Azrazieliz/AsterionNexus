@@ -1376,10 +1376,8 @@ private fun LibraryBrowserScreen(
     val request=remember(query,tagsQuery,sort,organizationStatus){
         buildMap<String,Any>{
             put("library_stream",true)
-            val value=query.trim()
-            val numeric=value.removePrefix("#")
-            if(numeric.isNotBlank()&&numeric.all{it.isDigit()})put("image_id",numeric.toIntOrNull()?:-1)
-            else put("query",value)
+            val (field,value)=artworkGridSearchTerm(query)
+            put(field,value)
             put("sort_by",sort);put("sort_direction","desc")
             put("organization_status",organizationStatus);put("page_size",200)
             val tags=tagsQuery.split(',', '|').map(String::trim).filter(String::isNotBlank)

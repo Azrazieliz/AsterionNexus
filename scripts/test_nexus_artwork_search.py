@@ -124,6 +124,17 @@ class ArtworkSearchSqlTest(unittest.TestCase):
         # An actual current alias remains valid and is still source-scoped.
         self.assertEqual(self.fetch(group(1),["water"]),[(1,),(4,)])
 
+    def test_numeric_artwork_names_tags_and_explicit_internal_id_are_disjoint(self):
+        self.db.executescript("""
+            INSERT INTO images VALUES(4,'932.png','/album/932.png','root','','','',100,NULL,1),
+                (5,'tagged.png','/album/tagged.png','root','','932','',100,NULL,1),
+                (932,'another.png','/album/another.png','root','','','',100,NULL,1);
+        """)
+        internal_id = re.search(r'options\.imageId\?\.let \{\s+whereClauses \+= "([^"]+)"', FILTERS).group(1)
+        self.assertEqual(self.fetch(TERM,["932"]*TERM.count("?")),[(4,),(5,)])
+        self.assertEqual(self.fetch(internal_id,["932"]),[(932,)])
+        self.assertEqual(self.fetch(internal_id,["-1"]),[])
+
     def test_revocation_removes_results_and_coverage(self):
         self.db.execute("INSERT INTO library_folders VALUES('root',0)")
         self.assertEqual(self.fetch(TERM,["water"]*TERM.count("?")),[])

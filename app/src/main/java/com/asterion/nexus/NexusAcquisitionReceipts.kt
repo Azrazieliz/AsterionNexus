@@ -202,11 +202,15 @@ internal object NexusAcquisitionReceipts {
         require(result.get("job")==job){"Native acquisition job identity changed"}
         if(result.optString("protocol")=="asterion.nexus-acquisition-index-frontier/1"){
             require(operation=="advance"&&result.get("status")=="source-index-pending"&&
+                result.get("sourceNamespace")==namespace&&result.get("sourceRevision")==revision&&
                 result.get("nativeAcquisitionAdvanced")==false&&result.get("complete")==false&&
                 result.get("originalMediaCopied")==false)
             P.integer(result,"pagesAdvanced",0,32)
             val indexes=result.getJSONArray("indexes")
-            require(indexes.length()==bindings.length()&&indexes.length()>0)
+            // The signed native phase plans only the banks it needs. Each
+            // reported index must match its exact owner binding below; an
+            // omitted bank is neither admitted here nor marked complete.
+            require(indexes.length() in 1..bindings.length())
             val seen=HashSet<String>()
             var incomplete=false
             for(i in 0 until indexes.length()){

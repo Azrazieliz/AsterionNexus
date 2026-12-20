@@ -201,6 +201,23 @@ class NovelEpubQueue(context:Context):
         },ownership,args(task))
     }
 
+    /** An existing host cooldown did not attempt a publisher request.
+     * Keep the same claim's chapters, selection and failure budget. */
+    internal fun waitForPublisherCooldown(task:NovelEpubTask,deadline:Long):Boolean{
+        val now=System.currentTimeMillis()
+        return writableDatabase.compileStatement(
+            "UPDATE novels SET state='RETRY',retry_after=MAX(retry_after,?),claim=NULL,last_error=?,last_update=? "+
+                "WHERE "+ownership+" AND attempts=?").use{statement->
+            statement.bindLong(1,maxOf(now,deadline))
+            statement.bindString(2,"Waiting for the novel publisher's cooldown; saved chapters retained")
+            statement.bindLong(3,now)
+            val (url,claim)=args(task)
+            statement.bindString(4,url);statement.bindString(5,claim)
+            statement.bindLong(6,task.attempts.toLong())
+            statement.executeUpdateDelete()==1
+        }
+    }
+
     /** Schedule future partial books as well as already-due books. */
     fun nextDueDelayMs(now:Long=System.currentTimeMillis()):Long? {
         if(hasDue())return 1_000L

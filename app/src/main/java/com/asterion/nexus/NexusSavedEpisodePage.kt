@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -29,8 +30,14 @@ import kotlinx.coroutines.runInterruptible
     var retry by remember{mutableIntStateOf(0)}
     var rows by remember(anchor,query,retry){mutableStateOf<List<NexusSavedEpisodes.Saved>?>(null)}
     var problem by remember(anchor,query,retry){mutableStateOf(false)}
-    var selected by remember{mutableStateOf<NexusSavedEpisodes.Saved?>(null)}
+    var selected by rememberSaveable{mutableStateOf<String?>(null)}
+    val list=rememberLazyListState()
     BackHandler{if(selected!=null)selected=null else back()}
+    val saved=selected
+    if(saved!=null){
+        key(saved){NexusRestoredSavedMovie(saved){selected=null}}
+        return
+    }
     LaunchedEffect(anchor,query,retry){
         delay(180)
         try {
@@ -42,11 +49,6 @@ import kotlinx.coroutines.runInterruptible
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){problem=true}
     }
-    val saved=selected
-    if(saved!=null){
-        key(saved){NexusSavedMovie(saved){selected=null}}
-        return
-    }
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Saved MP4s",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
@@ -57,7 +59,7 @@ import kotlinx.coroutines.runInterruptible
         val result=rows
         val page=result.orEmpty().take(24).let{if(anchor<0L)it.reversed() else it}
         val more=result!=null && result.size>page.size
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,verticalArrangement=Arrangement.spacedBy(6.dp)){
             if(problem)item{Text("The saved video list couldn’t be read. Refresh to retry.")}
             else if(result==null)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
             else if(page.isEmpty())item{
@@ -72,7 +74,7 @@ import kotlinx.coroutines.runInterruptible
                         Text((if(entry.encoded)"Timeline" else "Lossless assembly")+" · "+
                             Formatter.formatShortFileSize(app,item.length)+" · Copy #"+item.locationId,
                             style=MaterialTheme.typography.bodySmall)
-                        TextButton(onClick={selected=entry}){Text("Verify and review MP4")}
+                        TextButton(onClick={selected=entry.selection}){Text("Verify and review MP4")}
                     }
                 }
             }
@@ -84,6 +86,35 @@ import kotlinx.coroutines.runInterruptible
             if(page.isNotEmpty() && (anchor<0L || anchor>=0L && more))
                 TextButton(onClick={anchor=page.last().item.locationId}){Text("Older")}
         }
+    }
+}
+
+@Composable private fun NexusRestoredSavedMovie(selection:String,back:()->Unit){
+    val app=LocalContext.current.applicationContext
+    var retry by remember{mutableIntStateOf(0)}
+    val lookup by produceState<Result<NexusSavedEpisodes.Saved?>?>(null,selection,retry){
+        value=null
+        value=try{
+            Result.success(runInterruptible(Dispatchers.IO){
+                NexusRegistry(app).retainedResultIndex().use{
+                    NexusSavedEpisodes.selected(it.readableDatabase,selection)
+                }
+            })
+        }catch(cancel:CancellationException){throw cancel}
+        catch(failed:Exception){Result.failure(failed)}
+    }
+    val saved=lookup?.getOrNull()
+    if(saved!=null){
+        NexusSavedMovie(saved,back)
+    }else Column(Modifier.fillMaxSize().padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        if(lookup==null){
+            Text("Finding the exact saved MP4…")
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }else{
+            Text("The selected saved MP4 couldn’t be reopened. Retry or return to saved MP4s.")
+            TextButton(onClick={retry++}){Text("Check again")}
+        }
+        TextButton(onClick=back){Text("Back to saved MP4s")}
     }
 }
 
@@ -140,7 +171,7 @@ import kotlinx.coroutines.runInterruptible
                 Text("Verified MP4 · "+(if(clips==1)"1 clip" else "$clips clips")+
                     (if(originals==1)" · 1 original" else " · $originals originals"))
                 Button(enabled=!opening,onClick={checkedAction(item){
-                    NexusFileOpen.open(activity,uri,item.mime,item.displayName)
+                    NexusFileOpen.open(activity,NexusLibraryProvider.uriForLocalReceipt(activity,item),item.mime,item.displayName)
                 }}){Text("Open verified MP4")}
                 NexusEpisodeJoinActions(ready.review){source->ready.recheck(app,source)}
                 if(ready.review.originals.values.any{it==null})

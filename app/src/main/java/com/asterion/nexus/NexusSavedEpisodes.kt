@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.system.Os
 import com.openlocal.office.core.FgFilenameSearch
@@ -17,6 +18,27 @@ import java.util.function.LongConsumer
 internal object NexusSavedEpisodes {
     data class Saved(val item:NexusRegistry.Item,val origin:String) {
         val encoded get()=item.sourceKind=="nexus-video-edit"
+        val selection get()=item.registeredSelectionKey()+"/"+origin
+    }
+
+    private const val COLUMNS="l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length,l.origin_key"
+    private fun Cursor.saved()=Saved(NexusRegistry.Item(getLong(0),getString(1),getString(2),
+        getString(3),getString(4),getString(5),getLong(6)),getString(7))
+
+    /** A restored screen chooses one previously displayed result, never the
+     * first row on the restored search page or another location of its SHA. */
+    fun selected(db:SQLiteDatabase,witness:String):Saved?{
+        val mark=witness.substringBeforeLast('/')
+        val origin=witness.substringAfterLast('/')
+        require(NexusAssemblyRequest.HEX.matches(origin))
+        val id=NexusRegistry.Item.selectionLocation(mark)
+        val args=ArrayList<String>()
+        val eligibility=NexusMediaEditionUpload.videoSelection(args,false)
+        args.add(id.toString());args.add(origin)
+        return db.rawQuery("""SELECT $COLUMNS $eligibility AND l.id=? AND l.origin_key=? LIMIT 1""",
+            args.toTypedArray()).use{c->
+            if(c.moveToFirst())c.saved().takeIf{it.selection==witness} else null
+        }
     }
 
     fun page(db:SQLiteDatabase,query:String,anchor:Long,limit:Int):List<Saved>{
@@ -31,13 +53,9 @@ internal object NexusSavedEpisodes {
         }
         val direction=if(anchor<0)"ASC" else "DESC"
         args.add(limit.toString())
-        return db.rawQuery("""SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,
-            l.account_key,o.byte_length,l.origin_key $selection AND $search $cursor
+        return db.rawQuery("""SELECT $COLUMNS $selection AND $search $cursor
             ORDER BY l.id $direction LIMIT ?""",args.toTypedArray()).use{c->
-            buildList{
-                while(c.moveToNext())add(Saved(NexusRegistry.Item(c.getLong(0),c.getString(1),c.getString(2),
-                    c.getString(3),c.getString(4),c.getString(5),c.getLong(6)),c.getString(7)))
-            }
+            buildList{while(c.moveToNext())add(c.saved())}
         }
     }
 
