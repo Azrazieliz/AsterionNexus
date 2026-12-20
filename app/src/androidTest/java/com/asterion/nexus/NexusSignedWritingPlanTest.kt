@@ -1,13 +1,10 @@
 package com.asterion.nexus
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import org.junit.runner.RunWith
 
-@RunWith(AndroidJUnit4::class)
 class NexusSignedWritingPlanTest {
     private val hash="d".repeat(64)
     private val pin=NexusPrivateReviewSource.Binding("knowledge",hash,"ns","K01","rev",hash,100)

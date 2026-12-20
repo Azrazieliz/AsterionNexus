@@ -22,4 +22,12 @@ provider = (src / "NexusGeneratedContentProvider.kt").read_text()
 assert 'NexusGeneratedAudioPlayback.selected(checkNotNull(context),uri)' in provider
 assert 'require(selected(uri)==(saved to file))' in provider
 assert 'bytes==saved.bytes&&NexusCorpusProtocol.hex(digest.digest())==saved.sha' in provider
-print("Retained audio session admits exact WAV; continues do not enter Library history")
+results = (src / "NexusExecutableResultsActivity.kt").read_text()
+opening = results.split("fun openRetained(", 1)[1].split("LaunchedEffect(filter", 1)[0]
+assert opening.index("require(current==file)") < opening.index("NexusGeneratedAudioPlayback.pin(applicationContext,current)")
+assert 'selected to NexusDirectorResultOpen.resolve(applicationContext,file,source)' in opening
+assert 'NexusFileOpen.PlaybackItem(uri,resolved,title,uri.toString())' in opening
+assert 'NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,mime,title)' in opening
+assert 'fun pin(context:Context,saved:NexusIntegratedResults.Saved)=uri(context,saved,identity(saved,null))' in pin
+assert 'val expected=pin(context,result.first)' in pin
+print("Results submits exact retained audio identity before the session and no continuation enters Library history")

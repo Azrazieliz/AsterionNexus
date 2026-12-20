@@ -23,11 +23,15 @@ internal object NexusGeneratedAudioPlayback {
     private fun uri(context:Context,saved:NexusIntegratedResults.Saved,identity:String)=
         NexusIntegratedResults.uri(context,saved).buildUpon().appendQueryParameter(REVISION,identity).build()
 
+    // Bind the receipt observed at Results selection. This is intentionally
+    // computed from that row, not another lookup of the same locator.
+    fun pin(context:Context,saved:NexusIntegratedResults.Saved)=uri(context,saved,identity(saved,null))
+
     fun selected(context:Context,requested:Uri):Pair<NexusIntegratedResults.Saved,File>{
         if(requested.encodedQuery==null)return NexusIntegratedResults.resolve(context,requested)
         val raw=requested.buildUpon().clearQuery().build()
         val result=NexusIntegratedResults.resolve(context,raw)
-        val expected=uri(context,result.first,identity(result.first,null))
+        val expected=pin(context,result.first)
         require(requested==expected){"The retained audio receipt changed. Reopen it from Results."}
         return result
     }
