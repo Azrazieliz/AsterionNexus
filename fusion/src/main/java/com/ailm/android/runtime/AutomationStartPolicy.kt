@@ -34,6 +34,23 @@ internal object AutomationStartPolicy {
                 it == "native_visual_tagger" || it == "content_rating_classifier"
             } == true)
 
+    private fun knownFlags(checkpoint: Map<String, Any>): Boolean =
+        checkpoint["force_all"] is Boolean && checkpoint["failed_only"] is Boolean &&
+            !(checkpoint["force_all"] == true && checkpoint["failed_only"] == true)
+
+    fun savedPageScope(checkpoint: Map<String, Any>): Boolean =
+        checkpoint["retained_worker_scope"] == true && checkpoint["checkpoint_present"] == true &&
+            ((checkpoint["cursor_id"] as? Int) ?: -1) >= 0 && knownFlags(checkpoint)
+
+    fun retainsExistingPage(status: String): Boolean =
+        status in setOf("queued", "running", "paused", "failed", "blocked", "interrupted")
+
+    /** Old epoch-zero work can bootstrap only a proven pristine pass whose
+     * request agrees with both retained scope flags. Defaults are not proof. */
+    fun legacyInitialPage(checkpoint: Map<String, Any>, requestForceAll: Any?): Boolean =
+        checkpoint["legacy_initial_scope"] == true && checkpoint["checkpoint_present"] == false &&
+            knownFlags(checkpoint) && requestForceAll is Boolean && checkpoint["force_all"] == requestForceAll
+
     /** A persisted Start is not evidence that Android still has its worker.
      * Absence must be observed positively; slow/failed scheduler reads never
      * authorize a second run. Keep both the owner scope and cursor intact. */
@@ -42,10 +59,7 @@ internal object AutomationStartPolicy {
         active == false && !ownerPaused && expected >= 0L &&
             status["automation_generation"] == expected &&
             status["automation_status"] in setOf("queued", "running") &&
-            checkpoint["checkpoint_present"] == true &&
-            (checkpoint["cursor_id"] as? Number)?.toInt()?.let { it >= 0 } == true &&
-            checkpoint["force_all"] is Boolean && checkpoint["failed_only"] is Boolean &&
-            !(checkpoint["force_all"] == true && checkpoint["failed_only"] == true)
+            savedPageScope(checkpoint)
 
     data class ResumePlan(val resume: Boolean, val forceAll: Boolean, val failedOnly: Boolean, val retryPending: Boolean)
 
@@ -89,11 +103,12 @@ internal object AutomationStartPolicy {
     fun backgroundPlan(status: String, ownerPaused: Boolean, checkpoint: Map<String, Any>): BackgroundPlan? {
         if (ownerPaused || status in setOf("pausing", "stopped")) return null
         return when (status) {
-            "running", "queued", "paused", "failed", "blocked", "interrupted" -> BackgroundPlan(
-                resetCheckpoint = checkpoint["checkpoint_present"] != true,
-                forceAll = checkpoint["force_all"] == true,
-                failedOnly = checkpoint["failed_only"] == true,
-            )
+            "running", "queued", "paused", "failed", "blocked", "interrupted" ->
+                if (!savedPageScope(checkpoint)) null else BackgroundPlan(
+                    resetCheckpoint = false,
+                    forceAll = checkpoint["force_all"] == true,
+                    failedOnly = checkpoint["failed_only"] == true,
+                )
             "idle", "no_work", "completed", "completed_with_errors",
             "more_pending", "review_pending" ->
                 BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)

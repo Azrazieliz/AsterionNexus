@@ -338,28 +338,26 @@ class LibraryAutomationWorker(
             // queued behind this gate. A cancelled predecessor must not run.
             if (isStopped) return Result.success()
             StandaloneRuntime.initialize(applicationContext)
-            generation = inputData.getLong(GENERATION_KEY, -1L)
-            if (generation < 0L) {
-                // Requests persisted by older builds belong to the initial
-                // epoch only. They cannot adopt a new run after Pause/Stop.
-                if (StandaloneRuntime.automationGeneration() != 0L) return Result.success()
-                generation = 0L
-            }
+            val requestData = inputData.keyValueMap
+            val legacyWorker = GENERATION_KEY !in requestData
+            generation = if (legacyWorker) 0L
+                else (requestData[GENERATION_KEY] as? Long)?.takeIf { it >= 0L } ?: return Result.success()
             if (!StandaloneRuntime.automationRunIsCurrent(generation))
                 return Result.success()
             val admitted = StandaloneRuntime.automationCheckpoint()
-            if (admitted["checkpoint_present"] != true) {
-                // Older workers carry no epoch. Adopt their recorded scope
-                // once, before any cursor or native result can be published.
-                check(generation == 0L) { "Automation selection unavailable." }
-                if (!StandaloneRuntime.resetAutomationCheckpoint(
-                        inputData.getBoolean(FORCE_ALL_KEY, false),
-                        failedOnly = admitted["failed_only"] == true, expectedGeneration = generation,
-                    )) return Result.success()
+            val requestForceAll = requestData[FORCE_ALL_KEY]
+            if (!AutomationStartPolicy.savedPageScope(admitted) &&
+                (!legacyWorker || !StandaloneRuntime.restoreLegacyAutomationCursor(requestForceAll))) {
+                StandaloneRuntime.holdUnverifiedAutomationScope(generation)
+                return Result.success()
             }
             val scope = StandaloneRuntime.automationCheckpoint()
+            if (!AutomationStartPolicy.savedPageScope(scope) ||
+                (!legacyWorker && requestForceAll != scope["force_all"])) {
+                StandaloneRuntime.holdUnverifiedAutomationScope(generation)
+                return Result.success()
+            }
             val forceAll = scope["force_all"] == true
-            check(!forceAll || scope["failed_only"] != true) { "Conflicting saved processing scopes." }
             AutomationSourcePolicy.cursor(scope)
             fun holdForReadiness(readiness: Map<String, Any>, decision: AutomationStartPolicy.Decision): Result {
                 val current = StandaloneRuntime.automationProgress()
@@ -1089,9 +1087,7 @@ class LibraryAutomationWorker(
             try {
                 if (!matchesWait()) return@withAutomationAdmission AutomationAdmission.Outcome.SUPERSEDED
                 val saved = StandaloneRuntime.automationCheckpoint()
-                if (saved["retained_worker_scope"] != true || saved["checkpoint_present"] != true ||
-                    !(saved["force_all"] is Boolean && saved["failed_only"] is Boolean) ||
-                    (saved["force_all"] == true && saved["failed_only"] == true))
+                if (!AutomationStartPolicy.savedPageScope(saved))
                     return@withAutomationAdmission AutomationAdmission.Outcome.DISABLED
                 AutomationSourcePolicy.cursor(saved)
                 if (!StandaloneRuntime.automationModelDependencyReady() || !matchesWait())
