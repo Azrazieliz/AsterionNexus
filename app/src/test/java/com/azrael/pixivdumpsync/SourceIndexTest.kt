@@ -175,13 +175,13 @@ class SourceIndexTest {
         assertEquals(listOf("https://cdn.example.org/files/story.epub"),
             book.map{it.url})
         val comic=SourceIndexParser.detailOriginals(doc,source("COMICS"),100L)
-        assertEquals(listOf("https://example.org/files/chapter.zip"),
+        assertEquals(listOf("https://example.org/files/chapter.zip","https://example.org/files/chapter.cbz"),
             comic.map{it.url})
         val video=SourceIndexParser.detailOriginals(doc,source("VIDEOS"),100L)
         assertTrue(video.isEmpty())
     }
 
-    @Test fun autoAcquisitionKeepsEpubOnlyAndComicZipsOnly(){
+    @Test fun exactQueueFormatsAllowEpubAndIndividuallySelectedComicArchives(){
         fun eligible(area:String,kind:String,filename:String):Boolean =
             SourceIndexParser.autoOriginal(IndexedItem(
                 "https://example.org/files/"+filename,"Test Original",null,
@@ -190,7 +190,8 @@ class SourceIndexTest {
         assertFalse(eligible("BOOKS","archive","volume.zip"))
         assertFalse(eligible("BOOKS","archive","volume.pdf"))
         assertTrue(eligible("COMICS","archive","chapter-10.zip"))
-        assertFalse(eligible("COMICS","archive","chapter-10.cbz"))
+        assertTrue(eligible("COMICS","archive","chapter-10.cbz"))
+        assertFalse(DownloadConsentPolicy.automaticAllowed("COMICS",true))
         assertFalse(eligible("COMICS","archive","chapter-10.rar"))
         assertTrue(eligible("ASSETS","archive","models.zip"))
         assertTrue(eligible("GAMES","apk","game.apk"))
@@ -317,9 +318,8 @@ class SourceIndexTest {
           <a href="/api/f">Title alone.zip</a>
         </main>"""
         val originals=SourceIndexParser.detailOriginals(Jsoup.parse(html,page),source,123L)
-        assertEquals(2,originals.size)
-        assertTrue(originals.any{it.url.endsWith("?token=temporary")})
-        assertNull(SourceIndexParser.publisherBookName(originals.single{it.url.endsWith("?token=temporary")}))
+        assertEquals(1,originals.size)
+        assertFalse(originals.any{it.url.contains("token=")})
         val file=originals.mapNotNull(SourceIndexParser::publicCard).single()
         assertEquals("https://example.org/post/a%2Fb?files=3&files=1",file.url)
         assertEquals("Chapter 12.zip",file.filename)
