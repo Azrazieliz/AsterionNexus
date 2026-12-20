@@ -39,4 +39,16 @@ class NexusBrowseSessionTest {
         assertFalse(next.caption(5000L).contains("Retry after"))
         assertTrue(BrowseCoverage().caption(3000L).contains("Partial index"))
     }
+    @Test fun anIdleFolderCheckIsNotACompletedAccountWideSearch(){
+        val targeted=BrowseCoverage().update(JSONObject().put("baseline_at_ms",0L)
+            .put("root_checked_at_ms",1500L).put("pending_pages",0L).put("blocked_pages",0L))
+        assertEquals(BrowseCoverage.SearchGap.NO_BASELINE,targeted.searchGap(2000L))
+        val scanned=targeted.update(JSONObject().put("baseline_at_ms",1600L))
+        assertNull(scanned.searchGap(2000L))
+        assertEquals(BrowseCoverage.SearchGap.NO_BASELINE,scanned.searchGap(1550L))
+        assertEquals(BrowseCoverage.SearchGap.PENDING,
+            scanned.update(JSONObject().put("pending_pages",1L)).searchGap(2000L))
+        assertEquals(BrowseCoverage.SearchGap.BLOCKED,
+            scanned.update(JSONObject().put("blocked_pages",1L)).searchGap(2000L))
+    }
 }

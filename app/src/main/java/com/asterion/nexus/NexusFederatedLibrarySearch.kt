@@ -561,7 +561,9 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             val hits=cloudPages[index]
             val snapshot=NexusSearchOrder.cloudStream(c.account.scope,c.observedScope,hits,c.hasMore,c.loading,c.catalogueChanged)
             add(SearchFrontier("cloud:"+c.account.scope,"TeraBox",c.account.label,hits,c.canPage||c.loading,
-                c.loading,c.building,c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},
+                c.loading,c.building,c.problem.ifBlank{
+                    if(c.catalogueChanged)"Catalogue changed · refresh results" else c.coverageGap?.explanation.orEmpty()
+                },
                 {c.more()},{c.retryResults()},snapshot))
         }
     }

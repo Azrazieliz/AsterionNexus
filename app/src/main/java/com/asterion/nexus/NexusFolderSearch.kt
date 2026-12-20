@@ -151,6 +151,9 @@ internal class ScopedFolderSearch(
         private set
     var unavailable by mutableStateOf(false)
         private set
+    // Do not call an idle, partial index "still indexing". Conversely a
+    // retained page cannot make the coverage complete just by succeeding.
+    val coverageGap get()=if(loading||building||accessLost)null else coverage.searchGap()
     var rows by mutableStateOf<List<FolderMatch>>(emptyList())
         private set
 
@@ -483,11 +486,14 @@ internal fun NexusFolderSearch(
     val failed = searches.size != selectedAccounts.size || relevant.any{it.unavailable}
     val blocked=searches.sumOf{it.blockedPages}
     val pending=searches.sumOf{it.pendingPages}
+    val affected=relevant.filter{
+        it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0||it.coverageGap!=null
+    }
+    val partial=relevant.any{it.coverageGap!=null}
     fun retry(){
         if(!isCurrent())return
         if(searches.size!=selectedAccounts.size)connectionRetry++
         else{
-            val affected=relevant.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
             affected.ifEmpty{relevant}.forEach{
                 if(it.serves(query))it.retryResults() else if(it.accessLost)it.search(query.term)
             }
@@ -502,14 +508,15 @@ internal fun NexusFolderSearch(
             Text(selectionError,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
             TextButton(onClick={if(isCurrent()){selectionError="";failedSelection?.takeIf{it.serves(query)}?.refreshCatalogue();failedSelection=null}}){Text("Refresh")}
         }
-        val affected=relevant.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
         val single=affected.singleOrNull()
         val incomplete=failed||blocked>0||affected.isNotEmpty()||merged.conflicts.isNotEmpty()
         val detail=when{
             selectedAccounts.isEmpty()->"No connected account in this scope"
             single?.needsSession==true->single.account.label+" · verify access"
             merged.conflicts.isNotEmpty()->"Some results changed · refresh their folder"
-            incomplete->if(blocked>0)"Partial catalogue · $blocked pages blocked" else "Some accounts are unavailable"
+            blocked>0->"Partial catalogue · $blocked pages blocked"
+            failed||affected.any{it.problem.isNotBlank()||it.catalogueChanged}->"Some accounts are unavailable"
+            partial->"Partial catalogue · showing indexed matches"
             order!="Relevance"&&!globalOrderReady->"Ordering available matches"
             indexing->if(pending>0)"Indexing · $pending folder pages pending" else "Indexing available folders"
             searching->"Searching connected accounts"
@@ -539,7 +546,9 @@ internal fun NexusFolderSearch(
                     Column(Modifier.weight(1f)){
                         Text(search.account.label,style=MaterialTheme.typography.titleSmall)
                         Text(search.coverage.caption(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
-                        if(search in affected)Text(search.problem.ifBlank{"Catalogue changed; refresh results"},
+                        if(search in affected)Text(search.problem.ifBlank{
+                            search.coverageGap?.explanation?:"Catalogue changed; refresh results"
+                        },
                             color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                     }
                     TextButton(enabled=!search.loading&&(search.serves(query)||search.accessLost),onClick={
@@ -556,8 +565,10 @@ internal fun NexusFolderSearch(
                 Text("Retry unavailable accounts")
             }
         }
-        if(selectedAccounts.isNotEmpty()&&results.isEmpty()&&!searching&&!building&&!incomplete&&current.none{it.hasMore}){
-            Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
+        if(selectedAccounts.isNotEmpty()&&results.isEmpty()&&!searching&&!building&&!failed&&
+            merged.conflicts.isEmpty()&&current.none{it.hasMore}&&affected.none{it.problem.isNotBlank()}){
+            Text(if(incomplete)"No matches in the indexed portion." else "No matching files",
+                color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
             if(current.any{it.canPage})TextButton(onClick=::page){
