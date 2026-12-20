@@ -115,6 +115,9 @@ internal object FusionSubjectTraits {
                 WHERE live.tag_id=t.tag_id),t.tag_name))=$word OR EXISTS(
                 SELECT 1 FROM fusion_tag_aliases alias WHERE alias.tag_id=t.tag_id
                 AND nexus_collection_fold(alias.alias_value)=$word))"""
+        // A structured observation can supersede an old flat spelling
+        // without accepting that spelling as a current dictionary label.
+        fun legacyShadow(name:String,word:String)="""($name OR nexus_collection_fold(t.tag_name)=$word)"""
         fun match(family: String?, label: String) {
             val name = names("?")
             val familyClause = if (family == null) "" else "AND nexus_collection_fold(substr(t.tag_id,1,2))=?"
@@ -134,11 +137,13 @@ internal object FusionSubjectTraits {
                 val legacy = if (family == null) "i.tags_text" else "i.taxonomy_text"
                 args += if (family == null) "|$label|" else "|$family=$label|"
                 bindName()
+                args += label
+                val shadow=legacyShadow(name,"?")
                 terms += """(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id
                     AND t.tag_scope!='character_reference' AND (t.source='manual' OR (t.confidence>=0.65 AND $current))
                     $familyClause AND $name)
                     OR (instr('|'||nexus_collection_fold($legacy)||'|',?)>0 AND NOT EXISTS(
-                        SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id $familyClause AND $name)))"""
+                        SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id $familyClause AND $shadow)))"""
             }
         }
         /** One bound value per member. Repeating the whole predicate for
@@ -149,6 +154,7 @@ internal object FusionSubjectTraits {
             if(values.isEmpty())return
             val rows=values.joinToString(","){"(?)"}
             val same=names("wanted.word")
+            val shadow=legacyShadow(same,"wanted.word")
             val observed=if(options.sameSubject){
                 """EXISTS(SELECT 1 FROM fusion_subject_traits x JOIN fusion_image_canonical_tags t
                    ON t.image_id=s.image_id AND t.tag_id=x.tag_id AND t.tag_scope='character_observed'
@@ -157,7 +163,7 @@ internal object FusionSubjectTraits {
                 """(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id
                    AND t.tag_scope!='character_reference' AND (t.source='manual' OR (t.confidence>=0.65 AND $current))
                    AND $same) OR (instr('|'||nexus_collection_fold(i.tags_text)||'|','|'||wanted.word||'|')>0
-                   AND NOT EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id AND $same)))"""
+                   AND NOT EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id AND $shadow)))"""
             }
             val outer=if(all || negative)"NOT " else ""
             val inner=if(all)"NOT " else ""

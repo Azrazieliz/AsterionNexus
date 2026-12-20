@@ -2226,9 +2226,10 @@ object StandaloneRuntime {
         val generation = if (followsLibraryRun) {
             (payload["automation_generation"] as? Number)?.toLong() ?: automationGeneration()
         } else null
+        var admittedSource = pinned
         fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
             (generation == null || automationRunIsCurrent(generation)) &&
-            (pinned==null || pinned.matchesRevision(nexusRatingSource(imageId)))
+            (admittedSource?.matchesRevision(nexusRatingSource(imageId)) != false)
         fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
         if (!runCurrent()) return interruptedAutomationResult()
 
@@ -2241,9 +2242,12 @@ object StandaloneRuntime {
         // separately for whole-file hashing, bitmap decoding, OCR and Qwen.
         val startedAt = SystemClock.elapsedRealtime()
         val source = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-        if(pinned!=null && (source?.uri!=pinned.uri || !runCurrent()))return interruptedAutomationResult()
-        val admission=nexusRatingSource(imageId)
-        if(admission==null||source?.uri!=admission.uri)return automationFingerprintSourceChanged()
+        val admission = nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
+        if (source == null || source.uri != admission.uri || source.sizeBytes != admission.bytes ||
+            (source.modifiedAtMs ?: source.lastModifiedMs) != admission.modified ||
+            pinned?.matchesRevision(admission) == false) return automationFingerprintSourceChanged()
+        admittedSource = admission
+        if (!runCurrent()) return interruptedAutomationResult()
         stage("Opening source and validating fingerprint for image #$imageId")
         // Every SAF/content image must be opened once and passed as a verified
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
@@ -2252,7 +2256,7 @@ object StandaloneRuntime {
             stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
         }
         val stagedRemote = sourceStage?.file
-        val digestMismatch=pinned?.sha256!=null && stagedRemote!=null && sourceStage?.sha256!=pinned.sha256
+        val digestMismatch=admission.sha256!=null && stagedRemote!=null && sourceStage?.sha256!=admission.sha256
         if (!runCurrent() || digestMismatch) {
             if (stagedRemote != null) cleanupPreparedRemoteImage(
                 mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
@@ -2274,18 +2278,22 @@ object StandaloneRuntime {
                 "The original did not match its saved fingerprint. No analysis or move was performed."
             else "Image source unavailable (provider=$provider, code=$errorCode). " +
                 "Original retained for retry; no inference or organization attempted."
-            commitAutomationResult(generation) {
-                if(!admission.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
-                resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
-                    ReviewProcessing.revision(imageId,admission),emptySet(),
-                    mapOf("source_open" to ReviewProcessing.stage(errorCode)),
-                    if (errorCode == AutomationSourcePolicy.INTEGRITY) message else "Original unavailable for analysis."))
-                resolutionStore.markAutomationState(
-                    imageId = imageId, state = "retry_required",
-                    pipelineComplete = false, organizationComplete = false,
-                    needsReview = true, lastError = message,
-                )
+            val stored = commitAutomationResult(generation) {
+                database.writableDatabase.transaction(exclusive = false) {
+                    if (nexusRatingSource(imageId) != admission) return@transaction false
+                    resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
+                        ReviewProcessing.revision(imageId,admission),emptySet(),
+                        mapOf("source_open" to ReviewProcessing.stage(errorCode)),
+                        if (errorCode == AutomationSourcePolicy.INTEGRITY) message else "Original unavailable for analysis."))
+                    resolutionStore.markAutomationState(
+                        imageId = imageId, state = "retry_required",
+                        pipelineComplete = false, organizationComplete = false,
+                        needsReview = true, lastError = message,
+                    )
+                    true
+                }
             } ?: return interruptedAutomationResult()
+            if (!stored) return automationFingerprintSourceChanged()
             return mapOf(
                 "ok" to false, "status" to "retry_required", "message" to message,
                 "automation_state" to "retry_required", "automation_skipped" to 1,
@@ -2299,13 +2307,17 @@ object StandaloneRuntime {
         } else emptyMap()
 
         try {
-        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, generation,pinned?.sha256)?.let { terminalResult ->
-            if(stagedRemote!=null&&runCurrent()&&terminalResult["automation_state"]=="review_pending"){
-                retainStagedReviewPreview(source?.uri.orEmpty(),stagedRemote)
+        val input = when (val preflight = automationImagePreflight(
+            imageId, admission, stagedRemote, sourceStage?.sha256, generation,
+        )) {
+            is AutomationImagePreflight.Ready -> preflight.original
+            is AutomationImagePreflight.Terminal -> {
+                if (stagedRemote != null && runCurrent() && preflight.outcome["automation_state"] == "review_pending")
+                    retainStagedReviewPreview(admission.uri, stagedRemote)
+                return preflight.outcome
             }
-            cleanupPreparedRemoteImage(stagedPayload)
-            return terminalResult
         }
+        admittedSource = input
         if (!runCurrent()) return interruptedAutomationResult()
 
         // Query the bounded local staging copy, not the cloud provider again.
@@ -2325,7 +2337,7 @@ object StandaloneRuntime {
             runCatching { ImageVisualEvidence.verifiedNonblank(readable) }.getOrDefault(false)
         } ?: false
 
-        val input=nexusRatingSource(imageId)?:return automationFingerprintSourceChanged()
+        if (!runCurrent()) return interruptedAutomationResult()
         fun blocked(stageName:String,reason:String){
             if(!runCurrent()||!input.matchesRevision(nexusRatingSource(imageId)))return
             commitAutomationResult(generation){
@@ -2384,8 +2396,8 @@ object StandaloneRuntime {
             )
         }
         stage("Image #$imageId: native Fusion visual classification")
-        val sourceHash = nexusRatingSource(imageId)?.sha256
-        val checkpoint = VisualStageCheckpoint.open(database, imageId, sourceHash, nativeTagger.packageHash,
+        if (!runCurrent()) return interruptedAutomationResult()
+        val checkpoint = VisualStageCheckpoint.open(database, imageId, input.sha256, nativeTagger.packageHash,
             nativeTagger.id, nativeTagger.version, FusionVisualLabelMapper.candidateHeadLabels(installedTaxonomy, nativeTagger.labels))
         val classifierResponse = runVisualStage(checkpoint, "image",
             preparedBase + mapOf(
@@ -2899,24 +2911,23 @@ object StandaloneRuntime {
         }
     }
 
-    private fun automationImagePreflight(
-        imageId: Int,
-        stagedRemote: File? = null,
-        stagedSha256: String? = null,
-        generation: Long? = null,
-        expectedSha:String?=null,
-    ): Map<String, Any>? {
-        val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-            ?: return mapOf(
-                "ok" to false,
-                "status" to "missing",
-                "message" to "Image record not found.",
-                "automation_stage_failures" to 0,
-            )
+    private sealed interface AutomationImagePreflight {
+        data class Ready(val original: NexusRatingSource) : AutomationImagePreflight
+        data class Terminal(val outcome: Map<String, Any>) : AutomationImagePreflight
+    }
 
+    private fun automationImagePreflight(
+        imageId: Int, expected: NexusRatingSource, stagedRemote: File?,
+        stagedSha256: String?, generation: Long?,
+    ): AutomationImagePreflight {
+        fun displaced() = AutomationImagePreflight.Terminal(automationFingerprintSourceChanged())
+        fun interrupted() = AutomationImagePreflight.Terminal(interruptedAutomationResult())
+        val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull() ?: return displaced()
+        // The Stage belongs to the admitted catalogue row even on the first
+        // fingerprint, not whichever revision now uses the same ID and URI.
         val selected = nexusRatingSource(imageId)
-            ?.takeIf { it.uri == record.uri && it.bytes == record.sizeBytes }
-            ?: return automationFingerprintSourceChanged()
+            ?.takeIf { expected.matchesRevision(it) && it.uri == record.uri && it.bytes == record.sizeBytes }
+            ?: return displaced()
         val parsed = Uri.parse(record.uri)
         val localFile = stagedRemote ?: parsed.takeIf { it.scheme.equals("file", true) }
             ?.path?.let(::File)
@@ -2929,21 +2940,31 @@ object StandaloneRuntime {
                 reportedSizeBytes = record.sizeBytes ?: 0L,
             )
         }
-        if (Thread.currentThread().isInterrupted) return interruptedAutomationResult()
-        if(expectedSha!=null&&inspection.fingerprint!=null&&inspection.fingerprint.sha256!=expectedSha)
-            return automationFingerprintSourceChanged()
-        // The source may have been relocated or replaced during a long
-        // fingerprint read. Do not apply evidence to a different catalogue row.
-        val current = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-        if (current == null || current.uri != record.uri || current.sizeBytes != record.sizeBytes ||
-            !selected.matchesRevision(nexusRatingSource(imageId)) ||
-            nexusArtworkCatalogStore().hasSourceConflict(imageId)) return automationFingerprintSourceChanged()
-        // Fingerprinting may block on a provider. Commit its observations only
-        // if this is still the run that requested it, after the read finishes.
+        if (Thread.currentThread().isInterrupted) return interrupted()
+        val fingerprint = inspection.fingerprint
+        if (selected.sha256 != null && fingerprint != null && fingerprint.sha256 != selected.sha256)
+            return displaced()
+
+        // File I/O is over. Check and write against the same SQLite snapshot:
+        // the source catalogue has its own writer, independent of Core's run lock.
         return commitAutomationResult(generation) {
-            if (!selected.matchesRevision(nexusRatingSource(imageId))) automationFingerprintSourceChanged()
-            else applyAutomationImageInspection(imageId, record, selected, inspection)
-        }
+            database.writableDatabase.transaction(exclusive = false) {
+                val current = nexusRatingSource(imageId) ?: return@transaction displaced()
+                val sameBytes = current.sha256 == null || fingerprint?.sha256 == current.sha256 ||
+                    (fingerprint == null && current == selected)
+                if (!selected.matchesRevision(current) || !sameBytes ||
+                    nexusArtworkCatalogStore().hasSourceConflict(imageId)) return@transaction displaced()
+                val outcome = applyAutomationImageInspection(imageId, record, current, inspection)
+                if (outcome != null) return@transaction AutomationImagePreflight.Terminal(outcome)
+                val original = nexusRatingSource(imageId)?.takeIf {
+                    // Legacy rows without a verified extent or clock can
+                    // finish analysis, but cannot supply a visual cache key.
+                    fingerprint != null && current.matchesRevision(it) &&
+                        (it.sha256 == null || it.sha256 == fingerprint.sha256)
+                } ?: return@transaction displaced()
+                AutomationImagePreflight.Ready(original)
+            }
+        } ?: interrupted()
     }
 
     private fun automationFingerprintSourceChanged(): Map<String, Any> =

@@ -120,6 +120,38 @@ class CoreExactOriginalTest(unittest.TestCase):
             self.assertEqual([row[0] for row in self.deliverable(mode, independent=9)],
                              [] if mode == "failed" else [11, 12])
 
+    def test_preflight_holds_exact_staged_pin_through_sqlite_publication(self):
+        frame = SOURCE.split("private fun automationImagePreflight(", 1)[1].split(
+            "private fun automationFingerprintSourceChanged(", 1)[0]
+        self.assertLess(frame.index("expected.matchesRevision(it)"), frame.index("ImageFingerprinting.inspectLocal("))
+        self.assertLess(frame.index("transaction(exclusive = false)"), frame.index("val current = nexusRatingSource(imageId)"))
+        self.assertLess(frame.index("!sameBytes"), frame.index("applyAutomationImageInspection("))
+        self.assertIn("VisualStageCheckpoint.open(database, imageId, input.sha256", SOURCE)
+
+        uri = "file:nexus-preflight-race?mode=memory&cache=shared"
+        core = sqlite3.connect(uri, uri=True, timeout=0)
+        catalogue = sqlite3.connect(uri, uri=True, timeout=0)
+        self.addCleanup(core.close)
+        self.addCleanup(catalogue.close)
+        self.db.backup(core)
+        prior = core.execute(PIN, (8,)).fetchone()
+        core.execute("BEGIN IMMEDIATE")
+        self.assertEqual(core.execute(PIN, (8,)).fetchone(), prior)
+        changed = "UPDATE nexus_artwork_catalog_bindings SET checksum=? WHERE image_id=8"
+        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+            catalogue.execute(changed, ("bc" * 16,))
+        catalogue.rollback()
+        core.execute("INSERT INTO fusion_image_fingerprints VALUES(8,?,4096,25,27)", ("a1" * 32,))
+        core.commit()
+        self.assertEqual(core.execute(PIN, (8,)).fetchone()[3], "a1" * 32)
+        with catalogue:
+            catalogue.execute(changed, ("bc" * 16,))
+            # Simulate the catalogue retiring the earlier fingerprint.
+            catalogue.execute("UPDATE fusion_image_fingerprints SET source_modified_ms=-1 WHERE image_id=8")
+        replacement = core.execute(PIN, (8,)).fetchone()
+        self.assertEqual(replacement[7], "bc" * 16)
+        self.assertIsNone(replacement[3])
+
     def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
         body = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]
         self.assertLess(body.index("!candidate.original.matchesRevision(selected)"),

@@ -38,6 +38,17 @@ class FusionSubjectTraitsTest {
         assertFalse(filter.sql.contains("fusion_image_subjects"))
     }
 
+    @Test fun legacyShadowBindsTheRetainedSpellingOnlyInArtworkScope() {
+        val image=checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(tags=listOf("water"),
+            taxonomyFilters=mapOf("AA" to "water")),"fresh"))
+        assertEquals(image.sql.count{it=='?'},image.args.size)
+        assertEquals(listOf("water","water","water","|water|","water","water","water","water"),image.args.take(8))
+        assertEquals(listOf("aa","water","water","water","|aa=water|","aa","water","water","water","water"),image.args.takeLast(10))
+        val subject=checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(tags=listOf("water"),sameSubject=true),"fresh"))
+        assertEquals(listOf("water","water","water"),subject.args)
+        assertFalse(subject.sql.contains("tags_text"))
+    }
+
     @Test fun alternativesAndExclusionsStayInsideTheSameObservedSubject() {
         val filter=checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(
             tags=listOf("Blue"), anyTags=listOf("Alice","BOB"," alice "),

@@ -67,6 +67,18 @@ internal object NexusVisualKnowledge {
         }finally{tmp.delete()}
     }
 
+    /** Internal projection of the exact app-private stage, only for the
+     * historical opacity/duplicate checks. E08 must still import the original
+     * and bind its complete digest and extent before use. */
+    internal fun stagedIdentificationProjection(c:Context,file:File,record:JSONObject,
+                                                 signal:CancellationSignal):JSONObject{
+        val digest=record.getString("sha256")
+        require(file.canonicalFile==file&&file.isFile&&file.name.startsWith("observed-")&&
+            file.name.endsWith(".pending")&&file.length()==record.getLong("size")&&p.sha.matches(digest))
+        signal.throwIfCanceled()
+        return sample(file,digest,signal,false,false,null,null,c).also{signal.throwIfCanceled()}
+    }
+
     /** Development only. This is an already retained, content-addressed
      * non-review snapshot, never a mutable provider or sealed reference. */
     fun retainedProjection(c:Context,digest:String,signal:CancellationSignal):JSONObject{

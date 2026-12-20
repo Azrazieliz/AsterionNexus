@@ -510,24 +510,24 @@ internal object NexusSealedCases {
                             plan.put("before",original.getString("raw")).put("original",original.getString("sha256"))
                         }
                         after
+                    }else if(profile=="E08"&&whole){
+                        val home=checkNotNull(dir)
+                        NexusIdentificationEvidence.capture(c,uri,home,checkNotNull(observationMaximum),signal){file,record->
+                            val key=record.getString("sha256")
+                            same(filename,key)
+                            val stagedView=NexusVisualKnowledge.stagedIdentificationProjection(c,file,record,signal)
+                            val stored=File(home,"$key.image")
+                            synchronized(this){
+                                if(!stored.exists())require(file.renameTo(stored))
+                                val fd=android.system.Os.open(home.path,android.system.OsConstants.O_RDONLY,0)
+                                try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+                            }
+                            require(stored.length()==record.getLong("size")&&hash(stored,stored.length(),signal)==key){"The sealed image changed"}
+                            row.put("original",record).put("imageProjection",p.digest(stagedView.getString("rgba")))
+                            stagedView
+                        }
                     }else NexusVisualKnowledge.projection(c, uri, signal, review = profile != "E08")
                     val projection = if (profile == "E08") {
-                        if(whole){
-                            val home=checkNotNull(dir)
-                            NexusIdentificationEvidence.capture(c,uri,home,checkNotNull(observationMaximum),signal){file,record->
-                                val key=record.getString("sha256")
-                                require(key==view.getString("sha256")){"The original changed during intake"}
-                                same(filename,key)
-                                val stored=File(home,"$key.image")
-                                synchronized(this){
-                                    if(!stored.exists())require(file.renameTo(stored))
-                                    val fd=android.system.Os.open(home.path,android.system.OsConstants.O_RDONLY,0)
-                                    try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
-                                }
-                                require(stored.length()==record.getLong("size")&&hash(stored,stored.length(),signal)==key){"The sealed image changed"}
-                                row.put("original",record).put("imageProjection",p.digest(view.getString("rgba")))
-                            }
-                        }
                         // Prior-review resubmission guard only. The full
                         // producer route receives the original, never this.
                         JSONObject().put("image", NexusProductionComparison.localizationTensor(view))

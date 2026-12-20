@@ -48,6 +48,42 @@ class DirectRangeJournalTest {
         assertFalse(File(dir,"video.mp4").exists())
     }
 
+    @Test fun ordinaryVideoRejectsARepeatedCappedOverlapAndKeepsTheSavedPrefix()=stage{dir->
+        fun ordinary(vararg replies:Reply):File{
+            val queue=replies.iterator()
+            return NativeMediaDownloader.download(url,null,dir,connection={ exactURL->
+                assertEquals(url,exactURL)
+                check(queue.hasNext()){"Repeated request after a non-advancing range"}
+                queue.next()
+            })
+        }
+        val head=Reply(original.copyOf(64),"bytes 0-63/16384")
+        val repeated=Reply(original.copyOf(64),"bytes 0-63/16384")
+        val stalled=assertThrows(java.io.IOException::class.java){ordinary(head,repeated)}
+        assertTrue(stalled.message.orEmpty().contains("did not advance"))
+        assertEquals("bytes=0-",repeated.getRequestProperty("Range"))
+        assertEquals(tag,repeated.getRequestProperty("If-Range"))
+        assertArrayEquals(original.copyOf(64),File(dir,"native_original.mp4.part").readBytes())
+        assertFalse(File(dir,"video.mp4.receipt").exists())
+        val middle=Reply(original.copyOf(8192),"bytes 0-8191/16384")
+        val tail=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        assertArrayEquals(original,ordinary(middle,tail).readBytes())
+        assertEquals("bytes=8128-",tail.getRequestProperty("Range"))
+    }
+
+    @Test fun ordinaryVideoMayFinishAnAlreadyCompletePrefixWithFinalExactOverlap()=stage{dir->
+        File(dir,"native_original.mp4.part").writeBytes(original)
+        File(dir,"native_original.mp4.origin").writeText(DirectRangeJournal.digest(url))
+        File(dir,"native_original.mp4.etag").writeText(tag)
+        val reply=Reply(original.copyOfRange(16320,16384),"bytes 16320-16383/16384")
+        val file=NativeMediaDownloader.download(url,null,dir,connection={ address->
+            assertEquals(url,address)
+            reply
+        })
+        assertEquals("bytes=16320-",reply.getRequestProperty("Range"))
+        assertArrayEquals(original,file.readBytes())
+    }
+
     @Test fun stageIdentityIsJobSourceAndRefererSpecific(){
         val key=NexusDirectAcquisition.stageId("job",url,null)
         assertEquals(key,NexusDirectAcquisition.stageId("job",url,null))

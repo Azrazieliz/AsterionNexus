@@ -36,6 +36,26 @@ public class FgCloudResponseTest {
         }
     }
 
+    @Test public void incompleteBufferCanReplayOnlyOneExactScopedRange() {
+        for(java.io.IOException failure:new java.io.IOException[]{
+                new java.net.SocketTimeoutException(),new java.net.SocketException(),
+                new FgCloudResponse.IncompleteRange()}){
+            assertTrue(FgCloudResponse.retryRangeTransport(failure,true,false,true));
+            assertFalse(FgCloudResponse.retryRangeTransport(failure,false,false,true));
+            assertFalse(FgCloudResponse.retryRangeTransport(failure,true,false,false));
+        }
+        // Keep the existing indexed retry and do not treat an unpinned
+        // short body, cancellation, bad validator or provider cooldown as transport.
+        assertTrue(FgCloudResponse.retryRangeTransport(new java.net.SocketTimeoutException(),true,true,false));
+        assertFalse(FgCloudResponse.retryRangeTransport(new FgCloudResponse.IncompleteRange(),true,true,false));
+        for(java.io.IOException failure:new java.io.IOException[]{
+                new java.io.InterruptedIOException(),new java.io.EOFException(),
+                new java.io.IOException("Cloud range does not match the requested original"),
+                new FgProviderRateGate.RateLimitedException(10_000L)}){
+            assertFalse(FgCloudResponse.retryRangeTransport(failure,true,false,true));
+        }
+    }
+
     @Test public void refreshStillRequiresTheSameObjectAtTheSelectedPath()throws Exception{
         assertEquals(FgCloudResponse.Action.RETRY_ROUTE,FgCloudResponse.beforeBody(503,null,true,true));
         long id=9_007_199_254_740_993L;

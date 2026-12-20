@@ -1768,6 +1768,10 @@ public final class FgTeraboxClient {
     public byte[] readRange(String path,long offset,int requested,long expectedLength,FgCloudRevision.Selection revision) throws Exception{
         return readRange(path,offset,requested,expectedLength,revision,null);
     }
+    byte[] readDocumentRange(String path,long offset,int requested,long expectedLength,
+                             FgCloudRevision.Selection revision,android.os.CancellationSignal signal)throws Exception{
+        return readRange(path,offset,requested,expectedLength,revision,null,false,signal);
+    }
 
     /** Per-descriptor link: never reuse a path-only or unpinned cache entry. */
     final class IndexedRange implements AutoCloseable {
@@ -1848,30 +1852,47 @@ public final class FgTeraboxClient {
 
     private byte[] readRange(String path,long offset,int requested,long expectedLength,
                              FgCloudRevision.Selection revision,IndexedRange indexed,boolean recovery)throws Exception{
+        return readRange(path,offset,requested,expectedLength,revision,indexed,recovery,null);
+    }
+
+    private static void requireRangeAccess(android.os.CancellationSignal signal)throws InterruptedIOException{
+        if(Thread.currentThread().isInterrupted()||(signal!=null&&signal.isCanceled()))
+            throw new InterruptedIOException("Original range interrupted");
+    }
+
+    private byte[] readRange(String path,long offset,int requested,long expectedLength,
+                             FgCloudRevision.Selection revision,IndexedRange indexed,boolean recovery,
+                             android.os.CancellationSignal signal)throws Exception{
         if(offset<0||requested<1||requested>2*1024*1024||offset>Long.MAX_VALUE-requested||
             expectedLength< -1L||(expectedLength>=0&&offset+requested>expectedLength)||
             (revision!=null&&expectedLength!=revision.size))
             throw new IllegalArgumentException("Invalid byte range");
         String safe=safePath(path);
         String scope=indexed==null?metadataScope():indexed.scope;
+        final boolean scopedSelection=revision!=null&&fixedScope!=null&&fixedScope.equals(scope);
         long requestedEnd=offset+requested-1L;
         for(int attempt=0;attempt<2;attempt++){
+            requireRangeAccess(signal);
             if(!scope.isEmpty())requireScope(scope);
-            URL url=indexed==null?new URL(liveLink(safe,revision,recovery)):indexed.live(indexed.current==null);
+            // Retrying a private block is not resuming its partial body.
+            // Revalidate the exact selection before opening the same range.
+            boolean freshResponse=recovery||(scopedSelection&&attempt!=0);
+            URL url=indexed==null?new URL(liveLink(safe,revision,freshResponse)):indexed.live(indexed.current==null);
             for(int redirect=0;redirect<7;redirect++){
-                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
+                requireRangeAccess(signal);
                 if(!"https".equalsIgnoreCase(url.getProtocol())||url.getUserInfo()!=null||url.getHost().isEmpty())
                     throw new IOException("Insecure TeraBox range redirect");
                 if(!scope.isEmpty())requireScope(scope);
                 if(indexed!=null)indexed.requireAccess();
                 FgProviderRateGate.admit(app);
+                requireRangeAccess(signal);
                 if(indexed!=null)indexed.requireAccess();
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
                 if(indexed!=null){
                     String validator=indexed.lease.condition(indexed.origin(url));
                     if(validator!=null)c.setRequestProperty("If-Match",validator);
                 }
-                if(indexed!=null||recovery){
+                if(indexed!=null||freshResponse){
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control","no-cache, no-transform");
                 }
@@ -1966,24 +1987,32 @@ public final class FgTeraboxClient {
                         byte[] buffer=new byte[32768];
                         int emptyReads=0;
                         while(bytes.size()<required){
-                            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
+                            requireRangeAccess(signal);
                             int n=in.read(buffer,0,(int)Math.min(buffer.length,required-bytes.size()));
                             if(n<0)break;
                             if(n==0){if(++emptyReads>8)throw new IOException("Cloud range made no progress");continue;}
                             emptyReads=0;bytes.write(buffer,0,n);
                         }
-                        if((status==206||expectedLength>=0)&&bytes.size()!=required)
+                        if((status==206||expectedLength>=0)&&bytes.size()!=required){
+                            if(status==206&&scopedSelection)throw new FgCloudResponse.IncompleteRange();
                             throw new IOException("Cloud range ended prematurely");
+                        }
                         if(expectedLength>=0&&bytes.size()!=requested)
                             throw new IOException("Pinned original range incomplete");
                         if(recovery&&in.read()!=-1)throw new IOException("Original range contains extra bytes");
+                        requireRangeAccess(signal);
                         if(!scope.isEmpty())requireScope(scope);
                         return bytes.toByteArray();
                     }
-                }catch(SocketTimeoutException|SocketException transientError){
-                    if(indexed==null||attempt!=0)throw transientError;
-                    indexed.requireAccess();
-                    indexed.verifiedRoute=null;
+                }catch(IOException failure){
+                    if(!FgCloudResponse.retryRangeTransport(failure,attempt==0,indexed!=null,scopedSelection))
+                        throw failure;
+                    requireRangeAccess(signal);
+                    if(!scope.isEmpty())requireScope(scope);
+                    if(indexed!=null){
+                        indexed.requireAccess();
+                        indexed.verifiedRoute=null;
+                    }
                     break;
                 }finally{c.disconnect();}
             }

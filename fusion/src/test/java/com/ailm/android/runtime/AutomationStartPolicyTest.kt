@@ -47,7 +47,12 @@ class AutomationStartPolicyTest {
         val paused = AutomationStartPolicy.resumePlan("paused", saved(failedOnly = true), false, true, false, false)
         assertEquals(AutomationStartPolicy.ResumePlan(true, false, true, false), paused)
         val retry = AutomationStartPolicy.resumePlan("failed", saved(cursor = 17, failedOnly = true), false, true, false, false)
-        assertEquals(AutomationStartPolicy.ResumePlan(true, false, true, true), retry)
+        // An interrupted failed-only pass continues forward from the exact
+        // saved position; retrying behind that cursor is only for a finished pass.
+        assertEquals(AutomationStartPolicy.ResumePlan(true, false, true, false), retry)
+        val finished = AutomationStartPolicy.resumePlan("completed_with_errors",
+            saved(cursor = 17, failedOnly = true), false, true, false, false)
+        assertEquals(AutomationStartPolicy.ResumePlan(true, false, true, true), finished)
     }
 
     @Test fun explicitRestartAndAbsentCheckpointDoNotResumePriorIntent() {
@@ -77,10 +82,16 @@ class AutomationStartPolicyTest {
         assertEquals(null, AutomationStartPolicy.backgroundPlan("pausing", false, saved()))
     }
 
-    @Test fun completedAndFailedPassesReturnToOrdinaryDiscovery() {
-        for (status in listOf("idle", "no_work", "completed", "failed", "completed_with_errors", "interrupted","more_pending","review_pending")) {
+    @Test fun finishedPassesReturnToDiscoveryButInterruptedWorkKeepsItsScope() {
+        for (status in listOf("idle", "no_work", "completed", "completed_with_errors", "more_pending", "review_pending")) {
             assertEquals(AutomationStartPolicy.BackgroundPlan(true, false, false),
-                AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true, failedOnly = true)))
+                AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true)))
+        }
+        for (status in listOf("failed", "blocked", "interrupted")) {
+            assertEquals(AutomationStartPolicy.BackgroundPlan(false, false, true),
+                AutomationStartPolicy.backgroundPlan(status, false, saved(cursor = 17, failedOnly = true)))
+            assertEquals(AutomationStartPolicy.BackgroundPlan(false, true, false),
+                AutomationStartPolicy.backgroundPlan(status, false, saved(cursor = 17, forceAll = true)))
         }
     }
     @Test fun preparingKnowledgeDefersWithoutFailure() {
