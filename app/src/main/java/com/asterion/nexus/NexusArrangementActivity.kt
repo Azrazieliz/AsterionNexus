@@ -19,9 +19,10 @@ class NexusArrangementActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
         require(pin.kind=="integrated"&&pin.profile in setOf("E05","E06"))
-        if(pin.profile=="E05" && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)){
+        if(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)){
             if(intent.hasExtra(NexusMeasuredProduction.EXTRA)||intent.hasExtra(NexusControlAssetWork.EXTRA)){finish();return}
-            setContent{NexusSkin{SignedSound(pin,intent.getStringExtra("project").orEmpty())}}
+            val project=intent.getStringExtra("project").orEmpty()
+            setContent{NexusSkin{if(pin.profile=="E06")SignedVoice(pin,project) else SignedSound(pin,project)}}
         }else setContent{NexusSkin{if(pin.profile=="E06")NexusVoicePhraseEditor(this@NexusArrangementActivity,pin) else Arrange(pin)}}
     }
     @Composable private fun SignedSound(pin:NexusPrivateReviewSource.Binding,project:String){
@@ -76,6 +77,62 @@ class NexusArrangementActivity:ComponentActivity(){
                 this@NexusArrangementActivity,NexusResultIndex.media(result)))}){Text("Listen to saved WAV")}}
             TextButton(enabled=active==null,onClick={status="";reload++}){Text("Refresh Knowledge")}
             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusArrangementActivity,pin.profile,project))}){Text("Saved sounds")}
+        }
+    }
+
+    @Composable private fun SignedVoice(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        var reload by remember(pin,project){mutableIntStateOf(0)}
+        var options by remember(pin,project){mutableStateOf<NexusSignedTaskReader.Choices<NexusSignedVoice.Task>?>(null)}
+        var chosen by remember(pin,project,reload){mutableStateOf<NexusSignedVoice.Task?>(null)}
+        var saved by remember(pin,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+        var status by remember(pin,project){mutableStateOf("")}
+        var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
+        DisposableEffect(pin,project){onDispose{active?.cancel()}}
+        LaunchedEffect(pin,project,reload){
+            val scan=CancellationSignal()
+            options=null
+            try{options=runInterruptible(Dispatchers.IO){NexusSignedVoice.choices(applicationContext,pin,project,scan)}}
+            catch(stop:CancellationException){throw stop}
+            catch(_:Exception){status="Could not read the approved Voice tasks or current Voice edition."}
+            catch(_:LinkageError){status="The admitted native runtime is not available."}
+            finally{scan.cancel()}
+        }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Workspace")}
+            Text("Create a voice performance",style=MaterialTheme.typography.headlineSmall)
+            val listing=options
+            if(listing==null&&status.isBlank())Text("Checking signed Knowledge…")
+            else if(listing!=null && listing.tasks.isEmpty())Text("No approved K01 was found with a spoken phrase bound to this exact Voice edition. A character name or study label is not a script.")
+            if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. No other voice, recording or script was used.")
+            for(task in listing?.tasks.orEmpty()){
+                val title=task.title+" · "+task.pin.revision.take(10)
+                OutlinedButton(enabled=active==null,onClick={chosen=task;saved=null;status=""}){
+                    Text(if(chosen==task)"Selected: "+title else title)
+                }
+            }
+            chosen?.let{Text(it.text)}
+            Button(enabled=chosen!=null && active==null,onClick={
+                val selected=chosen?:return@Button
+                if(active!=null)return@Button
+                val signal=CancellationSignal();active=signal;saved=null;status="Rendering voice…"
+                scope.launch{
+                    try{
+                        val result=withContext(Dispatchers.IO){NexusSignedVoice.run(applicationContext,pin,project,selected,signal)}
+                        signal.throwIfCanceled();saved=result;status="WAV saved. Listen to check the words and timing."
+                    }catch(stop:CancellationException){signal.cancel();throw stop}
+                    catch(e:Exception){status=if(signal.isCanceled)"Stopped. Any completed native work is retained." else e.message?:"Could not create this WAV."}
+                    catch(_:LinkageError){status="The admitted native runtime is not available."}
+                    finally{if(active===signal)active=null}
+                }
+            }){Text("Run")}
+            if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
+            if(status.isNotBlank())Text(status)
+            saved?.let{result->Button(onClick={startActivity(NexusExecutableResultsActivity.focus(
+                this@NexusArrangementActivity,NexusResultIndex.media(result)))}){Text("Listen to saved WAV")}}
+            TextButton(enabled=active==null,onClick={status="";reload++}){Text("Refresh Knowledge")}
+            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusArrangementActivity,pin.profile,project))}){Text("Saved Voice performances")}
         }
     }
 

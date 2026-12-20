@@ -175,7 +175,7 @@ internal fun NexusFirstUsePanel(
                 val known=NexusIntegratedExecutables.firstUse(app,profile)
                 // The integrated roster alone misses retained signed packs
                 // and first editions. This hint never installs or trusts one.
-                val existing=if(!known.edition && (imageTool || ordinary && !inLearning && profile in setOf("E05","E07","E08","E09")))
+                val existing=if(!known.edition && (imageTool || ordinary && !inLearning && profile in setOf("E05","E06","E07","E08","E09")))
                     NexusAstraExecutables.index(app,profile).files.isNotEmpty()
                 else false
                 Triple(known,NexusFirstUse.canLearn(profile),existing)
@@ -239,7 +239,7 @@ internal fun NexusFirstUsePanel(
     val free = idle && active == null
     val phoneIntake=NexusFirstUse.phoneIntake(profile)
     val canOpen = observed?.edition == true || (observed?.pending == true && !observed.needsWriting) ||
-        (ordinary && !inLearning && profile in setOf("E05","E07","E08","E09") && savedImageEdition)
+        (ordinary && !inLearning && profile in setOf("E05","E06","E07","E08","E09") && savedImageEdition)
     val hasTrial = observed?.trial == true
     val needsPreparation = observed?.pending == true
     val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
