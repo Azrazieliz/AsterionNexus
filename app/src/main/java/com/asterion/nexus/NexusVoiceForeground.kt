@@ -50,12 +50,26 @@ internal class NexusVoiceForeground private constructor(
                 NexusVoiceIntake.Source(uri.toString(), wave)
             }
 
-        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal):NexusVoiceForeground{
-            require(refs.size==3)
+        private fun retainedReview(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal,
+                                   saved:NexusAudioStudySelection.Saved?=null):Review{
+            require(refs.size==3&&refs.distinct().size==3)
             val (sheet,speech,singing)=refs
             val permission=permit(c,sheet,owner,signal)
+            saved?.requireSheet(permission.sheetSha,permission.scopeSha)
             val sources=read(c,speech,singing,permission,signal)
-            return Review(owner,sheet,speech,singing,permission,NexusVoiceIntake.inspect(sources,permission)).start(signal)
+            val pin=NexusVoiceIntake.inspect(sources,permission)
+            signal.throwIfCanceled()
+            require(permission.current(System.currentTimeMillis()))
+            return Review(owner,sheet,speech,singing,permission,pin)
+        }
+
+        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal):NexusVoiceForeground=
+            retainedReview(c,refs,owner,signal).start(signal)
+
+        fun reopenReview(c:Context,saved:NexusAudioStudySelection.Saved,signal:CancellationSignal):Review{
+            require(saved.profile=="E06")
+            val refs=NexusRetainedTrainingIntake.documents(c,saved.continuation(),signal)
+            return retainedReview(c,refs,saved.owner,signal,saved).also{saved.requireSame(NexusAudioStudySelection.voice(it))}
         }
 
         fun inspect(c: Context, sheet: Uri, owner: String, speech: Uri, singing: Uri, signal: CancellationSignal,

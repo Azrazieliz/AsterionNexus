@@ -72,6 +72,25 @@ class NexusSoundApprovalTest {
         rejected { NexusAudioStudySheet.recheck(preview.sheetSha, replacement.sheetSha) }
     }
 
+    @Test fun sameValidSignedSoundScopeDoesNotSubstituteADifferentSheetEnvelope() {
+        val raw=sheet()
+        val envelope=kotlinx.serialization.json.Json.parseToJsonElement(String(raw,Charsets.UTF_8))
+            as kotlinx.serialization.json.JsonObject
+        val reordered=kotlinx.serialization.json.JsonObject(envelope.entries.reversed().associate{it.key to it.value})
+        val original=NexusSoundApproval.read(raw,pin,1500)
+        val alternate=NexusSoundApproval.read(p.utf8(reordered.toString()),pin,1500)
+        assertEquals(original.scopeSha,alternate.scopeSha)
+        assertNotEquals(original.sheetSha,alternate.sheetSha)
+        val admitted=NexusSoundIntake.inspect(original.ordered(sources),original.boundaries,original.heldOut,
+            original.scopeSha,original.maximumStorageBytes)
+        val files=(0..6).map{"content://com.android.externalstorage.documents/document/primary%3Asound-"+it}
+        val saved=NexusAudioStudySelection.Saved("E05",admitted.job,admitted.binding,original.maximumStorageBytes,
+            pin,original.sheetSha,original.scopeSha,files)
+        saved.requireSheet(original.sheetSha,original.scopeSha)
+        rejected{saved.requireSheet(alternate.sheetSha,alternate.scopeSha)}
+        rejected{NexusSoundApproval.read(raw,pin,2000)}
+    }
+
     @Test fun exactSignatureAndRoleHashesBindIndependentOfPickerOrder() {
         val permission = NexusSoundApproval.read(sheet(),pin,1000)
         val roles = permission.ordered(sources.reversed())
@@ -90,8 +109,15 @@ class NexusSoundApprovalTest {
         rejected { NexusSoundApproval.read(raw,pin,2000) }
         val tampered = raw.toString(Charsets.UTF_8).replace("Generated fixture", "Edited fixture")
         rejected { NexusSoundApproval.read(p.utf8(tampered),pin,1500) }
+        val authorizedStorage=512L shl 20
+        assertEquals(authorizedStorage,NexusSoundApproval.read(sheet{it.put("maximumStorageBytes",authorizedStorage)},
+            pin,1500).maximumStorageBytes)
+        for(outside in listOf(NexusCreatorSpans.STORAGE_LIMIT+1,NexusCreatorSpans.MIN_BYTES-1))
+            assertThrows(NexusCorpusProtocol.Denied::class.java){
+                NexusSoundApproval.read(sheet{it.put("maximumStorageBytes",outside)},pin,1500)
+            }
         for ((key, value) in listOf("scope" to "issuance", "profile" to "E06", "steps" to 15,
-            "maximumStorageBytes" to (512L shl 20), "model" to "import", "template" to p.digest("foreign"))) {
+            "model" to "import", "template" to p.digest("foreign"))) {
             rejected { NexusSoundApproval.read(sheet { it.put(key,value) },pin,1500) }
         }
         for (field in listOf("source","identity","work","lineage","sha256")) {
