@@ -1186,6 +1186,14 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                             Text(item.title,color=C_TEXT,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Text(Uri.parse(item.web.orEmpty()).host.orEmpty(),color=C_SILVER,fontSize=11.sp)
                             Text(item.detail,color=C_MUTED,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+                            val linked=remember(item){NexusPublicWebAction.linkedFile(item)}
+                            if(linked!=null)TextButton(enabled=!admission.pending,onClick={
+                                admission.submit(scope,ctx as Activity,NexusOriginalAdmission.Surface.Search,
+                                    linked,searchId=selectionId,stillCurrent={
+                                        generation.get()==requestGeneration&&visibleSelectionId==selectionId&&
+                                            onlineMode==8&&onlineSession.isBlank()&&item in visibleHits
+                                    }){onLibraryRefresh()}
+                            }){Text("Save "+linked.filename,maxLines=1,overflow=TextOverflow.Ellipsis)}
                             Row{
                                 TextButton(onClick={
                                     val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
