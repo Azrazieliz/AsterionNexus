@@ -155,9 +155,10 @@ internal object NexusVoiceScore {
 
     data class Preview(val text:String,val issue:String?=null)
     fun preview(script:String,inventory:NexusVoiceInventory.Snapshot,pause:Int,limit:Long,
-                measured:Boolean,listening:Boolean,check:()->Unit={},phraseSequence:Boolean=false):Preview{
+                measured:Boolean,listening:Boolean,check:()->Unit={},phraseSequence:Boolean=false,
+                literalText:Boolean=false):Preview{
         return try{
-            val rows=NexusVoicePhrases.scriptRows(script)
+            val rows=NexusVoiceScript.rows(script,literalText)
             if(listening)NexusListeningReview.requireReference(rows.joinToString(" "){it.getString("text")})
             val clock=bounds(rows,inventory,pause,measured,check,phraseSequence)
             fun ms(n:Long)=(1000*n+inventory.rate/2)/inventory.rate

@@ -1335,20 +1335,24 @@ internal object NexusCorpusInventory{
                 if(stop())throw InterruptedIOException()
                 val raw=rows.getJSONObject(n);val path=P.root(raw.getString("path"))
                 P.require(P.inside(s.root,path)&&path.substringBeforeLast('/').ifEmpty{"/"}==folder.path,"INTEGRITY","Provider returned an out-of-scope directory entry")
-                if(raw.optInt("isdir")!=0){
+                val type=FgCloudRevision.number(raw,"isdir",-1L)
+                P.require(type==0L||type==1L,"INTEGRITY","Provider entry type missing")
+                if(type==1L){
                     P.require(folderCount++<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
                     // Repeated paths indicate page drift or provider loops;
                     // fail explicitly rather than falsely finish a collection.
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(i.id,path))
                 }else{
                     P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
-                    val fsId=raw.optLong("fs_id",-1);val bytes=raw.optLong("size",-1)
+                    val fsId=FgCloudRevision.number(raw,"fs_id",-1L)
+                    val bytes=FgCloudRevision.number(raw,"size",-1L)
+                    val modified=FgCloudRevision.number(raw,"server_mtime",-1L)
                     P.require(fsId>0&&bytes>=0,"INTEGRITY","Provider entry lacks stable identity or extent")
-                    val md5=raw.optString("md5").lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
+                    val md5=NexusCloudObservation.checksum(raw)
                     val mime=NexusRegistry.canonicalComicMime(path.substringAfterLast('/'),FgTeraboxClient.mime(path))
                     val id="terabox:"+P.digest(s.account)+":"+fsId
-                    val revision=P.digest(id+":"+bytes+":"+md5+":"+raw.optLong("server_mtime",-1)+":"+path)
-                    db.execSQL(INSERT_ENTRY,arrayOf(i.id,ordinal,id,fsId,path,bytes,md5,mime,revision,path.substringAfterLast('/'),raw.optLong("server_mtime",-1)))
+                    val revision=P.digest(id+":"+bytes+":"+md5+":"+modified+":"+path)
+                    db.execSQL(INSERT_ENTRY,arrayOf(i.id,ordinal,id,fsId,path,bytes,md5,mime,revision,path.substringAfterLast('/'),modified))
                     ordinal++
                 }
             }

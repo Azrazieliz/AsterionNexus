@@ -30,6 +30,30 @@ class NexusCloudObservationTest {
             NexusCloudObservation.retainedByteIdentity(entry,metadata().put("md5","c".repeat(32)),digest)
         }
     }
+    @Test fun quotedRemoteObjectsCannotBeRoundedIntoAnAdjacentSource(){
+        val observed=entry.copy(fsId=9_007_199_254_740_993L)
+        val actual=metadata().put("fs_id","9007199254740993")
+        val pin=NexusCloudObservation.pin(observed,actual,true)!!
+        assertEquals(observed.fsId,pin.objectId)
+        assertEquals(observed.modified*1000L,pin.modified)
+        assertEquals(sha,pin.md5)
+        for(invalid in listOf("9007199254740992","9007199254740993.0",9_007_199_254_740_993.0)){
+            assertThrows(NexusCorpusProtocol.Denied::class.java){
+                NexusCloudObservation.pin(observed,metadata().put("fs_id",invalid),true)
+            }
+        }
+        assertThrows(java.io.IOException::class.java){pin.requireDetails(actual.put("server_mtime",1235))}
+    }
+    @Test fun noClockDoesNotCreateAPathOnlyBytePin(){
+        val previous=entry.copy(modified=-1,md5="")
+        val incomplete=metadata().put("server_mtime",JSONObject.NULL)
+        NexusCloudObservation.requireExact(previous,incomplete,false)
+        assertNull(NexusCloudObservation.pin(previous,incomplete,false))
+        val bound=NexusCloudObservation.pin(previous,metadata(),false)!!
+        assertEquals(1_234_000L,bound.modified)
+        assertEquals(sha,bound.md5)
+        assertThrows(java.io.IOException::class.java){bound.requireDetails(incomplete)}
+    }
     @Test fun ordinaryUnknownChecksumDoesNotBecomeVerified(){
         val unknown=entry.copy(md5="")
         NexusCloudObservation.requireExact(unknown,metadata(),false)

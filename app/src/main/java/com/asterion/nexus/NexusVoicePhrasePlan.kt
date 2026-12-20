@@ -43,14 +43,14 @@ internal object NexusVoicePhrasePlan {
         }
         return if(lo==0)0 else bounds[lo-1]
     }
-    fun draft(script:String,bytesPerPhrase:Int,check:()->Unit={}):Draft{
+    fun draft(script:String,bytesPerPhrase:Int,check:()->Unit={},literalText:Boolean=false):Draft{
         require(bytesPerPhrase>0&&script.length<=131072&&utf8At(script).last()<=131072)
         val result=ArrayList<String>()
         var created=0
         for(raw in script.lines()){
             check()
             if(raw.isBlank()){result.add(raw);continue}
-            val fields=raw.split('|',limit=5)
+            val fields=if(literalText)listOf(raw) else raw.split('|',limit=5)
             require(fields.size<=4){"Check the phrase's language, words and explicit controls."}
             val text=(if(fields.size==1)fields[0] else fields[1]).trim()
             require(text.isNotEmpty()){"A phrase has no words"}

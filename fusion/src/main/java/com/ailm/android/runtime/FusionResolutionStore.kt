@@ -35,12 +35,14 @@ internal data class ImageFingerprintMatch(
     val sizeBytes: Long,
 )
 
-/** One cursor entry; never retain an entire 300K+ library in RAM. */
+/** One exact original and its keyset position, pinned by the same page read. */
 data class AutomationImageCandidate(
     val imageId: Int,
     val importedOrder: Long,
-    val uri: String = "",
-)
+    val original: StandaloneRuntime.NexusRatingSource,
+) {
+    val uri: String get() = original.uri
+}
 
 internal class FusionResolutionStore(
     private val database: LocalDatabase,
@@ -127,9 +129,13 @@ internal class FusionResolutionStore(
         val main = AutomationSourcePolicy.Key(afterImportedOrder, afterImageId)
         val selection = AutomationSourcePolicy.Cursor(main, independent ?: main).selection(independentOnly)
         val sql = """
-            SELECT i.image_id, i.imported_order, i.uri
+            SELECT i.image_id, i.imported_order, i.uri, i.size_bytes,
+                COALESCE(i.modified_at_ms, i.last_modified_ms), NULLIF(f.sha256, ''),
+                b.account, b.path, b.remote_id, b.checksum
             FROM images i
             $joins
+            LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND ${FusionArtworkOrder.currentFingerprint}
+            LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
             WHERE ($predicate) AND ${selection.where}
             ORDER BY i.imported_order ASC, i.image_id ASC
             LIMIT ?
@@ -139,11 +145,15 @@ internal class FusionResolutionStore(
                 sql,
                 selection.args + bounded.toString(),
             ).use { cursor ->
+                fun number(column: Int) = if (cursor.isNull(column)) null else cursor.getLong(column)
                 while (cursor.moveToNext()) {
                     add(AutomationImageCandidate(
                         imageId = cursor.getInt(0),
                         importedOrder = cursor.getLong(1),
-                        uri = cursor.getString(2).orEmpty(),
+                        original = StandaloneRuntime.NexusRatingSource(
+                            cursor.getString(2).orEmpty(), number(3), number(4), cursor.getString(5),
+                            cursor.getString(6), cursor.getString(7), number(8), cursor.getString(9),
+                        ),
                     ))
                 }
             }

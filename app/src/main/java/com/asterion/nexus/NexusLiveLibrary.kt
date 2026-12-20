@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Base64
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -86,10 +87,13 @@ internal object NexusLiveLibrary{
                 P.require(P.inside(s.root,child)&&NexusFolderPolicy.directChild(path,child)&&seen.add(child),
                     "INTEGRITY","Provider returned an inconsistent folder page")
                 val name=j.optString("server_filename",child.substringAfterLast('/'))
-                val id=j.optLong("fs_id",-1);val bytes=j.optLong("size",-1)
-                val modified=j.optLong("server_mtime",-1)
-                val md5=j.optString("md5").lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
-                val isFolder=j.optInt("isdir")!=0
+                val id=FgCloudRevision.number(j,"fs_id",-1L)
+                val bytes=FgCloudRevision.number(j,"size",-1L)
+                val modified=FgCloudRevision.number(j,"server_mtime",-1L)
+                val md5=NexusCloudObservation.checksum(j)
+                val type=FgCloudRevision.number(j,"isdir",-1L)
+                P.require(type==0L||type==1L,"INTEGRITY","Provider entry type missing")
+                val isFolder=type==1L
                 fingerprint.put(JSONArray().put(child).put(name).put(id).put(bytes).put(modified).put(md5).put(isFolder))
                 if(isFolder)addFolder(child,name)else{
                     P.require(id>0&&bytes>=0,"INTEGRITY","Provider original identity missing")

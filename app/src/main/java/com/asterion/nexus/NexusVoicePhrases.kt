@@ -22,36 +22,8 @@ import java.security.MessageDigest
 internal object NexusVoicePhrases {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    private fun phrase(line:String):JSONObject{
-        val fields=line.split('|',limit=5).map{it.trim()}
-        require(fields.size in 1..4)
-        val text=if(fields.size==1)fields[0]else fields[1]
-        val locale=if(fields.size==1)"" else fields[0]
-        require(text.isNotBlank())
-        fun words(index:Int)=fields.getOrNull(index).orEmpty().split(Regex("\\s+")).filter{it.isNotBlank()}
-        val phones=words(2).map{it.toInt().also{n->require(n>0)}}
-        val notes=words(3).map{item->
-            val pair=item.split('/')
-            require(pair.size==2)
-            JSONObject().put("frequency_hz",pair.first().toDouble().also{require(it.isFinite()&&it>=1)})
-                .put("samples",pair.last().toInt().also{require(it>0)})
-        }
-        require(phones.isEmpty()||locale.isNotEmpty())
-        require(notes.isEmpty()||phones.size==notes.size)
-        return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
-    }
-    internal fun scriptRows(script:String):List<JSONObject>{
-        require(script.length<=131072){"This script exceeds the private text allowance."}
-        val bytes=p.utf8(script)
-        require(bytes.size<=131072&&bytes.toString(Charsets.UTF_8)==script){"Use at most 131,072 complete UTF-8 bytes."}
-        val lines=script.lineSequence().filter{it.isNotBlank()}.take(1025).toList()
-        require(lines.size in 1..1024){"Use 1–1,024 nonempty phrase lines."}
-        return lines.mapIndexed{i,line->
-            try{phrase(line)}catch(_:IllegalArgumentException){
-                throw IllegalArgumentException("Phrase ${i+1}: enter words, or language | words | phone IDs | Hz/samples with one note per phone.")
-            }
-        }
-    }
+    internal fun scriptRows(script:String,literal:Boolean=false):List<JSONObject> =
+        NexusVoiceScript.rows(script,literal)
 
     /** The historical acoustic key intentionally excludes the permitted WAV
      * size and private listening choice. Neither can be silently inherited
@@ -66,10 +38,12 @@ internal object NexusVoicePhrases {
     }
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
-                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
+                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
+                literalText:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
-        val lines=scriptRows(script)
+        require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
+        val lines=scriptRows(script,literalText)
         val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
             NexusListeningReview.requireReference(it)
         }else null
@@ -82,6 +56,7 @@ internal object NexusVoicePhrases {
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
+        NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         route?.mark(identity)
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
@@ -281,6 +256,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var chosen by remember{mutableStateOf<JSONObject?>(null)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     var completed by remember(pin){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var latestAttemptSaved by remember(pin){mutableStateOf(false)}
     var knowledgeNotice by remember(pin){mutableStateOf("")}
     var refreshed by remember(pin){mutableIntStateOf(0)}
     val inspect=remember(pin,refreshed){CancellationSignal()}
@@ -316,7 +292,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
         Text(if(simpleTask)"Create a voice performance" else "Voice phrases",style=MaterialTheme.typography.headlineSmall)
-        Text(if(showDetails)
+        Text(if(!simpleTask)
             "Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces."
         else "Enter the words you want spoken. Add a new line for another phrase.")
         if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
@@ -327,13 +303,13 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             Text(inspectNotice)
             TextButton(enabled=idle&&!inspecting,onClick={refreshed++}){Text("Check the inventory again")}
         }
-        if(showDetails)NexusVoiceInventoryPanel(inventory,idle,measured){line->
+        if(!simpleTask)NexusVoiceInventoryPanel(inventory,idle,measured){line->
             script=NexusVoiceScore.insert(script,line,measured,phraseSequence)
             suggested=null
             status="Phrase inserted. Review the draft before rendering."
         }
         if(!measured)NexusAssetBriefPanel(activity,pin,idle,allowScopedVoice=true,voiceBusyChanged={retaking=it})
-        if(showDetails)Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
+        if(!simpleTask)Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{next->
             if(next.length<=131072){script=next;suggested=null}
@@ -349,7 +325,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                     try{
                         val draft=withContext(Dispatchers.Default){
                             val job=kotlinx.coroutines.currentCoroutineContext()
-                            NexusVoicePhrasePlan.draft(original,bytes,job::ensureActive)
+                            NexusVoicePhrasePlan.draft(original,bytes,job::ensureActive,literalText=simpleTask)
                         }
                         if(script==original){
                             if(draft.created>0)suggested=original to draft
@@ -385,7 +361,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             Checkbox(listening,{listening=it},enabled=idle)
             Text("Save the intended words privately for one listener transcription. Up to 2,048 normalized characters. Only the WAV is exported.")
         }
-        if(showDetails)Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
+        if(!simpleTask)Text("For singing, results also report measured pitch where a central window has a clear period. This cannot verify words.")
         val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
         if(showDetails) {
             OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
@@ -404,7 +380,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                 delay(120)
                 forecast=withContext(Dispatchers.Default){
                     val task=currentCoroutineContext()
-                    NexusVoiceScore.preview(text,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence)
+                    NexusVoiceScore.preview(text,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence,
+                        literalText=simpleTask)
                 }
             }
         }
@@ -414,15 +391,16 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         }
         val fits=!needsCheck||forecast?.let{it.issue==null}==true
         if(idle)Button(enabled=!inspecting&&fits&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
-            val signal=CancellationSignal();active=signal;completed=null
+            val signal=CancellationSignal();active=signal;latestAttemptSaved=false
             scope.launch{
                 try{
                     val saved=withContext(Dispatchers.IO){
-                        NexusVoicePhrases.produce(c,pin,script,seed,checkNotNull(pause),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project"),permit=permit,reopenOnly=inventory==null){step->
+                        NexusVoicePhrases.produce(c,pin,script,seed,checkNotNull(pause),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project"),permit=permit,reopenOnly=inventory==null,literalText=simpleTask){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }
                     completed=saved
+                    latestAttemptSaved=true
                     status="Saved ${saved.name} · ${saved.bytes} bytes. Listen to check the words and timing."
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed phrases retained." else NexusAudioReadiness.advice(e)?:e.message?:"Could not produce phrase"}
@@ -433,8 +411,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         else if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop and keep progress")}
         Text(status)
         completed?.let{saved->
-            Button(onClick={activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}){
-                Text("Listen to this WAV or export")
+            Button(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}){
+                Text(if(latestAttemptSaved)"Listen to this WAV or export" else "Listen to the previous WAV or export")
             }
         }
         TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile,activity.intent.getStringExtra("project").orEmpty()))}){Text("All Voice results")}

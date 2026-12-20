@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import com.ailm.android.runtime.NexusCorpusFusion
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import org.json.JSONArray
@@ -32,7 +33,8 @@ internal object NexusObservedProofPolicy{
 
 internal object NexusObservedLibrary{
     private val P=NexusCorpusProtocol
-    data class Live(val uri:Uri,val bytes:Long,val cloud:FgTeraboxClient?,val details:JSONObject?)
+    data class Live(val uri:Uri,val bytes:Long,val cloud:FgTeraboxClient?,val details:JSONObject?,
+                    val cloudRevision:FgCloudRevision.Selection?=null)
     fun check(c:Context,selected:NexusCorpusInventory.Observed):Live{
         val e=selected.entry
         val s=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),selected.scope.id)
@@ -52,10 +54,13 @@ internal object NexusObservedLibrary{
         P.require(s.kind=="terabox"&&P.inside(s.root,e.path),"PERMISSION","Source is outside Nexus Library")
         val client=FgTeraboxClient.forScope(c,s.account)
         client.requireScope(s.account)
-        val details=client.fileDetails(e.path)
-        NexusCloudObservation.requireExact(e,details,verification)
+        val details=client.selectedFileDetails(e.path)
+        val pin=NexusCloudObservation.pin(e,details,verification)
+        P.require(!verification||pin!=null,"UNAVAILABLE","TeraBox original revision clock unavailable")
         client.requireScope(s.account)
-        return Live(FgTeraboxDocumentsProvider.uriForAccount(s.account,e.path,e.bytes),e.bytes,client,details)
+        val uri=if(pin!=null)FgTeraboxDocumentsProvider.uriForAccountSelection(s.account,pin)
+            else FgTeraboxDocumentsProvider.uriForAccount(s.account,e.path,e.bytes)
+        return Live(uri,e.bytes,client,details,pin)
     }
     /** For device providers, preserve their native descriptor/stream even
      * when no size/mtime or seekable fd is available. Android's existing
@@ -139,7 +144,10 @@ internal object NexusObservedLibrary{
 
     private fun digest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String{
         val md=MessageDigest.getInstance("SHA-256")
-        val providerMd=if(selected.entry.md5.isNotEmpty())MessageDigest.getInstance("MD5")else null
+        val providerPin=source.cloudRevision
+        P.require(source.cloud==null||providerPin!=null,"UNAVAILABLE","TeraBox original revision clock unavailable")
+        val providerChecksum=providerPin?.md5.orEmpty()
+        val providerMd=if(providerChecksum.isNotEmpty())MessageDigest.getInstance("MD5")else null
         var count=0L
         c.contentResolver.openInputStream(source.uri)?.use{input->
             val buf=ByteArray(256*1024);var empty=0
@@ -154,8 +162,9 @@ internal object NexusObservedLibrary{
             }
         }?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Original stream unavailable")
         P.require(source.bytes<0||source.bytes==count,"STALE","Original length changed")
-        if(providerMd!=null)P.require(P.hex(providerMd.digest())==selected.entry.md5,"STALE","Original checksum changed")
-        check(c,selected)
+        if(providerMd!=null)P.require(P.hex(providerMd.digest())==providerChecksum,"STALE","Original checksum changed")
+        val current=check(c,selected)
+        if(providerPin!=null)P.require(current.uri==source.uri,"STALE","TeraBox original changed during verification")
         return P.hex(md.digest())
     }
     /** Metadata for a registered original without a full-corpus snapshot. */

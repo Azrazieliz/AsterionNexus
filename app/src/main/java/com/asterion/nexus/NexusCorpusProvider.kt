@@ -341,6 +341,8 @@ class NexusCorpusProvider:ContentProvider(){
         val source=NexusObservedLibrary.check(c,original)
         if(source.cloud==null)return openObservedDevice(original,source,signal,::resolveCurrent)
         P.require(source.bytes>=0,"UNAVAILABLE","Cloud original length unavailable")
+        val revision=source.cloudRevision
+            ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","TeraBox original revision clock unavailable")
         P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached; retry after release")
         val released=java.util.concurrent.atomic.AtomicBoolean(false)
         fun release(){if(released.compareAndSet(false,true))readSlots.release()}
@@ -410,7 +412,7 @@ class NexusCorpusProvider:ContentProvider(){
                             val position=offset+done
                             if(block==null||position<offsetAt||position>=offsetAt+block!!.size){
                                 val fetch=minOf(2L*1024*1024,source.bytes-position).toInt()
-                                val bytes=checkNotNull(live.cloud).readRange(original.entry.path,position,fetch,source.bytes)
+                                val bytes=checkNotNull(live.cloud).readRange(revision.path,position,fetch,revision.size,revision)
                                 P.require(bytes.size==fetch,"INTEGRITY","Original range incomplete")
                                 live=check();offsetAt=position;block=bytes
                             }

@@ -708,10 +708,11 @@ class LibraryAutomationWorker(
                         }.onFailure { Log.w("AsterionAutomation", "Progress notification unavailable", it) }
                     }
                     val result = runInterruptible(Dispatchers.IO) {
+                        fun displaced() = mapOf("ok" to false, "status" to "catalogue_row_displaced")
                         val selected = StandaloneRuntime.nexusRatingSource(imageId)
-                        if (selected == null || selected.uri != candidate.uri) {
-                            mapOf("ok" to false, "status" to "source_identity_conflict", "automation_skipped" to 1)
-                        } else try {
+                        if (selected == null || !candidate.original.matchesRevision(selected))
+                            return@runInterruptible displaced()
+                        val outcome = try {
                             StandaloneRuntime.runAutomationOriginal(imageId, generation, selected)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -724,6 +725,12 @@ class LibraryAutomationWorker(
                             if (isStopped || Thread.currentThread().isInterrupted) throw failure
                             StandaloneRuntime.recordAutomationException(imageId, selected, generation, failure)
                         }
+                        // A second replacement could occur while the native
+                        // admission lock was being acquired. Stable source
+                        // integrity outcomes still follow their existing path.
+                        if (outcome["status"] == "source_identity_conflict" &&
+                            !selected.matchesRevision(StandaloneRuntime.nexusRatingSource(imageId))) displaced()
+                        else outcome
                     }
                     // The cancellation path is asynchronous. An in-flight
                     // native call can finish after Stop was clicked; never
@@ -731,6 +738,14 @@ class LibraryAutomationWorker(
                     if (isStopped ||
                         !StandaloneRuntime.automationRunIsCurrent(generation)) {
                         return Result.success()
+                    }
+                    if (result["status"] == "catalogue_row_displaced") {
+                        // No outcome for this page entry was retained. Re-page the
+                        // same saved scope, without advancing either keyset
+                        // or counting an attempt against either revision.
+                        if (outage.isNotEmpty()) return waitForSource(outage)
+                        status("queued", "Catalogue revision changed. Checking the same saved position again.", imageId)
+                        return Result.retry()
                     }
                     val cloud = AutomationSourcePolicy.isCloud(candidate.uri)
                     val problem = result["source_failure_code"]?.toString().orEmpty()

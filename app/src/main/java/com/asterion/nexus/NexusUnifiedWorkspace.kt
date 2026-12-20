@@ -572,28 +572,6 @@ private fun NexusPrivateSearch(
 
 /** Only a submitted public query and an observed ordinal, never an index-supplied URL.
  * A partial page can be retried even when there is no trustworthy next ordinal. */
-internal data class NexusPublicWebAction(
-    val query:String,val generation:Int,val first:Long=1L,val retry:Boolean=false
-){
-    fun matches(draft:String,mode:Int,currentGeneration:Int)=
-        mode==8&&generation==currentGeneration&&draft.trim()==query
-
-    fun after(page:KeywordSources.GeneralWebPage):NexusPublicWebAction? {
-        val next=page.nextFirst
-        return when{
-            page.incomplete->copy(retry=true)
-            next==null->null
-            else->copy(first=next,retry=false)
-        }
-    }
-
-    fun merge(previous:List<NexusUnifiedEntry>,page:KeywordSources.GeneralWebPage):List<NexusUnifiedEntry>{
-        val incoming=page.hits.map{NexusUnifiedEntry(it.title,it.description,it.source,
-            web=it.url,area="WEB",kind="public_web",sources=listOf(it.source))}
-        return (previous+incoming).distinctBy{KeywordSources.publicPageKey(it.web.orEmpty())}
-    }
-}
-
 @Composable
 private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit){
     val ctx=LocalContext.current
@@ -608,6 +586,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var reviewVideo by rememberSaveable{mutableStateOf(false)}
     // General web search is the ordinary Internet choice; provider-specific search is still selectable.
     var onlineMode by rememberSaveable{mutableStateOf(8)}
+    val webMemory=remember(ctx){androidx.lifecycle.ViewModelProvider(ctx as androidx.activity.ComponentActivity)
+        .get(NexusPublicWebMemory::class.java)}
+    // The workspace restores an ordinary text draft. Only an exact match
+    // can recover rows or a retry cursor from the Activity's memory.
+    val restoredWeb=remember(webMemory){webMemory.restore(term,onlineMode,0)}
     var onlineQuery by rememberSaveable{mutableStateOf("")}
     var onlineSession by rememberSaveable{mutableStateOf("")}
     var onlineLaunch by remember{mutableStateOf(false)}
@@ -616,11 +599,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var retainedPublicProblem by remember{mutableStateOf("")}
     var onlineStop by remember{mutableIntStateOf(0)}
     var onlineSearching by remember{mutableStateOf(false)}
-    var status by remember{mutableStateOf("")}
+    var status by remember{mutableStateOf(restoredWeb?.status.orEmpty())}
     var loading by remember{mutableStateOf(false)}
-    var hits by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
+    var hits by remember{mutableStateOf(restoredWeb?.rows.orEmpty())}
     var providerErrors by remember{mutableStateOf<List<String>>(emptyList())}
-    var providerCount by remember{mutableIntStateOf(0)}
+    var providerCount by remember{mutableIntStateOf(restoredWeb?.responders?:0)}
     var coverageByPage by remember{mutableStateOf<Map<Int,List<String>>>(emptyMap())}
     var routePages by remember{mutableStateOf<Map<Int,List<SearchRoutePage>>>(emptyMap())}
     var autoContinue by remember{mutableStateOf(false)}
@@ -630,13 +613,13 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var providerFilter by remember{mutableStateOf("")}
     var creatorFilter by remember{mutableStateOf("")}
     var moreOnline by remember{mutableStateOf(false)}
-    var nextPageFailed by remember{mutableStateOf(false)}
+    var nextPageFailed by remember{mutableStateOf(restoredWeb?.failed?:false)}
     val admission=rememberOriginalAdmission(ctx as Activity)
     var providerCursor by remember{mutableStateOf<String?>(null)}
     var providerSource by remember{mutableStateOf<String?>(null)}
     var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
-    var webAction by remember{mutableStateOf<NexusPublicWebAction?>(null)}
-    var publicWebProblem by remember{mutableStateOf<PublicWebProblem?>(null)}
+    var webAction by remember{mutableStateOf(restoredWeb?.next)}
+    var publicWebProblem by remember{mutableStateOf(restoredWeb?.problem)}
     var providerArea by remember{mutableStateOf<String?>(null)}
     var openedSource by rememberSaveable{mutableStateOf<String?>(null)}
     var openedModule by rememberSaveable{mutableStateOf("ALL")}
@@ -644,6 +627,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     val generation=remember{AtomicInteger()}
     val publicSearchInstance=remember{java.util.UUID.randomUUID().toString()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
+    fun retainWeb(query:String,action:NexusPublicWebAction?=webAction,summary:String=status){
+        webMemory.save(NexusPublicWebMemory.Snapshot(query,hits,action,publicWebProblem,summary,
+            providerCount,nextPageFailed))
+    }
     fun loadPublicWeb(request:NexusPublicWebAction){
         fun current()=request==webAction&&request.matches(term,onlineMode,generation.get())
         if(loading||!current()||!AsterionSearchHub.watchable(request.query))return
@@ -653,6 +640,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             request.first==1L->"Searching the public web"
             else->"Loading more webpages"
         }
+        // Leaving Search cancels the worker. Retain the requested page as
+        // an explicit retry, never as a request to resume automatically.
+        retainWeb(request.query,request.copy(retry=true),
+            if(hits.isEmpty())"Search paused · retry this web page" else "Search paused · previous results retained")
         activeSearch=scope.launch{
             try{
                 if(!current())return@launch
@@ -672,6 +663,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     before==hits.size->"no new links on this page"
                     else->"not verified downloads"
                 }
+                retainWeb(request.query)
             }catch(cancelled:CancellationException){throw cancelled}
             catch(failure:Exception){
                 if(current()){
@@ -684,6 +676,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                         request.retry->"Web page unavailable · existing results retained"
                         else->"Next page unavailable · existing results retained"
                     }
+                    retainWeb(request.query)
                 }
             }finally{if(request.generation==generation.get())loading=false}
         }
@@ -1009,6 +1002,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         }
     }
     fun invalidateSearch(){
+        webMemory.clear()
         webAction=null;publicWebProblem=null
         onlineQuery="";onlineSession="";onlineLaunch=false;onlineSearching=false
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
@@ -1018,8 +1012,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     fun submit(){execute()}
-    LaunchedEffect(onlineQuery,onlineSession){
-        if(onlineQuery.isBlank()){
+    LaunchedEffect(onlineQuery,onlineSession,onlineMode){
+        if(onlineMode!=8&&onlineQuery.isBlank()){
             try{
                 retainedPublic=withContext(Dispatchers.IO){com.azrael.pixivdumpsync.NexusPublicSearchJournal.lastSession(ctx.applicationContext)}
                 retainedPublicProblem=""
@@ -1114,6 +1108,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                             activeSearch?.cancel();loading=false;status="Search stopped"
                             // Only a new explicit tap may replay the interrupted request.
                             webAction=webAction?.copy(generation=stopped,retry=true)
+                            webAction?.takeIf{it.matches(term,onlineMode,stopped)}?.let{retainWeb(it.query)}
                         }
                         else{focus.clearFocus();submit()}
                     }
@@ -1169,7 +1164,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
             contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
-            staggeredItems(shown,key={it.web!!},span={entry->
+            staggeredItems(shown,key={entry->
+                // A lazy item's saveable key must not retain an exact public link.
+                if(entry.kind=="public_web")NexusOriginalStore.sourceKey("public-web:"+entry.web.orEmpty()) else entry.web!!
+            },span={entry->
                 if(entry.kind=="public_web"||NexusOnlineFederationPolicy.video(entry))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
             }){item->
                 if(item.kind=="public_web"){
