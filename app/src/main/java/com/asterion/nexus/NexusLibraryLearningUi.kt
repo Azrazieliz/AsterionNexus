@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.text.format.Formatter
@@ -80,7 +81,34 @@ internal object NexusLibraryLearningPresentation {
  * the existing study screen still owns exact review, approval and Start. */
 @Composable
 internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var closed by remember(host, lifecycle) { mutableStateOf(false) }
+    var startFailed by remember(host, lifecycle) { mutableStateOf(false) }
     var profiles by remember(host) { mutableStateOf<List<NexusLibraryLearningApproval.Profile>?>(null) }
+    DisposableEffect(host, lifecycle) { onDispose { closed = true } }
+    fun close() {
+        if (closed) return
+        closed = true
+        onClose()
+    }
+    fun open(option: NexusLibraryLearningApproval.Profile) {
+        if (closed || host.isFinishing || host.isDestroyed ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        // Claim the foreground click before Android dispatches startActivity.
+        // Another queued tap, or a stale callback from the previous route,
+        // must not open a second review Activity.
+        closed = true
+        startFailed = false
+        try {
+            host.startActivity(NexusExecutableLearningActivity.libraryStudy(host, option.code))
+        } catch (failure: RuntimeException) {
+            if (failure !is ActivityNotFoundException && failure !is SecurityException) throw failure
+            closed = false
+            startFailed = true
+            return
+        }
+        onClose()
+    }
     LaunchedEffect(host) {
         profiles = withContext(Dispatchers.IO) {
             NexusLibraryLearningApproval.Profile.entries.filter { option ->
@@ -89,30 +117,27 @@ internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
         }
     }
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = ::close,
         title = { Text("Train from Library") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Review existing verified images on this phone before training. Cloud-only originals aren’t supported by this study yet.")
+                if (startFailed) Text("Couldn’t open this review. Try again.")
                 val ready = profiles
                 when {
                     ready == null -> Text("Checking available tools…")
                     ready.isEmpty() -> Text("No Library training tools are available on this installation.")
                     else -> ready.forEach { option ->
                         OutlinedButton(
-                            onClick = {
-                                if (!host.isFinishing && !host.isDestroyed) {
-                                    host.startActivity(NexusExecutableLearningActivity.libraryStudy(host, option.code))
-                                    onClose()
-                                }
-                            },
+                            onClick = { open(option) },
+                            enabled = !closed,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(option.label) }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } }
+        confirmButton = { TextButton(onClick = ::close) { Text("Cancel") } }
     )
 }
 

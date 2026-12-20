@@ -924,7 +924,9 @@ private fun NexusHome(
     }}
     val applicationAudio=rememberNexusPlaybackAudio()
     var customizeHome by rememberSaveable { mutableStateOf(false) }
-    var chooseLibraryStudy by remember(section,cloudAccountScope) { mutableStateOf(false) }
+    var chooseLibraryStudy by key(section,cloudAccountScope) {
+        rememberSaveable { mutableStateOf(false) }
+    }
     if(chooseLibraryStudy)NexusLibraryTrainChoice(activity){chooseLibraryStudy=false}
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=NexusFolderRequest.restore(requestedFolderState)
