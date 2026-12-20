@@ -48,6 +48,6 @@ class OriginalReceiptHandoff(unittest.TestCase):
         self.assertIn('category=="phone-upload"',proof)
         self.assertIn('row.acquisitionPublication&&receipt!=null',POLICY)
         self.assertIn('"Downloaded").add(item)',POLICY)
-        
+
 if __name__=="__main__":
     unittest.main()
