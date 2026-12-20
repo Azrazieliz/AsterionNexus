@@ -78,6 +78,32 @@ class RemoteImportRevisionTest(unittest.TestCase):
         self.assertLess(handler.index('claimSubmission(account,job,retryAt)?:continue'),
                         handler.index('client.submitRemoteOriginal('))
 
+    def test_cross_mode_reselect_uses_only_exact_url_and_account_before_any_new_transfer(self):
+        reuse=re.search(r'val reuseLookup="""(.*?)"""',src,re.S)[1]
+        self.db.execute("UPDATE remote_originals SET state='SUBMITTED',task_id='same-task' WHERE account_scope='selected'")
+        self.db.execute("UPDATE remote_originals SET state='VERIFIED',task_id='other-task' WHERE account_scope='other'")
+        self.db.execute("""INSERT INTO remote_originals
+            (id,account_scope,url_cipher,category,filename,destination,state,created_at,updated_at)
+            VALUES ('lookalike','selected','different-url','ARTWORK','original.webp','/kept','VERIFIED',1000,1000)""")
+        self.db.execute("UPDATE remote_originals SET remote_size=22,remote_fs_id=101,remote_path='/kept/original.webp'")
+        exact=self.db.execute(reuse,("same","selected")).fetchone()
+        self.assertEqual(exact[:5],("SUBMITTED","ARTWORK","original.webp","/kept","/kept/original.webp"))
+        self.assertEqual(self.db.execute(reuse,("same","unknown")).fetchall(),[])
+        self.assertEqual(self.db.execute(reuse,("missing","selected")).fetchall(),[])
+        self.assertEqual(self.db.execute(reuse,("same","other")).fetchone()[0],"VERIFIED")
+        self.db.execute("UPDATE remote_originals SET state='CANCELLED' WHERE id='same' AND account_scope='selected'")
+        self.assertEqual(self.db.execute(reuse,("same","selected")).fetchall(),[])
+        source=src.split("internal fun reopenTrackedSelection(",1)[1]
+        self.assertLess(source.index("priorSelection(id,uploadScope)"),source.index("cloud.readRange("))
+        self.assertIn("revision.requireDetails(cloud.selectedFileDetails(revision.path))",source)
+        self.assertIn("check(priorSelection(id,uploadScope)==record)",source)
+        workspace=(root / "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text()
+        selection=workspace.split("internal suspend fun acquireNexusEntry(",1)[1]
+        self.assertLess(selection.index("cloudQueue.reopenTrackedSelection("),
+                        selection.index("NexusDownloadStaging.enqueue("))
+        self.assertLess(selection.index("cloudQueue.reopenTrackedSelection("),
+                        selection.index("NexusDirectAcquisitionWorker.submitSharedPublicResult("))
+
     def test_exact_fresh_destination_claim_and_accepted_task_are_retained(self):
         self.assertEqual(self.worker("destination='/wanted'", "QUEUED", 1000, 1001), 1)
         self.assertEqual(self.worker("state='SUBMITTED',retry_after=61000", "QUEUED", 1000, 1001), 0)
