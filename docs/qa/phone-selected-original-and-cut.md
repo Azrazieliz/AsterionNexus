@@ -1,0 +1,17 @@
+# Nexus in-place update: phone acceptance record
+
+Run against the signed production package on the paired phone through Asterion Control, not the debug/phonepilot package. This is a procedure, not evidence that any step passed. Never clear data or replace account permissions to make a test pass. Keep source names, account identifiers, credentials, private paths and recording contents out of public logs.
+
+## Baseline and boundary
+
+Before installing, capture package, version, signer fingerprint and non-sensitive evidence that a pre-existing TeraBox item and a saved result are present. For the delivered APK record the source commits (Nexus and Files), ARM64 admission receipt, APK digest, matching signer and newer version. After an in-place install, independently read back the installed version and signer. Stop on mismatches.
+
+| Check | Action on the updated phone | Passing evidence |
+|---|---|---|
+| Primary navigation | Launch via the existing icon. Tap Home then Library, open and dismiss each visible menu; return from a folder, a contextual tool and the system Back gesture. | Same icon; Home and Library alone are primary. Downloads, Core, Executables, Collections and episode assembly remain contextual. Taps hit the visible control, Back doesn't unexpectedly switch account or start work. |
+| Touch under scroll | Drag through two viewports, tap a row after scrolling, and long-press a different row. Repeat in portrait with a menu open and dismiss it. | Screen scrolls without opening an item; tap opens the tapped original; long press shows the intended row's actions without also opening another. |
+| Original identity | Choose distinct authorized originals with the same basename if available; record their private scope/revision separately. From an image open preview, from a book open translation, from a video open playback. Include two distinct clips in episode assembly and reopen its saved output. | Preview/translation/player show the selected original; ordered assembly shows the selected clips. A changed/unavailable original reports that condition rather than using another copy. Never disconnect a live account just to simulate failure. |
+| E04 timed playback | Select a retained two-cut E04 output with different authored frame counts, identifiable pictures and a known audible cue; record the expected cue and cut positions from the authorized plan. Open its saved result, play with sound, then open Director. Start cut 1 and switch to cut 2 *before cut 1 ends*. | Old image, audio and completion line leave together. The new cut stays idle until Play. Playing cut 2 presents its pictures for the authored duration and plays only its associated audio. Capture observed duration, cue position and method/uncertainty; don't infer sync from a progress label, mute setting, poster, silent preview or file hash. |
+| Lifecycle and retention | While playing, put the app in the background. Reopen normally; reopen the same saved result and play it again. Restart the app without clearing storage. | No leftover playback; same output, selected Library source and pre-existing account remain accessible. Record actual phone observation and time for each; separate environmental blockers from failed checks. |
+
+Mark each row **not run**, **blocked** (specific prerequisite), **failed** (what happened) or **passed** with the corresponding phone receipt or witnessed observation. No owner acceptance, audio fidelity or whole-app acceptance follows from a source or fixture test.

@@ -12,9 +12,14 @@ import org.json.JSONObject
 internal object NexusLibraryNativeTraining {
     private val P=NexusCorpusProtocol
     private val resumable=setOf("paused","blocked","waiting")
-    data class Job(val id:String,val generation:Long,val pin:String,val name:String,val derivative:String)
+    data class Job(val id:String,val generation:Long,val pin:String,val name:String,val derivative:String,val start:Boolean)
     data class Review(val requestedAccount:String,val source:NexusCorpusConsent.Scope,
                       val catalogue:NexusLibraryInventory.PreparedObservation,val job:Job,val originals:Long)
+
+    enum class Missing { ACCOUNT, CATALOGUE, REVIEWABLE_GRANT }
+    data class Listing(val choices:List<Review>,val missing:Missing?){
+        init { require(choices.isEmpty()==(missing!=null)) }
+    }
 
     fun exactSource(requested:String,available:List<NexusCorpusConsent.Scope>):NexusCorpusConsent.Scope?{
         val sources=available.filter{it.kind=="terabox"&&it.inherited&&it.root=="/"&&P.uuid.matches(it.account)}
@@ -59,7 +64,12 @@ internal object NexusLibraryNativeTraining {
 
     internal fun job(row:JSONObject):Job?{
         if(row.optBoolean("unreadable")||row.optString("kind") !in setOf("acquisition","creator")||
-            row.optString("mode")!="advance"||row.optString("state") !in resumable)return null
+            row.optString("state") !in resumable)return null
+        val mode=row.optString("mode")
+        if(mode!="advance"&&mode!="start")return null
+        // The worker writes this boolean before dispatching its idempotent native
+        // start. A missing or malformed journal marker is not authority to start.
+        if(mode=="start"&&row.opt("startAttempted") !is Boolean)return null
         val id=row.getString("id")
         val generation=row.getLong("generation")
         val grant=row.getString("grantPin")
@@ -72,9 +82,9 @@ internal object NexusLibraryNativeTraining {
         // queue intent and scope fields must still match after confirmation.
         for(key in listOf("id","kind","family","namespace","revision","job","workingName","workingSourcePin",
             "grantPin","grantUri","creatorGrantPin","creatorGrantUri","keyUri","creatorKeyUri","reviewerUri",
-            "dependencies","targetNamespace","targetDerivative","generation","mode","state"))
+            "dependencies","targetNamespace","targetDerivative","generation","mode","state","startAttempted"))
             identity.put(key,row.opt(key)?:JSONObject.NULL)
-        return Job(id,generation,P.digest(identity),name,derivative)
+        return Job(id,generation,P.digest(identity),name,derivative,mode=="start")
     }
 
     private fun cancelled(signal:CancellationSignal){
@@ -103,12 +113,12 @@ internal object NexusLibraryNativeTraining {
         return Review(requested,source,catalogue,job,count)
     }
 
-    fun available(c:Context,requested:String,signal:CancellationSignal):List<Review>{
+    fun available(c:Context,requested:String,signal:CancellationSignal):Listing{
         cancelled(signal)
         val owner=NexusPartnerBridge.embeddedOwner(c)
-        val source=exactSource(requested,NexusCorpusConsent.scopes(c,owner))?:return emptyList()
+        val source=exactSource(requested,NexusCorpusConsent.scopes(c,owner))?:return Listing(emptyList(),Missing.ACCOUNT)
         val currentCatalogue=try{catalogue(c,source)}catch(e:OperationCanceledException){throw e}
-            catch(_:Exception){cancelled(signal);null}?:return emptyList()
+            catch(_:Exception){cancelled(signal);null}?:return Listing(emptyList(),Missing.CATALOGUE)
         val choices=ArrayList<Review>()
         for(row in NexusNativeAcquisitionJobs.displayRecords(c)){
             cancelled(signal)
@@ -121,7 +131,7 @@ internal object NexusLibraryNativeTraining {
             "Cloud Library changed. Review the current source again."
         }
         cancelled(signal)
-        return choices
+        return Listing(choices,Missing.REVIEWABLE_GRANT.takeIf{choices.isEmpty()})
     }
 
     fun requireCurrent(c:Context,row:JSONObject,review:Review,signal:CancellationSignal){

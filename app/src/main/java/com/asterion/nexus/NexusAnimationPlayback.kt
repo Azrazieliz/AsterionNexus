@@ -19,7 +19,19 @@ import kotlinx.coroutines.*
  * platform PNG decoder to play an APNG, or re-run synthesis for comparison. */
 @Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
         draft:NexusAnimationDraft.Saved?=null,repeatCut:NexusAnimationLoop.Artifact?=null,
-        soundExpected:Boolean=false,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
+        soundExpected:Boolean=false,expectedSaved:NexusIntegratedResults.Saved?=null,
+        onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
+    // Changing the selected cut can leave the plan unchanged. Dispose the old
+    // audio session, decoder, observer, displayed frame and completion message
+    // together, without auto-playing the newly selected source.
+    key(pin,plan,shot,draft?.receipt,repeatCut?.edit,repeatCut?.sha,expectedSaved){
+        BoundAnimationPlayback(pin,plan,shot,enabled,draft,repeatCut,soundExpected,expectedSaved,onVerifiedShot)
+    }
+}
+
+@Composable private fun BoundAnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
+        draft:NexusAnimationDraft.Saved?,repeatCut:NexusAnimationLoop.Artifact?,soundExpected:Boolean,
+        expectedSaved:NexusIntegratedResults.Saved?,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?){
     val app=LocalContext.current.applicationContext
     var playback by remember(plan){mutableIntStateOf(0)}
     var running by remember(plan){mutableStateOf(false)}
@@ -62,6 +74,9 @@ import kotlinx.coroutines.*
             val saved=withContext(Dispatchers.IO){
                 if(loop!=null)null else if(draft==null){
                     val result=NexusIntegratedResults.sequence(app,pin,plan)
+                    check(expectedSaved==null||result.saved==expectedSaved){
+                        "This saved animation changed. Reopen it from Saved results."
+                    }
                     NexusIntegratedResults.verify(result.file,result.saved,signal)
                     result
                 }else{

@@ -74,7 +74,15 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
         try{
             problem=""
             val ready=runInterruptible(Dispatchers.IO){NexusLibraryNativeTraining.available(host.applicationContext,account,read)}
-            if(active())reviews=ready
+            if(active()){
+                reviews=ready.choices
+                problem=when(ready.missing){
+                    NexusLibraryNativeTraining.Missing.ACCOUNT->"The exact saved TeraBox account is unavailable. Reopen that account in Library; another account cannot be used."
+                    NexusLibraryNativeTraining.Missing.CATALOGUE->"No verified, completed catalogue for this TeraBox connection is available. The saved source inventory must finish or be recovered first."
+                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"No paused or interrupted training request was verified for this account and catalogue. Starting a new run requires a live owner grant for the exact originals and separate evaluation populations. Library browsing permission is not a training grant."
+                    null->""
+                }
+            }
         }catch(e:CancellationException){throw e}
         catch(_:OperationCanceledException){if(active())reviews=emptyList()}
         catch(_:Exception){if(active()){reviews=emptyList();problem="Couldn’t read this Library’s saved training."}}
@@ -105,10 +113,10 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     val confirmation=picked
     AlertDialog(
         onDismissRequest={if(pending==null){if(confirmation!=null)picked=null else close()}},
-        title={Text(if(confirmation==null)"Train from TeraBox" else "Continue this training?")},
+        title={Text(if(confirmation==null)"Train from TeraBox" else if(confirmation.job.start)"Retry the approved start?" else "Continue this training?")},
         text={
             if(confirmation!=null){
-                Text("Continue "+confirmation.job.name+" with the same "+confirmation.originals+
+                Text((if(confirmation.job.start)"Reopen the approved start for " else "Continue ")+confirmation.job.name+" with the same "+confirmation.originals+
                     " verified originals. The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("Continue an existing authorized run for this Library. Reviewing this list does not read or train on any originals.")
@@ -129,7 +137,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
             }
         },
         confirmButton={
-            if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text("Continue training")}
+            if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text(if(confirmation.job.start)"Retry approved start" else "Continue training")}
             else if(problem.isNotBlank())TextButton(onClick={epoch++;reviews=null}){Text("Check again")}
         },
         dismissButton={TextButton(enabled=pending==null,onClick={if(confirmation==null)close() else picked=null}){Text("Cancel")}}

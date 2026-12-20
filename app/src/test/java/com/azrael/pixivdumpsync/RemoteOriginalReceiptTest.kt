@@ -63,6 +63,23 @@ class RemoteOriginalReceiptTest {
         assertFalse(TeraBoxRemoteOriginals.matchingTask(records(address="https://example.com/other.png"),null,url,folder))
         assertFalse(TeraBoxRemoteOriginals.matchingTask(records(destination=""),null,url,folder))
     }
+    @Test fun conflictingReceiptAliasesNeverIdentifyTheSelectedOriginal(){
+        fun mixed(field:String,value:String)=records().also{
+            it.getJSONObject("data").getJSONArray("list").getJSONObject(0).put(field,value)
+        }
+        // Keep the correct canonical values. A second alias on the same row
+        // disagrees; neither a known ticket nor an uncertain POST may use it.
+        for((field,value) in listOf("source_url" to "https://example.com/another/image.png",
+            "save_path" to "/Other/Artworks","taskid" to "2")){
+            assertFalse(TeraBoxRemoteOriginals.matchingTask(mixed(field,value),"1",url,folder))
+            assertFalse(TeraBoxRemoteOriginals.matchingTask(mixed(field,value),null,url,folder))
+        }
+        val repeated=mixed("source_url",url)
+        repeated.getJSONObject("data").getJSONArray("list").getJSONObject(0)
+            .put("save_path",folder).put("taskid","1")
+        assertTrue(TeraBoxRemoteOriginals.matchingTask(repeated,"1",url,folder))
+        assertTrue(TeraBoxRemoteOriginals.matchingTask(repeated,null,url,folder))
+    }
     @Test fun returnedTaskIdCannotOverrideContradictoryEvidence(){
         assertTrue(TeraBoxRemoteOriginals.matchingTask(records(),"1",url,folder))
         assertFalse(TeraBoxRemoteOriginals.matchingTask(records(),"2",url,folder))
