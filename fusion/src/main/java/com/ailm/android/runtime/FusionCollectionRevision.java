@@ -14,6 +14,16 @@ final class FusionCollectionRevision {
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_collection_view_images_folder AFTER UPDATE OF folder_uri ON images WHEN OLD.folder_uri IS NOT NEW.folder_uri BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_view_metadata AFTER UPDATE OF tags_text,taxonomy_text,metadata_text,last_modified_ms,extension,width,height,orientation ON images "+
             "WHEN OLD.tags_text IS NOT NEW.tags_text OR OLD.taxonomy_text IS NOT NEW.taxonomy_text OR OLD.metadata_text IS NOT NEW.metadata_text OR OLD.last_modified_ms IS NOT NEW.last_modified_ms OR OLD.extension IS NOT NEW.extension OR OLD.width IS NOT NEW.width OR OLD.height IS NOT NEW.height OR OLD.orientation IS NOT NEW.orientation BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
+        // A no-clock legacy fingerprint/dimension is current only through
+        // its saved observation time. Crossing that boundary really changes
+        // the search population; repeating an ordinary scan tick does not.
+        db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_view_legacy_scan AFTER UPDATE OF scanned_at_ms ON images "+
+            "WHEN OLD.scanned_at_ms IS NOT NEW.scanned_at_ms AND EXISTS("+
+                "SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=NEW.image_id "+
+                "AND length(f.sha256)=64 AND f.source_size_bytes>0 AND f.source_modified_ms IS NULL "+
+                "AND (NEW.size_bytes IS NULL OR NEW.size_bytes<=0 OR f.source_size_bytes=NEW.size_bytes) "+
+                "AND (f.updated_at_ms>=OLD.scanned_at_ms) IS NOT (f.updated_at_ms>=NEW.scanned_at_ms)) "+
+            "BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_folder_order AFTER UPDATE OF added_at_ms ON library_folders WHEN OLD.added_at_ms IS NOT NEW.added_at_ms BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_view_order AFTER UPDATE OF folder_name,relative_path,imported_order ON images "+
             "WHEN OLD.folder_name IS NOT NEW.folder_name OR OLD.relative_path IS NOT NEW.relative_path OR OLD.imported_order IS NOT NEW.imported_order BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");

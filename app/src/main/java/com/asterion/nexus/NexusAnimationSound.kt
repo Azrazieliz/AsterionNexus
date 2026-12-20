@@ -22,7 +22,9 @@ internal data class E04Sound(
         val p=NexusCorpusProtocol
         require(profile in setOf("E05","E06")&&p.uuid.matches(result)&&file.matches(Regex("output-[0-9]+\\.wav")))
         require(p.uuid.matches(namespace)&&listOf(sha,revision,producer).all{p.sha.matches(it)})
-        require(rate in 8000..65535&&channels in 1..2&&samples>0&&bytes==44+3L*channels*samples){
+        require(rate in 8000..65535&&channels in 1..2&&samples>0&&
+            (bytes==44+3L*channels*samples||
+                profile=="E05"&&bytes==44+3L*channels*samples+NexusSoundWaveContainer.pad(samples.toLong(),channels))){
             "Use a retained mono or stereo 24-bit Nexus arrangement or phrase at 8–65 kHz"
         }
     }
@@ -52,9 +54,20 @@ internal data class E04Sound(
                 row.getString("revision"),row.getString("executableSha256"),data.getInt("sampleRate"),
                 data.getInt("channels"),data.getInt("frames"))
             require(data.getString("revision")==sound.revision&&data.getString("executable")==sound.producer)
+            val marker=data.opt("wavePadBytes")
+            require(saved.profile=="E05"||marker==null)
+            val pad=NexusSoundWaveContainer.requireSavedExtent(sound.samples.toLong(),sound.channels,file.length(),marker)
             val header=ByteArray(44)
-            RandomAccessFile(file,"r").use{it.readFully(header)}
-            require(header.contentEquals(NexusArrangement.header(sound.samples,sound.rate,sound.channels)))
+            RandomAccessFile(file,"r").use{
+                it.readFully(header)
+                if(pad!=0){
+                    it.seek(file.length()-1)
+                    require(it.readUnsignedByte()==0){"The Sound WAV pad changed."}
+                }
+            }
+            val expectedHeader=NexusSoundWaveContainer.expectedHeader(
+                NexusArrangement.header(sound.samples,sound.rate,sound.channels),pad)
+            require(header.contentEquals(expectedHeader))
             files.verify(file,saved,signal)
             return sound to file
         }

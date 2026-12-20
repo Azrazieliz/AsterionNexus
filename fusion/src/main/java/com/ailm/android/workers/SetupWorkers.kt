@@ -413,6 +413,8 @@ class LibraryAutomationWorker(
             // and cannot be mistaken for an analysed image or empty library.
             // The host importer resumes its own provider and Core cursors.
             val beforeCatalog = StandaloneRuntime.automationCheckpoint()
+            val providerDeadline = AutomationSourcePolicy.cooldownDeadline(StandaloneRuntime.automationProgress())
+            val coolingDown = AutomationSourcePolicy.cooldownDelayMillis(providerDeadline, System.currentTimeMillis()) > 0L
             var catalogueContinuation=false
             var catalogueHold=""
             suspend fun committedCatalogueDelta(): Boolean {
@@ -426,7 +428,7 @@ class LibraryAutomationWorker(
             // Each bounded continuation can advance an incomplete source
             // catalogue while the already indexed image work keeps running.
             // Provider/page and Core delta cursors prevent repeated prefix work.
-            if (beforeCatalog["catalog_prepared"] != true || committedCatalogueDelta()) {
+            if (!coolingDown && (beforeCatalog["catalog_prepared"] != true || committedCatalogueDelta())) {
                 val current = StandaloneRuntime.automationProgress()
                 fun catalogStatus(message: String): Boolean = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation, status = "queued",
@@ -506,7 +508,8 @@ class LibraryAutomationWorker(
             var pass = AutomationSourcePolicy.cursor(checkpoint)
             // This local settings failure doesn't retire prior account
             // bindings. Use the independent cursor until a checked roster returns.
-            var outage = catalogueHold
+            var outage = if (coolingDown) AutomationSourcePolicy.COOLDOWN else catalogueHold
+            var sourceRetryAt = if (coolingDown) providerDeadline else 0L
             fun nextBatch(limit: Int) = StandaloneRuntime.automationPassBatch(
                 forceAll, pass, limit, independentOnly = outage.isNotEmpty())
             var total = (initial["automation_total"] as? Number)?.toInt() ?: 0
@@ -519,7 +522,7 @@ class LibraryAutomationWorker(
             var consecutiveSourceDeferrals = 0
             var lastSourceFailure = ""
             fun status(label: String, message: String, imageId: Int = 0, saveCursor: Boolean = false,
-                       wait: String = "") {
+                       wait: String = "", retryAtMs: Long = 0L) {
                 val published = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation,
                     status = label, total = total, processed = processed, failed = failed,
@@ -529,7 +532,7 @@ class LibraryAutomationWorker(
                     cursorImageId = if (saveCursor) pass.main.id else null,
                     independentOrder = if (saveCursor) pass.independent.order else null,
                     independentId = if (saveCursor) pass.independent.id else null,
-                    sourceWait = wait,
+                    sourceWait = wait, sourceRetryAtMs = retryAtMs,
                 )
                 if (!published) throw CancellationException("Automation control generation changed")
                 // ADB-accessible counters for production APKs where run-as is
@@ -547,22 +550,26 @@ class LibraryAutomationWorker(
                 val cloudHold = AutomationSourcePolicy.holdCloud(reason)
                 val streak = if (cloudHold && pass.main == AutomationSourcePolicy.cursor(checkpoint).main)
                     previous else 0
-                val delay = AutomationSourcePolicy.retryDelaySeconds(streak)
+                val delayMillis = maxOf(AutomationSourcePolicy.retryDelaySeconds(streak) * 1000L,
+                    AutomationSourcePolicy.cooldownDelayMillis(sourceRetryAt, System.currentTimeMillis()))
+                val delay = (delayMillis + 999L) / 1000L
                 val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
                     .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation,
                         SOURCE_WAIT_STREAK to if (cloudHold) streak + 1 else 0))
-                    .setInitialDelay(delay, java.util.concurrent.TimeUnit.SECONDS)
+                    .setInitialDelay(delayMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
                     .build()
                 val reasonText = when (reason) {
                     AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
+                    AutomationSourcePolicy.COOLDOWN -> "TeraBox asked us to wait before reading originals."
                     AutomationSourcePolicy.ACCOUNT_DIRECTORY -> "Check the saved TeraBox account in Sources."
                     else -> "Several originals could not be read."
                 }
                 val retained = if (cloudHold) "Cloud originals remain pending." else "Saved progress is retained."
                 // A failed or unconfirmed Android append is not a new
                 // source result. First keep the exact live wait durable.
-                status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason)
+                status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason,
+                    retryAtMs = sourceRetryAt)
                 if (isStopped) return Result.retry()
                 val acknowledged = try {
                     if (!StandaloneRuntime.registerAutomationWork(generation) {
@@ -584,7 +591,7 @@ class LibraryAutomationWorker(
                 }
                 if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
                 if (isStopped) return Result.retry()
-                val retry = if (acknowledged) "Automatic retry in $delay seconds or later."
+                val retry = if (acknowledged) "Automatic check in $delay seconds or later."
                     else "Android did not confirm a retry. The saved source wait remains active."
                 status("queued", "$reasonText $retained $retry", wait = reason)
                 // Let an appended-but-unacknowledged child become runnable.
@@ -762,6 +769,8 @@ class LibraryAutomationWorker(
                     val cloud = AutomationSourcePolicy.isCloud(candidate.uri)
                     val problem = result["source_failure_code"]?.toString().orEmpty()
                     if (result["status"] == "source_offline" && AutomationSourcePolicy.unavailable(problem)) {
+                        if (problem == AutomationSourcePolicy.COOLDOWN) sourceRetryAt = maxOf(sourceRetryAt,
+                            (result["source_retry_at_ms"] as? Number)?.toLong() ?: 0L)
                         // A URI could have moved across partitions after the
                         // query. Re-read it next time, never account it twice.
                         if (!cloud) return waitForSource(problem)
@@ -770,7 +779,10 @@ class LibraryAutomationWorker(
                         lastSourceFailure = ""
                         consecutiveFailures = 0
                         lastFailureSignature = ""
-                        status("running", "TeraBox is unavailable. Checking other originals; cloud progress kept.")
+                        val message = if (problem == AutomationSourcePolicy.COOLDOWN)
+                            "TeraBox asked us to wait. Checking independent originals; cloud progress kept."
+                            else "TeraBox is unavailable. Checking other originals; cloud progress kept."
+                        status("running", message, retryAtMs = sourceRetryAt)
                         // Re-read independent work by keyset. The failed
                         // cloud row and all unread siblings remain pending.
                         break

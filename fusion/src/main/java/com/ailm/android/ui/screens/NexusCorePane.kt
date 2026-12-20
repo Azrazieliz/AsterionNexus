@@ -215,6 +215,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         "running"->"Organising artwork"
                         "queued"->when(waitingSource){
                             AutomationSourcePolicy.DNS,AutomationSourcePolicy.CONNECTION->"Waiting for TeraBox"
+                            AutomationSourcePolicy.COOLDOWN->"Waiting for TeraBox’s retry window"
                             AutomationSourcePolicy.READS->"Waiting for originals"
                             else->"Processing queued"
                         }
@@ -264,7 +265,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
                 }
             }
-            if(waitingSource!=null&&!restoreWorker&&generation!=null&&observedUpdate!=null){
+            if(AutomationSourcePolicy.ownerRetryAvailable(info)&&!restoreWorker&&generation!=null&&observedUpdate!=null){
                 TextButton(onClick={vm.retryAutomationSource(context,generation,observedUpdate)}){
                     Text("Retry source access now")
                 }

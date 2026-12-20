@@ -251,38 +251,46 @@ internal object NexusNativeAcquisition {
                             signal.throwIfCanceled()
                             signal.setOnCancelListener(runtime::cancel)
                             try{
-                                // Opening and partition validation do not mutate a
-                                // signed job. Journal each actual request separately.
-                                fun invoke(op:String):JSONObject{
+                                fun live(){
                                     signal.throwIfCanceled()
                                     requireLiveGrant(g)
+                                }
+                                fun checkPartition(){
+                                    live()
                                     partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
-                                    val operationId=NexusAcquisitionReceipts.begin(c,target,g,dependencies,op)
-                                    try{
+                                    live()
+                                }
+                                // Only the existing exact, admitted runtime can
+                                // produce a new result. A late reply remains
+                                // recoverable through signed inspect, not a host success.
+                                fun invoke(op:String):JSONObject=NexusAcquisitionReceipts.invokeCurrent(
+                                    requireCurrent=::checkPartition,
+                                    begin={NexusAcquisitionReceipts.begin(c,target,g,dependencies,op)},
+                                    dispatch={
                                         val q=JSONObject().put("method","nativeAcquisition").put("operation",op).put("job",g.job)
                                         if(op=="start")q.put("request",g.request)
-                                        val result=JSONObject(runtime.request(q.toString()))
-                                        partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
+                                        val encoded=q.toString()
+                                        live()
+                                        runtime.request(encoded)
+                                    },
+                                    validate={returned->
+                                        val result=JSONObject(returned)
                                         val native=if(materialization==null||op!="candidate")null else result.getJSONObject("nativeCandidate")
                                         val validated=NexusAcquisitionReceipts.validate(result,op,g.job,g.namespace,g.revision,
                                             g.request,g.bindings,g.pageSize,owner.pkg,owner.signer)
                                         partition?.let{validated.put("hostPartitionAudit",it.receipt)}
                                         if(materialization!=null&&op=="candidate"){
                                             val audit=checkNotNull(partition)
-                                            NexusCorpusPartition.assertCurrent(c,audit)
+                                            checkPartition()
                                             val candidate=NexusPrivateAcquiredCandidate.stage(c,runtime,g,materialization,
-                                                checkNotNull(native),validated,work,audit.receipt,signal)
-                                            NexusCorpusPartition.assertCurrent(c,audit)
+                                                checkNotNull(native),validated,work,audit.receipt,signal,::checkPartition)
                                             validated.put("privateCandidate",candidate).put("candidateMaterialized",true)
                                         }
-                                        NexusAcquisitionReceipts.finish(c,target,g,operationId,validated)
-                                        return validated
-                                    }catch(e:Exception){
-                                        try{NexusAcquisitionReceipts.uncertain(c,target,g,operationId,e)}
-                                        catch(journalError:Exception){e.addSuppressed(journalError)}
-                                        throw e
-                                    }
-                                }
+                                        validated
+                                    },
+                                    finish={id,validated->NexusAcquisitionReceipts.finish(c,target,g,id,validated,::live)},
+                                    uncertain={id,failure->NexusAcquisitionReceipts.uncertain(c,target,g,id,failure)}
+                                )
                                 if(!continueUntilBoundary)invoke(operation)
                                 else{
                                     // One admitted runtime for the active foreground

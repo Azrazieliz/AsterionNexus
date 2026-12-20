@@ -58,13 +58,41 @@ internal object NexusAcquisitionReceipts {
         }
     }
 
-    private fun write(f:AtomicFile,record:JSONObject){
+    private fun write(f:AtomicFile,record:JSONObject,beforeCommit:()->Unit={}){
         val bytes=P.utf8(record.toString())
         require(bytes.size<=MAX_RECORD){"Host acquisition receipt budget exhausted; native work remains authoritative"}
+        beforeCommit()
         val out=f.startWrite()
         try{
-            out.write(bytes);f.finishWrite(out)
+            out.write(bytes)
+            // Serialization/write may outlive the foreground operation. Keep
+            // the prior pending intent if the exact live call ended in flight.
+            beforeCommit()
+            f.finishWrite(out)
         }catch(e:Throwable){f.failWrite(out);throw e}
+    }
+
+    /** Guard both sides of native work. Once dispatched, an interrupted or
+     * rejected return keeps its intent for signed inspection, not a second
+     * implicit advance or a claim that the native computation rolled back. */
+    internal fun <Raw> invokeCurrent(requireCurrent:()->Unit,begin:()->String,dispatch:()->Raw,
+                                    validate:(Raw)->JSONObject,finish:(String,JSONObject)->Unit,
+                                    uncertain:(String,Exception)->Unit):JSONObject{
+        requireCurrent()
+        val id=begin()
+        try{
+            requireCurrent()
+            val returned=dispatch()
+            requireCurrent()
+            val checked=validate(returned)
+            requireCurrent()
+            finish(id,checked)
+            return checked
+        }catch(e:Exception){
+            try{uncertain(id,e)}
+            catch(journalError:Exception){if(journalError!==e)e.addSuppressed(journalError)}
+            throw e
+        }
     }
 
     /** Fail before expensive admission if this operation is not recoverable. */
@@ -103,7 +131,8 @@ internal object NexusAcquisitionReceipts {
         return id
     }
 
-    @Synchronized fun finish(c:Context,f:File,g:NexusNativeAcquisition.Grant,id:String,result:JSONObject){
+    @Synchronized fun finish(c:Context,f:File,g:NexusNativeAcquisition.Grant,id:String,result:JSONObject,
+                             beforeCommit:()->Unit){
         val target=file(c,f,g)
         val record=read(target)?:throw IOException("Retained acquisition operation missing")
         require(record.getString("operationId")==id){"Acquisition operation was superseded"}
@@ -130,7 +159,7 @@ internal object NexusAcquisitionReceipts {
         result.optJSONObject("privateCandidate")?.let{
             record.put("privateCandidate",it).put("privateCandidateScope",scope)
         }
-        write(target,record)
+        write(target,record,beforeCommit)
     }
 
     @Synchronized fun uncertain(c:Context,f:File,g:NexusNativeAcquisition.Grant,id:String,error:Throwable){

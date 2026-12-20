@@ -72,7 +72,7 @@ internal object NexusSoundEstimate {
         require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
             "This score exceeds a single WAV. Shorten it or divide it into separate takes."
         }
-        val wave=44L+frames*stride
+        val wave=NexusSoundWaveContainer.alignedBytes(frames,layout.channels)
         val minimumWindow=layout.window-layout.prefix-minOf(layout.prefix/4,(layout.window-layout.prefix-2)/2)
         val rows=(frames+minimumWindow-1)/minimumWindow+(if(memory)count*bars else count)
         val bytes=if(memory)NexusSoundPulse.RECORD_BYTES else 36L

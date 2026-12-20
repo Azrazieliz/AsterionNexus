@@ -65,7 +65,11 @@ internal object NexusArrangement {
         val inputs=p.copy(record)
         val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
         val legacyBasis=NexusSoundWorkIdentity.legacyLookup(inputs,project,search,maximumWave)
-        fun checkSaved(result:JSONObject,length:Long)=NexusSoundWorkIdentity.checkPublication(inputs,result,length,maximumWave)
+        fun checkSaved(result:JSONObject,length:Long){
+            NexusSoundWorkIdentity.checkPublication(inputs,result,length,maximumWave)
+            NexusSoundWaveContainer.requireSavedExtent(result.getLong("frames"),result.getInt("channels"),length,
+                result.opt("wavePadBytes"))
+        }
         val linked=NexusSoundArrangementLookup.read(c,basis)
         (linked?:NexusSoundArrangementLookup.read(c,legacyBasis))?.let{previous->
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$previous")
@@ -104,8 +108,9 @@ internal object NexusArrangement {
             edition.checkText(brief,sections)
             val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
             val allowance=NexusSoundEstimate.space(edition,sections.size,bpm,beats,bars,barMemory,oneCopy)
+            val pad=NexusSoundWaveContainer.pad(allowance.frames,channels)
             val grid=invoke(JSONObject().put("mode","grid").put("bpm",bpm).put("beats",beats)
-                .put("bars",bars).put("sections",sections.size))
+                .put("bars",bars).put("sections",sections.size).apply{if(pad!=0)put("riffWordAligned",true)})
             require(grid.getString("policy")==POLICY)
             val ends=grid.getJSONArray("ends")
             require(ends.length()==sections.size)
@@ -118,7 +123,8 @@ internal object NexusArrangement {
             val codes=grid.getJSONArray("header")
             require(codes.length()==44)
             val waveHeader=ByteArray(44){i->codes.getInt(i).also{require(it in 0..255)}.toByte()}
-            require(waveHeader.contentEquals(header(frames.toInt(),rate,channels))){"Studio and native Sound clocks disagree"}
+            val expectedHeader=NexusSoundWaveContainer.expectedHeader(header(frames.toInt(),rate,channels),pad)
+            require(waveHeader.contentEquals(expectedHeader)){"Studio and native Sound clocks or RIFF layout disagree"}
             val waveBytes=allowance.wave
             require(waveBytes<=maximumWave){"Allow at least ${allowance.minimumMiB} MiB per WAV"}
             val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
@@ -244,6 +250,7 @@ internal object NexusArrangement {
                                 }
                                 pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
+                                signal.throwIfCanceled()
                                 val proof=pulse?.evidence(q,r,checkNotNull(span))
                                 require(r.optBoolean("recalled",false)==recall)
                                 val codes=r.getJSONArray("pcm24")
@@ -253,6 +260,7 @@ internal object NexusArrangement {
                                 val n=min(remaining,available)
                                 val data=ByteArray(Math.multiplyExact(stride,n))
                                 for(i in 0 until Math.multiplyExact(n,channels)){
+                                    if(i%1024==0)signal.throwIfCanceled()
                                     val code=codes.getInt(i)
                                     require(code in -8388608..8388607)
                                     for(k in 0..2)data[3*i+k]=(code shr (8*k)).toByte()
@@ -264,6 +272,7 @@ internal object NexusArrangement {
                                         "The collected samples differ from the native Sound window"
                                     }
                                 }
+                                signal.throwIfCanceled()
                                 pcm.seek(start);pcm.write(data)
                                 completeWave.update(data)
                                 chain=hash(data,proof)
@@ -279,7 +288,15 @@ internal object NexusArrangement {
                             if(ordinal++%8==0)progress("Section ${section+1} · ${position/rate} of ${frames/rate} seconds")
                         }
                         require(position.toLong()==frames)
-                        pcm.setLength(44+stride*frames);pcm.fd.sync();log.fd.sync()
+                        signal.throwIfCanceled()
+                        if(pad!=0){
+                            // The null pad belongs to RIFF framing only, not
+                            // the signed sample count, window chain or tempo.
+                            pcm.seek(44L+stride*frames);pcm.write(0)
+                            completeWave.update(0.toByte())
+                            record.put("wavePadBytes",pad)
+                        }
+                        pcm.setLength(waveBytes);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
                         if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
