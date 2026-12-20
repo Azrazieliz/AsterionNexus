@@ -5,7 +5,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -120,13 +121,14 @@ internal fun NexusAnchoredMenu(
             if (observer.isAlive) observer.removeOnGlobalLayoutListener(listener)
         }
     }
-    // A cold restoration can compose before its first successful layout.
+    // Keep this submenu's offset during window recreation and while an
+    // intermediate inset/layout update briefly has no visible menu frame.
+    // Another submenu still starts with its own offset.
+    val scroll = key(page) { rememberScrollState() }
     val visible = bounds ?: return
     val frame = NexusMenuFrame(visible, with(density) { 8.dp.roundToPx() })
     val width = with(density) { minOf(280.dp, frame.availableWidth.toDp()) }
     val height = with(density) { frame.availableHeight.toDp() }
-    // A long submenu must not inherit the scroll offset of its predecessor.
-    val scroll = remember(page) { ScrollState(0) }
     Popup(
         popupPositionProvider = frame,
         onDismissRequest = onDismissRequest,
