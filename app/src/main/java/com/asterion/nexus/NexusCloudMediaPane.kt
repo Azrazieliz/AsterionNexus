@@ -261,7 +261,6 @@ internal fun NexusCloudMediaPane(
     var filterMinimum by rememberSaveable(viewKey){mutableStateOf(preferences.getString("minimum:$viewKey","").orEmpty())}
     var filterMaximum by rememberSaveable(viewKey){mutableStateOf(preferences.getString("maximum:$viewKey","").orEmpty())}
     val metadataFilter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
-    var filterDialog by remember{mutableStateOf(false)}
     LaunchedEffect(viewKey,viewOrder,filterName,filterMinimum,filterMaximum){
         preferences.edit().putString("order:$viewKey",viewOrder).putString("name:$viewKey",filterName)
             .putString("minimum:$viewKey",filterMinimum).putString("maximum:$viewKey",filterMaximum).apply()
@@ -273,6 +272,9 @@ internal fun NexusCloudMediaPane(
     val physical=if(browse.available)listOf(path)+selectedIds+listOfNotNull(folderId?.let{"id:$it"})
         else listOf("unavailable",path,activeAccount)
     val physicalKey=org.json.JSONArray(physical).toString()
+    // A draft belongs to this physical folder, including its selected
+    // account and any verified replacement ID. Relayout is not a new edit.
+    var filterDialog by key(physicalKey){rememberSaveable{mutableStateOf(false)}}
     val directoryKey=if(defaultView)physicalKey else org.json.JSONArray(
         physical+listOf(viewOrder,filterName,filterMinimum,filterMaximum)).toString()
     // Keep separate scroll anchors for each sort/filter. Presentation and
@@ -556,8 +558,10 @@ internal fun NexusCloudMediaPane(
 
     LaunchedEffect(directory) { loadPages(initial = true) }
 
-    if(filterDialog)NexusFolderMetadataFilterDialog(metadataFilter,{filterDialog=false}){value->
-        filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
+    if(filterDialog&&browse.available&&selected.isNotEmpty())key(physicalKey){
+        NexusFolderMetadataFilterDialog(metadataFilter,{filterDialog=false}){value->
+            filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
+        }
     }
     folderStates.SaveableStateProvider(directoryKey) {
     val viewFilter="All"
@@ -1148,7 +1152,7 @@ internal fun NexusCloudMediaPane(
                         NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
                         NexusAnchoredMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false},title="Folder presentation"){
                             DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
-                                onClick={mediaMenu=false;filterDialog=true})
+                                onClick={mediaMenu=false;handoff.cancel();filterDialog=true})
                             if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
                                 mediaMenu=false;filterName="";filterMinimum="";filterMaximum=""
                             })
