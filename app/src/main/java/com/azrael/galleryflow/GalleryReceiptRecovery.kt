@@ -13,6 +13,15 @@ internal object GalleryReceiptRecovery {
         return fetch()
     }
 
+    /** A retained receipt may be verified by cloud even when the stale
+     * staging inode still exists. Do not select the read route by existence. */
+    inline fun <T> openRetainedArchive(local:java.io.File?,hasReservation:Boolean,
+                                      openLocal:(java.io.File)->T,openCloud:()->T):T{
+        if(local!=null)return openLocal(local)
+        if(!hasReservation)throw java.io.IOException("No exact retained Gallery archive is available")
+        return openCloud()
+    }
+
     internal data class IllustratedArchive(val selection:String,val binding:String?,
                                            val pages:Int,val bytes:Long,val sha256:String)
 
