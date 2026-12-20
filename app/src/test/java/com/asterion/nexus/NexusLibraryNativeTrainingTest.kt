@@ -120,4 +120,16 @@ class NexusLibraryNativeTrainingTest {
             }
         }
     }
+
+    @Test fun preparationMayTargetOnlyTheReviewedIncompleteAccountObservation(){
+        val observed=NexusRetainedLibraryQuery.Source(source.id,"terabox","/","",0L,"NOT_CAPTURED","",source.connectionEpoch)
+        assertTrue(NexusLibraryNativeTraining.canPrepare(source,observed))
+        assertTrue(NexusLibraryNativeTraining.canPrepare(source,observed.copy(inventory="saved-id",state="SCANNING")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(state="READY")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(collection=other.id)))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(connectionEpoch="repaired")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(root="/Images")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(kind="device-tree")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source.copy(inherited=false),observed))
+    }
 }

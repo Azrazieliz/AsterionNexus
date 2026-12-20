@@ -18,8 +18,38 @@ internal object NexusLibraryNativeTraining {
                       val retained:Boolean=false)
 
     enum class Missing { ACCOUNT, CATALOGUE, REVIEWABLE_GRANT }
-    data class Listing(val choices:List<Review>,val missing:Missing?){
-        init { require(choices.isEmpty()==(missing!=null)) }
+    data class Preparation(val requested:String,val source:NexusCorpusConsent.Scope,val target:NexusRetainedLibraryQuery.Source)
+    data class Listing(val choices:List<Review>,val missing:Missing?,val preparation:Preparation?=null){
+        init { require(choices.isEmpty()==(missing!=null)&&
+            (preparation==null||missing==Missing.CATALOGUE)) }
+    }
+    internal fun canPrepare(source:NexusCorpusConsent.Scope,target:NexusRetainedLibraryQuery.Source):Boolean=
+        source.inherited&&source.kind=="terabox"&&source.root=="/"&&P.uuid.matches(source.account)&&
+        target.collection==source.id&&target.kind==source.kind&&target.root==source.root&&
+        target.connectionEpoch==source.connectionEpoch&&target.state in setOf("NOT_CAPTURED","PENDING","SCANNING","FAILED")
+
+    private fun preparation(c:Context,requested:String,source:NexusCorpusConsent.Scope):Preparation?{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val target=NexusCorpusInventory.retainedQuerySources(c,owner,only=source.id).singleOrNull()?:return null
+        return Preparation(requested,source,target).takeIf{canPrepare(source,target)}
+    }
+
+    /** Owner explicitly chose to prepare this account's metadata. Do not
+     * fetch original bytes, create a teaching grant or schedule an optimizer. */
+    fun prepare(c:Context,shown:Preparation):String{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        fun checkSource(){
+            if(Thread.currentThread().isInterrupted)throw OperationCanceledException()
+            require(exactSource(shown.requested,NexusCorpusConsent.scopes(c,owner))==shown.source){
+                "The reviewed TeraBox connection changed"
+            }
+        }
+        checkSource()
+        require(preparation(c,shown.requested,shown.source)==shown){"The reviewed Library inventory changed"}
+        checkSource()
+        val message=NexusLibraryInventory.observeForSearch(c,shown.target,maintainCatalogue=false)
+        checkSource()
+        return message
     }
 
     fun exactSource(requested:String,available:List<NexusCorpusConsent.Scope>):NexusCorpusConsent.Scope?{
@@ -171,11 +201,12 @@ internal object NexusLibraryNativeTraining {
             "Cloud Library changed. Review the current source again."
         }
         cancelled(signal)
-        return Listing(choices,when{
+        val missing=when{
             choices.isNotEmpty()->null
             currentCatalogue==null->Missing.CATALOGUE
             else->Missing.REVIEWABLE_GRANT
-        })
+        }
+        return Listing(choices,missing,if(missing==Missing.CATALOGUE)preparation(c,requested,source)else null)
     }
 
     fun requireCurrent(c:Context,row:JSONObject,review:Review,signal:CancellationSignal){
