@@ -26,18 +26,35 @@ internal object NexusCreatorStudy {
 
     fun latest(c: Context) = integrated.acquisition(c, PROFILE)?.let(::selection)
 
+    /** Verify only the exact independently enrolled and locally retained
+     * acquisition. The existing idle lease cannot start a second trainer.
+     * Do not consult or alter the active edition or prepare a trial here. */
+    fun pretrainingReadback(c:Context,selected:Selection,signal:CancellationSignal):NexusGenesisJobs.CreatorStudy?=
+        integrated.tryExistingLearningLease(c,PROFILE){
+            verifyAcquired(c,selected,signal)
+        }
+
+    private fun verifyAcquired(c:Context,selected:Selection,signal:CancellationSignal):NexusGenesisJobs.CreatorStudy {
+        signal.throwIfCanceled()
+        require(latest(c)==selected)
+        NexusNativeHost.initialize(c)
+        val proof=NexusCreatorDrafts(c,selected.job).exclusive{
+            val input=requireNotNull(NexusCreatorTraining.fullTerminal(c,selected.job,PROFILE,signal))
+            require(input.job==selected.job&&input.approval==selected.approval&&
+                input.requestSha==selected.request&&input.checkpointSha==selected.checkpoint)
+            NexusGenesisJobs.creatorStudy(input,signal)
+        }
+        signal.throwIfCanceled()
+        require(latest(c)==selected)
+        return proof
+    }
+
     fun reopen(c: Context, selected: Selection, signal: CancellationSignal): Readback =
         integrated.learningLease(c, PROFILE) {
             signal.throwIfCanceled()
             val row = checkNotNull(integrated.acquisition(c, PROFILE))
             require(selection(row) == selected)
-            NexusNativeHost.initialize(c)
-            val study = NexusCreatorDrafts(c, selected.job).exclusive {
-                val input = checkNotNull(NexusCreatorTraining.fullTerminal(c, selected.job, PROFILE, signal))
-                require(input.job == selected.job && input.approval == selected.approval &&
-                    input.requestSha == selected.request && input.checkpointSha == selected.checkpoint)
-                NexusGenesisJobs.creatorStudy(input, signal)
-            }
+            val study=verifyAcquired(c,selected,signal)
             signal.throwIfCanceled()
             // Never prepare a new package or promote a trial on a read.
             val result = when {
