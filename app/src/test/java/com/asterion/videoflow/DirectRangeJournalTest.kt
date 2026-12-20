@@ -313,6 +313,40 @@ class DirectRangeJournalTest {
         assertNull(fresh.getRequestProperty("If-Range"))
     }
 
+    private fun stopAfterTransportEof(dir:File):File {
+        val ledger=File(dir,"native_original.mp4.part.ranges")
+        fun eofRecorded():Boolean=ledger.isFile&&java.io.RandomAccessFile(ledger,"r").use{
+            if(it.length()<36L)false else{it.seek(it.length()-36L);it.readInt()==0}
+        }
+        assertThrows(java.util.concurrent.CancellationException::class.java){
+            NativeMediaDownloader.download(url,null,dir,connection={Reply(original)},
+                durableDirect=true,cancelled=::eofRecorded)
+        }
+        assertTrue(eofRecorded())
+        assertFalse(File(dir,"video.mp4.receipt").exists())
+        assertArrayEquals(original,File(dir,"native_original.mp4.part").readBytes())
+        return ledger
+    }
+
+    @Test fun exactEofRestartsLocallyBeforeFinalReceiptExists()=stage{dir->
+        stopAfterTransportEof(dir)
+        val media=transfer(dir) // Any provider request is a test failure.
+        assertArrayEquals(original,media.readBytes())
+        assertTrue(NativeMediaReceipt.matches(media,File(dir,"video.mp4.receipt")))
+    }
+
+    @Test fun damagedEofProofCannotPromoteAFullSizedPrefix()=stage{dir->
+        val ledger=stopAfterTransportEof(dir)
+        java.io.RandomAccessFile(ledger,"rw").use{
+            val last=it.length()-1
+            it.seek(last);val value=it.readUnsignedByte()
+            it.seek(last);it.write(value xor 1)
+        }
+        val tail=Reply(original.copyOfRange(16320,16384),"bytes 16320-16383/16384")
+        assertArrayEquals(original,transfer(dir,tail).readBytes())
+        assertEquals("bytes=16320-",tail.getRequestProperty("Range"))
+    }
+
     @Test fun stoppingReceiptReadbackNeverRevokesACompletedTransfer()=stage{dir->
         val media=transfer(dir,Reply(original))
         val proof=File(dir,"video.mp4.receipt")

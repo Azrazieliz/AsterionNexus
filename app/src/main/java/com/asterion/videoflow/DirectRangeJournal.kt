@@ -21,6 +21,8 @@ internal class DirectRangeJournal(private val media:File, private val source:Str
     }
     var revision:Revision?=null
         private set
+    var completed:Boolean=false
+        private set
 
     companion object {
         private const val BLOCK=4*1024*1024
@@ -45,6 +47,7 @@ internal class DirectRangeJournal(private val media:File, private val source:Str
 
     fun discard(){
         revision=null
+        completed=false
         // Disarm before releasing bytes, even if the unlink is interrupted.
         Files.deleteIfExists(file.toPath())
         Files.deleteIfExists(media.toPath())
@@ -76,10 +79,49 @@ internal class DirectRangeJournal(private val media:File, private val source:Str
         }finally{next.delete()}
     }
 
+    /** A zero-length record is a separate, durable transport EOF proof.
+     * It commits the exact source/revision header and every range record,
+     * and cannot be inferred merely from seeing the advertised byte count. */
+    private fun completionProof(index:RandomAccessFile,end:Long,active:()->Unit):ByteArray{
+        val digest=MessageDigest.getInstance("SHA-256")
+        digest.update("direct-transport-complete-v1".toByteArray(Charsets.US_ASCII))
+        val buffer=ByteArray(8192)
+        index.seek(0L)
+        var remaining=end
+        while(remaining>0L){
+            active()
+            val n=minOf(remaining,buffer.size.toLong()).toInt()
+            index.readFully(buffer,0,n)
+            digest.update(buffer,0,n)
+            remaining-=n
+        }
+        return digest.digest()
+    }
+
+    fun markComplete(active:()->Unit){
+        val rev=revision?:return
+        check(!completed&&media.length()==rev.total){"Completed range extent changed"}
+        RandomAccessFile(file,"rw").use{index->
+            val end=index.length()
+            val proof=completionProof(index,end,active)
+            active()
+            index.seek(end)
+            index.writeInt(0)
+            index.write(proof)
+            index.fd.sync()
+        }
+        completed=true
+    }
+
     /** Verify local bytes even if Android killed us without running finally.
      * A torn or changed record cannot authorize later records. */
     fun recover(cancelled:()->Boolean){
         revision=null
+        completed=false
+        fun active(){
+            if(cancelled() || Thread.currentThread().isInterrupted)
+                throw CancellationException("Direct download recovery stopped")
+        }
         if(!media.isFile || media.length()==0L || !file.isFile){discard();return}
         var verified=0L
         RandomAccessFile(file,"rw").use{index->
@@ -99,9 +141,19 @@ internal class DirectRangeJournal(private val media:File, private val source:Str
                 val target=ByteArray(32)
                 val sha=MessageDigest.getInstance("SHA-256")
                 while(index.length()-index.filePointer>=36L){
-                    if(cancelled() || Thread.currentThread().isInterrupted)
-                        throw CancellationException("Direct download recovery stopped")
+                    active()
                     var left=index.readInt()
+                    if(left==0){
+                        val end=index.length()
+                        if(verified==rev.total&&input.length()==rev.total&&index.filePointer+32L==end){
+                            index.readFully(target)
+                            if(MessageDigest.isEqual(target,completionProof(index,committed,::active))){
+                                committed=end
+                                completed=true
+                            }
+                        }
+                        break
+                    }
                     if(left !in 1..BLOCK || left>rev.total-verified || left>input.length()-verified)break
                     index.readFully(target)
                     while(left>0){
