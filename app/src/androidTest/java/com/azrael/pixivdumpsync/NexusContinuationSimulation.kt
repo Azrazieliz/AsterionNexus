@@ -119,6 +119,27 @@ internal object NexusContinuationSimulation {
             check(finalPages.associate{it.uri() to (it.position() to it.total())}==mapOf(exact to (0L to 1L),book to (9L to 10L)))
             val view=com.ailm.android.runtime.FusionCollectionOrder.View()
             check(registry.continuationViewPage(false,view,"",10).items().map{it.uri()}.toSet()==setOf(exact,book))
+
+            val localReceipt=firstUri.buildUpon().appendQueryParameter("localReceipt","1").build()
+            registry.notePlaybackProgress(first.sha256,123,2000,localReceipt)
+            for(items in listOf(registry.recentContinuation(true,100),registry.continuationViewPage(true,view,"",10).items())){
+                val chosen=items.single{it.uri().lastPathSegment==first.sha256}
+                check(chosen.uri()==localReceipt&&chosen.identity()==localReceipt.toString()&&chosen.position()==123L)
+            }
+            // Even another verified copy in a connected account cannot turn
+            // this local-only continuation into remote access after eviction.
+            val remoteMd5="c".repeat(32)
+            val account=scopes[1]
+            SQLiteDatabase.openDatabase(context.getDatabasePath("nexus_registry_v1.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use{
+                it.execSQL("INSERT INTO remote_locations VALUES(?,701,'/alternate.mp4',?,?,?,0,1)",
+                    arrayOf(account,first.length,remoteMd5,first.sha256))
+                it.execSQL("INSERT INTO remote_content_proofs VALUES(?,701,?,?,?,1)",
+                    arrayOf(account,first.sha256,first.length,remoteMd5))
+                it.execSQL("INSERT INTO local_evictions VALUES(?, ?,701,?,?,1,'EVICTED')",
+                    arrayOf(first.sha256,account,remoteMd5,first.length))
+            }
+            check(registry.recentContinuation(true,100).none{it.uri().lastPathSegment==first.sha256})
+            check(registry.continuationViewPage(true,view,"",10).items().none{it.uri().lastPathSegment==first.sha256})
             registry.noteReadingProgress(volume.sha256,0,1,exact,false)
             registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","${scopes[1]}:1:8192:2",false,9,10,false)
             check(registry.recentContinuation(false,100).isEmpty()){"Completed final sections remained on Continue reading"}

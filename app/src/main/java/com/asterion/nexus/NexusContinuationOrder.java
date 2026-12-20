@@ -33,7 +33,7 @@ final class NexusContinuationOrder {
             args.add(kind);args.add(kind);args.addAll(scopes);
             String population="SELECT 'local' AS source_kind,p.sha256 AS source_ref,l.display_name AS name,o.mime AS mime,p.sha256 AS identity,p."+position+
                 " AS position,p."+total+" AS total,p.updated_at,o.byte_length AS source_bytes,0 AS source_modified,'local:'||p.sha256 AS row_key,"+
-                "l.id AS selected_id,"+NexusCollectionAlias.retainedPin()+" AS local_pin "+
+                "l.id AS selected_id,"+NexusCollectionAlias.historyReadMode()+" AS read_mode "+
                 "FROM "+table+" p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.sha256=p.sha256 AND "+location+" WHERE "+local+
                 " UNION ALL SELECT 'device',p.uri,p.name,p.mime,p.identity,p.position,p.total,p.updated_at,COALESCE(p.source_bytes,-1),COALESCE(p.source_modified,0),'device:'||p.uri,0,0 "+
                 "FROM device_progress p WHERE p.kind=? AND "+remote+
@@ -62,7 +62,7 @@ final class NexusContinuationOrder {
                 }
             }
             bound.add(Integer.toString(limit));
-            return new Query(base+"SELECT source_kind,source_ref,name,mime,identity,position,total,updated_at,source_bytes,source_modified,row_key,order_modified,selected_id,local_pin "+
+            return new Query(base+"SELECT source_kind,source_ref,name,mime,identity,position,total,updated_at,source_bytes,source_modified,row_key,order_modified,selected_id,read_mode "+
                 "FROM filtered WHERE "+predicate+" ORDER BY "+(recent?"order_modified DESC,row_key COLLATE BINARY ASC":FgDirectoryOrder.files(order,"name","source_bytes","order_modified","row_key"))+" LIMIT CAST(? AS INTEGER)",bound);
         }
         private static String columns(String sql){return sql.replace("folder","(0+0)").replace("modified","order_modified").replace("size","source_bytes").replace("path","row_key");}

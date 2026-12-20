@@ -1074,7 +1074,8 @@ object UnifiedDownloadsUi {
                     "images"->"Images";else->"Other files"
                 }
                 val account=accounts[record.accountScope]
-                val mappingNeeded=nexus&&record.state=="HELD"&&record.destination.isBlank()&&record.error!=null
+                val loginHeld=record.state=="HELD"&&record.loginRecovery!=0
+                val mappingNeeded=nexus&&record.state=="HELD"&&record.destination.isBlank()&&record.error!=null&&!loginHeld
                 val saved=if(nexus&&record.state=="VERIFIED"&&account!=null&&record.receiptPath!=null)
                     com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,record.receiptPath,record.receiptSize).toString()
                     else null
@@ -1091,12 +1092,20 @@ object UnifiedDownloadsUi {
                     "SUBMITTED"->"TeraBox remote import accepted; verification pending"
                     "ERROR"->record.error?:"Cloud import failed"
                     "PAUSED"->"Cloud request paused"
-                    "HELD"->if(mappingNeeded)record.error.orEmpty() else "Recorded completion lacks matching destination evidence"
+                    "HELD"->when{
+                        loginHeld&&record.loginRecovery==1->"Reconnect the original account in TeraBox access. Request kept."
+                        loginHeld&&record.storedState=="SUBMITTED"->"Account verified. Check this existing import without submitting it again."
+                        loginHeld->"Account verified. Retry this exact request when ready."
+                        mappingNeeded->record.error.orEmpty()
+                        else->"Recorded completion lacks matching destination evidence"
+                    }
                     else->record.error?:"Queued for direct TeraBox import"
                 }
                 val actionText=when{
                     saved!=null->"OPEN"
                     mappingNeeded&&account!=null->"MAP DESTINATION"
+                    loginHeld&&record.loginRecovery==2&&account!=null->if(record.storedState=="SUBMITTED")"CHECK AGAIN" else "RETRY"
+                    loginHeld->null
                     record.taskId!=null->null
                     record.state=="ERROR"->"RETRY"
                     record.state=="PAUSED"->"RESUME"
@@ -1112,9 +1121,10 @@ object UnifiedDownloadsUi {
                         when(actionText){
                             "OPEN"->if(saved!=null)open(a,saved,mime,record.filename)
                             "MAP DESTINATION"->if(account!=null)com.asterion.nexus.NexusPublicationFolders.showMappings(a,account.browserScope)
-                            "RETRY","RESUME"->{
-                                if(TeraBoxRemoteQueue(a).use{it.resumeScoped(record.id,record.accountScope)})
-                                    NduCloudScheduler.requestImmediate(a)
+                            "RETRY","RESUME","CHECK AGAIN"->{
+                                if(TeraBoxRemoteQueue(a).use{
+                                    if(loginHeld)it.retryAfterReconnect(record) else it.resumeScoped(record.id,record.accountScope)
+                                })NduCloudScheduler.requestImmediate(a)
                             }
                             "PAUSE"->TeraBoxRemoteQueue(a).use{it.pauseQueuedScoped(record.id,record.accountScope)}
                         }
@@ -1122,7 +1132,7 @@ object UnifiedDownloadsUi {
                     },saved=saved,mime=mime,actionText=actionText,
                     hasPrimaryAction=actionText!=null,
                     receivedBytes=if(record.state=="VERIFIED")record.receiptSize else 0L,
-                    onRemove=if(record.taskId==null&&record.state in setOf("QUEUED","PAUSED","ERROR"))({
+                    onRemove=if(record.taskId==null&&(record.state in setOf("QUEUED","PAUSED","ERROR")||loginHeld&&record.storedState=="QUEUED"))({
                         TeraBoxRemoteQueue(a).use{it.cancelUnsubmittedScoped(record.id,record.accountScope)}
                         DownloadStateSignals.changed(a)
                     }) else null,

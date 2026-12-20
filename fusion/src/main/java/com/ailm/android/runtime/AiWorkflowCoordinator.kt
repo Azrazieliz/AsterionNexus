@@ -39,10 +39,14 @@ internal class AiWorkflowCoordinator(
         }
 
     fun applyImageWorkflow(imageId: Int, response: Map<String, Any>,
-                           analysis:ReviewProcessing.Attempt?=null): Map<String, Any> {
+                           analysis:ReviewProcessing.Attempt?=null,
+                           sourceCurrent:()->Boolean): Map<String, Any>? {
         val db = database.writableDatabase
         db.beginTransactionNonExclusive()
         try {
+            // Optional analysis can finish after the source changed. Check
+            // again inside the same transaction that writes its evidence.
+            if(!sourceCurrent()) return null
             if(analysis!=null)fusion.recordProcessing(imageId,analysis)
             val result = persistImageWorkflow(imageId, response,analysis!=null)
             db.setTransactionSuccessful()
@@ -1269,7 +1273,7 @@ internal class AiWorkflowCoordinator(
                     for (key in listOf("manual_rating", "manual_rating_authoritative",
                         "manual_rating_updated_at_ms", "precision_overall_set",
                         "precision_overall_score", "precision_overall_updated_at_ms",
-                        "rating_dimensions_v2", "rating_dimensions_updated_at_ms")) {
+                        ArtworkAutomaticEvidence.REAPPROVAL, "rating_dimensions_v2", "rating_dimensions_updated_at_ms")) {
                         if (latest.has(key)) metadata.put(key, latest.get(key))
                         else metadata.remove(key)
                     }

@@ -19,8 +19,15 @@ final class NexusCollectionAlias {
         // Apply the original row constraint before MIN/filtering: a disconnected
         // or renamed selection cannot turn into a different filename match.
         return eligible(scopes,metadata,args," AND (p.selected_location IS NULL OR p.selected_location=other.id)")+
-            " AND (p.local_pin=0 OR (p.selected_location=l.id AND "+retainedPin()+"=1))";
+            " AND (p.local_pin=0 OR (p.selected_location=l.id AND "+retainedPin()+"=1))"+
+            " AND (p.local_receipt=0 OR (p.selected_location=l.id AND l.source_kind<>'cloud-verified'"+
+            " AND NOT EXISTS(SELECT 1 FROM local_evictions ev WHERE ev.sha256=l.sha256)))";
     }
+    /** Preserve a verified local receipt separately from an offline cloud pin. */
+    static String historyReadMode(){
+        return "CASE WHEN p.local_receipt=1 THEN 2 ELSE "+retainedPin()+" END";
+    }
+
     private static String eligible(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args,String selected){
         String accessible=accessible(scopes,args,"other",true);
         args.addAll(metadata.args);

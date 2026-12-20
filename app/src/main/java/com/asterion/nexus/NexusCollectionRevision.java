@@ -25,15 +25,16 @@ final class NexusCollectionRevision {
         }
         if(!required.isEmpty()||!hasSelectedLocation(db))return false;
         for(String table:new String[]{"playback_progress","reading_progress"}){
-            boolean selected=false,pin=false,remaining=table.equals("playback_progress");
+            boolean selected=false,pin=false,receipt=false,remaining=table.equals("playback_progress");
             try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){
                 while(c.moveToNext()){
                     selected|="selected_location".equals(c.getString(1));
                     pin|="local_pin".equals(c.getString(1));
+                        receipt|="local_receipt".equals(c.getString(1));
                     remaining|="remaining_scroll".equals(c.getString(1));
                 }
             }
-            if(!selected||!pin||!remaining)return false;
+            if(!selected||!pin||!receipt||!remaining)return false;
         }
         for(String table:new String[]{"cloud_progress","device_progress"}){
             boolean bytes=false,modified=false,remaining=false;

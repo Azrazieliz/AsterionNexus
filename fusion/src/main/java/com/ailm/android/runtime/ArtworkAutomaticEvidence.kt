@@ -1,0 +1,44 @@
+package com.ailm.android.runtime
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Keep machine observations in history when verified source metadata/bytes change.
+ * Do not give legacy observations a digest they never recorded. Owner scores,
+ * facets and corrections are deliberately outside the machine evidence package. */
+internal object ArtworkAutomaticEvidence {
+    const val REAPPROVAL = "precision_rating_reapproval_required"
+    private const val HISTORY = "superseded_automatic_artwork_evidence"
+    private val fields = listOf("aesthetic_score", "aesthetic_model_source", "automatic_artwork_rating",
+        "automatic_rating_origin", "artwork_visual_features_v1")
+
+    fun archive(metadata:JSONObject):Boolean {
+        val prior = JSONObject()
+        for(key in fields) if(metadata.has(key)) prior.put(key, metadata.remove(key))
+        val reapproval = metadata.optBoolean("precision_overall_set",false) && !metadata.optBoolean(REAPPROVAL,false)
+        if(reapproval) metadata.put(REAPPROVAL,true)
+        if(prior.length()==0) return reapproval
+        val history = metadata.optJSONArray(HISTORY) ?: JSONArray().also { entries ->
+            // Preserve a previously installed unknown value verbatim, but
+            // never read it as an active automatic observation.
+            if(metadata.has(HISTORY)) entries.put(metadata.get(HISTORY))
+        }
+        metadata.put(HISTORY,history.put(prior))
+        return true
+    }
+
+    /** Source mutation and retirement commit or roll back together. No
+     * writes are needed when there is no prior automatic observation. */
+    fun retire(db:SQLiteDatabase,imageId:Int) {
+        check(db.inTransaction())
+        val args=arrayOf(imageId.toString())
+        val raw=db.rawQuery("SELECT metadata_json FROM fusion_image_profiles WHERE image_id=?",args)
+            .use{if(it.moveToFirst())it.getString(0) else null} ?: return
+        val metadata=runCatching{JSONObject(raw)}.getOrNull() ?: return
+        if(!archive(metadata)) return
+        check(db.update("fusion_image_profiles",ContentValues().apply{put("metadata_json",metadata.toString())},
+            "image_id=? AND metadata_json=?",arrayOf(args[0],raw))==1){"Artwork evidence changed during source update"}
+    }
+}

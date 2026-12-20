@@ -112,6 +112,7 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
         baseline: Int?,
         features: Collection<String>,
         visualFeatures: List<Double> = emptyList(),
+        reusePriorVisual:Boolean = true,
     ) = synchronized(prefs) {
         require(imageId > 0 && stars in -1..100)
         val key = "image_$imageId"
@@ -141,7 +142,7 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
         val currentTags = features.filter(canonical::matches).distinct().sorted()
         val currentVisual = when {
             ArtworkVisualPreferenceModel.valid(visualFeatures) -> visualFeatures
-            ArtworkVisualPreferenceModel.valid(oldVisual) -> oldVisual
+            reusePriorVisual && ArtworkVisualPreferenceModel.valid(oldVisual) -> oldVisual
             else -> emptyList()
         }
         val tagValid = validLabel && currentTags.isNotEmpty()

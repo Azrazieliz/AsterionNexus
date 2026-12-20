@@ -46,9 +46,16 @@ class AsterionApplication:Application() {
                 override fun onActivityDestroyed(activity:android.app.Activity)=Unit
             })
             val handler=android.os.Handler(android.os.Looper.getMainLooper())
-            val wake=Runnable{
+            // Provider pages can commit faster than the preview debounce.
+            // Core gets one wake per window, measured from its first commit;
+            // subsequent commits cannot postpone that wake indefinitely.
+            var coreWakePending=false // Owned only by the observer's main Handler.
+            val coreWake=Runnable{
+                coreWakePending=false
                 runCatching{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(applicationContext)}
                     .onFailure{Log.w("AsterionAutomation","Catalogue wake deferred",it)}
+            }
+            val wake=Runnable{
                 runCatching{com.asterion.nexus.NexusPreviewPreparation.onCatalogueChanged(applicationContext)}
                     .onFailure{Log.w("NexusPreview","Catalogue wake deferred",it)}
                 runCatching{com.asterion.nexus.NexusOrganizationJob.schedule(applicationContext,immediate=true)}
@@ -56,6 +63,7 @@ class AsterionApplication:Application() {
             }
             val observer=object:android.database.ContentObserver(handler){
                 override fun onChange(selfChange:Boolean){
+                    if(!coreWakePending)coreWakePending=handler.postDelayed(coreWake,500L)
                     handler.removeCallbacks(wake);handler.postDelayed(wake,500L)
                 }
             }

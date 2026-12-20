@@ -249,6 +249,13 @@ object NduSettings {
     private fun renewalWitness(scope:String,cipher:String):String =
         scope+":"+com.asterion.nexus.NexusOriginalStore.sourceKey(cipher)
 
+    /** Serialize the old session's rejection with credential renewal. */
+    @Synchronized internal fun holdRemoteImports(ctx:Context,account:UploadAccount,
+                                                  rejected:NduTeraboxClient.SessionRejected):Boolean{
+        if(rejected.code !in setOf(-6,-9,2)||!stillAuthorized(ctx,account))return false
+        return TeraBoxRemoteQueue(ctx).use{it.holdRejectedLogin(account.scope)}>0
+    }
+
     /** Retry only explicit session rejection rows for this exact lease and
      * account. A fresh enrollment/remap cannot consume an older witness.
      * A failed ledger write leaves the witness for the next eligible pass. */
@@ -261,6 +268,7 @@ object NduSettings {
         val browser=com.openlocal.office.core.FgTeraboxClient.forScope(ctx,account.browserScope)
         check(browser.sameAuthorizedSession(account.browserScope,account.token))
         NduCloudQueue(ctx).use{it.sessionRestored(account.scope)}
+        TeraBoxRemoteQueue(ctx).use{it.sessionRestored(account.scope)}
         check(stillAuthorized(ctx,account)&&vault.getString(marker,null)==expected)
         check(vault.edit().remove(marker).commit())
         return true

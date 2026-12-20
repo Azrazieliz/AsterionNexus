@@ -1,6 +1,7 @@
 package com.ailm.android.runtime
 
 import android.content.ContentValues
+import androidx.core.database.sqlite.transaction
 import android.graphics.BitmapFactory
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -277,38 +278,35 @@ class LocalRepository(
             put("last_modified_ms", metadata.modifiedAtMs ?: node.lastModifiedMs)
             put("scanned_at_ms", scannedAtMs)
         }
-        val sourceChanged = existing != null && database.readableDatabase.rawQuery(
-            "SELECT size_bytes, COALESCE(modified_at_ms,last_modified_ms) FROM images WHERE image_id = ?",
-            arrayOf(existing.imageId.toString()),
-        ).use { cursor ->
-            if (!cursor.moveToFirst()) false else {
-                val oldSize = if (cursor.isNull(0)) null else cursor.getLong(0)
-                val oldModified = if (cursor.isNull(1)) null else cursor.getLong(1)
-                val newSize = metadata.sizeBytes ?: node.sizeBytes
-                val newModified = metadata.modifiedAtMs ?: node.lastModifiedMs
-                (oldSize != null && newSize != null && oldSize != newSize) ||
-                    (oldModified != null && newModified != null && oldModified != newModified)
-            }
-        }
         val imageId = if (existing == null) {
             database.writableDatabase.insert("images", null, values).toInt()
         } else {
             val db = database.writableDatabase
-            db.update(
-                "images",
-                values,
-                "image_id = ?",
-                arrayOf(existing.imageId.toString()),
-            )
-            if (sourceChanged) {
-                // The source content changed. Invalidate ONLY its thumbnail
-                // database reference, not the original image or catalog row.
-                db.delete("thumbnail_cache", "image_uri = ?", arrayOf(existing.uri))
-                // An updated image must not inherit an old provider failure cooldown.
-                db.delete("thumbnail_generation_state", "image_uri = ?", arrayOf(existing.uri))
-            } else if (existing.uri != node.uri) {
-                db.execSQL("UPDATE OR IGNORE thumbnail_cache SET image_uri = ? WHERE image_uri = ?",
-                    arrayOf(node.uri, existing.uri))
+            db.transaction(exclusive=false) {
+                val sourceChanged = rawQuery(
+                    "SELECT size_bytes, COALESCE(modified_at_ms,last_modified_ms) FROM images WHERE image_id = ?",
+                    arrayOf(existing.imageId.toString()),
+                ).use { cursor ->
+                    if (!cursor.moveToFirst()) false else {
+                        val oldSize = if (cursor.isNull(0)) null else cursor.getLong(0)
+                        val oldModified = if (cursor.isNull(1)) null else cursor.getLong(1)
+                        val newSize = metadata.sizeBytes ?: node.sizeBytes
+                        val newModified = metadata.modifiedAtMs ?: node.lastModifiedMs
+                        (oldSize != null && newSize != null && oldSize != newSize) ||
+                            (oldModified != null && newModified != null && oldModified != newModified)
+                    }
+                }
+                update("images",values,"image_id = ?",arrayOf(existing.imageId.toString()))
+                if (sourceChanged) {
+                    ArtworkAutomaticEvidence.retire(this,existing.imageId)
+                    // Preserve the original and owner metadata, but never
+                    // publish an old preview or score for the changed bytes.
+                    delete("thumbnail_cache", "image_uri = ?", arrayOf(existing.uri))
+                    delete("thumbnail_generation_state", "image_uri = ?", arrayOf(existing.uri))
+                } else if (existing.uri != node.uri) {
+                    execSQL("UPDATE OR IGNORE thumbnail_cache SET image_uri = ? WHERE image_uri = ?",
+                        arrayOf(node.uri, existing.uri))
+                }
             }
             existing.imageId
         }

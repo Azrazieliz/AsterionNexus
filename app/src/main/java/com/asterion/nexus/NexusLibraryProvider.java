@@ -152,7 +152,15 @@ public final class NexusLibraryProvider extends ContentProvider {
             "1".equals(uri.getQueryParameter("localReceipt")));
     }
     static Uri uriForLocalReceipt(android.content.Context context,NexusRegistry.Item item){
-        return uriForItem(context,item).buildUpon().appendQueryParameter("localReceipt","1").build();
+        if(item==null||item.locationId<=0)throw new IllegalArgumentException("Selected location required");
+        return uriForContinuation(context,item.sha256,item.locationId,2);
+    }
+    static Uri uriForContinuation(android.content.Context context,String sha,long location,int mode){
+        return switch(mode){
+            case 0,1->uriForCollection(context,sha,location,mode==1);
+            case 2->uriForCollection(context,sha,location,false).buildUpon().appendQueryParameter("localReceipt","1").build();
+            default->throw new IllegalArgumentException("Unknown Library access mode");
+        };
     }
     static Uri uriForCollection(android.content.Context context,String sha,long location,boolean retainedPin){
         if(location<=0)throw new IllegalArgumentException("Selected location required");

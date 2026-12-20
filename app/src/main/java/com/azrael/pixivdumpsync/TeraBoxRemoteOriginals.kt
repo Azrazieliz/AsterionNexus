@@ -92,7 +92,7 @@ internal object TeraBoxRemoteOriginals {
 
 internal class TeraBoxRemoteQueue(ctx:Context):
     SQLiteOpenHelper(ctx.applicationContext,
-        "asterion_terabox_remote_originals.sqlite",null,2) {
+        "asterion_terabox_remote_originals.sqlite",null,3) {
     private val app=ctx.applicationContext
     private fun scope()=NduSettings.currentAccountScope(app)
 
@@ -110,7 +110,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     data class Display(val id:String,val category:String,val filename:String,
                        val state:String,val error:String?,val updatedAt:Long,
                        val accountScope:String="",val destination:String="",val receiptPath:String?=null,
-                       val receiptSize:Long=0,val taskId:String?=null)
+                       val receiptSize:Long=0,val taskId:String?=null,
+                       val loginRecovery:Int=0,val storedState:String=state)
     fun stateForId(id:String):String?{
         if(!id.matches(Regex("[0-9a-f]{64}")))return null
         return readableDatabase.rawQuery(
@@ -121,6 +122,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     }
     private val receiptEvidence="destination<>'' AND remote_size>0 AND remote_fs_id>0 AND remote_path=destination||'/'||filename"
     private val displayState="CASE WHEN state='VERIFIED' AND NOT COALESCE(("+receiptEvidence+"),0) THEN 'HELD' "+
+        "WHEN login_recovery<>0 AND state IN ('QUEUED','SUBMITTED') THEN 'HELD' "+
         "WHEN state IN ('ERROR','QUEUED') AND destination='' AND task_id IS NULL "+
         "AND (last_error LIKE 'Download destination:%' OR last_error LIKE 'Choose an existing TeraBox folder%') THEN 'HELD' ELSE state END"
     private fun visibleScopes():List<String> =
@@ -142,12 +144,12 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         val where=if(states.isEmpty())"" else " AND ("+displayState+") IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
             "SELECT id,category,filename,("+displayState+"),last_error,updated_at,account_scope,destination,"+
-                "CASE WHEN state='VERIFIED' AND "+receiptEvidence+" THEN remote_path END,remote_size,task_id "+
+                "CASE WHEN state='VERIFIED' AND "+receiptEvidence+" THEN remote_path END,remote_size,task_id,login_recovery,state "+
                 "FROM remote_originals WHERE state!='CANCELLED' AND account_scope IN ("+
                 scopes.joinToString(","){"?"}+")"+where+" ORDER BY updated_at DESC,id LIMIT ?",
             (scopes+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
             while(c.moveToNext())found.add(Display(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
-                c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getLong(9),c.getString(10)))
+                c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getLong(9),c.getString(10),c.getInt(11),c.getString(12)))
         }
         return found
     }
@@ -163,11 +165,38 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             while(rows.moveToNext())put(rows.getString(0),rows.getInt(1))
         }}
     }
+    /** Authentication holds do not own the original, task or retry clock. */
+    internal fun holdRejectedLogin(scope:String):Int {
+        require(scope.isNotBlank())
+        return changeLoginState(scope,1,"state IN ('QUEUED','SUBMITTED') AND login_recovery<>1")
+    }
+    internal fun sessionRestored(scope:String):Int {
+        require(scope.isNotBlank())
+        return changeLoginState(scope,2,"login_recovery=1")
+    }
+    private fun changeLoginState(scope:String,target:Int,condition:String):Int =
+        writableDatabase.compileStatement("UPDATE remote_originals SET login_recovery=?,updated_at=MAX(updated_at+1,?) "+
+            "WHERE account_scope=? AND "+condition).use{
+            it.bindLong(1,target.toLong());it.bindLong(2,System.currentTimeMillis());it.bindString(3,scope)
+            it.executeUpdateDelete()
+        }
+
+    /** A verified renewal only makes a precise owner retry possible. In
+     * particular, an uncertain SUBMITTED import remains query-only. */
+    fun retryAfterReconnect(shown:Display):Boolean {
+        if(shown.state!="HELD"||shown.loginRecovery!=2||shown.storedState !in setOf("QUEUED","SUBMITTED")||
+            shown.accountScope !in visibleScopes())return false
+        return writableDatabase.update("remote_originals",ContentValues().apply{put("login_recovery",0)},
+            "account_scope=? AND id=? AND state=? AND category=? AND filename=? AND destination=? "+
+                "AND COALESCE(task_id,'')=? AND updated_at=? AND login_recovery=2",
+            arrayOf(shown.accountScope,shown.id,shown.storedState,shown.category,shown.filename,
+                shown.destination,shown.taskId.orEmpty(),shown.updatedAt.toString()))==1
+    }
     fun pauseQueued(id:String):Boolean=pauseQueuedScoped(id,scope())
     fun pauseQueuedScoped(id:String,account:String):Boolean =
         account in visibleScopes() && writableDatabase.update("remote_originals",
             ContentValues().apply{put("state","PAUSED");put("updated_at",System.currentTimeMillis())},
-            "id=? AND account_scope=? AND state='QUEUED' AND task_id IS NULL",arrayOf(id,account))>0
+            "id=? AND account_scope=? AND state='QUEUED' AND task_id IS NULL AND login_recovery=0",arrayOf(id,account))>0
     fun resume(id:String):Boolean=resumeScoped(id,scope())
     fun resumeScoped(id:String,account:String):Boolean =
         account in visibleScopes() && writableDatabase.update("remote_originals",
@@ -196,7 +225,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             NduSettings.uploadAccounts(app).map{it.scope} else listOf(scope()).filter{it.isNotBlank()}
         return accounts.mapNotNull{account->
             readableDatabase.rawQuery("SELECT MIN(retry_after) FROM remote_originals "+
-                "WHERE state IN ('QUEUED','SUBMITTED') AND account_scope=? AND account_scope<>''",arrayOf(account)).use{c->
+                "WHERE state IN ('QUEUED','SUBMITTED') AND account_scope=? AND account_scope<>'' AND login_recovery=0",arrayOf(account)).use{c->
                 if(!c.moveToFirst()||c.isNull(0))null else (c.getLong(0)-now).coerceAtLeast(1000L)
             }
         }.minOrNull()
@@ -219,12 +248,17 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             remote_fs_id INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
+            login_recovery INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(account_scope,id)
         )""")
         db.execSQL("CREATE INDEX remote_original_state ON remote_originals(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-        check(old==1&&new==2){"Unknown cloud queue migration $old -> $new"}
+        check(new==3&&old in 1..2){"Unknown cloud queue migration $old -> $new"}
+        if(old==2){
+            db.execSQL("ALTER TABLE remote_originals ADD COLUMN login_recovery INTEGER NOT NULL DEFAULT 0")
+            return
+        }
         db.execSQL("ALTER TABLE remote_originals RENAME TO remote_originals_legacy")
         db.execSQL("DROP INDEX IF EXISTS remote_original_state")
         onCreate(db)
@@ -293,7 +327,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         val query="""SELECT id,url_cipher,category,filename,destination,state,
             task_id,attempts,retry_after
             FROM remote_originals
-            WHERE account_scope=? AND account_scope<>'' AND state IN ('QUEUED','SUBMITTED') AND retry_after<=?
+            WHERE account_scope=? AND account_scope<>'' AND state IN ('QUEUED','SUBMITTED') AND login_recovery=0 AND retry_after<=?
             ORDER BY CASE WHEN state='SUBMITTED' THEN 0 ELSE 1 END,
                 created_at ASC LIMIT ?"""
         readableDatabase.rawQuery(query,arrayOf(
@@ -353,7 +387,13 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 lease?.let{com.openlocal.office.core.FgTeraboxClient.forScope(ctx,it.browserScope).also{client->client.requireScope(it.browserScope)}}
             }catch(_:Exception){continue}
             val client=NduTeraboxClient(lease?.token?:session!!.token,lease?.host?:NduSettings.domain(ctx))
-            try{client.connect()}catch(_:Exception){continue}
+            try{client.connect()}catch(rejected:NduTeraboxClient.SessionRejected){
+                // Only typed rejection of the signed-in upload account can
+                // park its jobs. Folder errors and bootstrap loss cannot.
+                if(lease!=null&&!cancelled()&&NduSettings.holdRemoteImports(ctx,lease,rejected))
+                    DownloadStateSignals.changed(ctx)
+                continue
+            }catch(_:Exception){continue}
             val records=runCatching{client.remoteImportRecords()}.getOrNull()
             var submitted=readableDatabase.rawQuery(
                 "SELECT COUNT(*) FROM remote_originals WHERE state='SUBMITTED' AND account_scope=?",

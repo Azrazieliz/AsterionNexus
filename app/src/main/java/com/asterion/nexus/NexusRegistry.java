@@ -48,6 +48,7 @@ public final class NexusRegistry {
                 try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
                 if(!columns.contains("selected_location"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN selected_location INTEGER CHECK(selected_location IS NULL OR selected_location>0)");
                 if(!columns.contains("local_pin"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN local_pin INTEGER NOT NULL DEFAULT 0 CHECK(local_pin IN (0,1) AND (local_pin=0 OR selected_location IS NOT NULL))");
+                if(!columns.contains("local_receipt"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN local_receipt INTEGER NOT NULL DEFAULT 0 CHECK(local_receipt IN (0,1) AND (local_receipt=0 OR (selected_location IS NOT NULL AND local_pin=0)))");
                 // Preserve the original page and chapter counts. Earlier
                 // readers did not record how much of the last page remained.
                 if(table.equals("reading_progress")&&!columns.contains("remaining_scroll"))
@@ -2282,7 +2283,9 @@ public final class NexusRegistry {
         if(source.getQueryParameter("location")==null&&source.getQueryParameter("localPin")==null)return;
         Item exact=NexusLibraryProvider.selectedOriginal(app,source);
         row.put("selected_location",exact.locationId);
-        row.put("local_pin",NexusLibraryProvider.retainedPin(app,source)?1:0);
+        boolean pin=NexusLibraryProvider.retainedPin(app,source);
+        row.put("local_pin",pin?1:0);
+        row.put("local_receipt",!pin&&NexusLibraryProvider.localOnly(app,source)?1:0);
     }
     public void notePlaybackProgress(String sha,long position,long duration,Uri source){
         requireRatingIdentity(sha);
@@ -2395,7 +2398,7 @@ public final class NexusRegistry {
                             anchor=observed;
                             String source=c.getString(0);Uri uri;String identity=c.getString(4);
                             if(source.equals("local")){
-                                uri=NexusLibraryProvider.uriForCollection(app,c.getString(1),c.getLong(12),c.getInt(13)==1);
+                                uri=NexusLibraryProvider.uriForContinuation(app,c.getString(1),c.getLong(12),c.getInt(13));
                                 identity=uri.toString();
                             }
                             else{
@@ -2486,12 +2489,12 @@ public final class NexusRegistry {
                 new com.ailm.android.runtime.FusionCollectionOrder.View()),args);
             Collections.addAll(args,time,time,afterKey,size);
             try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+",o.byte_length,l.id,"+
-                NexusCollectionAlias.retainedPin()+" FROM "+table+
+                NexusCollectionAlias.historyReadMode()+" FROM "+table+
                 " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.sha256=p.sha256 AND "+selected+
                 " WHERE "+filter+" AND (p.updated_at<? OR (p.updated_at=? AND ('local:'||p.sha256)>?))"+
                 " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",args.toArray(new String[0]))){
                 while(c.moveToNext()){
-                    Uri uri=NexusLibraryProvider.uriForCollection(app,c.getString(0),c.getLong(7),c.getInt(8)==1);
+                    Uri uri=NexusLibraryProvider.uriForContinuation(app,c.getString(0),c.getLong(7),c.getInt(8));
                     result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),0));
                 }
             }

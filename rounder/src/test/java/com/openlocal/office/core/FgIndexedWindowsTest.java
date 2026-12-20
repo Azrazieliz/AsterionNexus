@@ -3,6 +3,12 @@ package com.openlocal.office.core;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -95,6 +101,67 @@ public final class FgIndexedWindowsTest {
                 try{a.acceptValidator("two:443",next);fail();}catch(IOException expected){}
                 try{b.condition("two:443");fail();}catch(IOException expected){}
             }
+        }
+    }
+
+    @Test public void exactReopenDoesNotWaitForInvalidDescriptorToClose()throws Exception{
+        FgIndexedWindows pool=new FgIndexedWindows(128);
+        FgIndexedWindows.Lease old=pool.join(selected(ACCOUNT,"80","999"));
+        byte[] out=new byte[1];
+        try(old){
+            old.acceptValidator("one:443","\"original\"");
+            old.copy(0,16,out,0,1,()->{},(p,n)->{
+                byte[] bytes=new byte[n];bytes[0]=42;return bytes;
+            });
+            assertEquals(42,out[0]);
+
+            assertThrows(IOException.class,()->old.acceptValidator("one:443","\"rotated\""));
+            assertThrows(IOException.class,()->old.copy(0,16,out,0,1,()->{},UNEXPECTED));
+            assertThrows(IOException.class,()->pool.join(selected(null,"80","999")));
+            try(FgIndexedWindows.Lease reopened=pool.join(selected(ACCOUNT,"80","999"))){
+                assertNull(reopened.condition("one:443"));
+                reopened.acceptValidator("one:443","\"rotated\"");
+                reopened.copy(0,16,out,0,1,()->{},(p,n)->new byte[n]);
+                assertEquals(0,out[0]);
+                old.invalidate();
+                old.close();
+                try(FgIndexedWindows.Lease peer=pool.join(selected(ACCOUNT,"80","999"))){
+                    assertEquals("\"rotated\"",peer.condition("one:443"));
+                    assertEquals(1,peer.copy(0,16,out,0,1,()->{},UNEXPECTED));
+                }
+            }
+        }
+    }
+
+    @Test public void delayedInvalidRangeCannotOverwriteReopenedWindow()throws Exception{
+        FgIndexedWindows pool=new FgIndexedWindows(128);
+        ExecutorService worker=Executors.newSingleThreadExecutor();
+        CountDownLatch fetching=new CountDownLatch(1),release=new CountDownLatch(1);
+        byte[] stale=new byte[1];
+        try(FgIndexedWindows.Lease old=pool.join(selected(ACCOUNT,"80","999"))){
+            Future<Integer> call=worker.submit(()->old.copy(0,16,stale,0,1,()->{},(p,n)->{
+                fetching.countDown();
+                assertTrue(release.await(5,TimeUnit.SECONDS));
+                byte[] bytes=new byte[n];bytes[0]=42;return bytes;
+            }));
+            assertTrue(fetching.await(5,TimeUnit.SECONDS));
+            old.invalidate();
+            byte[] recent=new byte[1];
+            try(FgIndexedWindows.Lease reopened=pool.join(selected(ACCOUNT,"80","999"))){
+                reopened.copy(0,16,recent,0,1,()->{},(p,n)->{
+                    byte[] bytes=new byte[n];bytes[0]=23;return bytes;
+                });
+                release.countDown();
+                ExecutionException rejected=assertThrows(ExecutionException.class,()->call.get(5,TimeUnit.SECONDS));
+                assertTrue(rejected.getCause() instanceof IOException);
+                assertEquals(0,stale[0]);
+                recent[0]=0;
+                reopened.copy(0,16,recent,0,1,()->{},UNEXPECTED);
+                assertEquals(23,recent[0]);
+            }
+        }finally{
+            release.countDown();
+            worker.shutdownNow();
         }
     }
 

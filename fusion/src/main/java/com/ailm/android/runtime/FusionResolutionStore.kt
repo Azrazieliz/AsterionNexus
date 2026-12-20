@@ -198,10 +198,12 @@ internal class FusionResolutionStore(
         sizeBytes: Long,
         sourceModifiedMs: Long? = null,
         capturedLocal: String? = null,
-    ) {
+        sourceCurrent:()->Boolean,
+    ):Boolean {
+        val digest=sha256.trim().lowercase()
         val values=ContentValues().apply {
             put("image_id", imageId)
-            put("sha256", sha256.trim().lowercase())
+            put("sha256", digest)
             put("perceptual_hash", perceptualHash.trim().lowercase())
             put("pixel_width", width.coerceAtLeast(0))
             put("pixel_height", height.coerceAtLeast(0))
@@ -214,10 +216,20 @@ internal class FusionResolutionStore(
         // REPLACE may omit DELETE triggers when recursive_triggers is off.
         // A real UPDATE fires the derived-vector invalidators on a digest
         // change, but keeps identical-source features on re-observation.
-        database.writableDatabase.transaction(exclusive=false) {
+        return database.writableDatabase.transaction(exclusive=false) {
+            if(!sourceCurrent()) return@transaction false
             val table=FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS
-            if(update(table,values,"image_id=?",arrayOf(imageId.toString()))==0)
-                insertOrThrow(table,null,values)
+            val args=arrayOf(imageId.toString())
+            val previous=rawQuery("SELECT sha256 FROM $table WHERE image_id=?",args).use{
+                if(it.moveToFirst())it.getString(0) else null
+            }
+            if(previous?.matches(Regex("[0-9a-f]{64}"))==true&&previous!=digest){
+                ArtworkAutomaticEvidence.retire(this,imageId)
+                delete("thumbnail_cache","image_uri=(SELECT uri FROM images WHERE image_id=?)",args)
+                delete("thumbnail_generation_state","image_uri=(SELECT uri FROM images WHERE image_id=?)",args)
+            }
+            if(update(table,values,"image_id=?",args)==0) insertOrThrow(table,null,values)
+            true
         }
     }
 

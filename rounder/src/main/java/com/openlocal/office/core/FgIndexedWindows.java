@@ -78,7 +78,12 @@ final class FgIndexedWindows {
         }
         void invalidate(){
             synchronized(lock){
+                if(closed||snapshot.invalid)return;
                 snapshot.invalid=true;
+                // Old descriptors remain invalid. A newly authorized,
+                // independently resolved descriptor for the same exact
+                // revision must not wait for stale handles to be released.
+                active.remove(snapshot.identity,snapshot);
                 evict(snapshot);
                 lock.notifyAll();
             }
@@ -160,7 +165,7 @@ final class FgIndexedWindows {
                 if(closed)return;
                 closed=true;
                 if(--snapshot.users==0){
-                    active.remove(snapshot.identity);
+                    active.remove(snapshot.identity,snapshot);
                     evict(snapshot);
                 }
                 lock.notifyAll();

@@ -2521,6 +2521,7 @@ object StandaloneRuntime {
                     "partial_tag_recovery" to true,
                     "verified_nonblank_image" to verifiedNonblankImage,
                 ),
+                sourceCurrent={input.matchesRevision(nexusRatingSource(imageId))},
             ) } ?: return interruptedAutomationResult()
             // An actual verified destination is allowed only after multiple
             // distinct owner-confirmed examples of this exact Junk evidence.
@@ -2708,7 +2709,9 @@ object StandaloneRuntime {
             observedStages,stageFailuresByName,"Required analysis stages did not finish. Original retained.")
         val workflow = commitAutomationResult(generation) {
             if(!input.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
-            aiWorkflowCoordinator.applyImageWorkflow(imageId,combinedResponse,attempt).also { refreshArtworkPreference(imageId) }
+            aiWorkflowCoordinator.applyImageWorkflow(imageId,combinedResponse,attempt){
+                input.matchesRevision(nexusRatingSource(imageId))
+            }?.also { refreshArtworkPreference(imageId) }
         } ?: return interruptedAutomationResult()
         if (!runCurrent()) return interruptedAutomationResult()
 
@@ -3032,13 +3035,14 @@ object StandaloneRuntime {
         }
         val duplicate = exact
         if (duplicate != null) {
-            resolutionStore.upsertImageFingerprint(
+            if(!resolutionStore.upsertImageFingerprint(
                 imageId = imageId, sha256 = fingerprint.sha256,
                 perceptualHash = fingerprint.perceptualHash,
                 width = fingerprint.width, height = fingerprint.height,
                 sizeBytes = fingerprint.sizeBytes,
                 sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
-            )
+                sourceCurrent={selected.matchesRevision(nexusRatingSource(imageId))},
+            )) return automationFingerprintSourceChanged()
             val first=nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
             val second=nexusRatingSource(duplicate.imageId) ?: return automationFingerprintSourceChanged()
             if(first.sha256!=fingerprint.sha256 || second.uri!=duplicate.uri)
@@ -3064,7 +3068,7 @@ object StandaloneRuntime {
             )
         }
 
-        resolutionStore.upsertImageFingerprint(
+        if(!resolutionStore.upsertImageFingerprint(
             imageId = imageId,
             sha256 = fingerprint.sha256,
             perceptualHash = fingerprint.perceptualHash,
@@ -3072,7 +3076,8 @@ object StandaloneRuntime {
             height = fingerprint.height,
             sizeBytes = fingerprint.sizeBytes,
             sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
-        )
+            sourceCurrent={selected.matchesRevision(nexusRatingSource(imageId))},
+        )) return automationFingerprintSourceChanged()
         return null
     }
 
@@ -5651,7 +5656,8 @@ object StandaloneRuntime {
         ).use { if (it.moveToFirst()) it.getString(0) else null }
         val json = metadata?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
             ?: return@synchronized
-        if (!json.optBoolean("precision_overall_set", false)) return@synchronized
+        if (!json.optBoolean("precision_overall_set", false) ||
+            json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)) return@synchronized
         val manual = json.optInt("precision_overall_score", -1)
         val baseline = ArtworkPrecisionRatingPolicy.automaticScore(
             json.optDouble("aesthetic_score", Double.NaN)) ?: return@synchronized
@@ -5712,6 +5718,8 @@ object StandaloneRuntime {
                 ?: return@synchronized false
             val json = runCatching { JSONObject(previous.ifBlank{"{}"}) }
                 .getOrNull() ?: return@synchronized false
+            val previousSource = json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)
+            json.remove(ArtworkAutomaticEvidence.REAPPROVAL)
             json.put("precision_overall_set", score >= 0)
             json.put("precision_overall_updated_at_ms", System.currentTimeMillis())
             if (score >= 0) json.put("precision_overall_score", score)
@@ -5741,7 +5749,7 @@ object StandaloneRuntime {
                 ArtworkPreferenceLearning(appContext.getSharedPreferences(
                     "asterion_art_preference_precision_v2", Context.MODE_PRIVATE
                 )).revise(imageId, score, base, features,
-                    artworkVisualFeatures(json))
+                    artworkVisualFeatures(json),reusePriorVisual=!previousSource)
             }
             ok
         }
