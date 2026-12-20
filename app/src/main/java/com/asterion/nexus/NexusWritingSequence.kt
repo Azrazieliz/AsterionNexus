@@ -27,7 +27,7 @@ internal object NexusWritingSequence {
     data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String,val through:Int?=null,
                     val parent:Parent?=null,val earlier:List<Int> = emptyList()){
         fun body():JSONObject{
-            require(brief.isNotBlank()&&directions.isNotEmpty()&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
+            require(brief.isNotBlank()&&directions.none{it.isBlank()}){"The opening and each requested continuation must have an instruction"}
             require(if(section==null)correction.isBlank() else section in 1..directions.size+1&&correction.isNotBlank()){
                 "Provide a valid section number and its correction together"
             }
@@ -201,7 +201,8 @@ internal object NexusWritingSequence {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
-            permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            permit:String?=null,signedTask:NexusPrivateReviewSource.Binding?=null,onPlan:((String)->Unit)?=null,
+            progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
             require(plan.parent==null&&(plan.earlier.isEmpty()||route.earlierWriting&&NexusWritingContinuity.supports(plan))){
@@ -236,7 +237,14 @@ internal object NexusWritingSequence {
             NexusNativeTaskOptions.positiveInteger(store.retained(c,pin).admission.resources,"output_bytes"))
         val owner=plan.body().put("schema",SCHEMA).put("project",project).put("executable",pin.sha)
             .put("revision",pin.revision).put("knowledge",closure)
+        val task=signedTask?.let{
+            require(permit==null && plan.parent==null && plan.section==null && plan.through==null && plan.earlier.isEmpty())
+            JSONObject().put("namespace",it.namespace).put("profile",it.profile).put("revision",it.revision)
+                .put("sha256",it.sha).put("bytes",it.bytes)
+        }
+        if(task!=null)owner.put("signedTask",task)
         val id=p.digest(owner)
+        onPlan?.invoke(id)
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
         fun assemblyFile(digest:String)=AtomicFile(File(base,"$digest.assembly"))
         fun savedMessage(result:JSONObject)="Saved "+result.getJSONArray("sections").length()+" sections in Writing results."+
@@ -244,6 +252,7 @@ internal object NexusWritingSequence {
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
+        if(task!=null)receipt.put("signedTask",task)
         route?.mark(receipt)
         plan.parent?.let{receipt.put("parentResult",it.sha)}
         current()

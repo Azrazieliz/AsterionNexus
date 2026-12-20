@@ -42,8 +42,67 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}.getOrNull()
         if(pin==null||pin.profile!="E07"||pin.kind!="integrated"){finish();return}
-        setContent{NexusSkin{ComposeDocument(pin,intent.getStringExtra("project").orEmpty())}}
+        val project=intent.getStringExtra("project").orEmpty()
+        if(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)){
+            if(intent.hasExtra(NexusMeasuredProduction.EXTRA)||intent.hasExtra(PRIOR)||intent.hasExtra(NexusControlAssetWork.EXTRA)){finish();return}
+            setContent{NexusSkin{SignedDocument(pin,project)}}
+        }else setContent{NexusSkin{ComposeDocument(pin,project)}}
     }
+    @Composable private fun SignedDocument(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        var reload by remember(pin,project){mutableIntStateOf(0)}
+        var options by remember(pin,project){mutableStateOf<NexusSignedTaskReader.Choices<NexusSignedWriting.Task>?>(null)}
+        var chosen by remember(pin,project,reload){mutableStateOf<NexusSignedWriting.Task?>(null)}
+        var saved by remember(pin,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+        var status by remember(pin,project){mutableStateOf("")}
+        var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
+        DisposableEffect(pin,project){onDispose{active?.cancel()}}
+        LaunchedEffect(pin,project,reload){
+            val scan=CancellationSignal()
+            options=null
+            try{options=runInterruptible(Dispatchers.IO){NexusSignedWriting.choices(applicationContext,project,scan)}}
+            catch(stop:CancellationException){throw stop}
+            catch(_:Exception){status="Could not read the approved writing tasks."}
+            catch(_:LinkageError){status="The admitted native runtime is not available."}
+            finally{scan.cancel()}
+        }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Workspace")}
+            Text("Create writing",style=MaterialTheme.typography.headlineSmall)
+            val listing=options
+            if(listing==null&&status.isBlank())Text("Checking signed Knowledge…")
+            else if(listing!=null && listing.tasks.isEmpty())Text("No signed E07 writing instruction was found. A source passage by itself is not a request.")
+            if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. No text source or instruction was substituted.")
+            for(task in listing?.tasks.orEmpty()){
+                val title=task.title+" · "+task.pin.revision.take(10)
+                OutlinedButton(enabled=active==null,onClick={chosen=task;saved=null;status=""}){
+                    Text(if(chosen==task)"Selected: "+title else title)
+                }
+            }
+            Button(enabled=chosen!=null && active==null,onClick={
+                val selected=chosen?:return@Button
+                if(active!=null)return@Button
+                val signal=CancellationSignal();active=signal;saved=null;status="Writing…"
+                scope.launch{
+                    try{
+                        val result=withContext(Dispatchers.IO){NexusSignedWriting.run(applicationContext,pin,project,selected,signal)}
+                        signal.throwIfCanceled();saved=result;status="Document saved. Review the wording in the saved result."
+                    }catch(stop:CancellationException){signal.cancel();throw stop}
+                    catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed sections are retained." else e.message?:"Could not create this document."}
+                    catch(_:LinkageError){status="The admitted native runtime is not available."}
+                    finally{if(active===signal)active=null}
+                }
+            }){Text("Run")}
+            if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
+            if(status.isNotBlank())Text(status)
+            saved?.let{result->Button(onClick={startActivity(NexusExecutableResultsActivity.focus(
+                this@NexusWritingSequenceActivity,NexusResultIndex.media(result)))}){Text("Open saved document")}}
+            TextButton(enabled=active==null,onClick={status="";reload++}){Text("Refresh Knowledge")}
+            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusWritingSequenceActivity,pin.profile,project))}){Text("Saved documents")}
+        }
+    }
+
     @Composable private fun ComposeDocument(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
@@ -191,7 +250,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
-                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(permit!=null||validEarlier)&&(!recall||continuations>=3)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
+                else Button(enabled=idle&&brief.isNotBlank()&&(sections.isNotBlank() || selectedSection==1 && parent!=null)&&(permit!=null||validEarlier)&&(!recall||continuations>=3)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
                     val signal=CancellationSignal()
                     val plan=exactPassage?.revision(correction.trim())?:
                         NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
