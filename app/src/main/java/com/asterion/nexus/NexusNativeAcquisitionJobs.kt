@@ -541,6 +541,16 @@ internal object NexusNativeAcquisitionJobs {
             .put("updated",System.currentTimeMillis())
         write(c,j);cancelActivation(c,old)
     }
+    /** The user's Library review is still the exact paused job when the
+     * existing queue is resumed. Other controls keep their existing route. */
+    @Synchronized fun resumeFromCloudLibrary(c:Context,review:NexusLibraryNativeTraining.Review,
+                                             signal:CancellationSignal){
+        val row=read(c,review.job.id)?:error("The reviewed training run is no longer available")
+        NexusLibraryNativeTraining.requireCurrent(c,row,review,signal)
+        signal.throwIfCanceled()
+        resume(c,review.job.id)
+    }
+
     @Synchronized fun resume(c:Context,id:String){
         val j=read(c,id)?:error("Retained native continuation unavailable")
         require(j.getString("state") in setOf("paused","blocked","waiting"))

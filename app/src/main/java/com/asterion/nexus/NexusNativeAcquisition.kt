@@ -113,13 +113,38 @@ internal object NexusNativeAcquisition {
         }
     }
     fun frontiers(c:Context,g:Grant):JSONObject=frontiers(c,g.bindings)
-    private fun frontiers(c:Context,bindings:JSONObject):JSONObject{
+
+    /** Review an existing independently configured job from an actual Cloud
+     * Library. All construction banks must address the same exact current
+     * catalogue and observations; evaluation banks never join construction. */
+    fun libraryFrontiers(c:Context,g:Grant,scope:NexusCorpusConsent.Scope,
+                         catalogue:NexusLibraryInventory.PreparedObservation,signal:CancellationSignal):Long{
+        require(scope.kind=="terabox"&&scope.inherited&&scope.root=="/"&&scope.account.isNotBlank())
+        val construction=frontiers(c,g.bindings){actual,record,_->
+            signal.throwIfCanceled()
+            require(actual==scope&&record.getString("inventoryKey")==catalogue.key){
+                "Training is bound to another Library source or catalogue"
+            }
+            NexusNativePreparation.requireLiveConnection(c,record,true,catalogue.id,catalogue.capture)
+        }
+        val count=NexusLibraryNativeTraining.populationCount(construction,catalogue.id)
+        require(g.evaluationBindings.keys().asSequence().toSet()==setOf("development","sealed")){
+            "Independent development and sealed sources are required"
+        }
+        fun evaluator(role:String)=frontiers(c,g.evaluationBindings.getJSONObject(role)){_,_,_->signal.throwIfCanceled()}
+        NexusLibraryNativeTraining.requireIndependentInventories(catalogue.id,evaluator("development"),evaluator("sealed"))
+        signal.throwIfCanceled()
+        return count
+    }
+
+    private fun frontiers(c:Context,bindings:JSONObject,
+                          inspect:(NexusCorpusConsent.Scope,JSONObject,JSONObject)->Unit={_,_,_->}):JSONObject{
         val result=JSONObject()
         for(name in bindings.keys()){
             val binding=bindings.getJSONObject(name)
             val record=NexusNativePreparation.read(c,binding.getString("jobId"))?:throw IOException("Prepared source unavailable: "+name)
             require(record.getString("state")=="prepared"){"Evidence preparation is not complete: "+name}
-            NexusNativePreparation.requireLiveConnection(c,record,true)
+            val scope=NexusNativePreparation.requireLiveConnection(c,record,true)
             val f=record.getJSONObject("frontier")
             val inventory=f.getJSONObject("inventory")
             val admission=f.getJSONObject("admission")
@@ -132,6 +157,7 @@ internal object NexusNativeAcquisition {
                 admission.getString("revision")==binding.getString("snapshotRevision")){
                 "Prepared evidence differs from the exact owner learning grant: "+name
             }
+            inspect(scope,record,f)
             result.put(name,f)
         }
         return result

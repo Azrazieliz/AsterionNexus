@@ -1,0 +1,76 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusLibraryNativeTrainingTest {
+    private val source=NexusCorpusConsent.Scope("12345678-4321-1234-5432-123456789012","fixture","a".repeat(64),
+        "terabox","11111111-2222-3333-4444-555555555555","/",listOf("library_read"),true,Long.MAX_VALUE,true)
+    private val other=source.copy(id="98765432-4321-1234-5432-123456789012",account="22222222-2222-3333-4444-555555555555")
+    private val cap=NexusCorpusInventory.CapturePin("retained",7,11)
+    private val catalogue=NexusLibraryInventory.PreparedObservation("inventory","key",listOf("image/*"),cap)
+    private fun row()=JSONObject().put("id","a".repeat(64)).put("generation",8L).put("kind","creator").put("mode","advance")
+        .put("state","paused").put("namespace","example-producer").put("revision","b".repeat(64))
+        .put("targetNamespace","example-target").put("targetDerivative","E01").put("job","saved")
+        .put("grantPin","c".repeat(64)).put("creatorGrantPin","d".repeat(64))
+        .put("grantUri","content://owner/permit").put("dependencies",JSONArray().put("content://owner/parent"))
+    private fun frontier(inventory:String,id:String="snapshot",count:Long=21L)=
+        JSONObject().put("inventory",JSONObject().put("inventoryId",inventory)).put("snapshotId",id)
+            .put("admission",JSONObject().put("revision","observed-pin").put("digest","e".repeat(64)).put("count",count))
+            .put("complete",true).put("intelligenceExecuted",false)
+    private fun review(data:JSONObject)=NexusLibraryNativeTraining.Review(source.account,source,catalogue,
+        checkNotNull(NexusLibraryNativeTraining.job(data)),21)
+
+    @Test fun oneAuthoritativeCloudSourceIsSelectedWithoutAccountFallback(){
+        assertEquals(source,NexusLibraryNativeTraining.exactSource("",listOf(source)))
+        assertNull(NexusLibraryNativeTraining.exactSource("",listOf(source,other)))
+        assertNull(NexusLibraryNativeTraining.exactSource(source.account,listOf(other)))
+        assertEquals(source,NexusLibraryNativeTraining.exactSource(source.account,listOf(source,other)))
+        assertNull(NexusLibraryNativeTraining.exactSource(source.account,listOf(source.copy(root="/branch"))))
+    }
+
+    @Test fun nativePopulationCanExceedSixteenButMustBeTheSameExactCatalogue(){
+        val first=frontier("inventory")
+        assertEquals(21L,NexusLibraryNativeTraining.populationCount(JSONObject().put("images",first).put("custom",first),"inventory"))
+        for(changed in listOf(frontier("other"),frontier("inventory","a-sibling-population"),
+            frontier("inventory",count=22),frontier("inventory").put("intelligenceExecuted",true))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.populationCount(JSONObject().put("images",first).put("changed",changed),"inventory")
+            }
+        }
+    }
+
+    @Test fun holdoutsDoNotReuseConstructionOrCompetingEvaluationAdmission(){
+        val D=JSONObject().put("development",frontier("dev"))
+        val S=JSONObject().put("sealed",frontier("sealed"))
+        NexusLibraryNativeTraining.requireIndependentInventories("inventory",D,S)
+        for(wrong in listOf(JSONObject(),JSONObject().put("sealed",frontier("inventory")),JSONObject().put("sealed",frontier("dev")))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.requireIndependentInventories("inventory",D,wrong)
+            }
+        }
+    }
+
+    @Test fun reviewedAuthorityDoesNotChangeAfterApprovalOrCancel(){
+        val r=row()
+        val review=review(r)
+        NexusLibraryNativeTraining.requireReviewedIdentity(review,source,catalogue,JSONObject(r.toString()))
+        for(changed in listOf(row().put("generation",9L),row().put("mode","cancel"),row().put("state","running"),
+            row().put("creatorGrantPin","0".repeat(64)),row().put("dependencies",JSONArray().put("content://owner/other-parent")))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.requireReviewedIdentity(review,source,catalogue,changed)
+            }
+        }
+        for(changed in listOf(catalogue.copy(id="new"),catalogue.copy(capture=cap.copy(generation=8)),
+            catalogue.copy(capture=cap.copy(revision=12)))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.requireReviewedIdentity(review,source,changed,r)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryNativeTraining.requireReviewedIdentity(review,other,catalogue,r)
+        }
+    }
+}

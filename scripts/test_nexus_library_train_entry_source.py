@@ -11,8 +11,20 @@ library = home.split('else->when(destination){', 1)[1].split('"Downloading"->{',
 assert '"Library"->{' in library and 'Text("Train")' in library
 assert 'onClick={done{chooseLibraryStudy=true}}' in library
 launcher = home.split('var chooseLibraryStudy by ', 1)[1].split('if(chooseLibraryStudy)', 1)[0]
-assert 'key(section,cloudAccountScope)' in launcher and 'rememberSaveable' in launcher
-assert 'NexusLibraryTrainChoice(activity){chooseLibraryStudy=false}' in home
+assert 'key(section,cloudMedia,cloudAccountScope)' in launcher and 'rememberSaveable' in launcher
+route = home.split('if(chooseLibraryStudy){', 1)[1].split('var requestedFolderState', 1)[0]
+assert 'if(cloudMedia&&(section=="CoreGallery"||section=="Library"))' in route
+assert 'NexusLibraryNativeTrainingChoice(activity,cloudAccountScope){chooseLibraryStudy=false}' in route
+assert 'else NexusLibraryTrainChoice(activity){chooseLibraryStudy=false}' in route
+cloud = (src / "NexusLibraryNativeTrainingUi.kt").read_text()
+read_selection = cloud.split("LaunchedEffect(host,account,epoch){", 1)[1].split("fun resume(", 1)[0]
+assert 'NexusLibraryNativeTraining.available(' in read_selection
+assert 'resumeFromCloudLibrary' not in read_selection
+assert 'resume(confirmation)' in cloud and 'picked!==review' in cloud and 'pending?.cancel()' in cloud
+jobs = (src / "NexusNativeAcquisitionJobs.kt").read_text()
+resume = jobs.split("fun resumeFromCloudLibrary", 1)[1].split("fun resume(", 1)[0]
+assert resume.index("NexusLibraryNativeTraining.requireCurrent(") < resume.index("signal.throwIfCanceled()") < resume.index("resume(c,review.job.id)")
+
 
 presentation = (src / "NexusLibraryLearningUi.kt").read_text()
 chooser = presentation.split('internal fun NexusLibraryTrainChoice(', 1)[1].split('internal fun NexusLibraryLearningEntry(', 1)[0]
@@ -55,4 +67,4 @@ assert 'Cancel review' in presentation
 cursor = (src / 'NexusLibraryReviewCursor.kt').read_text()
 assert all(forbidden not in cursor.split('internal class NexusLibraryReviewCursor(', 1)[1]
            for forbidden in ('Approval', 'Pin', 'Uri', 'sha256', 'job', 'signature'))
-print("Library Train opens local-original review and continues older groups without granting approval or execution")
+print("Library Train separates local review from explicit exact-cloud continuation without granting new authority")

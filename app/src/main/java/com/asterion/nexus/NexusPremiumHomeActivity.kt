@@ -924,10 +924,14 @@ private fun NexusHome(
     }}
     val applicationAudio=rememberNexusPlaybackAudio()
     var customizeHome by rememberSaveable { mutableStateOf(false) }
-    var chooseLibraryStudy by key(section,cloudAccountScope) {
+    var chooseLibraryStudy by key(section,cloudMedia,cloudAccountScope) {
         rememberSaveable { mutableStateOf(false) }
     }
-    if(chooseLibraryStudy)NexusLibraryTrainChoice(activity){chooseLibraryStudy=false}
+    if(chooseLibraryStudy){
+        if(cloudMedia&&(section=="CoreGallery"||section=="Library"))
+            NexusLibraryNativeTrainingChoice(activity,cloudAccountScope){chooseLibraryStudy=false}
+        else NexusLibraryTrainChoice(activity){chooseLibraryStudy=false}
+    }
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=NexusFolderRequest.restore(requestedFolderState)
     val deviceRequest=rememberFolderSelection("device-browser-jump:1",
