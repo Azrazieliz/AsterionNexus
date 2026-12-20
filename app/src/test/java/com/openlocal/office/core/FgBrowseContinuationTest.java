@@ -5,15 +5,16 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 
 public class FgBrowseContinuationTest {
-    private static JSONArray page(String file,String revision){
+    private static JSONArray page(String file,String revision)throws JSONException{
         return new JSONArray().put(new JSONObject().put("path","/library/"+file).put("md5",revision));
     }
 
-    private static String stamp(JSONArray rows,boolean checksum){
+    private static String stamp(JSONArray rows,boolean checksum)throws JSONException{
         return checksum?rows.toString():rows.getJSONObject(0).getString("path");
     }
 
