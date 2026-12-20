@@ -11,6 +11,34 @@ import java.io.File
 /** Only neutral examples and UI handoff invariants. No native learning,
  * original access, signature or issued file is represented here. */
 class NexusFirstWritingTest {
+    @Test fun rebootDoesNotReserveAnEntireFreshWritingJobForTheExactSignedEnrollment(){
+        assertFalse(NexusCreatorTraining.writingNeedsFreshEnrollment(null,true))
+        assertFalse(NexusCreatorTraining.writingNeedsFreshEnrollment(0,true))
+        assertFalse(NexusCreatorTraining.writingNeedsFreshEnrollment(12,true))
+        assertTrue(NexusCreatorTraining.writingNeedsFreshEnrollment(null,false))
+        assertThrows(IllegalStateException::class.java){
+            NexusCreatorTraining.writingNeedsFreshEnrollment(12,false)
+        }
+    }
+
+    @Test fun fsyncedWritingFrameUsesRetainedSpansInsteadOfRequestingWorkspaceOrNewCompute(){
+        val retained=byteArrayOf(8,12,16)
+        val noFreshSpace=NexusCreatorSpans.StorageUnavailable()
+        var checked=0
+        assertSame(retained,NexusCreatorTraining.storedSlice(retained,
+            {checked++},{throw noFreshSpace},{fail("Unexpected new optimizer slice");retained}))
+        assertEquals(1,checked)
+        val interrupted=java.io.InterruptedIOException("original scope withdrawn")
+        assertSame(interrupted,assertThrows(java.io.InterruptedIOException::class.java){
+            NexusCreatorTraining.storedSlice(retained,{throw interrupted},
+                {fail("Invalid retained result must not fall through to a fresh slice")},{retained})
+        })
+        assertSame(noFreshSpace,assertThrows(NexusCreatorSpans.StorageUnavailable::class.java){
+            NexusCreatorTraining.storedSlice<ByteArray>(null,{fail("No staged file exists")},
+                {throw noFreshSpace},{fail("No room for new work");retained})
+        })
+    }
+
     @get:Rule val folder = TemporaryFolder()
     private val ui = NexusFirstWriting
     private val p = NexusCorpusProtocol

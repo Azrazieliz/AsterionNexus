@@ -19,8 +19,10 @@ object AppBootstrap {
     @Volatile
     private var runtimeInitialized = false
 
-    @Volatile
-    private var workersRegistered = false
+    private val coreRegistration = StartupWorkerRegistration(
+        launch = { task -> Thread(task, "asterion-core-startup-registration").start() },
+        onFailure = { Log.w("AsterionStartup", "Core discovery registration deferred.", it) },
+    )
 
     @Volatile
     private var initializationCompleted = false
@@ -31,10 +33,13 @@ object AppBootstrap {
     fun initializeApplication(context: Context) {
         // Activity recreation cannot start another 300K-artwork database
         // initializer or competing maintenance worker.
-        if (!initializationStarted.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        if (!initializationStarted.compareAndSet(false, true)) {
+            if (runtimeInitialized) requestCoreRegistration(appContext)
+            return
+        }
         initializationCompleted = false
         initializationError = null
-        val appContext = context.applicationContext
         // Initialize runtime and register workers asynchronously so application
         // startup and the splash screen are not blocked by heavy init work.
         val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -54,8 +59,11 @@ object AppBootstrap {
                 // Release database consumers before WorkManager setup.
                 initializationCompleted = true
                 notifyInitializationListeners()
-                if (runtimeInitialized) runCatching { registerStartupWorkers(appContext) }
-                    .onFailure { Log.e("AsterionStartup", "Deferred setup work unavailable.", it) }
+                if (runtimeInitialized) {
+                    requestCoreRegistration(appContext)
+                    runCatching { registerInitialSetup(appContext) }
+                        .onFailure { Log.e("AsterionStartup", "Deferred setup work unavailable.", it) }
+                }
             } finally {
                 executor.shutdown()
             }
@@ -136,29 +144,17 @@ object AppBootstrap {
         }
     }
 
-    private fun registerStartupWorkers(context: Context) {
-        if (workersRegistered) {
-            return
-        }
-        synchronized(this) {
-            if (workersRegistered) {
-                return
-            }
+    private fun requestCoreRegistration(appContext: Context) {
+        coreRegistration.request { LibraryAutomationWorker.ensureAutomaticDiscoveryForInitializedRuntime(appContext) }
+    }
 
-            val appContext = context.applicationContext
-            val initialSetupRequest = OneTimeWorkRequestBuilder<InitialSetupWorker>()
-                .addTag(INITIAL_SETUP_WORK_TAG)
-                .build()
-            WorkManager.getInstance(appContext).enqueueUniqueWork(
-                INITIAL_SETUP_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
-                initialSetupRequest,
-            )
-            // Register durable discovery on process startup, without waiting
-            // for the owner to visit the Organising screen or press Start.
-            LibraryAutomationWorker.ensureAutomaticDiscovery(appContext)
-            workersRegistered = true
-        }
+    private fun registerInitialSetup(appContext: Context) {
+        val request = OneTimeWorkRequestBuilder<InitialSetupWorker>()
+            .addTag(INITIAL_SETUP_WORK_TAG)
+            .build()
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
+            INITIAL_SETUP_WORK_NAME, ExistingWorkPolicy.KEEP, request,
+        )
     }
 
     private const val INITIAL_SETUP_WORK_NAME = "ailm.initial.setup"

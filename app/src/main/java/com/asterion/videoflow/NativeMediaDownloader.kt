@@ -188,6 +188,17 @@ internal object NativeMediaDownloader {
             if((durableDirect||watch!=null)&&(cancelled()||Thread.currentThread().isInterrupted))
                 throw java.util.concurrent.CancellationException("Direct request stopped")
         }
+        fun finishDurable():File{
+            requireLiveRequest()
+            NativeMediaReceipt.write(partial,receipt,cancelled)
+            requireLiveRequest()
+            java.nio.file.Files.move(partial.toPath(),destination.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            measured?.invoke(destination.length(),destination.length())
+            validator.delete()
+            return destination
+        }
         requireLiveRequest()
         // A prior APK could leave a nonempty but truncated/corrupt staged
         // destination. Existence alone is NEVER a completion proof.
@@ -225,6 +236,9 @@ internal object NativeMediaDownloader {
         }
         val journal=if(durableDirect)DirectRangeJournal(partial,originHash) else null
         journal?.recover(cancelled)
+        // If the previous response finished but the process died while
+        // hashing the original, finish its same proven bytes locally.
+        if(matchesOrigin&&journal?.completed==true)return finishDurable()
         var current=address
         var restarted=false
         // A rejected range requires one byte-zero retry, not deletion. The
@@ -486,14 +500,12 @@ internal object NativeMediaDownloader {
                             "Selected provider returned non-MP4 or invalid first media bytes")
                 }
                 if(durableDirect){
-                    // A crash before or after the atomic rename can recover
-                    // the same response without fetching a new revision.
+                    // Seal transport EOF only after the response, extent,
+                    // overlap, and media checks above. This is not a final
+                    // receipt; it permits rehashing the proven part locally.
                     FileOutputStream(partial,true).use{it.fd.sync()}
-                    NativeMediaReceipt.write(partial,receipt,cancelled)
-                    requireLiveRequest()
-                    java.nio.file.Files.move(partial.toPath(),destination.toPath(),
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    journal?.markComplete(::requireLiveRequest)
+                    return finishDurable()
                 }else{
                     if(destination.exists() && !destination.delete())
                         throw IOException("Cannot replace staged media file")

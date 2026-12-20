@@ -87,7 +87,9 @@ internal object NexusCreatorWriting {
         val selected = originals.toList()
         val raw = read(c, selected, signal).map { checkNotNull(it.sample) }
         val pin = NexusWritingIntake.inspect(selected.map { it.toString() }, raw, boundaries,maximumStorageBytes)
-        NexusCreatorSpans.review(c,"E07",pin.job,maximumStorageBytes,signal)
+        // Inspection may need to reopen an already witnessed checkpoint.
+        // Its actual storage is checked there; a promise of future workspace
+        // belongs only to fresh enrollment or the next new numerical slice.
         signal.throwIfCanceled()
         return Selection(selected, boundaries, pin)
     }

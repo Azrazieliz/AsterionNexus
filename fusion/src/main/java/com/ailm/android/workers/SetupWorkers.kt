@@ -498,7 +498,7 @@ class LibraryAutomationWorker(
             // Watchdog is independent of the active WorkManager chain. If
             // Android stops the last job and never dispatches its successor,
             // a future recovery can requeue from the durable cursor.
-            scheduleDeferredRecovery(generation)
+            if (!scheduleDeferredRecovery(generation)) return Result.success()
 
             val initial = StandaloneRuntime.automationProgress()
             val checkpoint = StandaloneRuntime.automationCheckpoint()
@@ -608,7 +608,7 @@ class LibraryAutomationWorker(
                         "Retained catalogue and image checkpoints saved; continuing incremental discovery.")
                 }
                 // Discovery must survive even a fully successful pass.
-                scheduleDeferredRecovery(generation)
+                if (!scheduleDeferredRecovery(generation)) return Result.success()
                 // A keyset cursor can miss a new or changed row behind
                 // it. Inspect ordinary eligibility independently of a forced
                 // or failed-only run. Never allocate the remaining ID set.
@@ -970,8 +970,18 @@ class LibraryAutomationWorker(
         false
     }
 
-    private fun scheduleDeferredRecovery(generation: Long) {
-        StandaloneRuntime.registerAutomationWork(generation) { ensureRecoveryScheduled(applicationContext) }
+    private suspend fun scheduleDeferredRecovery(generation: Long): Boolean {
+        var watchdog: androidx.work.Operation? = null
+        // Submit while fenced so a stale worker cannot recreate the unique
+        // recovery job after Stop. Android's receipt must not hold that fence.
+        if (!StandaloneRuntime.registerAutomationWork(generation) {
+                watchdog = enqueueRecovery(applicationContext)
+            }) return false
+        val accepted = checkNotNull(watchdog)
+        runInterruptible(Dispatchers.IO) {
+            accepted.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        return StandaloneRuntime.automationRunIsCurrent(generation)
     }
 
     /**
@@ -1040,14 +1050,36 @@ class LibraryAutomationWorker(
             )
         }
 
-        /** First discovery is scheduled independently of UI navigation. */
+        /** Headless boot registration needs no artwork database startup. */
         fun ensureAutomaticDiscovery(context: Context) {
             ensureRecoveryScheduled(context)
+            enqueueDiscovery(context).result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+        }
+
+        /** Foreground recovery retries only the same durable registrations.
+         * Stop/Pause can win while Android is acknowledging the watchdog. */
+        internal fun ensureAutomaticDiscoveryForInitializedRuntime(context: Context) {
+            val generation = StandaloneRuntime.automationGeneration()
+            fun submit(operation: () -> androidx.work.Operation): Boolean {
+                var submitted: androidx.work.Operation? = null
+                if (!StandaloneRuntime.finishAutomationControl(generation) {
+                        val status = StandaloneRuntime.automationProgress()["automation_status"]
+                        if (!StandaloneRuntime.automationPauseRequested() && status !in setOf("pausing", "stopped"))
+                            submitted = operation()
+                    }) return false
+                val accepted = submitted ?: return false
+                accepted.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+                return true
+            }
+            if (submit { enqueueRecovery(context) }) submit { enqueueDiscovery(context) }
+        }
+
+        private fun enqueueDiscovery(context: Context): androidx.work.Operation {
             val request = OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
                 .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
+            return WorkManager.getInstance(context).enqueueUniqueWork(
                 DISCOVERY_WORK_NAME, ExistingWorkPolicy.KEEP, request,
-            ).result.get()
+            )
         }
         // A committed delta wakes automatic discovery independently of UI.
         // A running batch keeps its generation; the wake retries until
