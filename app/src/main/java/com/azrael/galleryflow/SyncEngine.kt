@@ -100,7 +100,8 @@ class SyncEngine(private val context: Context) {
         var adaptiveBackfillComplete:Boolean=false,
         var nativeContinuation:Boolean=false,
         var nativeBackfillComplete:Boolean=false,
-        var nativeHistoryUsed:Boolean=false
+        var nativeHistoryUsed:Boolean=false,
+        var selectedAccountHeld:Boolean=false
     )
 
     private val http = HttpClient(context)
@@ -181,6 +182,7 @@ class SyncEngine(private val context: Context) {
             stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted||
                 t is SyncCancelledException||t is InterruptedException
             if (!stats.interrupted) stats.errors++
+            if(selectedDestination!=null&&t is AdaptiveGalleryAccountRequired)stats.selectedAccountHeld=true
             val reason = if (stats.interrupted) "Stopped" else
                 "Sync interrupted: " + (t.message ?: t.javaClass.simpleName)
             SyncControl.finish(reason)
@@ -839,6 +841,10 @@ class SyncEngine(private val context: Context) {
                                 }
                                 db.setMediaState(media.source, media.stableId, state)
                                 if (cause.code == 429) rateLimited = true
+                            } else if(cause is AdaptiveGalleryAccountRequired){
+                                stats.selectedAccountHeld=true
+                                db.setMediaState(media.source,media.stableId,TransferState.RETRYING)
+                                rateLimited=true
                             } else if(cause is com.asterion.nexus.GalleryDestinationDeferred){
                                 db.setMediaState(media.source,media.stableId,TransferState.RETRYING)
                                 // Destination/authorization backpressure applies

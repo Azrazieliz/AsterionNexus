@@ -142,8 +142,8 @@ class SyncForegroundService : Service() {
         val requested=received?.let{candidate->
             val retained=if(candidate.targeted)GalleryRequestLedger.selected(this,candidate) else null
             when{
-                selectedPermit!=null->retained?.takeIf{it.boundPermit()==selectedPermit}
-                retained!=null->retained
+                selectedPermit!=null->retained?.takeIf{it.accountHoldAt==0L&&it.boundPermit()==selectedPermit}
+                retained!=null->retained.takeIf{it.accountHoldAt==0L}
                 else->candidate.also{if(it.targeted)GalleryRequestLedger.remember(this,it)}
             }
         }
@@ -161,7 +161,7 @@ class SyncForegroundService : Service() {
         // A user-tapped gallery takes priority over old failed site-wide
         // backfills. Do not discard those durable jobs; process them AFTER
         // the current explicit selection instead of appearing hung on source.
-        val jobs=(listOfNotNull(requested)+GalleryRequestLedger.pending(this))
+        val jobs=(listOfNotNull(requested)+GalleryRequestLedger.ready(this))
             .filterNot{it.retired||it.suppressedListing}
             .distinctBy{it.signature()}
         synchronized(pending){
@@ -217,7 +217,10 @@ class SyncForegroundService : Service() {
                         targetEntityId=job.entityId,targetSiteHost=job.siteHost,
                         targetSiteSource=job.siteSource,targetGalleryUrl=job.albumUrl,
                         targetGalleryTitle=job.albumTitle,selectedDestination=job.destination){notifyNow()}
-                    if(GalleryCompletionPolicy.completed(job,result,SyncControl.isStopping())){
+                    if(result.selectedAccountHeld){
+                        GalleryRequestLedger.holdAccount(applicationContext,job)
+                        com.azrael.pixivdumpsync.DownloadStateSignals.changed(applicationContext)
+                    }else if(GalleryCompletionPolicy.completed(job,result,SyncControl.isStopping())){
                         GalleryRequestLedger.completed(applicationContext,job)
                     }else{
                         android.util.Log.w("AsterionGallerySync",
@@ -245,7 +248,7 @@ class SyncForegroundService : Service() {
                         val recovery=AppPower.resumeTicket(this,recoverAfterDrainPower)
                         recoverAfterDrainPower=null
                         if(recovery!=null){
-                            val retained=runCatching{GalleryRequestLedger.pending(this)}.onFailure{
+                            val retained=runCatching{GalleryRequestLedger.ready(this)}.onFailure{
                                 android.util.Log.w("AsterionGallerySync","Selected albums kept for later resume")
                             }.getOrNull()
                             val signatures=retained.orEmpty().mapTo(hashSetOf()){it.signature()}

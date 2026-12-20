@@ -478,6 +478,68 @@ internal fun showRemoteImportReconnect(owner:android.app.Activity,
     }
 }
 
+/** Existing owner consent and folder stay in the Gallery ledger. This
+ * sheet only renews that exact account; Retry is a separate owner action. */
+internal fun showGalleryAccountAccess(owner:android.app.Activity,shown:com.azrael.galleryflow.GalleryRequestLedger.Request){
+    owner.runOnUiThread{
+        if(owner.isFinishing||owner.isDestroyed)return@runOnUiThread
+        val app=owner.applicationContext
+        val pin=shown.destination?:return@runOnUiThread
+        fun target():FgTeraboxClient.Account{
+            if(!com.azrael.galleryflow.GalleryRequestLedger.accountHoldCurrent(app,shown)||
+                NduSettings.browserForReceipt(app,pin.upload)!=pin.browser)throw ChangedPublication()
+            return FgTeraboxClient.accounts(app).singleOrNull{it.scope==pin.browser}?:throw ChangedPublication()
+        }
+        val sheet=androidx.activity.ComponentDialog(owner).apply{setOwnerActivity(owner)}
+        sheet.setContentView(androidx.compose.ui.platform.ComposeView(owner).apply{
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent{NexusSkin{
+                var reconnect by remember{mutableStateOf(false)}
+                var retrying by remember{mutableStateOf(false)}
+                var note by remember{mutableStateOf("")}
+                val tasks=rememberCoroutineScope()
+                val resolved by produceState<Result<FgTeraboxClient.Account>?>(null){
+                    value=try{Result.success(runInterruptible(Dispatchers.IO){target()})}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(failed:Exception){Result.failure(failed)}
+                }
+                val account=resolved?.getOrNull()
+                if(reconnect&&account!=null)BrowseReconnect(account,{reconnect=false},recheck={target();Unit}){
+                    reconnect=false
+                    note="Original account verified. Choose Retry original when ready."
+                }else AlertDialog(onDismissRequest={if(!retrying)sheet.dismiss()},
+                    title={Text("Resume selected original")},text={
+                        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            if(resolved==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else if(account==null)Text("This request or its original saved account changed. No other account will be used.")
+                            else Text("Reconnect the original account if needed, then retry. Saved bytes and the original folder stay in place.")
+                            if(note.isNotEmpty())Text(note)
+                        }
+                    },confirmButton={
+                        if(account!=null){
+                            TextButton(enabled=!retrying,onClick={reconnect=true}){Text("Reconnect TeraBox")}
+                            TextButton(enabled=!retrying,onClick={
+                                retrying=true
+                                tasks.launch{
+                                    try{
+                                        runInterruptible(Dispatchers.IO){
+                                            target()
+                                            com.azrael.galleryflow.GalleryRequestLedger.retryAccountHold(app,shown)
+                                        }
+                                        sheet.dismiss()
+                                    }catch(cancelled:CancellationException){throw cancelled}
+                                    catch(_:Exception){note="Could not confirm retry. Check Downloads; the original request is kept."}
+                                    finally{retrying=false}
+                                }
+                            }){Text("Retry original")}
+                        }
+                    },dismissButton={TextButton(enabled=!retrying,onClick={sheet.dismiss()}){Text("Close")}})
+            }}
+        })
+        sheet.show()
+    }
+}
+
 private class ChangedPublication:Exception()
 private class ChangedRole:Exception()
 

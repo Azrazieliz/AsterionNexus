@@ -442,18 +442,21 @@ internal class MediaStoreFiles @JvmOverloads constructor(
                 return DownloadOutcome(primary.result,members)
             }
             if(!checkpoint())throw SyncCancelledException()
-            val lease=NexusCloudPublication.requireGalleryAccount(context,destination)
+            val lease=selectedDestination?.account(context)?:NexusCloudPublication.requireGalleryAccount(context,destination)
             fun checkLease(){
                 if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
-                if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
+                if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease)){
+                    if(selectedDestination!=null)throw AdaptiveGalleryAccountRequired()
                     throw GalleryDestinationDeferred("The reserved publication account was revoked; original not redirected")
+                }
             }
             checkLease()
             val received=GalleryReceiptRecovery.resume(
                 recover={recoverReceivedOriginal(media,journal,::checkLease)},
                 beforeFetch={
                     checkLease()
-                    if(destination!=null)NexusCloudPublication.requireGalleryFolder(context,destination,checkNotNull(lease))
+                    if(selectedDestination!=null)selectedDestination.requireFolder(context)
+                    else if(destination!=null)NexusCloudPublication.requireGalleryFolder(context,destination,checkNotNull(lease))
                     else NexusCloudPublication.requireGalleryAccount(context,null)
                     checkLease()
                 },

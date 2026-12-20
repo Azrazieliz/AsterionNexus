@@ -81,3 +81,18 @@ class AdaptiveSelectedCustody(unittest.TestCase):
         self.assertLess(engine.index('selectedDestination.requireFolder(context)'), engine.index('runExactAlbum(db,selectedFiles'))
         self.assertIn('!files.matchesSelectedDestination(media)', engine)
         self.assertIn('it.boundSelection&&it.siteSource==ref.source.wireName', engine)
+
+    def test_exact_reconnect_only_renews_and_explicit_retry_rejoins_original(self):
+        browser = (APP / 'NexusBrowseSession.kt').read_text()
+        sheet = browser.split('internal fun showGalleryAccountAccess', 1)[1].split('private class ChangedPublication', 1)[0]
+        self.assertIn('accountHoldCurrent(app,shown)', sheet)
+        self.assertIn('NduSettings.browserForReceipt(app,pin.upload)!=pin.browser', sheet)
+        self.assertIn('it.scope==pin.browser', sheet)
+        renew, retry = sheet.split('TextButton(enabled=!retrying,onClick={\n                                retrying=true', 1)
+        self.assertIn('BrowseReconnect(account', renew)
+        self.assertNotIn('retryAccountHold', renew)
+        self.assertIn('GalleryRequestLedger.retryAccountHold(app,shown)', retry)
+        svc = (GALLERY / 'SyncForegroundService.kt').read_text()
+        self.assertIn('GalleryRequestLedger.ready(this)', svc)
+        self.assertIn('result.selectedAccountHeld', svc)
+        self.assertIn('gallery-account:', (PIXIV / 'UnifiedDownloadsUi.kt').read_text())

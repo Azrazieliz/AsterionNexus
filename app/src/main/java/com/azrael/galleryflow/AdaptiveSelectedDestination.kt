@@ -12,6 +12,9 @@ import com.openlocal.office.core.FgTeraboxClient
 import org.json.JSONObject
 import java.util.UUID
 
+internal class AdaptiveGalleryAccountRequired(cause:Throwable?=null):java.io.IOException(
+    "Reconnect the original TeraBox account before retrying this selection",cause)
+
 /** An explicitly selected registered image/video album uses one immutable
  * account/folder object for all its originals, including after process death. */
 internal data class AdaptiveSelectedDestination(val browser:String,val upload:String,
@@ -28,16 +31,20 @@ internal data class AdaptiveSelectedDestination(val browser:String,val upload:St
         val found=NduSettings.uploadAccount(context,browser)
         if(found==null||found.scope!=upload||found.browserScope!=browser||
             !NduSettings.stillAuthorized(context,found)||NduSettings.browserForReceipt(context,upload)!=browser)
-            throw GalleryDestinationDeferred("Reconnect the original TeraBox account before retrying this selection")
+            throw AdaptiveGalleryAccountRequired()
         return found
     }
     fun requireFolder(context:Context){
         val expected=account(context)
         val cloud=FgTeraboxClient.forScope(context,browser)
-        if(cloud.directoryIdentity(browser,path)!=folder)
+        val observed=try{cloud.directoryIdentity(browser,path)}catch(problem:FgTeraboxClient.MetadataFailure){
+            if(problem.sessionExpired)throw AdaptiveGalleryAccountRequired(problem)
+            throw problem
+        }
+        if(observed!=folder)
             throw GalleryDestinationDeferred("The selected TeraBox folder was replaced or moved; no original was redirected")
         if(!NduSettings.stillAuthorized(context,expected)||NduSettings.browserForReceipt(context,upload)!=browser)
-            throw GalleryDestinationDeferred("The selected TeraBox session changed")
+            throw AdaptiveGalleryAccountRequired()
     }
 
     fun matches(route:NexusRegistry.GalleryRoute?)=route!=null&&route.category==category&&

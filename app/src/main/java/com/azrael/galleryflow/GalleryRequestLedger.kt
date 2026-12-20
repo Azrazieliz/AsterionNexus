@@ -38,7 +38,8 @@ internal object GalleryRequestLedger {
                        val albumTitle:String?=null,
                        val siteSource:String?=null,
                        val destination:AdaptiveSelectedDestination?=null,
-                       val boundSelection:Boolean=destination!=null) {
+                       val boundSelection:Boolean=destination!=null,
+                       val accountHoldAt:Long=0L,val accountHoldId:String?=null) {
         val targeted get()=entityId!=null || siteHost!=null || albumUrl!=null
         val retired get()=siteSource=="4kgirl" ||
             siteHost?.let{com.azrael.pixivdumpsync.ProviderRetirement.isRetired("https://"+it+"/")}==true ||
@@ -73,7 +74,9 @@ internal object GalleryRequestLedger {
                     val destination=if(bound)runCatching{
                         AdaptiveSelectedDestination.decode(value.getJSONObject("bound_destination"))
                     }.getOrNull() else null
-                    val req=Request(mode,entity,host,album,title,source,destination,bound)
+                    val req=Request(mode,entity,host,album,title,source,destination,bound,
+                        if(bound)value.optLong("account_hold",0L).coerceAtLeast(0L) else 0L,
+                        if(bound)value.optString("account_hold_id").takeIf{it.length==36} else null)
                     if(req.targeted && !req.retired && none{it.signature()==req.signature()})
                         add(req)
                 }
@@ -91,6 +94,7 @@ internal object GalleryRequestLedger {
                 .put("title",r.albumTitle.orEmpty())
                 .put("source",r.siteSource.orEmpty()).apply{
                     if(r.boundSelection)put("bound_destination",r.destination?.encode()?:JSONObject.NULL)
+                    if(r.accountHoldAt>0L)put("account_hold",r.accountHoldAt).put("account_hold_id",r.accountHoldId)
                 })
         }
         check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
@@ -101,6 +105,53 @@ internal object GalleryRequestLedger {
 
     fun pending(context:Context):List<Request> = synchronized(lock){
         read(context).filterNot{it.suppressedListing}
+    }
+
+    fun ready(context:Context)=pending(context).filter{it.accountHoldAt==0L}
+
+    /** The hold is issued for the exact existing request after a typed
+     * account failure. It does not replace the plan, bytes or retry state. */
+    fun holdAccount(context:Context,shown:Request)=synchronized(lock){
+        if(shown.destination==null||shown.accountHoldAt!=0L)return@synchronized
+        val all=read(context,strict=true)
+        val index=all.indexOf(shown)
+        if(index<0)return@synchronized
+        all[index]=shown.copy(accountHoldAt=System.currentTimeMillis().coerceAtLeast(1L),
+            accountHoldId=java.util.UUID.randomUUID().toString())
+        write(context,all)
+    }
+
+    fun accountHoldCurrent(context:Context,shown:Request):Boolean=
+        shown.destination!=null&&shown.accountHoldAt>0L&&shown.accountHoldId!=null&&selected(context,shown)==shown
+
+    /** Reconnection changes credentials, never this hold. Only an explicit
+     * retry checks the same saved account and hands off the original request. */
+    fun retryAccountHold(context:Context,shown:Request){
+        val power=AppPower.ticket(context)
+        check(AppPower.current(context,power)&&accountHoldCurrent(context,shown))
+        val pin=checkNotNull(shown.destination)
+        pin.account(context)
+        val permit=checkNotNull(shown.boundPermit())
+        synchronized(lock){
+            check(AppPower.current(context,power))
+            val all=read(context,strict=true)
+            val index=all.indexOf(shown)
+            check(index>=0)
+            all[index]=shown.copy(accountHoldAt=0L,accountHoldId=null)
+            write(context,all)
+        }
+        // If Android cannot start it now, the durable ready row survives.
+        checkNotNull(context.startForegroundService(Intent(context,SyncForegroundService::class.java).apply{
+            action=SyncForegroundService.ACTION_START
+            putExtra(SyncForegroundService.EXTRA_MODE,shown.mode.name)
+            putExtra(SyncForegroundService.EXTRA_SITE_ID,shown.entityId)
+            putExtra(SyncForegroundService.EXTRA_SITE_HOST,shown.siteHost)
+            putExtra(SyncForegroundService.EXTRA_SITE_SOURCE,shown.siteSource)
+            putExtra(SyncForegroundService.EXTRA_ALBUM_URL,shown.albumUrl)
+            putExtra(SyncForegroundService.EXTRA_ALBUM_TITLE,shown.albumTitle)
+            putExtra(SyncForegroundService.EXTRA_BOUND_SELECTION,permit)
+        })){"Android did not confirm the retained Gallery request"}
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
     }
 
     fun remember(context:Context,request:Request)=synchronized(lock){
@@ -173,7 +224,7 @@ internal object GalleryRequestLedger {
     }
 
     private fun recoverPending(context:Context,generation:String?=null,allowed:()->Boolean){
-        if(!allowed()||pending(context).isEmpty()||!allowed())return
+        if(!allowed()||ready(context).isEmpty()||!allowed())return
         runCatching{
             context.startForegroundService(
                 Intent(context,SyncForegroundService::class.java)

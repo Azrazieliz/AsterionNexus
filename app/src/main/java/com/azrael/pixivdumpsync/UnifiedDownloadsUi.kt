@@ -702,6 +702,15 @@ object UnifiedDownloadsUi {
         // after site backfill), not user-visible active download jobs. Keep
         // every record in GalleryDb and its retry subsystem.
         source("Gallery",optional=true){
+            val kept=com.azrael.galleryflow.GalleryRequestLedger.pending(a.applicationContext)
+            for(shown in kept.filter{it.accountHoldAt>0L&&it.destination!=null}){
+                val key=shown.boundPermit()?:continue
+                rows+=Row("Gallery",shown.albumTitle?.take(160)?.takeUnless{it.isBlank()}?:"Selected original",
+                    "Reconnect the original TeraBox account, then retry. The saved destination stays the same.",
+                    State.HELD,null,shown.accountHoldAt,{
+                        com.asterion.nexus.showGalleryAccountAccess(a,shown)
+                    },actionText="Check account",key="gallery-account:"+key)
+            }
             com.azrael.galleryflow.GalleryDb(a.applicationContext).use { store ->
                 val streams=com.azrael.galleryflow.GalleryTransferActivity.snapshot()
                 val running=com.azrael.galleryflow.SyncControl.snapshot()
@@ -1302,7 +1311,9 @@ object UnifiedDownloadsUi {
                 val sql=db.readableDatabase
                 fun count(q:String):Int=android.database.DatabaseUtils.longForQuery(
                     sql,q,null).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val retained=com.azrael.galleryflow.GalleryRequestLedger.pending(a.applicationContext)
                 counts["Gallery"]=Totals(
+                    held=retained.count{it.accountHoldAt>0L},
                     saved=count("SELECT COUNT(*) FROM media WHERE "+
                         "state='complete' AND content_uri IS NOT NULL "+
                         "AND bytes>0"),
@@ -1311,8 +1322,7 @@ object UnifiedDownloadsUi {
                     // A Gallery media row is catalogue inventory, NOT an actual
                     // OS transfer. Only durable selected/site requests count
                     // as queued Gallery work (no more phantom 350 pending).
-                    queued=com.azrael.galleryflow.GalleryRequestLedger
-                        .pending(a.applicationContext).size,
+                    queued=retained.count{it.accountHoldAt==0L},
                     active=if(com.azrael.galleryflow.SyncControl.snapshot().let{it.running&&!it.paused&&!it.stopping})
                         count("SELECT COUNT(*) FROM media WHERE state='downloading'") else 0)
             }
