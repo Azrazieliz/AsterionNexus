@@ -2479,7 +2479,9 @@ private fun NexusUnifiedTransfers(){
                                 NexusDownloadBoardPolicy.Status(
                                     key=row.key,state=row.state,downloading=row.isDownloading,
                                     storageStage=row.isStorageStage,hasAction=row.perform!=null,savedUri=row.savedUri,
-                                    recordedAt=row.recordedAt)
+                                    recordedAt=row.recordedAt,downloadReceipt=row.downloadReceipt,
+                                    originalLocations=row.downloadLocations(ctx.packageName),
+                                    acquisitionPublication=row.acquisitionPublication)
                             }
                         }
                         // A notification can pin a different UUID during any
