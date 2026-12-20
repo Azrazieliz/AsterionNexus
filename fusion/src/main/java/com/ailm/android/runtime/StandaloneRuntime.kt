@@ -4218,9 +4218,10 @@ object StandaloneRuntime {
         review: Int,
         skipped: Int,
         message: String,
+        expectedStatus: String? = null,
     ): Long? {
         ensureInitialized()
-        return automationRuns.begin(expectedGeneration) { state ->
+        return automationRuns.begin(expectedGeneration, expectedStatus) { state ->
             if (resetCheckpoint && forceAll) database.writableDatabase.delete("fusion_visual_checkpoints", null, null)
             val editor = automationControlEditor(state, message)
                 .putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))

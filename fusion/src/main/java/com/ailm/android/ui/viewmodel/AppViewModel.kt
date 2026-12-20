@@ -1287,6 +1287,26 @@ class AppViewModel : ViewModel() {
         startLibraryAutomation(context, pausedOnly = true)
     }
 
+    internal fun resumeDisplayedLibraryAutomation(context: Context, expectedGeneration: Long, expectedStatus: String) {
+        val app = context.applicationContext
+        if (!automationStartActive.compareAndSet(false, true)) return
+        runIoAction {
+            try {
+                StandaloneRuntime.initialize(app)
+                val result = AutomationAdmission.resumeDisplayed(app, expectedGeneration, expectedStatus)
+                _uiState.update { it.copy(errorMessage = null, lastActionMessage = when (result) {
+                    AutomationAdmission.Outcome.QUEUED -> "Resuming the saved artwork selection."
+                    AutomationAdmission.Outcome.ACTIVE -> "Already processing the saved artwork selection."
+                    else -> "Artwork controls changed. Showing the current selection."
+                }) }
+            } finally {
+                automationStartActive.set(false)
+                publishAutomationProgress()
+                refreshAutomationHeartbeat()
+            }
+        }
+    }
+
     fun stopLibraryAutomation(context: Context, expectedGeneration: Long) =
         interruptLibraryAutomation(context, expectedGeneration, paused = false)
 

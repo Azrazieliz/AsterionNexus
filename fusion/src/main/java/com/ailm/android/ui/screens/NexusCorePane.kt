@@ -154,7 +154,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val info=state.aiOverview
     val status=info["automation_status"]?.toString()
     val running=status in setOf("queued","running","pausing")
-    val paused=status in setOf("paused","stopped","interrupted","failed","blocked")
+    val paused=AutomationStartPolicy.allowsDisplayedResume(status)
     val generation=info["automation_generation"] as? Long
     val waitingSource=AutomationSourcePolicy.waitingReason(info)
     val observedUpdate=info["automation_updated_at_ms"] as? Long
@@ -188,6 +188,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val reviews=(info["automation_pending_review_count"] as? Number)?.toInt()?.takeIf{it>=0}
     var menu by remember{mutableStateOf(false)}
     var stopConfirmGeneration by remember{mutableStateOf<Long?>(null)}
+    var resumeConfirm by remember{mutableStateOf<Pair<Long,String>?>(null)}
     val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun start(failedOnly:Boolean=false){
         // Submit the exact scope at tap time. Android can delay or discard a
@@ -260,9 +261,13 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 if(restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
                 else if(running)Button(onClick={generation?.let{vm.pauseLibraryAutomation(context,it)}},
                     enabled=status!="pausing"&&generation!=null){Text("Pause")}
-                else if(status==null)TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
+                else if(status==null || (paused&&generation==null))
+                    TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
                 else Button(onClick={
-                    if(paused)vm.resumeLibraryAutomation(context) else start()
+                    if(paused&&generation!=null) {
+                        if(status=="paused")vm.resumeDisplayedLibraryAutomation(context,generation,status)
+                        else resumeConfirm=generation to status
+                    } else start()
                 }){Text(if(paused)"Resume" else "Start")}
                 TextButton(onClick={onRoute("Review")}){
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
@@ -312,6 +317,16 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             Text(state.errorMessage.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
         }
         item{activityExtras()}
+    }
+    resumeConfirm?.let{(expected,heldStatus)->
+        AlertDialog(onDismissRequest={resumeConfirm=null},title={Text("Resume saved processing?")},
+            text={Text(if(heldStatus=="stopped")
+                "Processing was stopped. Resume the same artwork selection from its saved progress?"
+                else "Resume the same artwork selection from its saved progress?")},
+            confirmButton={TextButton(onClick={
+                resumeConfirm=null;vm.resumeDisplayedLibraryAutomation(context,expected,heldStatus)
+            }){Text("Resume")}},
+            dismissButton={TextButton(onClick={resumeConfirm=null}){Text("Not now")}})
     }
     stopConfirmGeneration?.let{expected->
         AlertDialog(onDismissRequest={stopConfirmGeneration=null},title={Text("Stop organisation?")},

@@ -29,10 +29,14 @@ internal object AutomationAdmission {
             .get(5, TimeUnit.SECONDS).isNotEmpty()
     }
 
-    /** Both owner entry points must resume the same paused checkpoint.
-     * A missing or replaced selection is never an implicit new Start. */
+    /** A notification can only resume the exact paused run it named. */
     suspend fun resumePaused(context: Context, expected: Long): Outcome =
-        admit(context, resume = true, expected = expected, pausedOnly = true)
+        resumeDisplayed(context, expected, "paused")
+
+    /** The in-app confirmation names both the displayed run and its held
+     * status. Missing selection evidence never falls back to a new Start. */
+    suspend fun resumeDisplayed(context: Context, expected: Long, status: String): Outcome =
+        admit(context, resume = true, expected = expected, displayedResumeStatus = status)
 
     /** Serialize the decision with discovery, Resume, and watchdog recovery.
      * Pause/Stop invalidate the epoch even while Android answers a queue read. */
@@ -44,21 +48,24 @@ internal object AutomationAdmission {
         restart: Boolean = false,
         resume: Boolean = false,
         expected: Long = StandaloneRuntime.automationGeneration(),
-        pausedOnly: Boolean = false,
+        displayedResumeStatus: String? = null,
     ): Outcome = StandaloneRuntime.withAutomationAdmission {
         require(!(forceAll && failedOnly))
-        val app = context.applicationContext
-        val manager = WorkManager.getInstance(app)
-        if (pausedOnly) {
+        if (displayedResumeStatus != null) {
+            require(!automatic && resume && !forceAll && !failedOnly && !restart)
             val observed = StandaloneRuntime.automationProgress()
-            if (observed["automation_generation"] != expected || observed["automation_status"] != "paused")
+            if (!AutomationStartPolicy.allowsDisplayedResume(displayedResumeStatus) ||
+                observed["automation_generation"] != expected || observed["automation_status"] != displayedResumeStatus)
                 return@withAutomationAdmission Outcome.SUPERSEDED
         }
+        val app = context.applicationContext
+        val manager = WorkManager.getInstance(app)
         val active = active(app)
         val previous = StandaloneRuntime.automationProgress()
         if (previous["automation_generation"] != expected) return@withAutomationAdmission Outcome.SUPERSEDED
         val state = previous["automation_status"].toString()
-        if (pausedOnly && state != "paused") return@withAutomationAdmission Outcome.SUPERSEDED
+        if (displayedResumeStatus != null && state != displayedResumeStatus)
+            return@withAutomationAdmission Outcome.SUPERSEDED
         val saved = StandaloneRuntime.automationCheckpoint()
         val exact = AutomationStartPolicy.savedPageScope(saved)
         if (automatic && AutomationStartPolicy.retainsExistingPage(state) && !exact) {
@@ -68,7 +75,7 @@ internal object AutomationAdmission {
             if (state != "paused") StandaloneRuntime.holdUnverifiedAutomationScope(expected)
             return@withAutomationAdmission Outcome.DISABLED
         }
-        if (pausedOnly) check(exact) {
+        if (displayedResumeStatus != null) check(exact) {
             "The saved Core selection is incomplete. No new pass was started."
         }
         // A missing Android job is not a new Library pass. Recreating the
@@ -85,7 +92,9 @@ internal object AutomationAdmission {
             val plan = AutomationStartPolicy.resumePlan(state, saved, forceAll, resume, restart, failedOnly)
             AutomationStartPolicy.BackgroundPlan(!plan.resume || plan.retryPending, plan.forceAll, plan.failedOnly)
         }
-        if (pausedOnly) check(!policy.resetCheckpoint) { "The saved Core selection cannot be resumed." }
+        if (displayedResumeStatus != null) check(!policy.resetCheckpoint) {
+            "The saved Core selection cannot be resumed."
+        }
         if (!policy.resetCheckpoint) check(exact) {
             "The saved Core selection cannot be verified. Choose an explicit new pass instead."
         }
@@ -97,9 +106,12 @@ internal object AutomationAdmission {
             // late worker cannot publish into the generation we create below.
             var cancellation: androidx.work.Operation? = null
             if (!StandaloneRuntime.finishAutomationControl(expected) {
-                    cancellation = manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
+                    if (displayedResumeStatus == null ||
+                        StandaloneRuntime.automationProgress()["automation_status"] == displayedResumeStatus)
+                        cancellation = manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                 }) return@withAutomationAdmission Outcome.SUPERSEDED
-            checkNotNull(cancellation).result.get(5L, TimeUnit.SECONDS)
+            val accepted = cancellation ?: return@withAutomationAdmission Outcome.SUPERSEDED
+            accepted.result.get(5L, TimeUnit.SECONDS)
         }
         if (!policy.resetCheckpoint) {
             AutomationSourcePolicy.cursor(saved)
@@ -110,9 +122,10 @@ internal object AutomationAdmission {
             (previous["automation_$key"] as Number).toInt()
         // The watchdog covers process death between preference commit and
         // enqueue. Neither its I/O nor the model cache holds the control lock.
-        if (!ensureCurrentWatchdog(app, expected)) return@withAutomationAdmission Outcome.SUPERSEDED
+        if (!ensureCurrentWatchdog(app, expected, displayedResumeStatus))
+            return@withAutomationAdmission Outcome.SUPERSEDED
         val generation = StandaloneRuntime.prepareAutomationRun(
-            expectedGeneration = expected, resetCheckpoint = policy.resetCheckpoint,
+            expectedGeneration = expected, expectedStatus = displayedResumeStatus, resetCheckpoint = policy.resetCheckpoint,
             forceAll = policy.forceAll, failedOnly = policy.failedOnly,
             total = previousCount("total"), processed = previousCount("processed"),
             failed = previousCount("failed"), review = previousCount("review"),
@@ -214,12 +227,14 @@ internal object AutomationAdmission {
         return enqueueConfirmed(app, generation, forceAll, policy = ExistingWorkPolicy.REPLACE, tag = tag)
     }
 
-    private fun ensureCurrentWatchdog(app: Context, expected: Long): Boolean {
+    private fun ensureCurrentWatchdog(app: Context, expected: Long, expectedStatus: String? = null): Boolean {
         var watchdog: androidx.work.Operation? = null
         if (!StandaloneRuntime.finishAutomationControl(expected) {
-                watchdog = LibraryAutomationWorker.enqueueRecovery(app)
+                if (expectedStatus == null || StandaloneRuntime.automationProgress()["automation_status"] == expectedStatus)
+                    watchdog = LibraryAutomationWorker.enqueueRecovery(app)
             }) return false
-        checkNotNull(watchdog).result.get(5L, TimeUnit.SECONDS)
+        val accepted = watchdog ?: return false
+        accepted.result.get(5L, TimeUnit.SECONDS)
         return true
     }
 

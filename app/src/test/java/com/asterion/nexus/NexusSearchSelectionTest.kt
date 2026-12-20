@@ -9,6 +9,27 @@ class NexusSearchSelectionTest {
     private fun current()=JSONObject().put("path","/a").put("size",12L).put("fs_id",73L)
         .put("server_mtime",seconds).put("isdir",0)
 
+    @Test fun fileActionsDoNotAcceptFoldersOrDepartedRows(){
+        val item=NexusSearchSelection.Row("mine","/s/A.epub","/s","A.epub","application/epub+zip",
+            12L,false,"73",seconds*1000L,"ab".repeat(16))
+        val folder=item.copy(directory=true)
+        val actions=NexusSearchSelection.Action.FILE_ACTIONS
+        assertTrue(actions.accepts(item,setOf(item)))
+        assertFalse(actions.accepts(item,emptySet()))
+        assertFalse(actions.accepts(folder,setOf(folder)))
+        assertTrue(NexusSearchSelection.Action.OPEN.accepts(folder,setOf(folder)))
+    }
+
+    @Test fun fileActionsCannotFollowSamePathIntoAnotherAccountOrRevision(){
+        val selected=NexusSearchSelection.Row("mine","/s/A.epub","/s","A.epub","application/epub+zip",
+            12L,false,"73",seconds*1000L,"ab".repeat(16))
+        val replacements=setOf(selected.copy(scope="other"),selected.copy(objectId="74"),
+            selected.copy(modified=selected.modified+1),selected.copy(checksum="cd".repeat(16)),
+            selected.copy(bytes=13L),selected.copy(mime="application/zip"),selected.copy(parent="/"))
+        assertFalse(NexusSearchSelection.Action.FILE_ACTIONS.accepts(selected,replacements))
+        assertFalse(NexusSearchSelection.Action.OPEN.accepts(selected,replacements))
+    }
+
     @Test fun completeSelectionDoesNotProbe(){
         val pin=NexusSearchSelection.pin("/a",12L,"73",seconds*1000L){error("unexpected lookup")}
         assertEquals(73L,pin.objectId)

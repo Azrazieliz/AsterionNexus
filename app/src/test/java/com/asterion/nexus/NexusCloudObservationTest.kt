@@ -139,6 +139,89 @@ class NexusCloudObservationTest {
         }
     }
 
+    @Test fun signedSnapshotSeekCannotReadAnOldBufferedBlockAfterAProvenClockChange(){
+        var actual=metadata()
+        val pinned=NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,actual)!!
+        val window=NexusOriginalRange.SnapshotWindow(entry.bytes,4)
+        val output=ByteArray(2)
+        val fetched=mutableListOf<Long>()
+        fun exact(selection:com.openlocal.office.core.FgCloudRevision.Selection) {
+            NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,actual,selection)
+        }
+        fun read(offset:Long)=window.read(offset,output.size,output,{},{exact(pinned)}){position,wanted->
+            NexusCloudObservation.readRetainedRange(pinned,position,wanted,::exact){path,at,count,length,selected->
+                assertEquals(entry.path,path)
+                assertEquals(entry.bytes,length)
+                assertSame(pinned,selected)
+                fetched.add(at)
+                ByteArray(count){ (at+it).toByte() }
+            }
+        }
+        assertEquals(2,read(0L))
+        assertEquals(2,read(2L)) // second read is served by the verified block
+        assertEquals(listOf(0L),fetched)
+        actual=metadata().put("server_mtime",1235)
+        assertEquals("STALE",assertThrows(NexusCorpusProtocol.Denied::class.java){read(4L)}.code)
+        // The signed snapshot and durable proof still look identical. Even
+        // restoring metadata cannot revive this rejected open descriptor.
+        actual=metadata()
+        assertEquals("STALE",assertThrows(NexusCorpusProtocol.Denied::class.java){read(0L)}.code)
+        assertEquals(listOf(0L),fetched)
+    }
+
+    @Test fun aTransientRangeErrorDiscardsBufferedBytesButAllowsAnExactRetry(){
+        val window=NexusOriginalRange.SnapshotWindow(entry.bytes,4)
+        val output=ByteArray(2)
+        val fetched=mutableListOf<Long>()
+        var unavailable=false
+        fun read(offset:Long)=window.read(offset,output.size,output,{},{}){position,wanted->
+            fetched.add(position)
+            if(unavailable)throw java.io.IOException("No provider response")
+            ByteArray(wanted){(position+it).toByte()}
+        }
+        assertEquals(2,read(0L))
+        unavailable=true
+        assertThrows(java.io.IOException::class.java){read(4L)}
+        unavailable=false
+        assertEquals(2,read(0L))
+        assertEquals(listOf(0L,4L,0L),fetched)
+    }
+
+    @Test fun theTailOfAnAlreadyBufferedOriginalStillConfirmsTheExactClock(){
+        val pinned=NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,metadata())!!
+        val window=NexusOriginalRange.SnapshotWindow(entry.bytes,4)
+        val output=ByteArray(2)
+        var actual=metadata()
+        var reads=0
+        fun exact(selection:com.openlocal.office.core.FgCloudRevision.Selection){
+            NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,actual,selection)
+        }
+        fun read(offset:Long)=window.read(offset,output.size,output,{},{exact(pinned)}){at,count->
+            NexusCloudObservation.readRetainedRange(pinned,at,count,::exact){_,_,bytes,_,_->
+                reads++
+                ByteArray(bytes)
+            }
+        }
+        assertEquals(2,read(6L)) // buffers bytes 6–9, without yet serving the tail
+        actual=metadata().put("server_mtime",1235)
+        assertEquals("STALE",assertThrows(NexusCorpusProtocol.Denied::class.java){read(8L)}.code)
+        assertEquals(1,reads)
+        assertEquals("STALE",assertThrows(NexusCorpusProtocol.Denied::class.java){read(6L)}.code)
+    }
+
+    @Test fun aRevokedSnapshotCannotUseBufferedBytesWhenAuthorizationReturns(){
+        val window=NexusOriginalRange.SnapshotWindow(entry.bytes,4)
+        val output=ByteArray(2)
+        assertEquals(2,window.read(0,2,output,{},{}){_,size->ByteArray(size)})
+        val first=assertThrows(NexusCorpusProtocol.Denied::class.java){
+            window.guarded{throw NexusCorpusProtocol.Denied("REVOKED","Snapshot ended")}
+        }
+        assertEquals("REVOKED",first.code)
+        assertThrows(NexusCorpusProtocol.Denied::class.java){
+            window.read(0,2,output,{error("The lease must be reopened")},{}){_,_->error("No retry")}
+        }
+    }
+
     @Test fun ordinaryUnknownChecksumDoesNotBecomeVerified(){
         val unknown=entry.copy(md5="")
         NexusCloudObservation.requireExact(unknown,metadata(),false)

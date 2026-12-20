@@ -38,6 +38,14 @@ import org.json.JSONObject
  * observations need no extra network lookup. A legacy partial observation
  * may be completed only when the remaining revision evidence still agrees. */
 internal object NexusSearchSelection {
+    data class Row(val scope:String,val path:String,val parent:String,val name:String,val mime:String,
+                   val bytes:Long,val directory:Boolean,val objectId:String,val modified:Long,val checksum:String?)
+
+    enum class Action {
+        OPEN, FILE_ACTIONS;
+        fun accepts(row:Row,visible:Set<Row>):Boolean=(this==OPEN||!row.directory)&&row in visible
+    }
+
     fun pin(path:String,size:Long,objectId:String,modified:Long,
             checksum:String?=null,observe:()->JSONObject):FgCloudRevision.Selection{
         val expectedChecksum=checksum?.let{requireNotNull(FgCloudRevision.checksum(it))}
@@ -83,6 +91,7 @@ internal data class FolderMatch(
     val key get() = account.scope + ":" + path
     val version get() = key + ":" + objectId + ":" + size + ":" + modified + (checksum?.let{":$it"}?:"")
     val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified,checksum)
+    val selectionRow get() = NexusSearchSelection.Row(account.scope,path,parent,name,mime,size,directory,objectId,modified,checksum)
     fun selection(context:Context):NexusSearchTarget{
         check(NexusFolderPolicy.directChild(parent,path))
         val client=FgTeraboxClient.forScope(context,account.scope)
@@ -437,17 +446,21 @@ internal fun NexusFolderSearch(
         searches.forEach{it.search(query.term)}
     }
     val latestQuery by rememberUpdatedState(query)
+    val latestSearches by rememberUpdatedState(searches)
     val current=searches.filter{it.serves(query)}
-    fun isCurrent()=latestQuery.term==query.term
+    fun isCurrent()=latestQuery.term==query.term&&latestSearches===searches
     fun page(){
         if(isCurrent())searches.filter{it.serves(query)&&it.canPage}.forEach(ScopedFolderSearch::more)
     }
     val readableScopes=searches.filterNot{it.accessLost}.map{it.account.scope}.toSet()
     fun visible(match:FolderMatch)=match.account.scope in readableScopes&&(match.directory||match.size>=0)&&
         query.rank(match.name)>=0&&filter.accepts(match.name,match.size,match.directory)
+    // Successful rename/delete already updates that account's catalogue.
+    // Its current-folder hints can still hold the departed observation.
+    var departed by remember(searches,query.term){mutableStateOf(emptySet<NexusSearchSelection.Row>())}
     val merged=NexusCloudSearchMerge.reconcile(
-        knownMatches.filter{order=="Relevance"&&it.account.scope in readableScopes},
-        current.flatMap{it.rows}.filter{it.account.scope in readableScopes},
+        knownMatches.filter{order=="Relevance"&&it.account.scope in readableScopes&&it.selectionRow !in departed},
+        current.flatMap{it.rows}.filter{it.account.scope in readableScopes&&it.selectionRow !in departed},
         {NexusCloudSearchMerge.Key(it.account.scope,it.path)},
         {NexusCloudSearchMerge.Revision(it.objectId,FgCloudRevision.canonicalMillis(it.modified),
             it.size,it.checksum,it.directory)})
@@ -475,8 +488,14 @@ internal fun NexusFolderSearch(
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
     }
-    val latestRows by rememberUpdatedState(results)
+    val displayedRows=remember(results){results.mapTo(HashSet()){it.selectionRow}}
+    val latestRows by rememberUpdatedState(displayedRows)
     var opening by remember(query.term,searches){mutableStateOf(false)}
+    androidx.activity.compose.BackHandler(enabled=opening){selectionTasks.coroutineContext.cancelChildren()}
+    fun returnToFolder(){
+        selectionTasks.coroutineContext.cancelChildren()
+        onBackToFolder()
+    }
     var selectionError by remember(query.term,searches){mutableStateOf("")}
     var failedSelection by remember(query.term,searches){mutableStateOf<ScopedFolderSearch?>(null)}
     val building = searches.any { it.building }
@@ -524,7 +543,7 @@ internal fun NexusFolderSearch(
             else->selectedAccounts.size.toString()+" connected accounts"
         }
         NexusSearchReadout(results.size,detail,incomplete,searching||indexing,showCoverage,{showCoverage=!showCoverage}){
-            if(!showCoverage&&merged.conflicts.isNotEmpty())TextButton(onClick=onBackToFolder){Text("Back to folder")}
+            if(!showCoverage&&merged.conflicts.isNotEmpty())TextButton(onClick=::returnToFolder){Text("Back to folder")}
             else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
         }
         // Retry only refreshes a catalogue. Make sign-in independently reachable
@@ -539,7 +558,7 @@ internal fun NexusFolderSearch(
             if(merged.conflicts.isNotEmpty()){
                 Text("${merged.conflicts.size} conflicting paths not shown. Return to the folder and refresh its listing.",
                     color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick=onBackToFolder){Text("Back to folder")}
+                TextButton(onClick=::returnToFolder){Text("Back to folder")}
             }
             searches.forEach{search->
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
@@ -576,18 +595,33 @@ internal fun NexusFolderSearch(
             }
             Spacer(Modifier.height(64.dp))
         }
-        fun open(match:FolderMatch){
+        val activity=context as? android.app.Activity
+        fun open(match:FolderMatch,action:NexusSearchSelection.Action=NexusSearchSelection.Action.OPEN){
             val source=searches.firstOrNull{it.account.scope==match.account.scope}?:return
-            if(!isCurrent()||opening||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)||!source.recheckAccess())return
+            val row=match.selectionRow
+            if(!isCurrent()||opening||!action.accepts(row,latestRows)||
+                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)||!source.recheckAccess())return
+            if(action==NexusSearchSelection.Action.FILE_ACTIONS&&activity==null)return
             selectionTasks.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
                 opening=true;selectionError="";failedSelection=null
                 try{
                     val exact=runInterruptible(Dispatchers.IO){match.selection(context)}
                     if(!isCurrent()||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@launch
-                    check(source.recheckAccess()&&latestRows.any{it.version==match.version&&it.directory==match.directory})
+                    check(source.recheckAccess()&&action.accepts(row,latestRows))
                     when(exact){
                         is NexusSearchTarget.Folder->onFolder(match.path,match.account.scope,exact.objectId)
-                        is NexusSearchTarget.Original->onOpen(exact.uri,match.mime,match.name,-1)
+                        is NexusSearchTarget.Original->if(action==NexusSearchSelection.Action.OPEN){
+                            onOpen(exact.uri,match.mime,match.name,-1)
+                        }else if(activity!=null&&!activity.isFinishing&&!activity.isDestroyed){
+                            NexusFileDetails.showCloud(activity,exact.uri,match.mime,match.name){
+                                if(isCurrent()){
+                                    departed=departed+row
+                                    // Read the updated catalogue for this account,
+                                    // without restarting a provider-wide scan.
+                                    if(source.serves(query)&&source.recheckAccess())source.search(query.term)
+                                }
+                            }
+                        }
                     }
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){failedSelection=source;selectionError="Original changed or unavailable. Refresh this source."}
@@ -601,7 +635,7 @@ internal fun NexusFolderSearch(
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->
                 NexusCloudVideoTile(match.name,match.uri,match.version,match.size,match.modified,
                     match.parent,match.page,match.objectId,false,{open(match)},{
-                        (context as? android.app.Activity)?.let{NexusFileDetails.show(it,match.uri,match.mime,match.name)}?:open(match)
+                        open(match,NexusSearchSelection.Action.FILE_ACTIONS)
                     })
             }
         }else if(category=="Images"&&results.none{it.directory}){
@@ -628,14 +662,17 @@ internal fun NexusFolderSearch(
                     val preview=searchPreview(match)
                     val kind=NexusFederationPolicy.contentKind(match.directory,match.mime,match.book)
                     NexusSearchOriginal(match.name,kind,match.account.label,match.parent,match.mime,match.size,
-                        com.openlocal.office.core.FgCloudRevision.canonicalMillis(match.modified),preview,true){open(match)}
+                        FgCloudRevision.canonicalMillis(match.modified),preview,true,onOpen={open(match)},
+                        fileActions=if(match.directory||activity==null)null else ({
+                            open(match,NexusSearchSelection.Action.FILE_ACTIONS)
+                        }))
                 }
                 item(span={GridItemSpan(maxLineSpan)}){Column{more()}}
             }
         }
     }
     NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
-        NexusFloatingAction("Folder","Return to current folder",onBackToFolder)
+        NexusFloatingAction("Folder","Return to current folder",::returnToFolder)
         Box{
             NexusFloatingAction("More","Sort and filter search"){options=true}
             androidx.compose.material3.DropdownMenu(expanded=options,onDismissRequest={options=false}){

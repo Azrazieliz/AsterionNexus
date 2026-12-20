@@ -82,7 +82,8 @@ internal object NexusSoundRetake{
         val stride=3L*base.sound.channels
         val begin=44L+stride*base.grid[target];val end=44L+stride*base.grid[target+1]
         val incoming=44L+stride*donor.grid[source]
-        val extent=base.saved.bytes
+        val clock=NexusSoundRetakePcm(base.sound.samples,base.sound.rate,base.sound.channels)
+        val extent=clock.extent
         val origin=JSONObject().put("base",base.saved.sha).put("replacement",donor.saved.sha)
             .put("targetSection",target+1).put("replacementSection",source+1)
         val work=p.digest(JSONObject().put("policy",POLICY).put("origin",origin).put("project",base.saved.project)
@@ -92,7 +93,9 @@ internal object NexusSoundRetake{
         val wave=File(dir,"sound.wav")
         val prefix=AtomicFile(File(dir,"exact-prefix.signed").also{require(it.canonicalFile==it)})
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,work,base.saved.project,signal,::current){record,length->
-                require(length==extent&&NexusSoundRetake.bound(record,pin.sha,pin.revision,base.saved.project))
+                require(NexusSoundRetake.bound(record,pin.sha,pin.revision,base.saved.project)&&
+                    record.getInt("frames")==base.sound.samples)
+                NexusSoundWaveContainer.requireSavedExtent(base.sound.samples.toLong(),base.sound.channels,length,record.opt("wavePadBytes"))
                 val sources=p.copy(record.getJSONObject("nativeSoundRetake")).apply{remove("replacementPcm")}
                 require(p.same(sources,origin))
             }){
@@ -104,12 +107,8 @@ internal object NexusSoundRetake{
         val reserve=Math.addExact(p.utf8(base.record.toString()).size.toLong(),131072L+NexusIntegratedResults.PUBLICATION_RESERVE)
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
         val floor=Math.addExact(reserve,if(oneCopy)0L else extent)
-        val savedPrefix=NexusPhoneReview.load(prefix)
-        val verifiedLength=if(savedPrefix==null)0L else{
-            require(savedPrefix.get("schema")=="nexus.sound-retake-prefix/1"&&savedPrefix.get("work")==work&&
-                savedPrefix.getLong("extent")==extent)
-            savedPrefix.getLong("bytes").also{require(it in 1..extent&&wave.isFile&&wave.length()>=it)}
-        }
+        val cursor=clock.cursor(NexusPhoneReview.load(prefix),work,base.saved.bytes,if(wave.isFile)wave.length()else 0L)
+        val verifiedLength=cursor.bytes
         val buffer=ByteArray(65536)
         val previous=ByteArray(buffer.size)
         val retained=ByteArray(buffer.size)
@@ -124,9 +123,11 @@ internal object NexusSoundRetake{
             require(NexusPhoneBudget.spendable(dir)>=Math.addExact(extent-verifiedLength,floor)){
                 "Free space for the remaining WAV bytes. The private prefix remains available."
             }
+            clock.start(out,cursor,::current)
+            hash.update(clock.header)
             RandomAccessFile(base.wave,"r").use{left->
                 RandomAccessFile(donor.wave,"r").use{right->
-                    var position=0L;var committed=verifiedLength
+                    var position=44L;var committed=verifiedLength
                     var thermalAt=0L;var allowance=0L
                     fun commitPrefix(){
                         current()
@@ -134,6 +135,13 @@ internal object NexusSoundRetake{
                         NexusPhoneReview.save(prefix,JSONObject().put("schema","nexus.sound-retake-prefix/1")
                             .put("work",work).put("extent",extent).put("bytes",position))
                         committed=position
+                    }
+                    fun space(n:Int){
+                        if(allowance<n){
+                            allowance=minOf(1L shl 20,NexusPhoneBudget.spendable(dir)-floor)
+                            require(allowance>=n)
+                        }
+                        allowance-=n
                     }
                     fun copy(reader:RandomAccessFile,start:Long,length:Long,replacement:Boolean=false){
                         require(start>=0&&length>=0&&start<=reader.length()-length)
@@ -159,21 +167,21 @@ internal object NexusSoundRetake{
                                     "The private WAV prefix does not match the authorized originals."
                                 }
                             }else{
-                                if(allowance<n){
-                                    allowance=minOf(1L shl 20,NexusPhoneBudget.spendable(dir)-floor)
-                                    require(allowance>=n)
-                                }
-                                out.write(buffer,0,n);allowance-=n
+                                space(n)
+                                out.write(buffer,0,n)
                             }
                             hash.update(buffer,0,n);position+=n;remaining-=n
                             if(!previousOutput&&position-committed>=(4L shl 20))commitPrefix()
                         }
                     }
                     if(verifiedLength>0)progress("Rechecking the private Sound edit before resuming.")
-                    copy(left,0,begin)
+                    copy(left,44L,begin-44L)
                     copy(right,incoming,end-begin,true)
-                    copy(left,end,extent-end)
-                    require(position==extent&&out.length()==extent)
+                    copy(left,end,clock.pcmEnd-end)
+                    require(position==clock.pcmEnd)
+                    clock.finish(out,cursor,::space,::current)
+                    if(clock.pad!=0)hash.update(0.toByte())
+                    position=extent
                     if(committed<extent)commitPrefix()
                 }
             }
@@ -185,6 +193,8 @@ internal object NexusSoundRetake{
         }
         val record=p.copy(base.record).put("audioWork",work).put("waveSha256",p.hex(hash.digest()))
             .put("maximumWaveBytes",maxOf(1L shl 20,extent)).put("nativeSoundRetake",origin.put("replacementPcm",p.hex(delta.digest())))
+        record.remove("wavePadBytes")
+        if(clock.pad!=0)record.put("wavePadBytes",clock.pad)
         for(key in listOf("plan","choices")){
             val sections=JSONArray(record.getJSONArray(key).toString())
             sections.put(target,donor.record.getJSONArray(key).get(source))
@@ -205,34 +215,20 @@ internal object NexusSoundRetake{
 
     fun verify(c:Context,prior:NexusIntegratedResults.Saved,edited:NexusIntegratedResults.Saved,target:Int,signal:CancellationSignal){
         val (a,b)=open(c,prior,edited,signal)
-        require(a.grid.contentEquals(b.grid)&&a.saved.bytes==b.saved.bytes&&target in 0 until a.grid.lastIndex)
+        require(a.grid.contentEquals(b.grid)&&target in 0 until a.grid.lastIndex)
         val proof=b.record.getJSONObject("nativeSoundRetake")
         require(proof.getString("base")==prior.sha&&proof.getInt("targetSection")==target+1)
-        val digest=MessageDigest.getInstance("SHA-256")
+        val clock=NexusSoundRetakePcm(a.sound.samples,a.sound.rate,a.sound.channels)
         val stride=3L*a.sound.channels
         val start=44L+stride*a.grid[target];val end=44L+stride*a.grid[target+1]
-        val x=ByteArray(65536);val y=ByteArray(x.size)
-        var changed=false
         var thermalAt=0L
         RandomAccessFile(a.wave,"r").use{left->RandomAccessFile(b.wave,"r").use{right->
-            fun compare(bytes:Long,inside:Boolean){
-                var remaining=bytes
-                while(remaining>0){
-                    signal.throwIfCanceled()
-                    val now=SystemClock.elapsedRealtime()
-                    if(now>=thermalAt){NexusPhoneBudget.ready(c,signal);thermalAt=now+750}
-                    val n=minOf(remaining,x.size.toLong()).toInt()
-                    left.readFully(x,0,n);right.readFully(y,0,n)
-                    if(!java.util.Arrays.equals(x,0,n,y,0,n)){
-                        require(inside){"Samples outside the requested section changed."}
-                        changed=true
-                    }
-                    if(inside)digest.update(y,0,n)
-                    remaining-=n
-                }
+            clock.compare(left,right,a.record.opt("wavePadBytes"),b.record.opt("wavePadBytes"),start,end,
+                proof.getString("replacementPcm")){
+                signal.throwIfCanceled()
+                val now=SystemClock.elapsedRealtime()
+                if(now>=thermalAt){NexusPhoneBudget.ready(c,signal);thermalAt=now+750}
             }
-            compare(start,false);compare(end-start,true);compare(a.saved.bytes-end,false)
         }}
-        require(changed&&proof.getString("replacementPcm")==p.hex(digest.digest()))
     }
 }
