@@ -2,12 +2,12 @@ package com.ailm.android.workers
 
 import android.content.Context
 import android.util.Log
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkQuery
-import androidx.work.workDataOf
 import com.ailm.android.runtime.AutomationSourcePolicy
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.StandaloneRuntime
@@ -142,8 +142,12 @@ internal object AutomationAdmission {
 
     enum class Continuation { CONFIRMED, UNCONFIRMED, SUPERSEDED }
 
-    fun appendCurrentPass(context: Context, generation: Long, forceAll: Boolean): Continuation = try {
-        when (enqueueConfirmed(context, generation, forceAll, policy = ExistingWorkPolicy.APPEND_OR_REPLACE)) {
+    fun appendCurrentPass(
+        context: Context, generation: Long, forceAll: Boolean,
+        delayMillis: Long = 0L, sourceWaitStreak: Int? = null,
+    ): Continuation = try {
+        when (enqueueConfirmed(context, generation, forceAll, delayMillis,
+            policy = ExistingWorkPolicy.APPEND_OR_REPLACE, sourceWaitStreak = sourceWaitStreak)) {
             Outcome.QUEUED -> Continuation.CONFIRMED
             Outcome.SUPERSEDED -> Continuation.SUPERSEDED
             else -> Continuation.UNCONFIRMED
@@ -224,11 +228,14 @@ internal object AutomationAdmission {
 
     private fun enqueueConfirmed(app: Context, generation: Long, forceAll: Boolean,
                                  delayMillis: Long = 0L, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
-                                 tag: String? = null): Outcome {
+                                 tag: String? = null, sourceWaitStreak: Int? = null): Outcome {
         val manager = WorkManager.getInstance(app.applicationContext)
+        val input = Data.Builder()
+            .putBoolean(LibraryAutomationWorker.FORCE_ALL_KEY, forceAll)
+            .putLong(LibraryAutomationWorker.GENERATION_KEY, generation)
+        if (sourceWaitStreak != null) input.putInt(LibraryAutomationWorker.SOURCE_WAIT_STREAK, sourceWaitStreak)
         val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-            .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to forceAll,
-                LibraryAutomationWorker.GENERATION_KEY to generation))
+            .setInputData(input.build())
             .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS).apply {
                 if (tag != null) addTag(tag)
                 if (policy == ExistingWorkPolicy.APPEND_OR_REPLACE)

@@ -541,7 +541,7 @@ class LibraryAutomationWorker(
                         "deferred=$skipped currentImageId=$imageId cursorSaved=$saveCursor")
             }
 
-            fun waitForSource(reason: String): Result {
+            suspend fun waitForSource(reason: String): Result {
                 // A fresh, bounded continuation keeps actual source progress
                 // from accumulating hours of WorkManager failure backoff.
                 // Keep Android's normal backoff for scheduler/worker errors.
@@ -552,11 +552,6 @@ class LibraryAutomationWorker(
                 val delayMillis = maxOf(AutomationSourcePolicy.retryDelaySeconds(streak) * 1000L,
                     AutomationSourcePolicy.cooldownDelayMillis(sourceRetryAt, System.currentTimeMillis()))
                 val delay = (delayMillis + 999L) / 1000L
-                val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                    .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation,
-                        SOURCE_WAIT_STREAK to if (cloudHold) streak + 1 else 0))
-                    .setInitialDelay(delayMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .build()
                 val reasonText = when (reason) {
                     AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
@@ -570,32 +565,29 @@ class LibraryAutomationWorker(
                 status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason,
                     retryAtMs = sourceRetryAt)
                 if (isStopped) return Result.retry()
-                val acknowledged = try {
-                    if (!StandaloneRuntime.registerAutomationWork(generation) {
-                            WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                                UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next,
-                            ).result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
-                        }) return Result.success()
-                    true
-                } catch (failure: Exception) {
-                    val cause = (failure as? java.util.concurrent.ExecutionException)?.cause ?: failure
-                    if (cause is CancellationException) throw cause
-                    if (cause is InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        throw CancellationException("Android source-wait scheduling interrupted").apply { initCause(cause) }
-                    }
-                    Log.w("AsterionAutomation", "Android did not confirm the source-wait retry: " +
-                        failure.javaClass.simpleName)
-                    false
+                val handoff = runInterruptible(Dispatchers.IO) {
+                    AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll, delayMillis,
+                        sourceWaitStreak = if (cloudHold) streak + 1 else 0)
                 }
-                if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-                if (isStopped) return Result.retry()
-                val retry = if (acknowledged) "Automatic check in $delay seconds or later."
-                    else "Android did not confirm a retry. The saved source wait remains active."
-                status("queued", "$reasonText $retained $retry", wait = reason)
-                // Let an appended-but-unacknowledged child become runnable.
-                // If no child was persisted the existing watchdog can restore
-                // this same queued generation; never enqueue a duplicate here.
+                if (handoff == AutomationAdmission.Continuation.SUPERSEDED || isStopped) return Result.success()
+                val retry = if (handoff == AutomationAdmission.Continuation.CONFIRMED)
+                    "Automatic check in $delay seconds or later."
+                else "Android did not confirm a retry. The saved source wait remains active."
+                // A failed notice must not retry a predecessor after it
+                // might already have a durable child depending on it.
+                val current = runCatching {
+                    StandaloneRuntime.updateAutomationSourceWaitNotice(generation, reason,
+                        listOf("$reasonText $retained $retry", catalogMessage).filter { it.isNotBlank() }.joinToString(" "))
+                }.getOrElse {
+                    Log.w("AsterionAutomation", "Core source wait notice could not be updated; checkpoint retained.", it)
+                    true
+                }
+                if (current && handoff == AutomationAdmission.Continuation.UNCONFIRMED) {
+                    runCatching { requestContinuationRecovery(generation) }
+                        .onFailure { Log.w("AsterionAutomation", "Fast Core source wait recovery deferred.", it) }
+                }
+                // Release the predecessor so an accepted child can run. A
+                // recovery job will restore only positively absent work.
                 return Result.success()
             }
 
@@ -1177,7 +1169,7 @@ class LibraryAutomationWorker(
                 }
             }
 
-        private const val SOURCE_WAIT_STREAK = "source_wait_streak"
+        internal const val SOURCE_WAIT_STREAK = "source_wait_streak"
         private const val DISCOVERY_WORK_NAME = "asterion_library_automation_startup_discovery"
         private val automationExecutionGate = Mutex()
         const val UNIQUE_WORK_NAME = "asterion_library_automation"
