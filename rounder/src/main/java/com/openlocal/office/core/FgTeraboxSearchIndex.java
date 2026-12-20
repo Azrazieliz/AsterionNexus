@@ -1776,9 +1776,27 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             State snapshot=state(db,scope);
             int generation=snapshot.active>0?snapshot.active:snapshot.building;
             if(generation>0){
-                try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects "+
-                    "WHERE scope=? AND generation=? AND kind=? AND folder=0 AND size>0 AND fs_id>0 AND modified>0 "+
-                    "ORDER BY modified DESC,path LIMIT ?",new String[]{scope,Integer.toString(generation),kind,Integer.toString(count)})){
+                boolean video="video".equals(kind);
+                String select="SELECT o.path,o.name,"+(video?"'video' AS kind":"o.kind")+
+                    ",o.size,o.modified,o.fs_id,o.parent,o.listing_page,o.checksum FROM objects o "+
+                    "WHERE o.scope=? AND o.generation=? AND o.kind=? AND o.folder=0 AND o.size>0 AND o.fs_id>0 AND o.modified>0";
+                String order=" ORDER BY modified DESC,path LIMIT ?";
+                ArrayList<String> args=new ArrayList<>(java.util.Arrays.asList(scope,Integer.toString(generation),kind));
+                String sql=select;
+                if(video)sql+=" AND "+FgTeraboxVideoFormats.retainedFileFilter(args);
+                sql+=order;
+                args.add(Integer.toString(count));
+                if(video){
+                    // Each donor can use the retained recency index on the
+                    // exact scope, generation and kind. Rank their bounded
+                    // results together; never rewrite the stored kind/row.
+                    args.addAll(java.util.Arrays.asList(scope,Integer.toString(generation),"file"));
+                    String legacy=select+" AND "+FgTeraboxVideoFormats.retainedFileFilter(args)+order;
+                    args.add(Integer.toString(count));
+                    sql="SELECT * FROM ("+sql+") UNION ALL SELECT * FROM ("+legacy+")"+order;
+                    args.add(Integer.toString(count));
+                }
+                try(Cursor rows=db.rawQuery(sql,args.toArray(new String[0]))){
                     while(rows.moveToNext())result.add(new HomeMedia(scope,rows));
                 }
             }
@@ -1856,7 +1874,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         continue;
                     }
                     String name=row.optString("server_filename",child);
-                    String kind=category(name);
+                    // Directory fallback uses the same media presentation
+                    // as the retained Home query, not the older scan kind.
+                    String kind=FgTeraboxVideoFormats.mime(name.toLowerCase(Locale.ROOT))!=null?"video":category(name);
                     if(!java.util.Arrays.asList("image","video","book","comic","pdf").contains(kind))continue;
                     long size=FgCloudRevision.number(row,"size",-1),modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0));
                     long id=FgCloudRevision.number(row,"fs_id",0);
