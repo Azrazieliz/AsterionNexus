@@ -881,6 +881,13 @@ internal object NexusIntegratedResults {
             val isWriting=pin.profile=="E07"&&record.optString("schema")==NexusWritingSequence.SCHEMA
             val isCanvas=pin.profile in setOf("E01","E02")&&mime=="image/png"&&
                 record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("encodedSha256")
+            val stereo=if(pin.profile=="E02"&&mime=="image/png"&&record.optString("schema")=="nexus.stereo-projection/2"){
+                val proof=record.getJSONObject("progressivePng")
+                val sha=proof.getString("encodedSha256")
+                NexusCanvasPngProof.verify(proof,record.getInt("width"),record.getInt("height"),
+                    record.getString("rgbaSha256"),sha,extent)
+                sha
+            }else null
             val isAudio=pin.profile in setOf("E05","E06")&&mime=="audio/wav"&&record.has("audioWork")
             val isAnimation=pin.profile=="E04"&&mime=="image/apng"&&record.optString("schema")==NexusAnimationTakes.SCHEMA&&
                 record.optString("encodedApngSha256").let{p.sha.matches(it)}
@@ -975,6 +982,7 @@ internal object NexusIntegratedResults {
             require(target.length()==extent&&(adopted||source.length()==extent))
             if(isWriting)require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
             if(isCanvas)require(sha==record.getString("encodedSha256")){"The completed PNG changed during retention"}
+            if(stereo!=null)require(sha==stereo){"The calibrated view changed after its pixels were measured."}
             if(isAudio)require(sha==record.getString("waveSha256")){"The exact completed WAV changed during retention"}
             if(isAnimation)require(sha==record.getString("encodedApngSha256")){"The exact completed APNG changed during retention"}
             if(expectedStreamSha!=null)require(sha==expectedStreamSha){"The exact completed GLB changed during retention"}

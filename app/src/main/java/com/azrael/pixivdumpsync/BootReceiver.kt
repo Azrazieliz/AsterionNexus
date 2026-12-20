@@ -9,7 +9,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -46,25 +45,27 @@ class BootReceiver : BroadcastReceiver() {
 /** Restores existing services unchanged, outside the broadcast timeout. */
 class RestoreDownloadSchedulesJob:JobService() {
     companion object { const val JOB_ID=49371 }
-    private val stopped=AtomicBoolean(false)
+    private val deliveries = BootRestoreDeliveryFence()
 
     override fun onStartJob(params:JobParameters):Boolean {
-        stopped.set(false)
+        val delivery = deliveries.begin()
         thread(name="asterion-restore-download-schedules") {
             var completed=false
             try {
                 val app=applicationContext
                 // Core and the downloader share this boot wake only. A paused
                 // downloader may not suppress recovery of an active Core run.
-                val coreRestored = !stopped.get() && runCatching {
-                    com.ailm.android.workers.LibraryAutomationWorker.ensureAutomaticDiscovery(app)
-                }.onFailure { Log.w("AsterionRestore", "Core recovery deferred", it) }.isSuccess
-                if(!stopped.get() && AppPower.enabled(app)){
+                val coreRestored = deliveries.isCurrent(delivery) && runCatching {
+                    com.ailm.android.workers.LibraryAutomationWorker.ensureAutomaticDiscovery(app) { enqueue ->
+                        deliveries.submit(delivery, enqueue)
+                    }
+                }.onFailure { Log.w("AsterionRestore", "Core recovery deferred", it) }.getOrDefault(false)
+                if (deliveries.isCurrent(delivery) && AppPower.enabled(app)) {
                     // One broken provider must never crash or starve the
                     // whole headless restore job. Keep all independent module
                     // schedules alive and log each failure separately.
                     fun restore(name:String,operation:()->Unit){
-                        if(stopped.get() || !AppPower.enabled(app))return
+                        if (!deliveries.isCurrent(delivery) || !AppPower.enabled(app)) return
                         runCatching{operation()}.onFailure{error->
                             if(error is VirtualMachineError || error is ThreadDeath)
                                 throw error
@@ -100,14 +101,14 @@ class RestoreDownloadSchedulesJob:JobService() {
                 Log.e("AsterionRestore",
                     "Scheduled restoration failed; retrying without dropping download history",t)
             } finally {
-                if(!stopped.get())jobFinished(params,!completed)
+                deliveries.finish(delivery) { jobFinished(params, !completed) }
             }
         }
         return true
     }
 
     override fun onStopJob(params:JobParameters):Boolean {
-        stopped.set(true)
+        deliveries.stop()
         return true
     }
 }

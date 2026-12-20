@@ -311,6 +311,7 @@ internal object NexusStereoSurface {
                         val view=File(dir,"view.png")
                         record.put("maximumPngBytes",output)
                         NexusProgressiveCanvas.encodeRaw(mesh.points,view,w,h,signal,output)
+                        record.put("progressivePng",NexusCanvasPngProof.read(view,w,h,record.getString("rgbaSha256"),null,signal))
                         signal.throwIfCanceled()
                         NexusIntegratedResults.retainCanvas(c,pin,view,record,signal,project)
                         journal.setLength(0)

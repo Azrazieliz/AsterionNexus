@@ -48,12 +48,15 @@ internal object NexusCanvasPngProof {
         }
     }
 
-    fun read(file:File,width:Int,height:Int,rgba:String,encoded:String?,signal:CancellationSignal):JSONObject{
+    fun read(file:File,width:Int,height:Int,rgba:String,encoded:String?,signal:CancellationSignal):JSONObject=
+        read(file,width,height,rgba,encoded,signal::throwIfCanceled)
+
+    fun read(file:File,width:Int,height:Int,rgba:String,encoded:String?,active:()->Unit):JSONObject{
         val extent=file.length()
         require(file.isFile&&file.absoluteFile==file.canonicalFile&&extent in 57L..NexusCanvasCapacity.encoded(width,height))
         val bytes=MessageDigest.getInstance("SHA-256")
         val actual=DataInputStream(DigestInputStream(file.inputStream().buffered(BLOCK),bytes)).use{input->
-            val digest=decode(input,width,height){signal.throwIfCanceled()}
+            val digest=decode(input,width,height,active)
             require(input.read()==-1){"Trailing PNG bytes"}
             digest
         }
