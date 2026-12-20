@@ -29,6 +29,41 @@ class AutomationRunControllerTest {
         assertNull(controller.interruptDisplayed(stopped.generation, paused = false))
     }
 
+    @Test fun displayedStopStillStopsDailyDiscoveryAfterItsExactPassSettles() {
+        data class Saved(val state: AutomationRunController.State, val main: Int, val independent: Int)
+        val checkpoint = mapOf<String, Any>("retained_worker_scope" to true, "checkpoint_present" to true,
+            "force_all" to false, "failed_only" to true, "cursor_id" to 19)
+        for (status in listOf("no_work", "completed", "completed_with_errors", "more_pending",
+            "review_pending", "failed", "blocked", "interrupted")) {
+            val saved = AtomicReference(Saved(AutomationRunController.State(18L, "running", false), 19, 37))
+            fun controller() = AutomationRunController({ saved.get().state }, { next ->
+                saved.updateAndGet { it.copy(state = next) }
+            })
+            assertTrue(controller().publish(18L, status) { next -> saved.updateAndGet { it.copy(state = next) } })
+            assertNotNull(AutomationStartPolicy.backgroundPlan(status, false, checkpoint))
+            assertNull(controller().interruptDisplayed(18L, paused = true))
+            val stopped = checkNotNull(controller().interruptDisplayed(18L, paused = false))
+            assertEquals(AutomationRunController.State(19L, "stopped", false), stopped)
+            assertEquals(Saved(stopped, 19, 37), saved.get())
+            val recreated = controller()
+            assertNull(AutomationStartPolicy.backgroundPlan(recreated.snapshot().status, false, checkpoint))
+            assertFalse(recreated.forGeneration(18L) { fail("Delayed recovery must not submit old work") })
+            assertNull(recreated.begin(18L))
+            assertNull(recreated.interruptDisplayed(stopped.generation, paused = false))
+        }
+    }
+
+    @Test fun lateStopForAFinishedNotificationCannotStopItsReplacementDailyPass() {
+        val stored = AtomicReference(AutomationRunController.State(18L, "completed", false))
+        val controller = AutomationRunController(stored::get, stored::set)
+        val replacement = checkNotNull(controller.begin(18L))
+        assertNull(controller.interruptDisplayed(18L, paused = false))
+        assertTrue(controller.isCurrent(replacement))
+        assertNull(AutomationRunController(
+            { AutomationRunController.State(0L, "idle", false) }, { fail("Idle was never displayed as an active pass") },
+        ).interruptDisplayed(0L, paused = false))
+    }
+
     @Test(timeout = 5_000) fun recoveryWaitsForStartAdmissionAndRechecksRegisteredWork() = runBlocking {
         val stored = AtomicReference(AutomationRunController.State(0L, "idle", false))
         val controller = AutomationRunController(stored::get, stored::set)
