@@ -521,7 +521,8 @@ class LibraryAutomationWorker(
             var consecutiveSourceDeferrals = 0
             var lastSourceFailure = ""
             fun status(label: String, message: String, imageId: Int = 0, saveCursor: Boolean = false,
-                       wait: String = "", retryAtMs: Long = 0L) {
+                       wait: String = "", retryAtMs: Long = 0L,
+                       wakeDelayMs: Long? = null, wakeStreak: Int? = null) {
                 val published = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation,
                     status = label, total = total, processed = processed, failed = failed,
@@ -532,6 +533,7 @@ class LibraryAutomationWorker(
                     independentOrder = if (saveCursor) pass.independent.order else null,
                     independentId = if (saveCursor) pass.independent.id else null,
                     sourceWait = wait, sourceRetryAtMs = retryAtMs,
+                    sourceWakeDelayMs = wakeDelayMs, sourceWakeStreak = wakeStreak,
                 )
                 if (!published) throw CancellationException("Automation control generation changed")
                 // ADB-accessible counters for production APKs where run-as is
@@ -552,6 +554,7 @@ class LibraryAutomationWorker(
                 val delayMillis = maxOf(AutomationSourcePolicy.retryDelaySeconds(streak) * 1000L,
                     AutomationSourcePolicy.cooldownDelayMillis(sourceRetryAt, System.currentTimeMillis()))
                 val delay = (delayMillis + 999L) / 1000L
+                val nextStreak = if (cloudHold) streak + 1 else 0
                 val reasonText = when (reason) {
                     AutomationSourcePolicy.DNS -> "TeraBox’s address could not be resolved."
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
@@ -563,11 +566,11 @@ class LibraryAutomationWorker(
                 // A failed or unconfirmed Android append is not a new
                 // source result. First keep the exact live wait durable.
                 status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason,
-                    retryAtMs = sourceRetryAt)
+                    retryAtMs = sourceRetryAt, wakeDelayMs = delayMillis, wakeStreak = nextStreak)
                 if (isStopped) return Result.retry()
                 val handoff = runInterruptible(Dispatchers.IO) {
                     AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll, delayMillis,
-                        sourceWaitStreak = if (cloudHold) streak + 1 else 0)
+                        sourceWaitStreak = nextStreak)
                 }
                 if (handoff == AutomationAdmission.Continuation.SUPERSEDED || isStopped) return Result.success()
                 val retry = if (handoff == AutomationAdmission.Continuation.CONFIRMED)

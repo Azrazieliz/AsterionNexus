@@ -135,6 +135,8 @@ object StandaloneRuntime {
     private const val AUTOMATION_INDEPENDENT_ID_KEY = "independent_id"
     private const val AUTOMATION_SOURCE_WAIT_KEY = "source_wait"
     private const val AUTOMATION_SOURCE_RETRY_AT_KEY = "source_provider_retry_at_ms"
+    private const val AUTOMATION_SOURCE_WAKE_AT_KEY = "source_wait_wake_at_ms"
+    private const val AUTOMATION_SOURCE_WAKE_STREAK_KEY = "source_wait_next_streak"
     private const val AUTOMATION_MODEL_WAIT_KEY = "model_dependency_wait"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
     private const val AUTOMATION_CATALOG_PREPARED_KEY = "catalog_prepared"
@@ -4203,6 +4205,8 @@ object StandaloneRuntime {
             .putLong(AUTOMATION_GENERATION_KEY, state.generation)
             .putString(AUTOMATION_STATUS_KEY, state.status)
             .remove(AUTOMATION_SOURCE_WAIT_KEY)
+            .remove(AUTOMATION_SOURCE_WAKE_AT_KEY)
+            .remove(AUTOMATION_SOURCE_WAKE_STREAK_KEY)
             .remove(AUTOMATION_MODEL_WAIT_KEY)
             .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
             .putString(AUTOMATION_MESSAGE_KEY, message ?: when (state.status) {
@@ -4325,6 +4329,8 @@ object StandaloneRuntime {
             "automation_current_image_id" to integer(AUTOMATION_CURRENT_IMAGE_KEY),
             "automation_source_wait" to string(AUTOMATION_SOURCE_WAIT_KEY),
             "automation_source_retry_at_ms" to long(AUTOMATION_SOURCE_RETRY_AT_KEY),
+            "automation_source_wake_at_ms" to long(AUTOMATION_SOURCE_WAKE_AT_KEY),
+            "automation_source_wake_streak" to ((snapshot[AUTOMATION_SOURCE_WAKE_STREAK_KEY] as? Int) ?: -1),
             "automation_model_wait" to (snapshot[AUTOMATION_MODEL_WAIT_KEY] == true),
             "automation_message" to string(AUTOMATION_MESSAGE_KEY),
             "automation_updated_at_ms" to long(AUTOMATION_UPDATED_AT_KEY),
@@ -4389,9 +4395,12 @@ object StandaloneRuntime {
         sourceWait: String = "",
         modelWait: Boolean = false,
         sourceRetryAtMs: Long = 0L,
+        sourceWakeDelayMs: Long? = null,
+        sourceWakeStreak: Int? = null,
     ): Boolean {
         ensureInitialized()
         return automationRuns.publish(expectedGeneration, status) { state ->
+            val now = System.currentTimeMillis()
             val editor = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(AUTOMATION_STATUS_KEY, state.status)
@@ -4406,7 +4415,18 @@ object StandaloneRuntime {
                 .putString(AUTOMATION_MESSAGE_KEY, message)
                 .putString(AUTOMATION_SOURCE_WAIT_KEY, sourceWait)
                 .putBoolean(AUTOMATION_MODEL_WAIT_KEY, modelWait)
-                .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
+                .putLong(AUTOMATION_UPDATED_AT_KEY, now)
+            // The local successor belongs to this typed wait, not to the
+            // provider's longer shared deadline. Save it before any enqueue.
+            require((sourceWakeDelayMs == null) == (sourceWakeStreak == null))
+            if (sourceWakeDelayMs != null && sourceWakeStreak != null) {
+                require(state.status == "queued" && !modelWait &&
+                    AutomationSourcePolicy.validSourceWake(sourceWait, sourceWakeDelayMs, sourceWakeStreak))
+                editor.putLong(AUTOMATION_SOURCE_WAKE_AT_KEY, Math.addExact(now, sourceWakeDelayMs))
+                    .putInt(AUTOMATION_SOURCE_WAKE_STREAK_KEY, sourceWakeStreak)
+            } else {
+                editor.remove(AUTOMATION_SOURCE_WAKE_AT_KEY).remove(AUTOMATION_SOURCE_WAKE_STREAK_KEY)
+            }
             // The TeraBox service deadline covers every scope and survives
             // control changes; successful local work cannot erase it.
             if (sourceRetryAtMs > 0L) editor.putLong(AUTOMATION_SOURCE_RETRY_AT_KEY,

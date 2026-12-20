@@ -110,7 +110,9 @@ internal object NexusLibraryLearningApproval {
         /** The review does not promise a complete census beyond its bounded selection. */
         val selectionLimited: Boolean,
         observedEntries: List<Preview> = entries,
-        internal val beforeLocationId:Long? = null
+        internal val beforeLocationId:Long? = null,
+        internal val previousApproval:String? = null,
+        internal val unavailableOriginals:Int = 0
     ) {
         val entries = java.util.Collections.unmodifiableList(entries.toList())
         internal val observedEntries = java.util.Collections.unmodifiableList(observedEntries.toList())
@@ -123,6 +125,12 @@ internal object NexusLibraryLearningApproval {
             require(beforeLocationId==null || beforeLocationId>this.observedEntries.first().pin.locationId)
             require(this.observedEntries.zipWithNext().all { (left, right) -> left.pin.locationId > right.pin.locationId })
             require(this.observedEntries.distinctBy { it.pin.sha256 }.size == this.observedEntries.size)
+            if(previousApproval==null)require(unavailableOriginals==0)
+            else {
+                pin(previousApproval)
+                require(!selectionLimited && beforeLocationId==null && unavailableOriginals>=0 &&
+                    unavailableOriginals==maximumOriginals-this.observedEntries.size)
+            }
             val chosen = this.entries.map { it.pin.locationId }.toSet()
             require(this.entries.isNotEmpty() &&
                 this.observedEntries.filter { it.pin.locationId in chosen } == this.entries)
@@ -138,7 +146,7 @@ internal object NexusLibraryLearningApproval {
             val retained = entries.filter { it.pin.locationId in selected }
             require(retained.size == selected.size) { "A selected original was not in this reviewed group." }
             return Review(profile, nameContains, maximumOriginals, approvedStorageBytes, registryRevision,
-                capturedAtUtcMs, retained, selectionLimited, observedEntries,beforeLocationId)
+                capturedAtUtcMs,retained,selectionLimited,observedEntries,beforeLocationId,previousApproval,unavailableOriginals)
         }
     }
 
@@ -393,41 +401,80 @@ internal object NexusLibraryLearningApproval {
         }
     }
 
-    /** Exact conjunction reapplied at the approval and execution boundaries.
-     * Newly eligible items and unrelated cloud or catalogue writes cannot
-     * replace a reviewed item or invalidate an otherwise identical selection. */
-    private fun exact(c: Context, selected: List<Pin>, signal: CancellationSignal): List<NexusRegistry.Item> {
+    /** Re-open only the currently signed group. It supplies pins for
+     * a new foreground review, not continuing authority or replacement files. */
+    fun reviewApproved(c:Context,address:String,signal:CancellationSignal):Review {
+        val active=requireActive(c,address,signal)
+        val registry=NexusRegistry(c.applicationContext)
+        return registry.corpusReadDatabase().use { db->
+            val start=NexusCorpusProofRevision.stamp(db)
+            if(!STAMP.matches(start))throw Unavailable("Open Library once to finish updating the local catalogue.")
+            val found=exactRows(db,active.sources,signal)
+            val chosen=reviewableApproved(active.sources,signal::throwIfCanceled){ pinned->
+                try { exactOriginal(registry,pinned,found[pinned.locationId]).let{Preview(pinned,it.displayName)} }
+                catch(_:Unavailable){null}
+            }
+            requireReviewFrontier(start,NexusCorpusProofRevision.stamp(db))
+            requireActive(c,address,signal)
+            if(chosen.isEmpty())throw Unavailable("None of this group’s exact originals are available on this phone. No replacements were selected.")
+            Review(Profile.parse(active.profile),"",active.sources.size,active.approvedStorageBytes,start,
+                System.currentTimeMillis(),chosen,false,previousApproval=address,
+                unavailableOriginals=active.sources.size-chosen.size)
+        }
+    }
+
+    internal fun reviewableApproved(pins:List<Pin>,check:()->Unit,
+                                     resolve:(Pin)->Preview?):List<Preview> = pins.mapNotNull { pinned->
+        check()
+        resolve(pinned)?.also {
+            require(it.pin==pinned){"A reviewed original cannot be substituted."}
+        }
+    }.also { check() }
+
+    private fun exactRows(db:SQLiteDatabase, selected:List<Pin>,signal:CancellationSignal):Map<Long,NexusRegistry.Item> {
         require(selected.size in 1..MAX_ORIGINALS && selected.map { it.locationId }.distinct().size == selected.size)
         signal.throwIfCanceled()
-        val registry = NexusRegistry(c.applicationContext)
-        val locations = selected.joinToString(",") { "?" }
-        val args = selected.map { it.locationId.toString() }.toTypedArray()
-        val found = HashMap<Long,NexusRegistry.Item>(selected.size)
-        registry.corpusReadDatabase().use { db ->
-            db.rawQuery("""
+        val locations=selected.joinToString(","){"?"}
+        val args=selected.map{it.locationId.toString()}.toTypedArray()
+        return db.rawQuery("""
                 SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length
                 FROM locations l JOIN originals o ON o.sha256=l.sha256
                 WHERE l.id IN ($locations) AND $LOCAL_ONLY
-            """.trimIndent(), args, signal).use { rows ->
-                while (rows.moveToNext()) {
+        """.trimIndent(),args,signal).use { rows->
+            buildMap {
+                while(rows.moveToNext()){
                     signal.throwIfCanceled()
-                    val current = item(rows)
-                    found[current.locationId] = current
+                    val current=item(rows)
+                    put(current.locationId,current)
                 }
             }
         }
-        return selected.map { pin ->
+    }
+
+    private fun exactOriginal(registry:NexusRegistry,pin:Pin,item:NexusRegistry.Item?):NexusRegistry.Item {
+        val current=item ?: throw Unavailable("An approved original is no longer saved locally. Nothing was substituted.")
+        if(Pin.capture(current)!=pin)throw Unavailable("An approved Library original changed. Nothing was substituted.")
+        try { registry.original(current) }
+        catch(_:IOException){throw Unavailable("An approved original is no longer saved locally. Nothing was substituted.")}
+        return current
+    }
+
+    /** Exact conjunction reapplied at the execution and approval boundaries.
+     * Newly eligible rows cannot replace one of the checked locations. */
+    private fun exact(c:Context,selected:List<Pin>,signal:CancellationSignal):List<NexusRegistry.Item> {
+        val registry=NexusRegistry(c.applicationContext)
+        val found=registry.corpusReadDatabase().use{exactRows(it,selected,signal)}
+        return selected.map { pinned->
             signal.throwIfCanceled()
-            val current = found[pin.locationId]
-                ?: throw Unavailable("An approved original is no longer saved locally. Nothing was substituted.")
-            if (Pin.capture(current) != pin)
-                throw Unavailable("An approved Library original changed. Nothing was substituted.")
-            try { registry.original(current) }
-            catch (_: IOException) {
-                throw Unavailable("An approved original is no longer saved locally. Nothing was substituted.")
-            }
-            current
+            exactOriginal(registry,pinned,found[pinned.locationId])
         }
+    }
+
+    internal fun verifyCheckedReview(review:Review,exact:(List<Pin>)->List<Preview>) {
+        // Unchecked rows are not authority for this lesson. Recheck all
+        // checked locations and their displayed names, never the excluded ones.
+        if(exact(review.entries.map{it.pin})!=review.entries)
+            throw Unavailable("A checked Library original changed. Review it again before approving.")
     }
 
     private fun recheck(c: Context, selected: Review, signal: CancellationSignal) {
@@ -437,9 +484,14 @@ internal object NexusLibraryLearningApproval {
             selected.entries.all { it.pin.mime in selected.profile.mime &&
                 it.pin.length in selected.profile.minimumSourceBytes..selected.profile.maximumSourceBytes &&
                 it.displayName.contains(selected.nameContains) })
-        val current = exact(c, selected.observedEntries.map { it.pin }, signal)
-        if (current.map { it.displayName } != selected.observedEntries.map { it.displayName })
-            throw Unavailable("The Library selection changed. Review it again before approving.")
+        selected.previousApproval?.let { address->
+            val previous=requireActive(c,address,signal)
+            require(previous.profile==selected.profile.code && previous.approvedStorageBytes==selected.approvedStorageBytes &&
+                previous.sources.size==selected.maximumOriginals &&
+                previous.sources.filter{source->selected.observedEntries.any{it.pin==source}}==
+                    selected.observedEntries.map{it.pin}){"The saved exact group changed. Reopen its review."}
+        }
+        verifyCheckedReview(selected){ pins->exact(c,pins,signal).map{Preview(Pin.capture(it),it.displayName)} }
     }
 
     /** Resolves only the approved ordinal; validate the descriptor and full

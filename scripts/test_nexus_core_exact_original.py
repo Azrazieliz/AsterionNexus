@@ -208,7 +208,23 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertLess(wait.index('status("queued"'), wait.index("runInterruptible(Dispatchers.IO)"))
         self.assertLess(wait.index("retryAtMs = sourceRetryAt"), wait.index("appendCurrentPass("))
         self.assertIn("appendCurrentPass(applicationContext, generation, forceAll, delayMillis", wait)
-        self.assertIn("sourceWaitStreak = if (cloudHold) streak + 1 else 0", wait)
+        self.assertIn("val nextStreak = if (cloudHold) streak + 1 else 0", wait)
+        self.assertLess(wait.index("wakeDelayMs = delayMillis, wakeStreak = nextStreak"),
+                        wait.index("appendCurrentPass("))
+        self.assertIn("sourceWaitStreak = nextStreak", wait)
+        restore = ADMISSION.split("internal fun restoreLostWorker(", 1)[1].split(
+            "internal fun retryHeldSource(", 1)[0]
+        self.assertIn("AutomationStartPolicy.canRestoreWorker", restore)
+        self.assertIn("AutomationSourcePolicy.recoverSourceWork(status, System.currentTimeMillis())", restore)
+        self.assertIn("saved[\"force_all\"] == true, wake.delayMs", restore)
+        self.assertIn("sourceWaitStreak = wake.nextStreak", restore)
+        progress = SOURCE.split("fun updateAutomationStatus(", 1)[1].split("fun runKnowledgePackExecution(", 1)[0]
+        self.assertIn("require(state.status == \"queued\" && !modelWait", progress)
+        self.assertLess(progress.index("putLong(AUTOMATION_SOURCE_WAKE_AT_KEY, Math.addExact(now, sourceWakeDelayMs))"),
+                        progress.index(".commit()"))
+        control = SOURCE.split("private fun automationControlEditor(", 1)[1].split("fun prepareAutomationRun(", 1)[0]
+        self.assertIn(".remove(AUTOMATION_SOURCE_WAKE_AT_KEY)", control)
+        self.assertIn(".remove(AUTOMATION_SOURCE_WAKE_STREAK_KEY)", control)
         after_dispatch = wait.split("appendCurrentPass(", 1)[1]
         self.assertNotIn("Result.retry()", after_dispatch)
         self.assertIn("requestContinuationRecovery(generation)", after_dispatch)

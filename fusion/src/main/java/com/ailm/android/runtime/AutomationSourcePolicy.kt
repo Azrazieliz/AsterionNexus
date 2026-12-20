@@ -23,6 +23,7 @@ internal object AutomationSourcePolicy {
     const val READS = "source_reads"
     const val INTEGRITY = "original_integrity_mismatch"
     const val STAGING_STORAGE = "insufficient_staging_storage"
+    private const val MAX_LOCAL_WAKE_MS = 86_400_000L
     // Keep the donor SAF authority remote in both the SQL keyset and
     // Kotlin transport handling. The slash is part of the authority boundary.
     private val CLOUD_PREFIXES = listOf(
@@ -82,7 +83,7 @@ internal object AutomationSourcePolicy {
     /** A day is the longest local wake; a very long provider deadline
      * stays absolute and a wake before it checks local state only. */
     fun cooldownDelayMillis(deadline: Long, now: Long): Long =
-        (deadline.coerceAtLeast(0L) - now.coerceAtLeast(0L)).coerceIn(0L, 86_400_000L)
+        (deadline.coerceAtLeast(0L) - now.coerceAtLeast(0L)).coerceIn(0L, MAX_LOCAL_WAKE_MS)
 
     /** A local roster read failure is not a network or per-original failure.
      * Hold cloud work without interpreting earlier scope rows as current. */
@@ -166,6 +167,34 @@ internal object AutomationSourcePolicy {
                 READS else null
         }
     }
+    fun validSourceWake(reason: String, delayMs: Long, nextStreak: Int): Boolean {
+        if (holdCloud(reason)) {
+            if (nextStreak !in 1..4) return false
+        } else if (reason != READS || nextStreak != 0) return false
+        return delayMs in (retryDelaySeconds(nextStreak - 1) * 1000L)..MAX_LOCAL_WAKE_MS
+    }
+
+    data class SourceWorkRecovery(val delayMs: Long = 0L, val nextStreak: Int? = null)
+
+    /** Rebuild only the missing request's timing from the exact saved hold.
+     * A longer provider gate still wins. Older releases didn't retain the
+     * request timing, so preserve the conservative fallback for them. */
+    fun recoverSourceWork(snapshot: Map<String, Any>, now: Long): SourceWorkRecovery {
+        val reason = waitingReason(snapshot) ?: return SourceWorkRecovery()
+        val savedAt = snapshot["automation_updated_at_ms"] as? Long
+        val wakeAt = snapshot["automation_source_wake_at_ms"] as? Long
+        val streak = snapshot["automation_source_wake_streak"] as? Int
+        val exact = snapshot["automation_source_wait"] == reason && savedAt != null && savedAt > 0L &&
+            wakeAt != null && wakeAt >= savedAt && streak != null && validSourceWake(reason, wakeAt - savedAt, streak)
+        val localDelay = if (exact) cooldownDelayMillis(checkNotNull(wakeAt), now) else {
+            val ceiling = retryDelaySeconds(if (holdCloud(reason)) 3 else 0) * 1000L
+            if (savedAt == null || savedAt !in 1L..now) ceiling else
+                (ceiling - (now - savedAt)).coerceAtLeast(0L)
+        }
+        val providerDelay = if (holdCloud(reason)) cooldownDelayMillis(cooldownDeadline(snapshot), now) else 0L
+        return SourceWorkRecovery(maxOf(localDelay, providerDelay), streak.takeIf { exact })
+    }
+
     fun ownerRetryAvailable(snapshot: Map<String, Any>, now: Long = System.currentTimeMillis()): Boolean =
         waitingReason(snapshot)?.let { !holdCloud(it) || cooldownDelayMillis(cooldownDeadline(snapshot), now) == 0L } == true
 
