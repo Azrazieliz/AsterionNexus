@@ -4223,6 +4223,7 @@ object StandaloneRuntime {
     private fun coreModelPrefs() = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
 
     private fun coreFallbackPin(includeHeldPass: Boolean, authority: Long? = null): CoreArtworkFallbackPolicy.Pin? {
+        if (CoreArtworkFallbackPolicy.RETIRED_FROM_CORE) return null
         val values = coreModelPrefs().all
         val revision = (values[CORE_WD_REV] as? Long) ?: return null
         if (revision <= 0L || authority != null && revision != authority) return null
@@ -4236,6 +4237,9 @@ object StandaloneRuntime {
     // model verification while holding this fence.
     internal fun <T> withCoreArtworkAuthority(ticket: CoreArtworkFallbackPolicy.Ticket, action: () -> T): T? =
         automationRuns.inspect { state ->
+            // The cutoff also applies to a persisted native task or receipt
+            // produced under an older version's WD authority.
+            if (CoreArtworkFallbackPolicy.RETIRED_FROM_CORE) return@inspect null
             if (ticket.generation != null && !state.isCurrent(ticket.generation)) return@inspect null
             val prefs = coreModelPrefs().all
             if (!CoreArtworkFallbackPolicy.permits(ticket, prefs[CORE_WD_REV], prefs[CORE_WD_APPROVED], prefs[CORE_WD_RUN]))
@@ -4248,6 +4252,8 @@ object StandaloneRuntime {
 
     internal fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
         ensureInitialized()
+        if (enable && CoreArtworkFallbackPolicy.RETIRED_FROM_CORE)
+            return "Core no longer uses WD ViT. Saved work and the previous model are unchanged."
         val prefs = coreModelPrefs()
         val values = prefs.all
         val observed = values[CORE_WD_APPROVED]
@@ -4325,15 +4331,15 @@ object StandaloneRuntime {
     private fun holdForSelectedOwnerAnalysis() = mapOf(
         "ok" to false, "status" to CoreArtworkFallbackPolicy.HOLD,
         "missing_stages" to listOf("native_visual_tagger"),
-        "message" to "Core is holding the saved Analysis edition. Verify that exact selection or start a new pass to change it.",
+        "message" to "Core is holding the saved model selection. Restore the exact approved Asterion Analysis file and its receiver approval, or start a new pass to use another approved edition.",
     )
 
     private fun holdForCoreAnalysis(approved: Boolean) = mapOf(
         "ok" to false, "status" to CoreArtworkFallbackPolicy.HOLD,
-        "missing_stages" to listOf("native_visual_tagger"),
-        "message" to if (approved)
-            "Core is waiting for the same verified WD ViT fallback edition. Saved progress is unchanged."
-        else "Core Analysis has not been verified here. You can explicitly allow the bundled WD ViT fallback.",
+        "missing_stages" to listOf("e08_core_qualified_route"),
+        "message" to ("Core needs your approved Asterion Analysis file and receiver approval, or an independently qualified E08 route for automatic recognition. " +
+            "Signed per-original Identification can save spatial evidence, but cannot replace a qualified recognition route." +
+            if (approved) " The previous WD ViT approval is retained but inactive." else ""),
     )
 
     private val automationReadinessSnapshot = ReadinessSnapshotCache<Map<String, Any>>(5_000L) {
