@@ -49,10 +49,10 @@ class NexusArrangementActivity:ComponentActivity(){
             Text("Create sound",style=MaterialTheme.typography.headlineSmall)
             val listing=options
             if(listing==null&&status.isBlank())Text("Checking signed Knowledge…")
-            else if(listing!=null && listing.tasks.isEmpty())Text("No signed E05 one-section sound task was found. The task must include the instruction, tempo, beats and bars.")
+            else if(listing!=null && listing.tasks.isEmpty())Text("No signed E05 sound task was found. Use an instruction and exact clock, plus an ordered score for multiple sections.")
             if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. No sound or score was substituted.")
             for(task in listing?.tasks.orEmpty()){
-                val title=task.title+" · "+task.bpm+" BPM · "+task.bars+" bar(s) · "+task.pin.revision.take(10)
+                val title=task.title+" · "+task.bpm+" BPM · "+task.score.size+" section(s) · "+task.bars+" bar(s) each · "+task.pin.revision.take(10)
                 OutlinedButton(enabled=active==null,onClick={chosen=task;saved=null;status=""}){
                     Text(if(chosen==task)"Selected: "+title else title)
                 }
