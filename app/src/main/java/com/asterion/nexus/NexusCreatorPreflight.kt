@@ -24,7 +24,8 @@ internal object NexusCreatorPreflight {
     private val roles=(1..6).map{"K0"+it}
     private val files=NexusKnowledgeFiles
     private val integrated=NexusIntegratedExecutables
-    enum class State { UNAVAILABLE, MISSING, CHOOSE_EXACT, NOT_VERIFIED, VERIFIED }
+    enum class State { UNAVAILABLE, MISSING, CHOOSE_EXACT, NOT_VERIFIED, INCOMPLETE_DERIVATIVE, VERIFIED }
+    class IncompleteDerivative:IllegalStateException("The signed file does not yet contain a complete native reference")
     data class Proof(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val closure:String,
                      val creatorBinding:NexusPrivateReviewSource.Binding?=null)
     data class Reference(val role:String,val state:State,val proof:Proof?=null)
@@ -90,8 +91,12 @@ internal object NexusCreatorPreflight {
             else if(candidates.size!=1)Reference(role,State.CHOOSE_EXACT)
             else{
                 var proof:Proof?=null
-                val okay=observed(signal){proof=reopen(c,candidates.single(),project,signal)}
-                Reference(role,if(okay)State.VERIFIED else State.NOT_VERIFIED,proof)
+                var partial=false
+                val okay=observed(signal){
+                    try{proof=reopen(c,candidates.single(),project,signal)}
+                    catch(gap:IncompleteDerivative){partial=true;throw gap}
+                }
+                Reference(role,if(okay)State.VERIFIED else if(partial)State.INCOMPLETE_DERIVATIVE else State.NOT_VERIFIED,proof)
             }
         }
         signal.throwIfCanceled()
@@ -112,7 +117,11 @@ internal object NexusCreatorPreflight {
             p.sha.matches(digest)&&exact(report)&&report.get("authority")=="authorized-for-observation"&&
             report.getLong("physicalBytes")==pin.bytes&&report.getLong("committedBytes")==pin.bytes&&
             report.getLong("ignoredTailBytes")==0L&&report.get("mechanismsExecuted")==false&&
-            report.get("signedManifestChunk")==manifest&&derivative.get("state")=="structurally-admissible")
+            report.get("signedManifestChunk")==manifest)
+        require(derivative.get("profile")==pin.profile&&derivative.get("revision")==pin.revision&&
+            derivative.get("scope")=="content-and-native-action-bindings")
+        if(derivative.get("state")=="incomplete")throw IncompleteDerivative()
+        require(derivative.get("state")=="structurally-admissible")
         return Proof(pin,manifest,digest)
     }
 
@@ -198,6 +207,7 @@ internal fun NexusCreatorPreflightPanel(project:String?,enabled:Boolean){
             NexusCreatorPreflight.State.MISSING->"no retained signed source"
             NexusCreatorPreflight.State.CHOOSE_EXACT->"multiple selected references; no substitute chosen"
             NexusCreatorPreflight.State.NOT_VERIFIED->"retained source could not be verified"
+            NexusCreatorPreflight.State.INCOMPLETE_DERIVATIVE->"signed file reopened, but its native reference content is incomplete"
             NexusCreatorPreflight.State.VERIFIED->"signed source reopened"
         }
         Text("Creator pretraining: "+title(result.pretraining))
