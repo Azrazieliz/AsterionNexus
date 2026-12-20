@@ -52,7 +52,20 @@ internal object NexusSavedOriginal {
         // A valid local receipt does not depend on a working network, an
         // automatic-saving setting, or a temporarily unreadable outbox.
         val local=preferLocal&&registry.localPresent(item)&&try{Files.isReadable(registry.original(item).toPath())}
-            catch(changed:IOException){if(registry.localPresent(item))throw changed else false}
+            catch(changed:IOException){
+                // A damaged private staging file cannot shadow a matching
+                // publication, or authorize a different TeraBox original.
+                if(registry.localPresent(item)){
+                    val route=registry.galleryRouteForLocation(item.locationId)
+                    val bound=item.sourceKind=="downloader/"+reservation.category&&
+                        !reservation.scope.isNullOrBlank()&&reservation.scope==item.accountKey&&
+                        !reservation.destination.isNullOrBlank()&&route!=null&&
+                        route.accountScope==reservation.scope&&route.category==reservation.category&&
+                        route.destination==reservation.destination
+                    if(!bound)throw changed
+                }
+                false
+            }
         if(local)
             return Evidence(State.ON_DEVICE,Local(localReceipt(context,item),item.length))
         val uri=NexusLibraryProvider.uriFor(context,sha).toString()

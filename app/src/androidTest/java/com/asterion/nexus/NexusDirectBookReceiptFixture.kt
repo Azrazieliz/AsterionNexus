@@ -132,6 +132,7 @@ internal object NexusDirectBookReceiptFixture {
             check(queue.completed(job,proof))
         }
         val remote=checkNotNull(registry.remote(browser,proof.fsId))
+        val privateFile=registry.original(item)
         release(context,registry,item,upload,remote,now)
         check(!registry.localPresent(item)&&temporary.isFile)
         check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
@@ -145,7 +146,19 @@ internal object NexusDirectBookReceiptFixture {
         check(handoff.verifyRetained(context,request).locationId==item.locationId)
         val retained=NexusDirectOriginal.evidence(context,row)
         check(retained.state==NexusSavedOriginal.State.CLOUD_RECEIPT&&retained.publication?.fsId==proof.fsId)
-        registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Another/$name",size,manifest.md5)
+        // A leftover partial private file cannot shadow the verified
+        // publication, nor authorize a different scope/remote object.
+        val partial=payload.copyOf(16)
+        privateFile.writeBytes(partial)
+        try{
+            check(runCatching{registry.original(item)}.isFailure)
+            check(NexusDirectOriginal.evidence(context,row)==retained)
+            check(runCatching{NexusSavedOriginal.registered(context,registry,item,item.sha256,size,
+                NexusSavedOriginal.Reservation(browser,"comics",folder))}.isFailure)
+            check(privateFile.readBytes().contentEquals(partial))
+            registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Another/$name",size,manifest.md5)
+            check(!NexusDirectOriginal.evidence(context,row).openable)
+        }finally{check(privateFile.delete())}
         check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
         check(!NexusDirectOriginal.evidence(context,row).openable)
         check(temporary.readBytes().contentEquals(payload))
