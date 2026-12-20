@@ -356,21 +356,28 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
         }
     }
 
-    fun inspect() {
+    fun inspect(previous:NexusLibraryLearningApproval.Review?=null,newest:Boolean=false) {
+        if(previous!=null && review!==previous)return
         perform("Checking local originals…", "Couldn’t review the Library. Open Library and try again.") { check ->
-            review = null
-            excluded = emptySet()
-            review = withContext(Dispatchers.IO) {
-                val budget = NexusLibraryLearningPresentation.budget(NexusPhoneBudget.spendable(app.noBackupFilesDir))
-                    ?: throw NexusLibraryLearningApproval.Unavailable("Free some phone storage and try again.")
-                NexusLibraryLearningApproval.review(app, profile, "", budget.originals, budget.bytes, check)
+            val reviewed=withContext(Dispatchers.IO) {
+                if(previous!=null && !newest)NexusLibraryLearningApproval.older(app,previous,check)
+                else {
+                    val budget=NexusLibraryLearningPresentation.budget(NexusPhoneBudget.spendable(app.noBackupFilesDir))
+                        ?: throw NexusLibraryLearningApproval.Unavailable("Free some phone storage and try again.")
+                    NexusLibraryLearningApproval.review(app,profile,"",budget.originals,budget.bytes,check)
+                }
+            }
+            check.throwIfCanceled()
+            if(previous==null || review===previous) {
+                excluded=emptySet()
+                review=reviewed
             }
         }
     }
 
     val checked = review
     val list = rememberLazyListState()
-    LaunchedEffect(checked != null) { list.scrollToItem(0) }
+    LaunchedEffect(checked) { list.scrollToItem(0) }
     val included = checked?.entries.orEmpty().filterNot { it.pin.locationId in excluded }
     val approveEnabled = included.isNotEmpty() && idle && resumed && !loadError
     Surface(Modifier.fillMaxSize()) {
@@ -455,7 +462,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                             + "files too large for this lesson, or files added after you approve. A changed or unavailable file is not replaced.")
                         Text("Images must be at least 8 × 8 pixels. Sampled regions must be opaque; transparent or unreadable images may stop the study. You can leave individual files out before approving.")
                         Text("This exercise helps the tool " + mode.objective + ". It saves a private component checkpoint, not a production image or qualified edition.")
-                        OutlinedButton(onClick = ::inspect, enabled = idle && resumed && !loadError && approvals != null) {
+                        OutlinedButton(onClick = {inspect()}, enabled = idle && resumed && !loadError && approvals != null) {
                             Text("Review local originals")
                         }
                     }
@@ -467,8 +474,15 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                             Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         Text("Uncheck any file you don’t want Nexus to use. Only checked files will be approved.")
                         if (included.isEmpty()) Text("Include at least one original to continue.")
-                        if (checked.selectionLimited)
-                            Text("This group is limited. Other matching originals may not be included.")
+                        if(checked.selectionLimited || checked.beforeLocationId!=null) {
+                            Text("Only the checked originals in this group will be approved.")
+                            if(checked.selectionLimited)OutlinedButton(onClick={inspect(checked)},enabled=idle && resumed) {
+                                Text("Browse older originals")
+                            }
+                            TextButton(onClick={inspect(checked,newest=true)},enabled=idle && resumed) {
+                                Text("Refresh from newest originals")
+                            }
+                        }
                         if (excluded.isNotEmpty()) {
                             TextButton(onClick = {
                                 if (signal == null && running == null && review === checked) excluded = emptySet()
