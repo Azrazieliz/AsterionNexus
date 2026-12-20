@@ -39,7 +39,7 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,signedTask:NexusPrivateReviewSource.Binding?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=NexusSoundEstimate.sections(lines,bpm,beats,bars)
@@ -59,6 +59,11 @@ internal object NexusArrangement {
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge)
+        signedTask?.let{
+            require(route==null && permit==null && it.profile=="K05" && (it.kind=="knowledge" || it.kind=="first"))
+            record.put("signedTask",JSONObject().put("namespace",it.namespace).put("profile",it.profile)
+                .put("revision",it.revision).put("sha256",it.sha).put("bytes",it.bytes))
+        }
         route?.mark(record)
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
         require(maximumWave in (1L shl 20)..(1L shl 32))

@@ -6317,7 +6317,8 @@ object StandaloneRuntime {
             }
             val preview=file?.let(ArtworkTechnicalScorer::analyzeFile)
             if(preview!=null)synchronized(ratingEditLock){
-                check(currentOwnerChoice()==owner.choice && profile()==snapshot){"Rating profile changed. Retry."}
+                check(currentOwnerChoice()==owner.choice){"Analysis edition changed. Retry."}
+                check(profile()==snapshot){"Rating profile changed. Retry."}
                 // Thumbnail-derived quality is only a display estimate. Do
                 // not fill any missing original vector from preview pixels.
                 json.put("aesthetic_score",(preview.score/10.0).coerceIn(0.0,10.0))
