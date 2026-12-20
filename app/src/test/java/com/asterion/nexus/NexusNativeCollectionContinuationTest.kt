@@ -28,19 +28,83 @@ class NexusNativeCollectionContinuationTest {
         assertTrue(result.receipt.getBoolean("approvedSubsetComplete"))
         assertFalse(result.receipt.getBoolean("populationComplete"))
     }
+    private fun page(total:Int,start:Int=0):JSONObject{
+        val end=minOf(start+16,total)
+        return base().put("entries",org.json.JSONArray((start until end).map { ordinal->
+            JSONObject().put("ordinal",ordinal).put("identity","entry-"+ordinal)
+                .put("status",if(ordinal==17||total<=2)"unavailable" else "unchanged")
+        })).put("after",if(start==end)JSONObject.NULL else end-1).put("complete",end==total)
+    }
+
     @Test fun missingEvidenceRemainsIncomplete(){
         val current=inspect(counts=JSONObject().put("unavailable",2))
         val result=NexusNativeCollectionContinuation.run(scope,false,{true},{q->
             when(q.getString("operation")){
                 "inspect"->JSONObject(current.toString())
                 "sweep"->base().put("maintenanceRequired",true).put("approvedSubsetComplete",false)
-                "list"->base().put("entries",org.json.JSONArray()).put("complete",true)
+                "list"->page(2)
                 else->error("unexpected")
             }
         },{true})
         assertTrue(result.receipt.getBoolean("incomplete"))
         assertFalse(result.receipt.getBoolean("approvedSubsetComplete"))
     }
+    @Test fun exactReadOnlyNextPageSurfacesThePreviouslyUnreachableRetry(){
+        val admitted=scope.copy(count=19)
+        val native=inspect(19,counts=JSONObject().put("unchanged",18).put("unavailable",1)).put("expected",19)
+        val calls=mutableListOf<String>()
+        fun invoke(query:JSONObject):JSONObject{
+            val op=query.getString("operation")
+            calls.add(op)
+            assertEquals(admitted.run,query.getString("run"))
+            return when(op){
+                "inspect"->JSONObject(native.toString())
+                "list"->{
+                    assertEquals(16,query.getInt("limit"))
+                    page(19,if(query.has("after"))query.getInt("after")+1 else 0)
+                }
+                else->error("unexpected operation "+op)
+            }
+        }
+        val first=NexusNativeCollectionContinuation.readPage(admitted,null,::invoke)
+        assertFalse(first.retryable("entry-17"))
+        assertEquals(15L,first.next)
+        val second=NexusNativeCollectionContinuation.readPage(admitted,first.next,::invoke)
+        assertTrue(second.retryable("entry-17"))
+        assertFalse(second.retryable("entry-16"))
+        assertFalse(second.retryable("entry-999"))
+        assertNotEquals(first.pin,second.pin)
+        assertNull(second.next)
+        assertEquals(listOf("inspect","list","inspect","inspect","list","inspect"),calls)
+        val receipt=JSONObject(native.toString()).put("incomplete",true).put("entryPage",second.raw)
+            .put("entryPageStartAfter",first.next)
+        val job=JSONObject().put("kind","collection").put("state","blocked").put("mode","advance")
+            .put("job",admitted.run).put("receipt",receipt)
+        assertEquals(second.pin,NexusNativeCollectionContinuation.reviewedPage(job).pin)
+        job.put("state","running")
+        assertThrows(IllegalArgumentException::class.java){NexusNativeCollectionContinuation.reviewedPage(job)}
+    }
+    @Test fun staleOrMisboundPagesCannotBecomeTheReviewSelection(){
+        val admitted=scope.copy(count=19)
+        val native=inspect(19).put("expected",19)
+        val wrongOrdinal=page(19,16).also{it.getJSONArray("entries").getJSONObject(0).put("ordinal",1)}
+        for(bad in listOf(page(19,16).put("run","different"),page(19,16).put("after",19),
+            page(19,16).put("complete",false),wrongOrdinal)){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusNativeCollectionContinuation.readPage(admitted,15L){q->
+                    if(q.getString("operation")=="inspect")native else bad
+                }
+            }
+        }
+        var inspected=0
+        assertThrows(IllegalArgumentException::class.java){
+            NexusNativeCollectionContinuation.readPage(admitted,15L){q->
+                if(q.getString("operation")=="list")page(19,16)
+                else JSONObject(native.toString()).also{if(++inspected>1)it.put("approvedSubsetComplete",true)}
+            }
+        }
+    }
+
     @Test fun cancellationNeedsNativeReadback(){
         val result=NexusNativeCollectionContinuation.run(scope,true,{true},{q->
             inspect(status=if(q.getString("operation")=="cancel")"cancelled" else "active")

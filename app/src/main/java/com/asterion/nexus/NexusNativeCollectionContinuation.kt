@@ -30,6 +30,73 @@ internal object NexusNativeCollectionContinuation {
             return value
         }
     }
+    private const val PAGE_SIZE=16
+    private fun ordinal(raw:Any?):Long?=when(raw){
+        null,JSONObject.NULL->null
+        is Int->raw.toLong()
+        is Long->raw
+        else->error("Invalid native collection ordinal")
+    }
+    class VisiblePage internal constructor(val raw:JSONObject,val start:Long?,val next:Long?,val pin:String){
+        fun retryable(identity:String):Boolean{
+            val rows=raw.getJSONArray("entries")
+            return (0 until rows.length()).any{i->
+                val row=rows.getJSONObject(i)
+                row.getString("identity")==identity&&row.getString("status") in setOf("unavailable","conflict","paused")
+            }
+        }
+    }
+    private fun visiblePage(run:String,count:Long,start:Long?,page:JSONObject):VisiblePage{
+        require(page.getString("protocol")==PROTOCOL&&page.getString("run")==run&&!page.optBoolean("populationComplete"))
+        require(count in 0..4096&&(start==null||start>=0&&start<count))
+        val first=(start?:-1L)+1
+        val rows=page.getJSONArray("entries")
+        require(rows.length().toLong()==minOf(PAGE_SIZE.toLong(),count-first)){"Incomplete native entry page"}
+        val seen=HashSet<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            val identity=row.getString("identity")
+            require(identity.isNotBlank()&&seen.add(identity)&&ordinal(row.get("ordinal"))==first+i&&
+                row.getString("status").isNotBlank()){"Native entry page changed roster"}
+        }
+        val tail=ordinal(page.get("after"))
+        require(tail==(first+rows.length()-1).takeIf{rows.length()>0})
+        val complete=page.get("complete") as Boolean
+        require(complete==(first+rows.length()==count)){"Native entry cursor changed boundary"}
+        val pin=NexusCorpusProtocol.digest(JSONObject().put("start",start?:JSONObject.NULL).put("page",page))
+        return VisiblePage(page,start,tail.takeUnless{complete},pin)
+    }
+    fun reviewedPage(job:JSONObject):VisiblePage{
+        require(job.getString("kind")=="collection"&&job.getString("state")=="blocked"&&job.getString("mode")=="advance")
+        val receipt=job.getJSONObject("receipt")
+        require(receipt.getString("protocol")==PROTOCOL&&receipt.getString("run")==job.getString("job")&&
+            receipt.getBoolean("incomplete")&&receipt.getBoolean("enumerated")&&!receipt.getBoolean("approvedSubsetComplete"))
+        return visiblePage(job.getString("job"),receipt.getLong("entries"),ordinal(receipt.opt("entryPageStartAfter")),
+            receipt.getJSONObject("entryPage"))
+    }
+    private fun list(scope:Scope,after:Long?,invoke:(JSONObject)->JSONObject):VisiblePage{
+        val query=scope.request("list").put("limit",PAGE_SIZE)
+        after?.let{query.put("after",it)}
+        return visiblePage(scope.run,scope.count.toLong(),after,invoke(query).also(scope::check))
+    }
+    /** Page discovery is inspection only. No resume, advance, sweep or retry
+     * is permitted merely because an owner asked to see the next entries. */
+    fun readPage(scope:Scope,after:Long?,invoke:(JSONObject)->JSONObject):VisiblePage{
+        fun blocked()=scope.inspect(invoke(scope.request("inspect"))).also{
+            require(it.getBoolean("enumerated")&&!it.getBoolean("approvedSubsetComplete")&&it.getString("status")!="cancelled"){
+                "This exact retained collection no longer has a reviewable incomplete roster."
+            }
+        }
+        val before=blocked()
+        val page=list(scope,after,invoke)
+        val current=blocked()
+        require(current.getString("status")==before.getString("status")&&
+            NexusCorpusProtocol.same(current.getJSONObject("counts"),before.getJSONObject("counts"))){
+            "The native Collection changed; reopen its current entries."
+        }
+        return page
+    }
+
     fun run(scope:Scope,cancel:Boolean,hasTime:()->Boolean,invoke:(JSONObject)->JSONObject,
             persist:(JSONObject)->Boolean,retryIdentity:String?=null,prior:JSONObject?=null):NexusNativeContinuation.Outcome{
         fun call(op:String,configure:(JSONObject)->Unit={}):JSONObject=
@@ -111,8 +178,8 @@ internal object NexusNativeCollectionContinuation {
                     if(latest.getBoolean("approvedSubsetComplete"))return finish(NexusNativeContinuation.End.BOUNDARY)
                     if(sweep.optString("status")=="maintenance-required"||sweep.optBoolean("maintenanceRequired")){
                         latest.put("incomplete",true).put("lastNativeReason",sweep.optString("reason","Native final sweep did not verify every approved identity"))
-                        val page=call("list"){it.put("limit",16)}
-                        latest.put("entryPage",page)
+                        val page=list(scope,null,invoke)
+                        latest.put("entryPage",page.raw)
                         if(!save())return finish(NexusNativeContinuation.End.PAUSED)
                         return finish(NexusNativeContinuation.End.BOUNDARY)
                     }
