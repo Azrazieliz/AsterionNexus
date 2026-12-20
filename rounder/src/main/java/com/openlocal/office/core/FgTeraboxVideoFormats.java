@@ -18,12 +18,13 @@ final class FgTeraboxVideoFormats {
     }
 
     static String retainedSearchFilter(List<String> args) {
+        return "(o.folder=1 OR " + retainedFileFilter(args) + ")";
+    }
+
+    static String retainedFileFilter(List<String> args) {
         // The retained name is already Locale.ROOT lowercase, like mime's
         // input. Legacy catalogues stored some valid videos as kind='file'.
-        // Filter using the same suffixes before sorting and paging, keeping
-        // directory navigation and leaving every stored observation intact.
         List<String> conditions = new ArrayList<>();
-        conditions.add("o.folder=1");
         for (String[] type : TYPES) {
             conditions.add("o.needle GLOB ?");
             args.add("*" + type[0]);

@@ -120,12 +120,17 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 message="";busy=true
                 mediaOpen=scope.launch(start=CoroutineStart.UNDISPATCHED){
                     try{
-                        val uri=runInterruptible(Dispatchers.IO){
+                        val (uri,director)=runInterruptible(Dispatchers.IO){
                             val exact=NexusIntegratedResults.uri(applicationContext,file)
-                            require(NexusIntegratedResults.resolve(applicationContext,exact).first==file)
-                            exact
+                            val (current,source)=NexusIntegratedResults.resolve(applicationContext,exact)
+                            require(current==file)
+                            exact to NexusDirectorResultOpen.resolve(applicationContext,file,source)
                         }
                         if(!canOpenRetained())return@launch
+                        if(director!=null){
+                            startActivity(director.intent(this@NexusExecutableResultsActivity))
+                            return@launch
+                        }
                         val title=file.name+"."+file.file.substringAfterLast('.')
                         val mime=if(file.mime=="application/json")"text/plain" else file.mime
                         val resolved=NexusFileOpen.resolveMime(mime,title)
