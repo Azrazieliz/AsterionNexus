@@ -25,6 +25,18 @@ class RemoteOriginalReceiptTest {
             }
         }
     }
+    @Test fun submittedImportKeepsProviderDeadlineInsteadOfPollingTooSoon(){
+        val now=1_000_000L
+        val deadline=now+15*60_000
+        assertEquals(deadline,TeraBoxRemoteOriginals.retryDeadline(now,30_000L,true,true,deadline))
+        assertEquals(deadline,TeraBoxRemoteOriginals.retryDeadline(now,30_000L,false,true,deadline))
+        assertEquals(now+120_000L,TeraBoxRemoteOriginals.retryDeadline(now,0L,true,false,null))
+        assertEquals(now+120_000L,TeraBoxRemoteOriginals.retryDeadline(now,30_000L,true,true,now+60_000L))
+        assertEquals(now+240_000L,TeraBoxRemoteOriginals.retryDeadline(now,240_000L,true,true,now+60_000L))
+        assertEquals(0L,TeraBoxRemoteOriginals.retryDeadline(now,0L,false,false,null))
+        assertEquals(Long.MAX_VALUE,TeraBoxRemoteOriginals.retryDeadline(Long.MAX_VALUE-1,0L,true,false,null))
+    }
+
     @Test fun missingTaskIdRequiresExactUrlAndFolder(){
         assertTrue(TeraBoxRemoteOriginals.matchingTask(records(),null,url,folder))
         assertFalse(TeraBoxRemoteOriginals.matchingTask(records(destination="/Other"),null,url,folder))

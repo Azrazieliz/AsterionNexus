@@ -214,6 +214,20 @@ internal object NexusOnlineFederationPolicy{
         return groups
     }
 
+    /** A one-shot decision is about visible cards, not all the raw hits
+     * behind their category. The union may collapse a distinct publisher
+     * route or enrich a card with another source's preview/credits. Save
+     * only the untouched observation which actually owns the visible card. */
+    fun displayedSuggestionObservations(live:Map<Int,List<NexusUnifiedEntry>>,
+        displayed:Map<Int,List<NexusUnifiedEntry>>):Map<Int,List<NexusUnifiedEntry>> =
+        live.mapValues{(category,observations)->
+            val shown=displayed[category].orEmpty().associateBy{it.web}
+            observations.filter{row->
+                !row.queued&&row.web!=null&&shown[row.web]?.copy(preview=row.preview,
+                    creators=row.creators,sources=row.sources)==row
+            }.distinctBy{it.web}
+        }.filterValues{it.isNotEmpty()}
+
     fun decode(mode:Int,row:JSONObject):NexusUnifiedEntry?{
         val url=row.optString("url")
         if(mode<=2&&RegistrationMedia.pictureResult(url,row.optString("kind"),row.optString("referer")))return null
@@ -511,6 +525,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val displayed by rememberUpdatedState(union)
     val displayedId by rememberUpdatedState(admissionId)
     val retainedRows=union[-1].orEmpty()
+    val keepable=remember(live,union){NexusOnlineFederationPolicy.displayedSuggestionObservations(live,union)}
     val resultCount=union.values.sumOf{it.size}
     val retainedInterrupted=includesRetained&&NexusOnlineFederationPolicy.coverageInterrupted(
         websites.stopped,websites.problem)
@@ -573,7 +588,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             // Take only the current session's independent public responses,
             // never the merged catalogue cards or a previous search.
             key(session,query,mode){
-                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},live.keys){onRoute("Suggestions")}
+                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},keepable,
+                    incomplete=searching||coverageFailures>0||receiptErrors>0||stopped>0){onRoute("Suggestions")}
             }
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))

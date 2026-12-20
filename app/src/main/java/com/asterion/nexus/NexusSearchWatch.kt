@@ -38,7 +38,8 @@ internal fun suggestionHits(category:Int,rows:List<NexusUnifiedEntry>)=rows.asSe
 /** Public queries only. A one-shot receipt is not a recurring grant. */
 @Composable
 internal fun SearchWatchAction(query:String,mode:Int,revision:Int,
-    results:Map<Int,List<NexusUnifiedEntry>>,visibleModes:Set<Int>,onSuggestions:()->Unit){
+    results:Map<Int,List<NexusUnifiedEntry>>,keepable:Map<Int,List<NexusUnifiedEntry>>,incomplete:Boolean,
+    onSuggestions:()->Unit){
     if(!AsterionSearchHub.watchable(query))return
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -49,6 +50,7 @@ internal fun SearchWatchAction(query:String,mode:Int,revision:Int,
     var outside by remember(query,mode){mutableStateOf(false)}
     var error by remember(query,mode){mutableStateOf("")}
     var snapshot by remember(query,mode){mutableStateOf<Map<Int,List<NexusUnifiedEntry>>>(emptyMap())}
+    var snapshotIncomplete by remember(query,mode){mutableStateOf(false)}
     var kept by remember(query,mode){mutableStateOf("")}
     var retry by remember(query,mode){mutableIntStateOf(0)}
     LaunchedEffect(query,mode,revision,retry){
@@ -60,16 +62,18 @@ internal fun SearchWatchAction(query:String,mode:Int,revision:Int,
     }
     val current=watches
     val active=current?.size==modes.size
-    val canKeep=results.any{(category,hits)->category in modes&&category in visibleModes&&hits.isNotEmpty()}
+    val canKeep=keepable.any{(category,hits)->category in modes&&hits.isNotEmpty()}
     TextButton(onClick={
         if(current==null)retry++ else{
-            snapshot=results.filter{(category,hits)->category in modes&&category in visibleModes&&hits.isNotEmpty()}
+            snapshot=keepable.filter{(category,hits)->category in modes&&hits.isNotEmpty()}
+            snapshotIncomplete=incomplete
             kept="";dialog=true
         }
     },enabled=!saving&&(current!=null||error.isNotBlank())){
         Text(when{
             current==null&&error.isNotBlank()->"Retry watch status"
             current==null->"Checking…"
+            active&&canKeep->"Keep or manage"
             active->"Stop watching"
             current.isNotEmpty()->"Watching ${current.size}/${modes.size}"
             canKeep->"Keep or watch"
@@ -120,6 +124,7 @@ internal fun SearchWatchAction(query:String,mode:Int,revision:Int,
         AlertDialog(onDismissRequest={if(!saving)dialog=false},
             title={Text(when{
                 kept.isNotEmpty()->"Suggestions"
+                active&&snapshot.isNotEmpty()->"Keep results or manage watch?"
                 active->"Stop watching?"
                 snapshot.isNotEmpty()->"Keep results or watch?"
                 else->"Watch this search?"
@@ -127,9 +132,10 @@ internal fun SearchWatchAction(query:String,mode:Int,revision:Int,
             text={Column(Modifier.verticalScroll(rememberScrollState())){
                 Text(query,maxLines=3,overflow=TextOverflow.Ellipsis)
                 if(kept.isNotEmpty())Text(kept) else{
-                if(snapshot.isNotEmpty()&&!active){
-                    Text("Save reusable public matches outside connected sites on this phone. No repeat searches or downloads.",fontSize=13.sp)
+                if(snapshot.isNotEmpty()){
+                    Text("Keep reusable matches from the public cards shown. This does not start a search, download, or change a watch.",fontSize=13.sp)
                     Text(snapshot.keys.joinToString(" · "){NexusOnlineFederationPolicy.label(it)},fontSize=12.sp)
+                    if(snapshotIncomplete)Text("Some search results are incomplete. Only the displayed matches can be kept.",fontSize=12.sp)
                     TextButton(onClick=::keepOnce,enabled=!saving){Text("Keep in Suggestions")}
                     HorizontalDivider()
                 }

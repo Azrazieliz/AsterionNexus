@@ -67,6 +67,15 @@ internal object TeraBoxRemoteOriginals {
             "%02x".format(it.toInt() and 255)
         }
     }
+    /** Provider readback cooldowns apply to accepted imports too. Their
+     * independent verification interval must not shorten that deadline. */
+    internal fun retryDeadline(now:Long,backoff:Long,submitted:Boolean,retry:Boolean,provider:Long?):Long{
+        if(!submitted&&!retry)return 0L
+        val delay=if(submitted)maxOf(backoff,120_000L) else backoff
+        val local=if(now>Long.MAX_VALUE-delay)Long.MAX_VALUE else now+delay
+        return maxOf(local,provider?:0L)
+    }
+
     /** A file is not cloud-verified by an HTTP 200 task submission alone. */
     fun matchingTask(records:org.json.JSONObject,
                      expectedId:String?,expectedUrl:String,expectedDestination:String?=null):Boolean {
@@ -539,8 +548,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     // including after exhausted network retries.
                     update(account,job,if(submittedOrUncertain)"SUBMITTED" else if(retry)"QUEUED" else "ERROR",
                         job.taskId,error=if(submittedOrUncertain)"Awaiting remote task verification" else e.message?:e.javaClass.simpleName,
-                        attempt=n,retryAfter=if(submittedOrUncertain)System.currentTimeMillis()+maxOf(backoff,120_000L)
-                            else if(retry)maxOf(System.currentTimeMillis()+backoff,throttle?:0L) else 0L)
+                        attempt=n,retryAfter=TeraBoxRemoteOriginals.retryDeadline(
+                            System.currentTimeMillis(),backoff,submittedOrUncertain,retry,throttle))
                     if(throttle!=null)break
                 }
             }

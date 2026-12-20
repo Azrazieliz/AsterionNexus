@@ -72,6 +72,7 @@ import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runInterruptible
 import java.io.IOException
 import kotlin.math.sqrt
@@ -643,11 +644,11 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean=true,
-                              visibleSlice:NexusImageRegion.Slice?=null){
+                              visibleSlice:NexusImageRegion.Slice?=null,onCloudOriginal:((Uri)->Unit)?=null){
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
         val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
         NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap,
-            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice)
+            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice,onCloudOriginal)
     }
 }
 
@@ -655,12 +656,18 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
 @Composable
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
     preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,
-    feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?){
+    feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?,onCloudOriginal:((Uri)->Unit)?){
     val context=LocalContext.current.applicationContext
     var reload by remember(item.key,item.uri){mutableIntStateOf(0)}
     var recovery by remember(item.key,item.uri){mutableStateOf(false)}
     // Keep the first authorized revision across Retry and viewport changes.
     val originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}
+    val needsHandoff=onCloudOriginal!=null
+    val handoff=remember(item.key,item.uri,needsHandoff){if(needsHandoff)MutableStateFlow<Uri?>(null) else null}
+    val receiveCloudOriginal by rememberUpdatedState(onCloudOriginal)
+    LaunchedEffect(handoff){
+        handoff?.collect{exact->if(exact!=null)receiveCloudOriginal?.invoke(exact)}
+    }
     // Showing a contextual row or metadata must not reopen the remote
     // original. Decode once for the device viewport; layout and region
     // zoom operate on that same verified source.
@@ -674,7 +681,9 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery).also{active=it}
+                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery){
+                    handoff?.value=it
+                }.also{active=it}
             })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
@@ -935,12 +944,12 @@ internal object NexusOriginalImage {
     private val openDecoders=java.util.concurrent.Semaphore(2,true)
     fun decode(context:android.content.Context,uri:Uri,viewport:IntSize,
                pin:NexusViewerOriginalPin=NexusViewerOriginalPin(),deviceImage:NexusObservedDeviceImage?=null,
-               recovery:Boolean=false):Decoded{
+               recovery:Boolean=false,onCloudOriginal:(Uri)->Unit={}):Decoded{
         openDecoders.acquire()
-        try{return open(context,uri,viewport,pin,deviceImage,recovery)}finally{openDecoders.release()}
+        try{return open(context,uri,viewport,pin,deviceImage,recovery,onCloudOriginal)}finally{openDecoders.release()}
     }
     private fun open(context:android.content.Context,uri:Uri,viewport:IntSize,pin:NexusViewerOriginalPin,
-                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean):Decoded{
+                     deviceImage:NexusObservedDeviceImage?,recovery:Boolean,onCloudOriginal:(Uri)->Unit):Decoded{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
             fun confirm(){
@@ -972,7 +981,13 @@ internal object NexusOriginalImage {
             return pin.bind(scope,path,hint,requested,row)
         }
         val selected=current()
-        val revision=selected.revision
+        val revision=selected.qualifiedRevision()
+        val pinnedUri=FgTeraboxDocumentsProvider.uriForAccountSelection(selected.account,revision)
+        if(FgTeraboxDocumentsProvider.revisionForUri(pinnedUri)?.suffix()!=revision.suffix())
+            throw IOException("Selected original has no matching file revision")
+        // View and file actions share the exact same admitted account and
+        // revision, including a checksum first learned by this viewer.
+        onCloudOriginal(pinnedUri)
         fun confirm(){current()}
         val sourceReader=NexusVerifiedImageSource(context,client,selected)
         fun stage(complete:Boolean=false):Decoded{
@@ -1001,10 +1016,6 @@ internal object NexusOriginalImage {
             allowed=true,stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
-        val pinnedUri=if(requested!=null)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(
-            scope,path,revision.size,revision.objectId.toString(),revision.modified)
-        if(FgTeraboxDocumentsProvider.revisionForUri(pinnedUri)?.suffix()!=revision.suffix())
-            throw IOException("Selected original has no matching file revision")
         val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)
         val decoded=try{decode(source,viewport)}catch(failure:IOException){
             if(!bounded||Thread.currentThread().isInterrupted)throw failure

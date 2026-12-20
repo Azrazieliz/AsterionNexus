@@ -292,6 +292,12 @@ class AutomationRecoveryWorker(
         try {
             StandaloneRuntime.initialize(applicationContext)
             val wakeInput = inputData.keyValueMap
+            if (LibraryAutomationWorker.CONTINUATION_GENERATION in wakeInput) {
+                val generation = inputData.getLong(LibraryAutomationWorker.CONTINUATION_GENERATION, -1L)
+                if (generation < 0L) return@withContext Result.success()
+                val recovery = AutomationAdmission.recoverContinuation(applicationContext, generation)
+                return@withContext if (recovery == AutomationAdmission.Outcome.ACTIVE) Result.retry() else Result.success()
+            }
             if (LibraryAutomationWorker.MODEL_WAKE_GENERATION in wakeInput ||
                 LibraryAutomationWorker.MODEL_WAKE_STAMP in wakeInput) {
                 val hold = AutomationStartPolicy.ModelHold(
@@ -475,18 +481,8 @@ class LibraryAutomationWorker(
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
             if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
                 if (catalogueContinuation && imageDecision != AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
-                    val current = StandaloneRuntime.automationProgress()
-                    if (!StandaloneRuntime.updateAutomationStatus(
-                        status = "queued", expectedGeneration = generation,
-                        total = (current["automation_total"] as Number).toInt(),
-                        processed = (current["automation_processed"] as Number).toInt(),
-                        failed = (current["automation_failed"] as Number).toInt(),
-                        review = (current["automation_review"] as Number).toInt(),
-                        skipped = (current["automation_skipped"] as Number).toInt(),
-                        message = "Continuing Library indexing. " + afterCatalogue["message"].toString(),
-                    )) return Result.success()
-                    continuePass(generation, forceAll)
-                    return Result.success()
+                    return continuePass(generation, forceAll,
+                        "Continuing Library indexing. " + afterCatalogue["message"].toString())
                 }
                 return holdForReadiness(afterCatalogue, imageDecision)
             }
@@ -603,9 +599,8 @@ class LibraryAutomationWorker(
                 if(!cataloguePrepared&&catalogueContinuation){
                     // Continue the exact retained metadata cursor now; a
                     // bounded scan slice is not the end of automation.
-                    if (!continuePass(generation, forceAll)) return Result.success()
-                    status("queued","Retained catalogue and image checkpoints saved; continuing incremental discovery.")
-                    return Result.success()
+                    return continuePass(generation, forceAll,
+                        "Retained catalogue and image checkpoints saved; continuing incremental discovery.")
                 }
                 // Discovery must survive even a fully successful pass.
                 scheduleDeferredRecovery(generation)
@@ -619,9 +614,8 @@ class LibraryAutomationWorker(
                     // before calling it a completed pass.
                     if (committedCatalogueDelta()) {
                         if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-                        if (continuePass(generation, forceAll))
-                            status("queued", "New Library metadata is ready. Continuing from saved progress.")
-                        return Result.success()
+                        return continuePass(generation, forceAll,
+                            "New Library metadata is ready. Continuing from saved progress.", total)
                     }
                     // An empty batch and an equal tally are not a durable
                     // end: a commit may add an eligible row just after paging.
@@ -633,9 +627,8 @@ class LibraryAutomationWorker(
                         return Result.success()
                     total = Math.addExact(processed, suffix)
                     if (suffix > 0) {
-                        if (continuePass(generation, forceAll))
-                            status("queued", "Catalogue changed. Continuing with $suffix eligible originals.")
-                        return Result.success()
+                        return continuePass(generation, forceAll,
+                            "Catalogue changed. Continuing with $suffix eligible originals.", total)
                     }
                 }
                 val remaining=if(cataloguePrepared && failed==0 && skipped==0)
@@ -866,9 +859,8 @@ class LibraryAutomationWorker(
             } else {
                 // Chain a bounded continuation. Each WorkRequest runs for a short
                 // timeslice; WorkManager persists the chain across app process death.
-                if (!continuePass(generation, forceAll)) return Result.success()
-                status("running", "Checkpoint saved at $processed / $total; next automation batch queued.")
-                Result.success()
+                continuePass(generation, forceAll,
+                    "Checkpoint saved at $processed / $total; next automation batch queued.", total)
             }
         }.getOrElse { error ->
             if (error is CancellationException) throw error
@@ -907,15 +899,40 @@ class LibraryAutomationWorker(
         }
     }
 
-    private fun continuePass(generation: Long, forceAll: Boolean): Boolean {
-        val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-            .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation))
-            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30L, java.util.concurrent.TimeUnit.SECONDS)
+    private fun continuePass(generation: Long, forceAll: Boolean, confirmedMessage: String, total: Int? = null): Result {
+        if (isStopped || !StandaloneRuntime.retainAutomationContinuation(generation, total,
+                "Core checkpoint saved; checking Android’s next batch.")) return Result.success()
+        val handoff = AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll)
+        if (handoff == AutomationAdmission.Continuation.SUPERSEDED) return Result.success()
+        val message = if (handoff == AutomationAdmission.Continuation.CONFIRMED) confirmedMessage
+            else "Android did not confirm the next batch. Core will check again from saved progress."
+        // The pre-enqueue checkpoint is authoritative. A failed cosmetic
+        // update after dispatch must not retry or fail this predecessor.
+        val current = runCatching { StandaloneRuntime.retainAutomationContinuation(generation, total, message) }
+            .getOrElse {
+                Log.w("AsterionAutomation", "Core continuation notice could not be updated; checkpoint retained.", it)
+                true
+            }
+        if (current && handoff == AutomationAdmission.Continuation.UNCONFIRMED) {
+            // Watchdog is still registered if this fast check cannot be
+            // persisted. The check never appends or assumes absence.
+            runCatching { requestContinuationRecovery(generation) }
+                .onFailure { Log.w("AsterionAutomation", "Fast Core handoff recovery deferred.", it) }
+        }
+        // This releases the predecessor, not the saved Core pass. RETRY
+        // or FAILURE here can strand an already appended child behind it.
+        return Result.success()
+    }
+
+    private fun requestContinuationRecovery(generation: Long) {
+        val recovery = OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
+            .setInputData(workDataOf(CONTINUATION_GENERATION to generation))
+            .setInitialDelay(1L, java.util.concurrent.TimeUnit.SECONDS)
+            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10L, java.util.concurrent.TimeUnit.SECONDS)
             .build()
-        return StandaloneRuntime.registerAutomationWork(generation) {
+        StandaloneRuntime.registerAutomationWork(generation) {
             WorkManager.getInstance(applicationContext).enqueueUniqueWork(
-                UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next,
-            ).result.get()
+                "asterion_core_verify_continuation_${generation}_$id", ExistingWorkPolicy.KEEP, recovery)
         }
     }
 
@@ -1034,6 +1051,7 @@ class LibraryAutomationWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
         }
+        internal const val CONTINUATION_GENERATION = "core_retained_continuation_generation"
         internal const val MODEL_WAKE_GENERATION = "core_ready_model_generation"
         internal const val MODEL_WAKE_STAMP = "core_ready_model_wait_stamp"
 

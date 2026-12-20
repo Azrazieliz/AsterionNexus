@@ -1459,22 +1459,27 @@ internal object NexusCorpusInventory{
                     val backing=registry.corpusEvictedLocation(item)
                         ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","No original backing")
                     val client=FgTeraboxClient.forScope(c,backing.account)
-                    // The recorded backing is only an identity pin. Its old
-                    // provider checksum is not a new verification of bytes.
+                    // The receipt is identity, not a new byte proof. Read
+                    // and compare both digests under one live revision.
+                    var pinned:FgCloudRevision.Selection?=null
                     fun boundary(){
                         scope(c,p,get(db,i.id))
                         val current=registry.corpusEvictedLocation(registered(c,e))
                         P.require(current!=null&&current.account==backing.account&&current.fsId==backing.fsId&&
                             current.path==backing.path&&current.length==backing.length&&current.md5==backing.md5&&
-                            current.sha256==item.sha256,"STALE","Registered cloud backing changed")
+                            current.length==item.length&&current.sha256==item.sha256,"STALE","Registered cloud backing changed")
                         client.requireScope(backing.account)
-                        val actual=NexusCloudOperations.inspect(c,backing.account,backing.path)
-                        P.require(actual.fsId==backing.fsId&&actual.bytes==backing.length&&actual.md5==backing.md5&&
-                            backing.length==item.length,"STALE","Registered cloud original changed")
+                        val details=client.selectedFileDetails(backing.path)
+                        pinned=NexusCloudObservation.retainedRevision(backing.path,backing.fsId,backing.length,
+                            backing.md5,details,pinned)
+                            ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","TeraBox original revision clock unavailable")
+                        client.requireScope(backing.account)
                     }
-                    NexusRegisteredOriginalVerifier.verify(item.length,item.sha256,backing.md5,stopped,
-                        {client.openRangeStream(backing.path,0,backing.length)},
-                        {client.requireScope(backing.account)},::boundary)
+                    NexusRegisteredOriginalVerifier.verifyCloud(item.length,item.sha256,backing.md5,stopped,{complete->
+                        val revision=checkNotNull(pinned)
+                        if(complete)client.openCompleteVerificationStream(revision.path,revision)
+                        else client.openVerificationStream(revision.path,revision.size,revision)
+                    },{client.requireScope(backing.account)},::boundary)
                 }
                 registered(c,e);item.sha256
             }else{

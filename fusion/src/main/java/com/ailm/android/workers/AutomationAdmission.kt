@@ -1,6 +1,7 @@
 package com.ailm.android.workers
 
 import android.content.Context
+import android.util.Log
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -114,6 +115,38 @@ internal object AutomationAdmission {
         enqueueConfirmed(app, generation, policy.forceAll)
     }
 
+    /** Only the exact retained pass may be restored after an uncertain
+     * handoff. A failed queue read is not proof of no Android worker. */
+    suspend fun recoverContinuation(context: Context, expected: Long): Outcome = StandaloneRuntime.withAutomationAdmission {
+        fun pending(): Map<String, Any>? = StandaloneRuntime.automationProgress().takeIf {
+            it["automation_generation"] == expected && it["automation_status"] in setOf("queued", "running") &&
+                !StandaloneRuntime.automationPauseRequested()
+        }
+        if (pending() == null) return@withAutomationAdmission Outcome.SUPERSEDED
+        val live = active(context)
+        val current = pending() ?: return@withAutomationAdmission Outcome.SUPERSEDED
+        if (live) return@withAutomationAdmission Outcome.ACTIVE
+        restoreLostWorker(context.applicationContext, expected, current, StandaloneRuntime.automationCheckpoint())
+    }
+
+    enum class Continuation { CONFIRMED, UNCONFIRMED, SUPERSEDED }
+
+    fun appendCurrentPass(context: Context, generation: Long, forceAll: Boolean): Continuation = try {
+        when (enqueueConfirmed(context, generation, forceAll, policy = ExistingWorkPolicy.APPEND_OR_REPLACE)) {
+            Outcome.QUEUED -> Continuation.CONFIRMED
+            Outcome.SUPERSEDED -> Continuation.SUPERSEDED
+            else -> Continuation.UNCONFIRMED
+        }
+    } catch (failure: Exception) {
+        if (failure is java.util.concurrent.CancellationException) throw failure
+        if (failure is InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw java.util.concurrent.CancellationException("Core continuation interrupted").apply { initCause(failure) }
+        }
+        Log.w("AsterionAutomation", "Android did not confirm Core’s continuation: ${failure.javaClass.simpleName}")
+        if (StandaloneRuntime.automationRunIsCurrent(generation)) Continuation.UNCONFIRMED else Continuation.SUPERSEDED
+    }
+
     /** Caller owns the admission mutex and positively observed no live
      * work. Never use a missing flag, an inferred scope or a new generation
      * to reconstruct the absent job. */
@@ -185,7 +218,11 @@ internal object AutomationAdmission {
         val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
             .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to forceAll,
                 LibraryAutomationWorker.GENERATION_KEY to generation))
-            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS).apply { if (tag != null) addTag(tag) }.build()
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS).apply {
+                if (tag != null) addTag(tag)
+                if (policy == ExistingWorkPolicy.APPEND_OR_REPLACE)
+                    setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
+            }.build()
         // KEEP can acknowledge another job without persisting ours. An
         // uncertain acknowledgment never causes an automatic second enqueue.
         fun propagateCancellation(failure: Exception) {
@@ -222,7 +259,8 @@ internal object AutomationAdmission {
             throw IllegalStateException("Android did not confirm Core’s job. Your saved pass was preserved.", ackFailure)
         // This also clears a stale paused notice when a watchdog confirms
         // the worker after a prior Resume's acknowledgment was unavailable.
-        if (!StandaloneRuntime.finishAutomationControl(generation) {
+        if (policy != ExistingWorkPolicy.APPEND_OR_REPLACE &&
+            !StandaloneRuntime.finishAutomationControl(generation) {
                 AutomationNotificationReceiver.dismissPausedNotification(app)
             }) return Outcome.SUPERSEDED
         return Outcome.QUEUED
