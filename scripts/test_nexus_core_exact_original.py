@@ -12,6 +12,7 @@ ORDER = (RUNTIME / "runtime/FusionArtworkOrder.kt").read_text()
 POLICY = (RUNTIME / "runtime/AutomationSourcePolicy.kt").read_text()
 COMPLETION = (RUNTIME / "runtime/CoreAutomationCompletionStore.kt").read_text()
 WORKER = (RUNTIME / "workers/SetupWorkers.kt").read_text()
+ADMISSION = (RUNTIME / "workers/AutomationAdmission.kt").read_text()
 
 
 def capture(pattern, text):
@@ -200,6 +201,30 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertLess(attempt.index("throw database"), attempt.index("recordAutomationException("))
         self.assertIn('if (stored == -1L) throw SQLiteException("Could not persist artwork processing outcome.")',
                       RESOLUTION)
+
+    def test_source_wait_uses_the_exact_delayed_child_without_blocking_owner_control(self):
+        wait = WORKER.split("suspend fun waitForSource(", 1)[1].split("suspend fun finishRun(", 1)[0]
+        self.assertLess(wait.index('status("queued"'), wait.index("runInterruptible(Dispatchers.IO)"))
+        self.assertLess(wait.index("retryAtMs = sourceRetryAt"), wait.index("appendCurrentPass("))
+        self.assertIn("appendCurrentPass(applicationContext, generation, forceAll, delayMillis", wait)
+        self.assertIn("sourceWaitStreak = if (cloudHold) streak + 1 else 0", wait)
+        after_dispatch = wait.split("appendCurrentPass(", 1)[1]
+        self.assertNotIn("Result.retry()", after_dispatch)
+        self.assertIn("requestContinuationRecovery(generation)", after_dispatch)
+        self.assertNotIn("registerAutomationWork", wait)
+        self.assertNotIn("enqueueUniqueWork", wait)
+        exact = ADMISSION.split("private fun enqueueConfirmed(", 1)[1]
+        self.assertIn("setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)", exact)
+        self.assertIn("input.putInt(LibraryAutomationWorker.SOURCE_WAIT_STREAK, sourceWaitStreak)", exact)
+        self.assertLess(exact.index("}) return Outcome.SUPERSEDED"),
+                        exact.index("checkNotNull(operation).result.get("))
+        self.assertIn("getWorkInfoById(request.id)", exact)
+        self.assertIn("persisted.id != request.id", exact)
+        notice = SOURCE.split("internal fun updateAutomationSourceWaitNotice(", 1)[1].split("    /**", 1)[0]
+        self.assertIn("automationRuns.mutate(expected)", notice)
+        self.assertIn("waitingReason(automationProgress()) != reason", notice)
+        self.assertEqual(notice.count(".put"), 1)
+        self.assertIn(".putString(AUTOMATION_MESSAGE_KEY, message)", notice)
 
     def test_native_queue_drain_stays_in_the_worker_cancellation_scope(self):
         manager = (RUNTIME / "runtime/ai/LocalAiManager.kt").read_text()

@@ -3895,6 +3895,21 @@ object StandaloneRuntime {
         }
     }
 
+    /** WorkManager receipts only change the notice, never the saved source
+     * wait, its retry stamp/deadline, or either image cursor. */
+    internal fun updateAutomationSourceWaitNotice(expected: Long, reason: String, message: String): Boolean {
+        ensureInitialized()
+        var sameWait = false
+        return automationRuns.mutate(expected) {
+            if (AutomationSourcePolicy.waitingReason(automationProgress()) != reason) return@mutate
+            val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+            check(prefs.edit().putString(AUTOMATION_MESSAGE_KEY, message).commit()) {
+                "Could not update the automation source wait notice."
+            }
+            sameWait = true
+        } && sameWait
+    }
+
     /** Hold an invalid page without changing either cursor, inferred
      * scope, or prior image results. Never overwrite an owner control. */
     internal fun holdUnverifiedAutomationScope(expectedGeneration: Long): Boolean {
