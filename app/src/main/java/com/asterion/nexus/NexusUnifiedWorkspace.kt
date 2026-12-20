@@ -1430,6 +1430,22 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
         return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued,
         recordedOrigin=source,indexedPublisher=item.indexedPublisher)
+    // A public image/video may already be imported in the selected TeraBox
+    // account. Never start the parallel Android/provider path on reselection.
+    val genericMedia=when{
+        area=="ARTWORK"&&plan==NexusProviderDispatch.Route.PUBLIC_FILE->"images"
+        area=="VIDEOS"&&plan==NexusProviderDispatch.Route.WEB_VIDEO->"videos"
+        else->null
+    }
+    if(genericMedia!=null&&AsterionSearchHub.stablePublicLink(url)){
+        val account=NexusCloudPublication.directDestination(activity)
+        if(account!=null){
+            val existing=com.azrael.pixivdumpsync.TeraBoxRemoteQueue(activity).use{cloudQueue->
+                cloudQueue.reopenTrackedSelection(activity.applicationContext,url,genericMedia,account)
+            }
+            if(existing!=null)return existing.detail
+        }
+    }
     when(plan){
         NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."
         NexusProviderDispatch.Route.TORRENT->{

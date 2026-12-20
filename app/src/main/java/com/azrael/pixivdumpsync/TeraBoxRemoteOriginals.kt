@@ -174,6 +174,67 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 " AND account_scope=? AND account_scope<>'' LIMIT 1",
             arrayOf(id,account)).use{it.moveToFirst()}
     }
+    internal enum class Reselection(val detail:String){
+        IN_LIBRARY("The exact original is already in Library"),
+        TRACKED("The same original is already tracked in Downloads"),
+        DIFFERENT_ROUTE("The original is already tracked for a different folder in this account. Check Downloads"),
+        UNAVAILABLE("The exact retained TeraBox original couldn’t be reopened. Check the original account in Downloads")
+    }
+    private data class PriorSelection(val state:String,val category:String,val filename:String,val destination:String,
+                                      val path:String?,val size:Long,val fsId:Long,val modified:Long,
+                                      val md5:String?,val browser:String?)
+    private val reuseLookup="""SELECT state,category,filename,destination,remote_path,remote_size,
+        remote_fs_id,remote_modified,remote_md5,remote_browser_scope FROM remote_originals
+        WHERE id=? AND account_scope=? AND account_scope<>'' AND state!='CANCELLED' LIMIT 1"""
+    private fun priorSelection(id:String,account:String):PriorSelection?=
+        readableDatabase.rawQuery(reuseLookup,arrayOf(id,account)).use{c->
+            if(!c.moveToFirst())null else PriorSelection(c.getString(0),c.getString(1),c.getString(2),
+                c.getString(3),c.getString(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getString(8),c.getString(9))
+        }
+
+    /** The selected URL may already have travelled through direct TeraBox
+     * import rather than Android staging. Do not treat another account,
+     * same filename or same digest as its prior request. An accepted or
+     * unavailable exact row is not permission to start a second transfer. */
+    internal fun reopenTrackedSelection(ctx:Context,url:String,category:String,uploadScope:String):Reselection?{
+        if(category !in setOf("images","videos")||uploadScope.isBlank()||
+            !TeraBoxRemoteOriginals.verifiedPublicFileLink(url))return null
+        val id=TeraBoxRemoteOriginals.identity(url)
+        val record=priorSelection(id,uploadScope)?:return null
+        return try{
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Download selection interrupted")
+            val lease=NduSettings.uploadAccounts(ctx).singleOrNull{it.scope==uploadScope}
+                ?:return Reselection.UNAVAILABLE
+            val wanted=com.asterion.nexus.NexusPublicationFolders.configuredForJob(ctx,uploadScope,category)
+            if(record.category!=category||record.filename!=TeraBoxRemoteOriginals.safeName(url)||
+                (wanted!=null&&record.destination.isNotBlank()&&wanted!=record.destination))
+                return Reselection.DIFFERENT_ROUTE
+            if(record.state!="VERIFIED")return Reselection.TRACKED
+            val revision=NduRemoteImportProof.retained(lease.browserScope,record.browser,
+                record.path,record.size,record.fsId,record.modified,record.md5)
+                ?:return Reselection.UNAVAILABLE
+            check(record.destination.isNotBlank()&&revision.path==record.destination+"/"+record.filename)
+            val cloud=FgTeraboxClient.forScope(ctx,lease.browserScope)
+            cloud.requireScope(lease.browserScope)
+            check(cloud.sameAuthorizedSession(lease.browserScope,lease.token))
+            revision.requireDetails(cloud.selectedFileDetails(revision.path))
+            val bytes=minOf(4096L,revision.size).toInt()
+            check(cloud.readRange(revision.path,0L,bytes,revision.size,revision).size==bytes)
+            revision.requireDetails(cloud.selectedFileDetails(revision.path))
+            check(cloud.sameAuthorizedSession(lease.browserScope,lease.token)&&
+                NduSettings.stillAuthorized(ctx,lease)&&
+                com.asterion.nexus.NexusCloudPublication.directDestination(ctx)==uploadScope)
+            check(priorSelection(id,uploadScope)==record)
+            Reselection.IN_LIBRARY
+        }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
+        catch(cancel:InterruptedException){throw cancel}
+        catch(cancel:java.io.InterruptedIOException){
+            if(Thread.currentThread().isInterrupted)throw cancel
+            Reselection.UNAVAILABLE
+        }
+        catch(_:Exception){Reselection.UNAVAILABLE}
+    }
+
     fun recent(limit:Int=100):List<Display> = listForDownloads(emptyList(),limit)
     fun listForDownloads(states:List<String>,limit:Int):List<Display>{
         val scopes=visibleScopes()

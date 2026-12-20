@@ -4,6 +4,7 @@ import re
 import sqlite3
 import struct
 import unittest
+import unicodedata
 
 RUNTIME = pathlib.Path(__file__).resolve().parents[1] / "fusion/src/main/java/com/ailm/android/runtime"
 SOURCE = (RUNTIME / "FusionVisualSearchIndex.kt").read_text()
@@ -37,6 +38,7 @@ class VisualIndexTest(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
+        self.db.create_function("nexus_collection_fold",1,lambda text: unicodedata.normalize("NFKC",text or "").lower())
         for ddl in re.findall(r'db.execSQL\("""(CREATE TABLE .*?)"""\)', CATALOGUE, re.S):
             self.db.execute(ddl)
         self.db.executescript("""
@@ -47,6 +49,11 @@ class VisualIndexTest(unittest.TestCase):
                 source_modified_ms INTEGER,updated_at_ms INTEGER);
             CREATE TABLE fusion_visual_feature_cache(image_id INTEGER,subject_index INTEGER,source_hash TEXT,encoder_hash TEXT,
                 feature BLOB,updated_ms INTEGER,PRIMARY KEY(image_id,subject_index));
+            CREATE TABLE fusion_tags(tag_id TEXT PRIMARY KEY,canonical_name TEXT);
+            CREATE TABLE fusion_tag_aliases(tag_id TEXT,alias_value TEXT);
+            CREATE TABLE fusion_image_canonical_tags(image_id INTEGER,tag_id TEXT,tag_scope TEXT,source TEXT,confidence REAL);
+            CREATE TABLE fusion_automation_state(image_id INTEGER,state TEXT,pipeline_complete INTEGER,
+                needs_review INTEGER,source_modified_at_ms INTEGER);
             CREATE TABLE fusion_visual_search_index(image_id INTEGER PRIMARY KEY,source_hash TEXT,encoder_hash TEXT,
                 feature BLOB,updated_ms INTEGER);
         """)
@@ -110,6 +117,45 @@ class VisualIndexTest(unittest.TestCase):
         self.assertIsNone(self.read(21))
         self.assertEqual(self.read(22),(SHA,A,300))
         self.assertIsNone(self.read(23))
+
+    def test_exact_saved_tag_search_feeds_the_eligible_visual_reference_picker(self):
+        self.db.executescript("""
+            INSERT INTO fusion_tags VALUES('tag-1','Café'),('tag-2','Café scenery'),('tag-3','Tea');
+            INSERT INTO fusion_tag_aliases VALUES('tag-1','Café alias'),('tag-3','Past label');
+            INSERT INTO library_folders VALUES('disabled',0);
+        """)
+        for item in range(1,38):
+            folder="disabled" if item==6 else "eligible"
+            self.original(item,folder=folder)
+            self.publish(item,source=REPLACED if item==7 else SHA)
+            tag="tag-2" if item==8 else "tag-1"
+            scope="character_reference" if item==4 else "image"
+            source="automatic" if item in (2,3,5) else "manual"
+            self.db.execute("INSERT INTO fusion_image_canonical_tags VALUES(?,?,?,?,?)",
+                (item,tag,scope,source,0.64 if item==5 else 0.9))
+            if source=="automatic":
+                self.db.execute("INSERT INTO fusion_automation_state VALUES(?,'complete',1,0,?)",
+                    (item,100 if item==3 else 101))
+        tagged=field("tagged").strip()
+        def find(term,edge,last=False,limit=6):
+            direction="<" if last else ">"
+            order="DESC" if last else "ASC"
+            return [row[0] for row in self.db.execute(
+                "SELECT s.image_id "+ELIGIBLE+" AND "+tagged+
+                f" AND s.image_id {direction} ? ORDER BY s.image_id {order} LIMIT ?",
+                (term,term,term,edge,limit))]
+        self.assertEqual(find("café",0),[1,2,9,10,11,12])
+        self.assertEqual(find("café alias",12),list(range(13,19)))
+        self.assertEqual(find("café",13,True),[12,11,10,9,2,1])
+        self.assertEqual(find("tag-1",30,limit=40),list(range(31,38)))
+        self.assertEqual(find("caf",0),[])
+        self.assertEqual(find("café scenery",0),[8])
+        self.assertEqual(find("past label",0),[])
+        self.db.execute("UPDATE fusion_tags SET canonical_name='Updated' WHERE tag_id='tag-1'")
+        self.assertEqual(find("café",0),[])
+        self.assertEqual(find("updated",0),[1,2,9,10,11,12])
+        # Exact filename routing must not fall through to tag membership.
+        self.assertIn('if(tag!=null)return tagIds(tag,edge,backwards,count)',SOURCE)
 
     def test_recovery_keyset_reaches_later_exact_rows(self):
         for item in range(1,132):
