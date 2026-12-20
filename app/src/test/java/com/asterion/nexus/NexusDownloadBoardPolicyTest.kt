@@ -60,6 +60,25 @@ class NexusDownloadBoardPolicyTest {
             assertEquals(page.rows(filter).size, page.count(filter))
     }
 
+    @Test fun verifiedAcquisitionPublicationRecoversAnOtherwiseMissingDownloadWithoutDuplicates(){
+        val recent=Status("native","DONE",originalLocations=setOf(8L))
+        val basedOnNative=Status("saved-existing","DONE",storageStage=true,hasAction=true,
+            downloadReceipt=22L,originalLocations=setOf(8L),acquisitionPublication=true)
+        val recovered=Status("saved-standalone","DONE",storageStage=true,
+            downloadReceipt=23L,originalLocations=setOf(9L),acquisitionPublication=true)
+        val gallery=Status("gallery","DONE",downloadReceipt=24L)
+        val gallerySave=Status("gallery-outbox","DONE",storageStage=true,
+            downloadReceipt=24L,originalLocations=setOf(12L),acquisitionPublication=true)
+        val manual=Status("manual","DONE",storageStage=true,downloadReceipt=90L)
+        val unknown=Status("unknown","HELD",storageStage=true,
+            downloadReceipt=26L,originalLocations=setOf(31L),acquisitionPublication=true)
+        val page=snapshot(basedOnNative,recovered,manual,recent,gallery,gallerySave,unknown)
+        assertEquals(listOf(recovered,recent,gallery),page.rows("Downloaded"))
+        assertEquals(listOf(basedOnNative,unknown),page.rows("Needs action"))
+        assertTrue(page.rows("Board").isEmpty())
+        assertEquals(listOf(recovered),snapshot(recovered).rows("Downloaded"))
+    }
+
     @Test fun unavailableReadNeverBecomesAFreshEmptyBoard() {
         val initial = NexusDownloadBoardPolicy.empty<Status>()
         assertFalse(initial.loaded)
