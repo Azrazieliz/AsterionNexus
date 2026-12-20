@@ -160,11 +160,11 @@ object DirectDownloadTracker {
                 // visible and manually recoverable, not vanish from Downloads.
                 val newlyEnqueued=job.created>0L && now>=job.created &&
                     now-job.created<60_000L
-                if(newlyEnqueued && previous!="STALLED" && previous!="MISSING")
+                if(newlyEnqueued && previous!="STALLED" && previous!="MISSING" &&
+                    !DirectRetryPolicy.retainsReceivedOriginal(previous))
                     State(job,DownloadManager.STATUS_PENDING,0L,-1L,0,null)
                 else {
-                    if(previous!="STALLED" && previous!="MISSING"&&previous!="SELECT_DESTINATION"&&previous!="CLEANUP_RETRY")
-                        OriginalReceiptState.set(c,job.id,"MISSING")
+                    OriginalReceiptState.markMissing(c,job.id,previous)
                     State(job,DownloadManager.STATUS_FAILED,0L,-1L,
                         DownloadManager.ERROR_UNKNOWN,null)
                 }
@@ -187,10 +187,13 @@ object DirectDownloadTracker {
                 " · "+(100L*item.bytes/item.total).toInt().coerceIn(0,100)+"%"
                 else ""
             val receipt=OriginalReceiptState.get(a,item.job.id)
-            val label=when(item.status){
+            val retainedOriginal=DirectRetryPolicy.retainsReceivedOriginal(receipt)
+            val label=if(retainedOriginal){
+                if(receipt=="READ_RETRY")"Android file unavailable · retry verification"
+                else "Original received and verified · retry saving"
+            }else when(item.status){
                 DownloadManager.STATUS_SUCCESSFUL->when{
                     receipt=="INVALID"->"Invalid file · check source and retry"
-                    receipt=="READ_RETRY"->"Android file unavailable · retry verification"
                     item.job.requiresPublication->"Original received · awaiting TeraBox publication"
                     receipt=="VERIFIED"->"Saved original"
                     else->"Transfer finished · verifying original"
@@ -213,11 +216,11 @@ object DirectDownloadTracker {
             // referer and dedup claim. Expose its real recovery operation in
             // Downloads instead of leaving failed/stalled rows as dead ends.
             if(receipt!="NEEDS_GALLERY" &&
-                (item.status==DownloadManager.STATUS_FAILED ||
+                (retainedOriginal||item.status==DownloadManager.STATUS_FAILED ||
                  (item.status==DownloadManager.STATUS_SUCCESSFUL &&
-                    receipt in setOf("INVALID","READ_RETRY","STORAGE_RETRY","CLEANUP_RETRY")))) {
-                card.addView(ui.action(a,"RETRY DOWNLOAD",false){
-                    val scheduled=DirectDownloadRetry.retryNow(a,item.job.id)
+                    receipt in setOf("INVALID","CLEANUP_RETRY")))) {
+                card.addView(ui.action(a,if(retainedOriginal)"RECHECK ORIGINAL" else "RETRY DOWNLOAD",false){
+                    val scheduled=DirectDownloadRetry.retryNow(a,item.job.id,localOnly=retainedOriginal)
                     Toast.makeText(a,if(scheduled)
                         "Retry requested · original will be rechecked"
                     else "Retry unavailable · check account or source access",

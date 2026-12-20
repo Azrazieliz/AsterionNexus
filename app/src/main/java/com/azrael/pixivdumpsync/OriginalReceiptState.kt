@@ -10,11 +10,17 @@ internal object OriginalReceiptState {
     fun get(context:Context,id:Long):String =
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .getString(key(id),"UNVERIFIED").orEmpty()
-    fun set(context:Context,id:Long,state:String){
+    @Synchronized fun set(context:Context,id:Long,state:String){
         require(state in setOf("VERIFIED","INVALID","UNVERIFIED","STALLED","MISSING",
             "NEEDS_GALLERY","DISMISSED","READ_RETRY","STORAGE_RETRY","SELECT_DESTINATION","CLEANUP_RETRY"))
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().putString(key(id),state).apply()
+    }
+    /** A metadata query that omits an ID is not a new verdict on its bytes. */
+    @Synchronized internal fun markMissing(context:Context,id:Long,shown:String){
+        if(get(context,id)!=shown||DirectRetryPolicy.retainsReceivedOriginal(shown)||
+            shown in setOf("VERIFIED","STAGED","DISMISSED","STALLED","MISSING","SELECT_DESTINATION","CLEANUP_RETRY"))return
+        set(context,id,"MISSING")
     }
     private fun retryKey(id:Long)="retry-requirement:"+id
 
@@ -34,7 +40,7 @@ internal object OriginalReceiptState {
     }
 
     private fun proof(id:Long)="handoff:"+id
-    fun recordStaged(context:Context,id:Long,saved:DirectPublicationHandoff){
+    @Synchronized fun recordStaged(context:Context,id:Long,saved:DirectPublicationHandoff){
         check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit()
             .putString(proof(id),saved.encode()).putString(key(id),"STAGED").remove(retryKey(id)).commit()){
                 "Temporary original handoff could not be saved"}
@@ -43,7 +49,7 @@ internal object OriginalReceiptState {
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE).getString(proof(id),null)
             ?.let(DirectPublicationHandoff::decode)
 
-    fun clear(context:Context,id:Long){
+    @Synchronized fun clear(context:Context,id:Long){
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().remove(key(id)).remove(proof(id)).remove(retryKey(id)).apply()
     }

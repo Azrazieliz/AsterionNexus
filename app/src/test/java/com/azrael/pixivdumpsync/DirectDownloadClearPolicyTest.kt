@@ -14,6 +14,9 @@ class DirectDownloadClearPolicyTest {
                 DownloadManager.STATUS_RUNNING,DownloadManager.STATUS_PAUSED)){
             assertFalse(DirectDownloadClearPolicy.mayAcknowledge(status,"INVALID"))
         }
+        for(receipt in listOf("READ_RETRY","STORAGE_RETRY")){
+            assertFalse(DirectDownloadClearPolicy.mayAcknowledge(DownloadManager.STATUS_FAILED,receipt))
+        }
         assertFalse(DirectDownloadClearPolicy.mayAcknowledge(
             DownloadManager.STATUS_SUCCESSFUL,"VERIFIED"))
         assertFalse(DirectDownloadClearPolicy.mayAcknowledge(

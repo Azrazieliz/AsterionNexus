@@ -31,6 +31,14 @@ internal object DirectRetryPolicy {
                                            now:Long,manual:Boolean):Boolean=
         !receipt.valid&&!receipt.retryRead&&(manual||(!receipt.accessPage&&attempts<2&&now>=after))
 
+    internal fun retainsReceivedOriginal(receipt:String):Boolean=
+        receipt=="READ_RETRY"||receipt=="STORAGE_RETRY"
+
+    /** A local verification action never authorizes a replacement GET, even
+     * if the exact Android row momentarily disappears or its state changes. */
+    internal fun mayReplace(receipt:String,localOnly:Boolean):Boolean=
+        !localOnly&&!retainsReceivedOriginal(receipt)
+
     internal fun replacementAttemptBase(previous:Int,manual:Boolean):Int =
         if(manual)0 else previous
 

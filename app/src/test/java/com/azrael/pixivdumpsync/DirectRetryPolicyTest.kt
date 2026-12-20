@@ -53,6 +53,20 @@ class DirectRetryPolicyTest {
         assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(null,false))
     }
 
+    @Test fun completedOriginalReadOrSaveRetriesCannotBecomeReplacementRequests() {
+        for(receipt in listOf("READ_RETRY","STORAGE_RETRY")){
+            assertTrue(DirectRetryPolicy.retainsReceivedOriginal(receipt))
+            assertFalse(DirectRetryPolicy.mayReplace(receipt,false))
+            assertFalse(DirectRetryPolicy.mayReplace(receipt,true))
+        }
+        // Between clicking "Recheck" and running, the exact row may go
+        // missing or another check may set INVALID. The action stays local.
+        for(receipt in listOf("MISSING","INVALID","UNVERIFIED","STALLED")){
+            assertFalse(DirectRetryPolicy.mayReplace(receipt,true))
+            assertTrue(DirectRetryPolicy.mayReplace(receipt,false))
+        }
+    }
+
     @Test fun manualBudgetStartsOnlyOnTheReplacement() {
         assertEquals(0,DirectRetryPolicy.replacementAttemptBase(4,true))
         assertEquals(4,DirectRetryPolicy.replacementAttemptBase(4,false))
