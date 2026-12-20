@@ -40,4 +40,19 @@ manifest = ElementTree.parse(root / "app/src/main/AndroidManifest.xml").getroot(
 prefix = "{http://schemas.android.com/apk/res/android}"
 entry = next(a for a in manifest.findall('.//activity') if a.get(prefix + 'name') == 'com.asterion.nexus.NexusExecutableLearningActivity')
 assert entry.get(prefix + 'exported') == 'false'
-print("Library Train opens installed local-original study review without approval or execution")
+# Next-page navigation must not become an approval, source grant, or
+# a second worker. Confirming a later page still uses the normal prompt.
+following = presentation.split('fun reviewFollowingGroup(', 1)[1].split('fun reviewSameGroup(', 1)[0]
+assert 'review!=null || draft.olderPage!==cursor || cursor.profile!=profile || loadError' in following
+assert 'NexusLibraryLearningApproval.older(app,cursor,check)' in following
+assert 'draft.clearOlderPage(cursor)' in following
+assert following.index('check.throwIfCanceled()') < following.index('draft.openedOlderPage(cursor,next)')
+assert all(action not in following for action in ('approve(', 'begin(', 'advance(', 'requireActive(', 'resolveOriginal('))
+assert '"The next group needs its own approval and has a separate checkpoint."' in presentation
+confirmed = presentation.split('val exact = checked.withSelected(selectedIds)', 1)[1].split('Approve revised group', 1)[0]
+assert confirmed.index('NexusLibraryLearningApproval.approve(host, exact, check)') < confirmed.index('draft.approvalSaved(checked)')
+assert 'Cancel review' in presentation
+cursor = (src / 'NexusLibraryReviewCursor.kt').read_text()
+assert all(forbidden not in cursor.split('internal class NexusLibraryReviewCursor(', 1)[1]
+           for forbidden in ('Approval', 'Pin', 'Uri', 'sha256', 'job', 'signature'))
+print("Library Train opens local-original review and continues older groups without granting approval or execution")

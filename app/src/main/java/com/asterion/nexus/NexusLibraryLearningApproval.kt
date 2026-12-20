@@ -60,7 +60,9 @@ internal object NexusLibraryLearningApproval {
     private fun sha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(java.util.Locale.ROOT,it.toInt() and 255) }
 
-    class Unavailable(message: String) : IllegalStateException(message)
+    open class Unavailable(message: String) : IllegalStateException(message)
+
+    class CatalogueChanged:Unavailable("Library changed during review. Start again from the newest originals.")
 
     enum class Profile(val code: String, val label: String, val objective: String, val format: String,
                        val mime: Set<String>, val maximumSourceBytes: Long, val minimumSourceBytes: Long = 1L) {
@@ -119,6 +121,9 @@ internal object NexusLibraryLearningApproval {
         val totalSourceBytes get() = entries.sumOf { it.pin.length }
         val count get() = entries.size
         internal val nextBeforeLocationId get()=if(selectionLimited)observedEntries.last().pin.locationId else null
+        internal fun nextOlderPage():NexusLibraryReviewCursor?=nextBeforeLocationId?.let{before->
+            NexusLibraryReviewCursor(profile.code,nameContains,maximumOriginals,approvedStorageBytes,registryRevision,before)
+        }
 
         init {
             require(maximumOriginals in 1..MAX_ORIGINALS && this.observedEntries.size in 1..maximumOriginals)
@@ -323,7 +328,7 @@ internal object NexusLibraryLearningApproval {
     }
 
     internal fun requireReviewFrontier(expected:String,actual:String) {
-        if(expected!=actual)throw Unavailable("Library changed during review. Start again from the newest originals.")
+        if(expected!=actual)throw CatalogueChanged()
     }
 
     /** Preview does not take a permission, read teaching payloads, refresh an
@@ -334,11 +339,12 @@ internal object NexusLibraryLearningApproval {
 
     /** Another group is a new review, not continuation of an approval.
      * Browse the same catalogue frontier with a strict older location bound. */
-    fun older(c:Context,previous:Review,signal:CancellationSignal):Review {
-        val before=previous.nextBeforeLocationId ?: throw Unavailable("No older eligible originals in this review.")
-        return reviewPage(c,previous.profile.code,previous.nameContains,previous.maximumOriginals,
-            previous.approvedStorageBytes,signal,before,previous.registryRevision)
-    }
+    fun older(c:Context,previous:Review,signal:CancellationSignal):Review =
+        older(c,previous.nextOlderPage() ?: throw Unavailable("No older eligible originals in this review."),signal)
+
+    internal fun older(c:Context,cursor:NexusLibraryReviewCursor,signal:CancellationSignal):Review =
+        reviewPage(c,cursor.profile,cursor.filter,cursor.maximumOriginals,
+            cursor.storageBytes,signal,cursor.beforeLocationId,cursor.registryRevision)
 
     private fun reviewPage(c:Context,profile:String,nameContains:String,maxOriginals:Int,
                            approvedStorageBytes:Long,signal:CancellationSignal,beforeLocationId:Long?,

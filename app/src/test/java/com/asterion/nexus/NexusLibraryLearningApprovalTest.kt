@@ -144,6 +144,21 @@ class NexusLibraryLearningApprovalTest {
         }
     }
 
+    @Test fun aFreshOlderGroupStillRejectsAnEqualHashFromAnotherRegisteredAccount() {
+        fun original(account:String)=NexusRegistry.Item(3L,photo(3).sha256,"same picture","image/png",
+            "verified-local",account,1200)
+        val displayed=original("first-account")
+        val other=original("other-account")
+        val reviewed=Review(Profile.DRAWING,"",16,128L shl 20,"c".repeat(32)+":7",now,
+            listOf(Preview(Pin.capture(displayed),displayed.displayName)),false,beforeLocationId=4L)
+        val selected=reviewed.withSelected(setOf(3L))
+        assertEquals(displayed.sha256,other.sha256)
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java){
+            NexusLibraryLearningApproval.verifyCheckedReview(selected){listOf(Preview(Pin.capture(other),other.displayName))}
+        }
+        NexusLibraryLearningApproval.verifyCheckedReview(selected){listOf(Preview(Pin.capture(displayed),displayed.displayName))}
+    }
+
     @Test fun expiredExactGroupCanRefreshWithoutCheckingAnExcludedRestoredOrRenamedOriginal() {
         val address="b".repeat(64)
         val reviewTime=now+10*60*1000+1

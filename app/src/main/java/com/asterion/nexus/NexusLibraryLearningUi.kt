@@ -160,6 +160,33 @@ internal class NexusLibraryLearningDraft:ViewModel() {
     val review=mutableStateOf<NexusLibraryLearningApproval.Review?>(null)
     val excluded=mutableStateOf<Set<Long>>(emptySet())
     val unreadable=mutableStateOf<Pair<String,Long>?>(null)
+    private val olderPageState=mutableStateOf<NexusLibraryReviewCursor?>(null)
+    val olderPage get()=olderPageState.value
+
+    /** Called only after approval is durably reopened. A response for an
+     * overtaken review must not replace the current page or its checkbox edits. */
+    fun approvalSaved(visible:NexusLibraryLearningApproval.Review) {
+        if(review.value!==visible)return
+        olderPageState.value=visible.nextOlderPage()
+        clearReview()
+    }
+
+    fun clearOlderPage(expected:NexusLibraryReviewCursor?=olderPage) {
+        if(olderPageState.value===expected)olderPageState.value=null
+    }
+
+    /** A dismissed/restarted review or repeated stale callback cannot
+     * publish into some other page. Never inherit teaching selections. */
+    fun openedOlderPage(expected:NexusLibraryReviewCursor,opened:NexusLibraryLearningApproval.Review):Boolean {
+        if(review.value!=null||olderPageState.value!==expected)return false
+        require(opened.profile.code==expected.profile && opened.nameContains==expected.filter &&
+            opened.maximumOriginals==expected.maximumOriginals && opened.approvedStorageBytes==expected.storageBytes &&
+            opened.registryRevision==expected.registryRevision && opened.beforeLocationId==expected.beforeLocationId &&
+            opened.previousApproval==null)
+        excluded.value=emptySet()
+        review.value=opened
+        return true
+    }
 
     fun clearReview() {
         review.value=null
@@ -168,6 +195,7 @@ internal class NexusLibraryLearningDraft:ViewModel() {
 
     fun clear() {
         clearReview()
+        clearOlderPage()
         unreadable.value=null
     }
 
@@ -396,19 +424,41 @@ internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, 
     fun inspect(previous:NexusLibraryLearningApproval.Review?=null,newest:Boolean=false) {
         if(previous!=null && review!==previous)return
         perform("Checking local originals…", "Couldn’t review the Library. Open Library and try again.") { check ->
-            val reviewed=withContext(Dispatchers.IO) {
-                if(previous!=null && !newest)NexusLibraryLearningApproval.older(app,previous,check)
-                else {
-                    val budget=NexusLibraryLearningPresentation.budget(NexusPhoneBudget.spendable(app.noBackupFilesDir))
-                        ?: throw NexusLibraryLearningApproval.Unavailable("Free some phone storage and try again.")
-                    NexusLibraryLearningApproval.review(app,profile,"",budget.originals,budget.bytes,check)
+            val fromNewest=previous==null||newest
+            if(fromNewest)draft.clearOlderPage()
+            val reviewed=try{
+                withContext(Dispatchers.IO) {
+                    if(!fromNewest)NexusLibraryLearningApproval.older(app,checkNotNull(previous),check)
+                    else {
+                        val budget=NexusLibraryLearningPresentation.budget(NexusPhoneBudget.spendable(app.noBackupFilesDir))
+                            ?: throw NexusLibraryLearningApproval.Unavailable("Free some phone storage and try again.")
+                        NexusLibraryLearningApproval.review(app,profile,"",budget.originals,budget.bytes,check)
+                    }
                 }
+            }catch(changed:NexusLibraryLearningApproval.CatalogueChanged){
+                draft.clearOlderPage()
+                throw changed
             }
             check.throwIfCanceled()
             if(previous==null || review===previous) {
                 excluded=emptySet()
                 review=reviewed
             }
+        }
+    }
+
+    fun reviewFollowingGroup(cursor:NexusLibraryReviewCursor) {
+        if(review!=null || draft.olderPage!==cursor || cursor.profile!=profile || loadError)return
+        perform("Checking the next older originals…","Couldn’t open the next group. No approval was changed."){check->
+            requestedStart=null
+            val next=try{
+                withContext(Dispatchers.IO){NexusLibraryLearningApproval.older(app,cursor,check)}
+            }catch(changed:NexusLibraryLearningApproval.CatalogueChanged){
+                draft.clearOlderPage(cursor)
+                throw changed
+            }
+            check.throwIfCanceled()
+            draft.openedOlderPage(cursor,next)
         }
     }
 
@@ -533,8 +583,16 @@ internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, 
                             + "files too large for this lesson, or files added after you approve. A changed or unavailable file is not replaced.")
                         Text("Images must be at least 8 × 8 pixels. Sampled regions must be opaque; transparent or unreadable images may stop the study. You can leave individual files out before approving.")
                         Text("This exercise helps the tool " + mode.objective + ". It saves a private component checkpoint, not a production image or qualified edition.")
-                        OutlinedButton(onClick = {inspect()}, enabled = idle && resumed && !loadError && approvals != null) {
-                            Text("Review local originals")
+                        val canReview=idle && resumed && !loadError && approvals!=null
+                        val following=draft.olderPage
+                        if(following!=null){
+                            OutlinedButton(onClick={reviewFollowingGroup(following)},enabled=canReview){
+                                Text("Review the next older originals")
+                            }
+                            Text("The next group needs its own approval and has a separate checkpoint.")
+                        }
+                        OutlinedButton(onClick = {inspect()}, enabled = canReview) {
+                            Text(if(following==null)"Review local originals" else "Review from newest originals")
                         }
                     }
                 } else {
@@ -615,7 +673,7 @@ internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, 
                                     throw OperationCanceledException()
                             }
                             selected = approved.approvalSha256
-                            draft.clearReview()
+                            draft.approvalSaved(checked)
                             check.throwIfCanceled()
                             if (exact.previousApproval!=null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 notice = "Approval saved. Start learning when you’re ready."
