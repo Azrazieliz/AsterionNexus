@@ -26,6 +26,11 @@ internal object DirectRetryPolicy {
     internal fun mayAttemptAfterAdmission(block:NexusDownloadRequirement?,manual:Boolean):Boolean =
         manual||block !in setOf(NexusDownloadRequirement.ACCOUNT,NexusDownloadRequirement.FOLDER)
 
+    /** A short sign-in or refusal is not a damaged media file. */
+    internal fun shouldRetryInvalidReceipt(receipt:OriginalFileReceipt.Check,attempts:Int,after:Long,
+                                           now:Long,manual:Boolean):Boolean=
+        !receipt.valid&&!receipt.retryRead&&(manual||(!receipt.accessPage&&attempts<2&&now>=after))
+
     internal fun replacementAttemptBase(previous:Int,manual:Boolean):Int =
         if(manual)0 else previous
 

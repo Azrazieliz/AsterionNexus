@@ -167,6 +167,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         },registeredView)
     private fun recordFrame(){
         val current=frame()
+        rememberPrimaryLibrary(current)
         if(routeHistory.lastOrNull()!=current)routeHistory.add(current)
         if(routeHistory.size>40)routeHistory.removeAt(0)
     }
@@ -200,6 +201,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun rememberDestination(current:NexusNavigationFrame){
         destinationContext.edit().putString(NexusNavigationFrame.destination(current.section),current.encode()).apply()
     }
+    private fun rememberPrimaryLibrary(current:NexusNavigationFrame){
+        if(NexusNavigationFrame.isLibraryBrowser(current))
+            destinationContext.edit().putString("primary_library",current.encode()).apply()
+    }
     private fun navigate(route:String){
         if(route==activeSection)return
         val previous=frame()
@@ -213,10 +218,16 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private fun switchDestination(fallback:String){
         val current=frame()
+        val target=if(fallback=="Library"){
+            NexusNavigationFrame.primaryLibrary(current,
+                NexusNavigationFrame.decode(destinationContext.getString("primary_library","").orEmpty()),
+                NexusNavigationFrame.decode(destinationContext.getString("Library","").orEmpty()))
+        }else{
+            val requested=current.copy(section=fallback,query="",search=false,focus=null)
+            val saved=NexusNavigationFrame.decode(destinationContext.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
+            NexusNavigationFrame.resumeDestination(requested,saved)
+        }
         rememberDestination(current)
-        val requested=current.copy(section=fallback,query="",search=false,focus=null)
-        val saved=NexusNavigationFrame.decode(destinationContext.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
-        val target=NexusNavigationFrame.resumeDestination(requested,saved)
         if(target!=current){recordFrame();restore(target)}
     }
     private fun changeStorage(cloud:Boolean,account:String){
@@ -239,7 +250,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private fun returnToPrevious():Boolean{
         val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
-        val target=frame().returnTarget(previous,::rememberDestination)?:return false
+        val current=frame()
+        val target=current.returnTarget(previous,::rememberDestination)?:return false
+        rememberPrimaryLibrary(current)
         restore(target)
         return true
     }
@@ -618,6 +631,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
 
     private fun persistNavigation(trail:String=NexusNavigationFrame.encodeTrail(routeHistory)){
+        rememberPrimaryLibrary(frame())
         navigation.edit().putString("section",activeSection).putString("category",category)
             .putString("registered_view",registeredView.takeIf{it.active}?.encode())
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
@@ -1241,7 +1255,7 @@ private fun NexusHome(
                     when(choice){"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
                 DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
                     trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                    onClick={showMore=false;select(target,choice)})
+                    onClick={showMore=false;select(target,choice,resume=target=="Library"&&choice=="Folders")})
             }
         }
     }
@@ -1256,7 +1270,7 @@ private fun NexusHome(
                         else{
                             showMore=false
                             select(target,when(target){
-                                "Library"->libraryContext
+                                "Library"->"Folders"
                                 "Organising"->organisingContext
                                 "Astra"->astraContext
                                 else->downloadingContext

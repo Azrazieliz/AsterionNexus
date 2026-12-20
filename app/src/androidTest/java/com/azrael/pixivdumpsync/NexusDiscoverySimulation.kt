@@ -55,6 +55,18 @@ internal object NexusDiscoverySimulation {
                 check(index.discoveryRows(listOf(marker),through,1000L,continued.single().position,10,terms).isEmpty())
                 check(AsterionContentSuggestions.relevance(listOf("雪花"),first.item.title).first>0)
                 check(first.item.creators==expected.creators)
+                // A legacy card whose title is a path outranks the matching clean
+                // card on poster availability, but its exact row is not admissible.
+                val base="https://"+UUID.randomUUID()+".invalid/edition"
+                val valid=expected.copy(url=base+"?utm_source=b",source=base,
+                    title="Aurora edition",discoveryQuery="Aurora",creators=emptyList())
+                val invalid=valid.copy(url=base+"?utm_source=a",title="/Aurora edition",
+                    preview=base+".png")
+                try{
+                    check(index.upsertDiscovery(listOf(invalid,valid))==2)
+                    val selected=AsterionContentSuggestions.discoveryPage(context,marker,"Aurora",null,localOnly=true)
+                    check(selected.picks.single().url==valid.url){"An inadmissible alias hid the eligible suggestion"}
+                }finally{db.delete("entries","source=? AND area=? AND url IN (?,?)",arrayOf(base,marker,valid.url,invalid.url))}
                 // A fresh user need not start a recurring watch to see
                 // real unqueued matches from an enabled exact publisher.
                 index.add(source,"Synthetic publisher",marker)

@@ -15,10 +15,24 @@ internal object AutomationSourcePolicy {
     const val ACCOUNT_DIRECTORY = "cloud_account_directory"
     const val READS = "source_reads"
     const val INTEGRITY = "original_integrity_mismatch"
-    private const val DOCUMENTS = "content://com.asterion.nexus.terabox.documents/"
-    private const val CLOUD = "(COALESCE(i.uri,'') LIKE '$DOCUMENTS%' OR COALESCE(i.uri,'') LIKE 'terabox:%')"
-    fun isCloud(uri: String): Boolean =
-        uri.startsWith(DOCUMENTS, ignoreCase = true) || uri.startsWith("terabox:", ignoreCase = true)
+    // Keep the donor SAF authority remote in both the SQL keyset and
+    // Kotlin transport handling. The slash is part of the authority boundary.
+    private val CLOUD_PREFIXES = listOf(
+        "content://com.asterion.nexus.terabox.documents/",
+        "content://com.openlocal.office.terabox.documents/",
+        "terabox:",
+    )
+    private val CLOUD = CLOUD_PREFIXES.joinToString(" OR ", "(", ")") { prefix ->
+        "SUBSTR(COALESCE(i.uri,''),1,${prefix.length})='$prefix' COLLATE NOCASE"
+    }
+    fun isCloud(uri: String): Boolean = CLOUD_PREFIXES.any { prefix ->
+        uri.length >= prefix.length && prefix.indices.all { i ->
+            val c = uri[i]
+            // SQLite NOCASE folds ASCII only. Do not interpret Unicode
+            // lookalike domains as a TeraBox provider in just one partition.
+            c == prefix[i] || (c in 'A'..'Z' && c.lowercaseChar() == prefix[i])
+        }
+    }
 
     fun transportFailure(uri: String, error: Throwable): String? {
         if (!isCloud(uri) || Thread.currentThread().isInterrupted) return null

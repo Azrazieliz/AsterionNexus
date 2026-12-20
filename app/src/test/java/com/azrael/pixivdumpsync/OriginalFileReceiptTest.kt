@@ -63,6 +63,22 @@ class OriginalFileReceiptTest {
         assertTrue(inspect(bytes).valid)
         assertFalse(inspect(bytes.copyOf(bytes.size-15)).valid)
     }
+    @Test fun shortAccessPageIsNotAutomaticallyRetried(){
+        for(body in listOf("<html>sign in</html>","""{"error":"unauthorized"}""","Forbidden")){
+            val payload=body.toByteArray(Charsets.UTF_8)
+            val receipt=OriginalFileReceipt.inspect("book.epub",payload,byteArrayOf(),payload.size.toLong())
+            assertFalse(receipt.valid)
+            assertTrue(receipt.accessPage)
+            assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(receipt,0,50L,100L,false))
+            assertTrue(DirectRetryPolicy.shouldRetryInvalidReceipt(receipt,0,50L,100L,true))
+        }
+        val truncated=OriginalFileReceipt.inspect("book.epub",byteArrayOf(80,75,3,4),byteArrayOf(),4L)
+        assertFalse(truncated.valid)
+        assertFalse(truncated.accessPage)
+        assertTrue(DirectRetryPolicy.shouldRetryInvalidReceipt(truncated,0,50L,100L,false))
+        assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(truncated,2,50L,100L,false))
+    }
+
     @Test fun errorJsonIsNotAnAssetOriginal(){
         val body="""{"error":"authentication required"}"""
             .padEnd(4096,' ').toByteArray()

@@ -450,17 +450,21 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
                 val edge=24.dp.toPx()
                 if(down.position.x<edge||down.position.x>size.width-edge||
                     down.position.y<edge||down.position.y>size.height-edge)return@awaitEachGesture
-                do{
-                    val event=awaitPointerEvent(PointerEventPass.Initial)
-                    if(event.changes.count{it.pressed}>1)break
+                // Clickables may claim DOWN before they know whether this
+                // is a tap. Observe later moves after the child Main pass.
+                val initial=awaitPointerEvent(PointerEventPass.Final)
+                if(initial.changes.size!=1)return@awaitEachGesture
+                val contact=NexusMetadataContact(horizontalBrowsing,24.dp.toPx(),64.dp.toPx())
+                while(true){
+                    val event=awaitPointerEvent(PointerEventPass.Final)
                     val change=event.changes.firstOrNull{it.id==down.id}?:break
-                    if(change.isConsumed)break
                     val offset=change.position-down.position
-                    when(NexusReaderPagePolicy.metadataGesture(horizontalBrowsing,offset.x,offset.y,24.dp.toPx(),64.dp.toPx())){
-                        -1->break
-                        1->if(change.pressed){change.consume();reveal();break}
+                    when(contact.observe(offset.x,offset.y,event.changes.size,change.pressed,change.isConsumed)){
+                        NexusMetadataContact.Action.WAIT->Unit
+                        NexusMetadataContact.Action.STOP->break
+                        NexusMetadataContact.Action.REVEAL->{change.consume();reveal();break}
                     }
-                }while(event.changes.any{it.pressed})
+                }
             }
         }
 }

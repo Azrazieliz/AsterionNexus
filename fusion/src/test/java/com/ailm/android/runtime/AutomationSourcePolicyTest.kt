@@ -23,6 +23,30 @@ class AutomationSourcePolicyTest {
         assertEquals(null, policy.transportFailure(source.replace("documents/", "documents.other/"), UnknownHostException()))
     }
 
+    @Test fun donorSafOriginalStaysInTheCloudCursorUntilTheExactSourceRecovers() {
+        val donor = "content://com.openlocal.office.terabox.documents/document/retained"
+        val impostors = listOf(
+            donor.replace("documents/", "documents.other/"),
+            donor.replace("office.", "offıce."),
+            donor.replace("documents/", "documents@other/"),
+        )
+        for (exact in listOf(donor, donor.uppercase(java.util.Locale.ROOT), source, "TERABOX:/retained")) {
+            assertTrue(policy.isCloud(exact))
+            assertEquals(policy.DNS, policy.transportFailure(exact, UnknownHostException()))
+            assertEquals(null, policy.transportFailure(exact, SecurityException("revoked", UnknownHostException())))
+        }
+        for (impostor in impostors) {
+            assertEquals(false, policy.isCloud(impostor))
+            assertEquals(null, policy.transportFailure(impostor, UnknownHostException()))
+        }
+        val starting = Cursor(Key(15, 4))
+        val holding = starting.advance(Key(15, 7), independentOnly = true, cloud = false)
+        val cloud = Key(15, 5)
+        assertTrue(runCatching { starting.advance(cloud, independentOnly = true, cloud = policy.isCloud(donor)) }.isFailure)
+        assertEquals(Key(15, 4), holding.main)
+        assertEquals(Cursor(cloud, Key(15, 7)), holding.advance(cloud, independentOnly = false, cloud = policy.isCloud(donor)))
+    }
+
     @Test fun timedOutCloudMetadataKeepsTheExactRetryableCheckpoint() {
         val timeout = java.net.SocketTimeoutException("neutral metadata deadline")
         val problem = requireNotNull(policy.transportFailure(source, IOException(timeout)))

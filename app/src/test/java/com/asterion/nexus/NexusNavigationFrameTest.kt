@@ -34,6 +34,23 @@ class NexusNavigationFrameTest {
             NexusNavigationFrame.explicitRoute(review,"Library",review.copy(section="Search",account="other")))
     }
 
+    @Test fun primaryLibraryResumesAnExactBrowserButNotHomeOrSpecialistViews(){
+        val home=NexusNavigationFrame("Home","All","",true,"",false)
+        val browser=NexusNavigationFrame("Library:DeviceFolders","Books","retained title",true,"account-two",true,
+            registered=NexusRegisteredView("Largest first",NexusFolderMetadataFilter("leaf",2L,12L)))
+        val saved=NexusNavigationFrame.decode(browser.encode())
+        for(section in listOf("Home","Home:Shelves","Collections","EpisodeAssembly","Core:AdvancedSearch","Astra:Executables","Transfers")){
+            val other=home.copy(section=section)
+            assertFalse(NexusNavigationFrame.isLibraryBrowser(other))
+            assertEquals(browser,NexusNavigationFrame.primaryLibrary(other,saved,other))
+            assertEquals(browser,NexusNavigationFrame.primaryLibrary(other,other,saved))
+            assertEquals(home.copy(section="Library"),NexusNavigationFrame.primaryLibrary(other,other,null))
+        }
+        val fresh=browser.copy(query="new exact text",account="account-three")
+        assertEquals(fresh,NexusNavigationFrame.primaryLibrary(fresh,saved,null))
+        assertEquals(home.copy(section="Library"),NexusNavigationFrame.primaryLibrary(home,browser.copy(cloud=false),null))
+    }
+
     @Test fun explicitPhoneShortcutClearsForeignFiltersButBackAndDestinationSwitchResume(){
         val cloud=NexusNavigationFrame("Library","Videos","remote term",true,"selected",true)
         val phone=cloud.copy(section="Library:DeviceFolders",category="Books",query="private term",

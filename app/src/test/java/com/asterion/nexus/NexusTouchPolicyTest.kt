@@ -47,6 +47,25 @@ class NexusTouchPolicyTest {
         assertEquals(NONE,drift.observe(0f,0f,90L,false,false,true,true))
     }
 
+    @Test fun galleryMetadataDoesNotStealAClaimedOrMultipointerDrag(){
+        val stopped=NexusMetadataContact.Action.STOP
+        val waiting=NexusMetadataContact.Action.WAIT
+        val reveal=NexusMetadataContact.Action.REVEAL
+        val child=NexusMetadataContact(true,24f,64f)
+        assertEquals(stopped,child.observe(12f,7f,1,true,true))
+        assertEquals(stopped,child.observe(12f,90f,1,true,false))
+        val pinch=NexusMetadataContact(true,24f,64f)
+        assertEquals(stopped,pinch.observe(0f,5f,2,true,false))
+        assertEquals(stopped,pinch.observe(0f,90f,1,true,false))
+        assertEquals(stopped,NexusMetadataContact(true,24f,64f).observe(0f,90f,1,false,false))
+
+        val cross=NexusMetadataContact(true,24f,64f)
+        assertEquals(waiting,cross.observe(6f,19f,1,true,false))
+        assertEquals(reveal,cross.observe(8f,78f,1,true,false))
+        assertEquals(stopped,cross.observe(8f,89f,1,true,false))
+        assertEquals(reveal,NexusMetadataContact(false,24f,64f).observe(78f,8f,1,true,false))
+    }
+
     @Test fun zoomedTapsAreNotPansUntilActualTouchSlop(){
         val contact=NexusImageContact(18f)
         assertFalse(contact.ownsMotion(1,3f,3f,5f))

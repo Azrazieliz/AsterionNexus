@@ -211,9 +211,10 @@ object AsterionContentSuggestions {
     internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
         libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList(),
         personal:List<String> = emptyList()):List<Pick> =
-        ranked(items,Profile(interests,coreTerms,libraryTerms,feedback,personal))
+        scored(items,Profile(interests,coreTerms,libraryTerms,feedback,personal))
+            .distinctBy{SearchRanking.discoveryKey(it.url)}
 
-    private fun ranked(items:List<IndexedItem>,profile:Profile):List<Pick> = with(profile){
+    private fun scored(items:List<IndexedItem>,profile:Profile):List<Pick> = with(profile){
         items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
             val evidenceText=(listOf(x.title)+x.creators).joinToString(" ")
             val terms=words(evidenceText)
@@ -243,7 +244,7 @@ object AsterionContentSuggestions {
             }.coerceAtMost(32)
             x.pick(reason,(followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0))
         }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})
-            .distinctBy{SearchRanking.discoveryKey(it.url)}.toList()
+            .toList()
     }
 
     private fun areas(mode:String)=when(mode){
@@ -290,9 +291,11 @@ object AsterionContentSuggestions {
                 val scoped=rows.take(extent).map{it.item}.filter{
                     SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)
                 }
-                val related=ranked(scoped,evidence).mapTo(hashSetOf()){it.url}
+                val rankedUrls=scored(scoped,evidence.profile).filter{it.relevance>0}.map{it.url}
                 signal?.throwIfCanceled()
-                val relevant=available(a,mode,scoped.filter{it.url in related},signal).mapTo(hashSetOf()){it.url}
+                val relevant=SuggestionCandidates.select(rankedUrls,SearchRanking::discoveryKey){positive->
+                    available(a,mode,scoped.filter{it.url in positive},signal).mapTo(hashSetOf()){it.url}
+                }
                 for((index,row)in rows.take(extent).withIndex()){
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
                     inspected++;position=row.position
@@ -310,7 +313,7 @@ object AsterionContentSuggestions {
     }
 
     private fun ranked(items:List<IndexedItem>,evidence:Evidence):List<Pick> =
-        ranked(items,evidence.profile).filter{it.relevance>0}
+        scored(items,evidence.profile).filter{it.relevance>0}.distinctBy{SearchRanking.discoveryKey(it.url)}
 
     private class Evidence(val follows:List<String>,val core:List<String>,
         val library:List<String>,val feedback:List<Choice>,val personal:List<String>){

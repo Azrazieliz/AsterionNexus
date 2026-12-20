@@ -14,7 +14,7 @@ import java.util.Locale
  * file descriptor; never loads a large video, model or archive into memory.
  */
 internal object OriginalFileReceipt {
-    data class Check(val valid:Boolean,val reason:String,val bytes:Long=0L,val retryRead:Boolean=false)
+    data class Check(val valid:Boolean,val reason:String,val bytes:Long=0L,val retryRead:Boolean=false,val accessPage:Boolean=false)
     private fun unavailable(why:String)=Check(false,why,retryRead=true)
     private fun failed(why:String,n:Long=0L)=Check(false,why,n)
     private fun first(bytes:ByteArray,vararg values:Int):Boolean =
@@ -41,7 +41,6 @@ internal object OriginalFileReceipt {
     }
     internal fun inspect(filename:String,head:ByteArray,
                          tail:ByteArray,total:Long):Check {
-        if(total<64L || head.size<8)return failed("Empty or truncated original",total)
         val prefix=String(head.take(300).toByteArray(),Charsets.UTF_8)
             .trimStart('\uFEFF',' ','\r','\n','\t').lowercase(Locale.ROOT)
         if(prefix.startsWith("<!doctype html") || prefix.startsWith("<html") ||
@@ -50,8 +49,9 @@ internal object OriginalFileReceipt {
             prefix.startsWith("{\"message\"") ||
             prefix.startsWith("access denied") ||
             prefix.startsWith("forbidden")){
-            return failed("Provider returned an HTML/XML error or access page",total)
+            return Check(false,"Provider returned an HTML/XML error or access page",total,accessPage=true)
         }
+        if(total<64L || head.size<8)return failed("Empty or truncated original",total)
         val ext=filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val ok=when(ext){
             "zip","cbz","epub","apk","unitypackage" ->
@@ -140,7 +140,7 @@ internal object OriginalFileReceipt {
             context.contentResolver.openFileDescriptor(uri,"r")?.use{descriptor->
                 val length=descriptor.statSize
                 if(length<0L)return@use unavailable("Original extent unavailable")
-                if(length<64L)return@use failed("Missing or unreadable saved bytes",length)
+                if(length==0L)return@use failed("Missing or unreadable saved bytes",length)
                 FileInputStream(descriptor.fileDescriptor).use{input->
                     val probe=if(com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)!=null)
                         192L*1024 else 512L

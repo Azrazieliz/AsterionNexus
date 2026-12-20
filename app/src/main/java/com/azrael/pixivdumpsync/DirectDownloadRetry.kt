@@ -593,8 +593,6 @@ object DirectDownloadRetry {
             // or an HTML error saved as .zip/.epub/.png. Never mark it done.
             // Retry corrupted responses at most twice automatically; account
             // pages require the owner to reconnect the provider manually.
-            val loginPage=badReceipt && receipt!!.reason.contains(
-                "HTML/XML error or access page")
             val manualResume=forceId==record.id &&
                 (state.status==DownloadManager.STATUS_PAUSED ||
                     OriginalReceiptState.get(ctx,record.id)=="STALLED")
@@ -604,8 +602,8 @@ object DirectDownloadRetry {
             val due=if(OriginalReceiptState.get(ctx,record.id)=="MISSING")
                 forceId==record.id
                 else if(badReceipt)
-                forceId==record.id ||
-                    (!loginPage && record.attempts<2 && now>=record.after)
+                DirectRetryPolicy.shouldRetryInvalidReceipt(checkNotNull(receipt),record.attempts,
+                    record.after,now,forceId==record.id)
                 else manualResume || DirectRetryPolicy.shouldAttempt(
                     state.status==DownloadManager.STATUS_FAILED,state.reason,
                     record.attempts,record.after,now,forceId==record.id)

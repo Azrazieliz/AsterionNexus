@@ -46,6 +46,25 @@ internal class NexusNavigationGesture(
     }
 }
 
+/** Metadata can only claim a contact if no child has already taken it.
+ * Once declined, a later change of direction cannot reopen it. */
+internal class NexusMetadataContact(private val horizontal:Boolean,private val slop:Float,private val threshold:Float){
+    enum class Action { WAIT, STOP, REVEAL }
+    private var finished=false
+
+    fun observe(dx:Float,dy:Float,pointers:Int,pressed:Boolean,childConsumed:Boolean):Action{
+        if(finished)return Action.STOP
+        val action=if(pointers!=1||!pressed||childConsumed)Action.STOP
+            else when(NexusReaderPagePolicy.metadataGesture(horizontal,dx,dy,slop,threshold)){
+                1->Action.REVEAL
+                -1->Action.STOP
+                else->Action.WAIT
+            }
+        if(action!=Action.WAIT)finished=true
+        return action
+    }
+}
+
 /** Gesture ownership latches until all fingers lift, including after a pinch
  * returns to 1x. Before touch slop, leave single-finger jitter to the tap
  * recognizer. An unzoomed drag is always the pager/list's own gesture. */

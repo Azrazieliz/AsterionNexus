@@ -314,10 +314,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 throw new java.io.InterruptedIOException("Catalogue check interrupted");
             scoped.requireScope(scope);
             if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
-            scoped.listPage("/",1); // Never accept a retained root page as a live session check.
+            scoped.checkSavedBrowseRoot(scope); // Live, session-fenced; no thumbnail or identity enrollment.
             scoped.requireScope(scope);
             if(closed||Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||
-                    !scope.equals(connectedScope()))throw new java.io.InterruptedIOException("Catalogue check interrupted");
+                    SystemClock.elapsedRealtime()>=deadline||!scope.equals(connectedScope()))
+                throw new java.io.InterruptedIOException("Catalogue check interrupted");
         });
     }
     private static boolean folderFailure(Exception error){

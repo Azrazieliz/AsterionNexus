@@ -13,6 +13,21 @@ public class FgDirectoryFailureTest {
         assertFalse(classified.getMessage().contains("expired"));
     }
 
+    @Test public void ambiguousTwoDefersOnlyTheFolderIfTheExactRootIsAccessible()throws Exception{
+        int[] probes={0};
+        Exception denied=new FgTeraboxClient.MetadataFailure("directory listing",2);
+        Exception page=FgDirectoryFailure.classify("/selected",denied,()->{probes[0]++;});
+        assertEquals(1,probes[0]);
+        assertTrue(page instanceof FgDirectoryFailure.UnavailablePage);
+        assertEquals("Folder unavailable (2); root access verified",page.getMessage());
+        assertSame(denied,FgDirectoryFailure.classify("/",denied,()->fail("recursive probe")));
+        Exception rootDenied=new FgTeraboxClient.MetadataFailure("directory listing",-6);
+        try{
+            FgDirectoryFailure.classify("/selected",denied,()->{throw rootDenied;});
+            fail("A rejected root cannot defer just this folder");
+        }catch(Exception actual){assertSame(rootDenied,actual);}
+    }
+
     @Test public void rootOrDifferentFailureNeverBecomesLocal()throws Exception{
         Exception rejected=new FgTeraboxClient.MetadataFailure("directory listing",-9);
         assertSame(rejected,FgDirectoryFailure.classify("/",rejected,()->fail("recursive probe")));

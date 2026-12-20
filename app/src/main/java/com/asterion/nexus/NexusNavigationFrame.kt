@@ -108,6 +108,15 @@ internal data class NexusNavigationFrame(
             return target.copy(query="",search=false,focus=null)
         }
 
+        // Primary Library resumes file browsing, not the last arbitrary
+        // screen classified in the larger Library workspace.
+        private val libraryBrowsers=setOf("Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch","Library:Search")
+        fun isLibraryBrowser(frame:NexusNavigationFrame):Boolean=frame.cloud&&frame.section in libraryBrowsers
+
+        fun primaryLibrary(current:NexusNavigationFrame,saved:NexusNavigationFrame?,legacy:NexusNavigationFrame?):NexusNavigationFrame=
+            sequenceOf(current,saved,legacy).filterNotNull().firstOrNull(::isLibraryBrowser)
+                ?:NexusNavigationFrame("Library","All","",true,"",false)
+
         // Do not mark the last top-level choice as the currently visible screen.
         fun libraryChoice(section:String):String?=when(section){
             "Home"->"Home"
