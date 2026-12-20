@@ -2,6 +2,7 @@ package com.azrael.pixivdumpsync
 
 import android.content.Context
 import android.net.Uri
+import com.openlocal.office.core.FgProviderRateGate
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -23,6 +24,7 @@ class NduTeraboxClient(private val ndus: String,
                       private val domain: String = "www.terabox.com") {
     private var jsToken = ""
     private var bdstoken = ""
+    private var remoteImportRateContext:Context?=null
     private val createdFolders = hashSetOf<String>()
     // nephobox.com redirects its homepage (HTTP 301) to www.nephobox.com.
     // Canonicalize BEFORE sending the encrypted NDUS session, never replay
@@ -35,6 +37,8 @@ class NduTeraboxClient(private val ndus: String,
 
     companion object {
         const val CHUNK_SIZE = 4*1024*1024
+        internal fun remoteImportClient(context:Context,token:String,host:String):NduTeraboxClient=
+            NduTeraboxClient(token,host).apply{remoteImportRateContext=context.applicationContext}
         /** TeraBox increases part size above 4 GiB to keep block counts bounded.
          * Matching the provider's transfer strategy avoids oversize block lists for games.
          */
@@ -100,6 +104,9 @@ class NduTeraboxClient(private val ndus: String,
     private fun read(conn: HttpURLConnection,maximum:Int=1_000_000): String {
         try {
             val status=conn.responseCode
+            if(status==429)remoteImportRateContext?.let{context->
+                throw FgProviderRateGate.throttle(context,conn.getHeaderField("Retry-After"))
+            }
             if (status !in 200..299)
                 throw java.io.IOException("TeraBox HTTP $status")
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { input->
@@ -177,7 +184,8 @@ class NduTeraboxClient(private val ndus: String,
                 Regex("""(?i)bdstoken%22%3A%22([A-Za-z0-9_-]{8,1024})%22""")
             ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }
                 ?: login.optJSONObject("data")?.optString("bdstoken").orEmpty()
-        }catch(e:Exception){
+        }catch(throttle:FgProviderRateGate.RateLimitedException){throw throttle}
+        catch(e:Exception){
             if(Thread.currentThread().isInterrupted)throw e
             throw UploadBootstrapUnavailable(e)
         }

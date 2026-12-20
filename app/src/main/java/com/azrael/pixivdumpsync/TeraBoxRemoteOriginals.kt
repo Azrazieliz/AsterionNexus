@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import com.openlocal.office.core.FgProviderRateGate
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
@@ -422,6 +423,14 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 }
             }
         })!=null
+    /** Provider cooldown is an account-scoped wake fence, not a transfer
+     * failure. Preserve later deadlines, exact claim state and retry budget. */
+    private fun deferThrottledAccount(account:String,deadline:Long){
+        writableDatabase.execSQL("UPDATE remote_originals SET retry_after=?,updated_at=MAX(updated_at+1,?) "+
+            "WHERE account_scope=? AND state IN ('QUEUED','SUBMITTED') AND login_recovery=0 AND retry_after<?",
+            arrayOf(deadline,System.currentTimeMillis(),account,deadline))
+    }
+
     private fun minorNetwork(error:Throwable):Boolean {
         val reason=error.message.orEmpty().lowercase(Locale.ROOT)
         return Regex("""(?:timed?\s*out|timeout|connection reset|connection refused|dns|unknownhost|temporary unavailable|broken pipe|http\s+(?:408|425|429|500|502|503|504))""")
@@ -454,8 +463,16 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     check(client.sameAuthorizedSession(it.browserScope,it.token)){"Browsing and upload accounts no longer match"}
                 }}
             }catch(_:Exception){continue}
-            val client=NduTeraboxClient(lease?.token?:session!!.token,lease?.host?:NduSettings.domain(ctx))
-            try{client.connect()}catch(rejected:NduTeraboxClient.SessionRejected){
+            val client=NduTeraboxClient.remoteImportClient(ctx,lease?.token?:session!!.token,
+                lease?.host?:NduSettings.domain(ctx))
+            try{
+                FgProviderRateGate.admit(ctx)
+                if(cancelled())continue
+                client.connect()
+            }catch(throttle:FgProviderRateGate.RateLimitedException){
+                if(!cancelled())deferThrottledAccount(account,throttle.retryAtMs)
+                continue
+            }catch(rejected:NduTeraboxClient.SessionRejected){
                 // Only typed rejection of the signed-in upload account can
                 // park its jobs. Folder errors and bootstrap loss cannot.
                 if(lease!=null&&!cancelled()&&NduSettings.holdRemoteImports(ctx,lease,rejected))
@@ -472,6 +489,10 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 if(cancelled())break
                 var job=snapshot
                 try{
+                    // Also respect a cooldown reported by browsing since
+                    // this pass connected, without spending a retry.
+                    FgProviderRateGate.admit(ctx)
+                    if(cancelled())break
                     val address=DirectRetryVault.reveal(job.encryptedUrl)
                     require(TeraBoxRemoteOriginals.verifiedPublicFileLink(address) &&
                         TeraBoxRemoteOriginals.identity(address)==job.id){
@@ -507,6 +528,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                         check(client.remoteOriginalReceipt(remotePath)==null){
                             "Cloud destination already occupied; identity unverified"
                         }
+                        // Admission must precede the irreversible local
+                        // SUBMITTED claim. A denied local wake sent no POST.
+                        FgProviderRateGate.admit(ctx)
                         if(cancelled())break
                         // Persist uncertainty BEFORE the network write. A
                         // process death/timeout must never re-submit the URL.
@@ -564,12 +588,21 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                             receipt=exact,attempt=job.attempts,receiptBrowser=lease?.browserScope))
                             submitted=(submitted-1).coerceAtLeast(0)
                     }
+                }catch(throttle:FgProviderRateGate.RateLimitedException){
+                    if(!cancelled()){
+                        val submittedOrUncertain=job.state=="SUBMITTED"
+                        val deadline=TeraBoxRemoteOriginals.retryDeadline(
+                            System.currentTimeMillis(),0L,submittedOrUncertain,true,throttle.retryAtMs)
+                        update(account,job,job.state,job.taskId,error="TeraBox is limiting checks; retry scheduled",
+                            attempt=job.attempts,retryAfter=maxOf(job.retryAfter,deadline))
+                        deferThrottledAccount(account,throttle.retryAtMs)
+                    }
+                    break
                 }catch(e:Exception){
                     val submittedOrUncertain=job.state=="SUBMITTED"
                     val n=job.attempts+1
-                    val throttle=(e as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
                     val mappingPending=e is com.asterion.nexus.DestinationMappingPending
-                    val retry=throttle!=null||mappingPending||(minorNetwork(e) && n<=5)
+                    val retry=mappingPending||(minorNetwork(e) && n<=5)
                     val backoff=if(retry)(15_000L shl (n-1).coerceIn(0,4))
                         else 0L
                     // Keep potentially submitted work visible and query-only,
@@ -577,8 +610,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     update(account,job,if(submittedOrUncertain)"SUBMITTED" else if(retry)"QUEUED" else "ERROR",
                         job.taskId,error=if(submittedOrUncertain)"Awaiting remote task verification" else e.message?:e.javaClass.simpleName,
                         attempt=n,retryAfter=TeraBoxRemoteOriginals.retryDeadline(
-                            System.currentTimeMillis(),backoff,submittedOrUncertain,retry,throttle))
-                    if(throttle!=null)break
+                            System.currentTimeMillis(),backoff,submittedOrUncertain,retry,null))
                 }
             }
             }
