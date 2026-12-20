@@ -5,18 +5,25 @@ class NexusPublicationFoldersTest {
     @Test fun noInventedDonorRoot(){
         val categories=listOf("images","kuroha","kyora","x","comics","books","videos","games","assets","koikatsu","torrents","creators","originals")
         assertTrue(categories.flatMap{NexusPublicationFolders.knownCandidates(it)}.none{it.startsWith("/Nocturne")})
-        assertEquals(listOf("/Art/Artworks"),NexusPublicationFolders.knownCandidates("images"))
+        assertEquals(listOf("/Images"),NexusPublicationFolders.knownCandidates("images"))
         assertTrue(NexusPublicationFolders.knownCandidates("originals").isEmpty())
     }
 
-    @Test fun adaptiveFolderUsesExistingGeneralVideoCollection(){
-        assertEquals("/Media/Vidéos",NexusPublicationFolders.adaptiveCandidate("videos",
-            listOf("/Media/Vidéos","/Media/Anime","/Books","/Provider")))
-        assertEquals("/Media/Films",NexusPublicationFolders.adaptiveCandidate("videos",
-            listOf("/Media/Films","/Art/Artworks")))
+    @Test fun genericMediaUsesOnlyTheRequestedExistingFolderName(){
+        val observed=listOf("/Media/Video","/Media/Vidéos","/Media/Anime","/Media/Films",
+            "/Art/Images","/Art/Artworks","/Old/Videos")
+        assertEquals("/Media/Video",NexusPublicationFolders.adaptiveCandidate("videos",observed))
+        assertEquals("/Art/Images",NexusPublicationFolders.adaptiveCandidate("images",observed))
+        assertNull(NexusPublicationFolders.adaptiveCandidate("videos",observed-"/Media/Video"))
+        assertNull(NexusPublicationFolders.adaptiveCandidate("images",observed-"/Art/Images"))
+        assertNull(NexusPublicationFolders.adaptiveCandidate("images",observed+"/Library/Images"))
+        assertFalse(NexusPublicationFolders.cacheMatchesCategory("images","/Art/Artworks"))
+        assertFalse(NexusPublicationFolders.cacheMatchesCategory("videos","/Videos"))
+        assertTrue(NexusPublicationFolders.cacheMatchesCategory("images","/Art/Images"))
+        assertTrue(NexusPublicationFolders.cacheMatchesCategory("kuroha","/Art/Artworks"))
     }
     @Test fun autoMappingUsesObservedHierarchyAndSingularNames(){
-        assertEquals("/Art/Artworks",NexusPublicationFolders.adaptiveCandidate("images",
+        assertEquals("/Art/Artworks",NexusPublicationFolders.adaptiveCandidate("kuroha",
             listOf("/Other/Artworks","/Art/Artworks")))
         assertEquals("/Apps/Koikatsu",NexusPublicationFolders.adaptiveCandidate("koikatsu",
             listOf("/Apps/Koikatsu","/Assets/Koikatsu")))
@@ -29,35 +36,35 @@ class NexusPublicationFoldersTest {
         assertThrows(IllegalArgumentException::class.java){com.azrael.pixivdumpsync.NduSettings.validateDirectory("/Media/../Other")}
     }
     @Test fun removesOnlyConfirmedMissingCandidatesBeforeSelection(){
-        val observed=listOf("/Old/Videos","/Media/Videos")
-        assertEquals("/Media/Videos",NexusPublicationFolders.verifiedCandidate("videos",observed,true){
-            it=="/Media/Videos"
+        val observed=listOf("/Old/Video","/Media/Video")
+        assertEquals("/Media/Video",NexusPublicationFolders.verifiedCandidate("videos",observed,true){
+            it=="/Media/Video"
         })
         assertThrows(DestinationMappingRequired::class.java){
             NexusPublicationFolders.verifiedCandidate("videos",observed,true){it in observed}
         }
     }
     @Test fun knownOwnerFolderDoesNotRequireFullCatalogue(){
-        assertEquals("/Art/Artworks",NexusPublicationFolders.verifiedCandidate("images",emptyList(),false){
-            it=="/Art/Artworks"
+        assertEquals("/Images",NexusPublicationFolders.verifiedCandidate("images",emptyList(),false){
+            it=="/Images"
         })
-        assertEquals("/Videos",NexusPublicationFolders.verifiedCandidate("videos",emptyList(),false){
-            it=="/Videos"
+        assertEquals("/Video",NexusPublicationFolders.verifiedCandidate("videos",emptyList(),false){
+            it=="/Video"
         })
         assertThrows(DestinationMappingPending::class.java){
-            NexusPublicationFolders.verifiedCandidate("videos",listOf("/Unknown/Videos"),false){
-                it=="/Unknown/Videos"
+            NexusPublicationFolders.verifiedCandidate("videos",listOf("/Unknown/Video"),false){
+                it=="/Unknown/Video"
             }
         }
         assertThrows(java.io.IOException::class.java){
-            NexusPublicationFolders.verifiedCandidate("videos",listOf("/Videos"),true){
+            NexusPublicationFolders.verifiedCandidate("videos",listOf("/Video"),true){
                 throw java.io.IOException("Unavailable")
             }
         }
     }
     @Test fun adaptiveFolderDoesNotGuessOrChooseProviderFolder(){
         assertNull(NexusPublicationFolders.adaptiveCandidate("videos",
-            listOf("/A/Videos","/B/Videos")))
+            listOf("/A/Video","/B/Video")))
         assertNull(NexusPublicationFolders.adaptiveCandidate("videos",
             listOf("/Downloads/Provider A","/Provider B","/Art/Artworks")))
     }
