@@ -24,6 +24,21 @@ class NexusSignedCanvasEditTest{
         assertEquals("Repair the edge.",task.direction)
         assertEquals(NexusSignedCanvasEdit.Source(hash,187L,NexusCanvasCrop(5,7,30,31)),task.edit)
     }
+    @Test fun realNativeMaskDescriptorMustMatchExactSignedSecondResource(){
+        val maskSha="a".repeat(64)
+        val edit=JSONObject().put("policy",NexusCanvasEditRegion.Mask.POLICY)
+            .put("encoding",NexusCanvasEditRegion.Mask.ENCODING).put("maskSha256",maskSha)
+        val plan=descriptor().put("edit",edit).put("mask",JSONObject().put("resource","@canvas/signed-edit-mask")
+            .put("sha256",maskSha).put("bytes",72*64))
+        val data=signed().put("edit",edit)
+        data.getJSONArray("originals").put(JSONObject().put("sha256",maskSha).put("bytes",72*64))
+        val selection=checkNotNull(NexusSignedCanvasEdit.task(plan,data,"E02",pin).edit)
+        assertNull(selection.crop)
+        assertEquals(NexusSignedCanvasEdit.Mask(maskSha,72L*64),selection.mask)
+        plan.getJSONObject("mask").put("sha256","b".repeat(64))
+        assertThrows(IllegalArgumentException::class.java){NexusSignedCanvasEdit.task(plan,data,"E02",pin)}
+    }
+
     @Test fun noSilentResourceOrDirectionReplacement(){
         for(wrong in listOf(descriptor().put("resource","https://wrong"),descriptor().put("width",73),
             descriptor().put("instruction","Different edit."),descriptor().put("revision","other"),

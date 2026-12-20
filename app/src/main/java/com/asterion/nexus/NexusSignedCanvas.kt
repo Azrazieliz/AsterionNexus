@@ -79,31 +79,33 @@ internal object NexusSignedCanvas {
         }else emptyList()
         val approved=if(chosen.width>4096||chosen.height>4096)NexusCanvasCapacity.Plan(
             NexusCanvasCapacity.inspect(c,producer,s),chosen.width,chosen.height,chosen.edit!=null) else null
-        fun render(source:NexusCanvasOriginal?):NexusIntegratedResults.Saved{
+        fun render(inputs:Pair<NexusCanvasOriginal?,NexusCanvasEditRegion.Mask?>):NexusIntegratedResults.Saved{
+            val source=inputs.first
             guard()
             val rect=chosen.edit?.crop?.let{android.graphics.Rect(it.left,it.top,it.right,it.bottom)}
-            require((source==null)==(rect==null))
+            require((source==null)==(rect==null&&inputs.second==null))
             var saved:NexusIntegratedResults.Saved?=null
             NexusProgressiveCanvas.run(c,producer,chosen.direction,chosen.width,chosen.height,chosen.seed,conditions,null,rect,s,
                 approved=approved,project=project,signedSource=chosen.pin,retainedEdit=source,
-                beforeSignedSave=::guard,onSaved={saved=it}){}
+                beforeSignedSave=::guard,signedMask=inputs.second,onSaved={saved=it}){}
             return checkNotNull(saved){"The canvas did not reopen its saved PNG."}
         }
         if(chosen.edit==null){
             require(NexusSignedTaskReader.readNative(c,chosen.pin,producer.profile,project,s,roles,::resolve)==chosen){
                 "The selected image task changed. Choose it again."
             }
-            return render(null)
+            return render(null to null)
         }
         val root=java.io.File(c.cacheDir.canonicalFile,NexusSignedCanvasEdit.STAGE).also{
             require(it.canonicalFile==it&&(it.isDirectory||it.mkdir()||it.isDirectory))
         }
         return NexusPortableStage.open(root,s::throwIfCanceled).use{stage->
-            val source=checkNotNull(NexusSignedTaskReader.readNative(c,chosen.pin,producer.profile,project,s,roles){data,t,p,n->
+            val staged=checkNotNull(NexusSignedTaskReader.readNative(c,chosen.pin,producer.profile,project,s,roles){data,t,p,n->
                 require(resolve(data,t,p,n)==chosen){"The signed edit changed. Choose it again."}
-                NexusSignedCanvasEdit.original(c,n,chosen,stage.directory,s)
+                NexusSignedCanvasEdit.original(c,n,chosen,stage.directory,s) to
+                    NexusSignedCanvasEdit.rasterMask(n,chosen,stage.directory,s)
             })
-            render(source)
+            NexusSignedCanvasEdit.checkedMask(staged.second,chosen,s).use{mask->render(staged.first to mask)}
         }
     }
 }

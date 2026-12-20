@@ -86,20 +86,8 @@ internal object NexusProgressiveCanvas {
         require(bytes==expected&&layer.file.length()==expected)
         return p.hex(hash.digest())
     }
-    private fun projectedMask(edit:Rect,w:Int,h:Int,sourceW:Int,sourceH:Int):ByteArray{
-        return ByteArray(w*h){i->
-            val x=(((i%w+0.5)*sourceW/w)-0.5).coerceIn(0.0,sourceW-1.0)
-            val y=(((i/w+0.5)*sourceH/h)-0.5).coerceIn(0.0,sourceH-1.0)
-            val left=x.toInt();val top=y.toInt()
-            val right=if(x>left)min(left+1,sourceW-1) else left
-            val bottom=if(y>top)min(top+1,sourceH-1) else top
-            // A projected pixel is editable if any contributing source
-            // pixel is editable; it cannot certify preservation at an edge.
-            if(left<edit.right&&right>=edit.left&&top<edit.bottom&&bottom>=edit.top)255.toByte()else 0.toByte()
-        }
-    }
     private fun preservation(native:NativePackage,revision:String,resources:ReviewResources,layer:Layer,reference:Layer,
-                             sourceSha:String,referenceSha:String,edit:Rect,signal:CancellationSignal):JSONObject{
+                             sourceSha:String,referenceSha:String,edit:NexusCanvasEditRegion,signal:CancellationSignal):JSONObject{
         require(layer.w==reference.w&&layer.h==reference.h)
         val q=JSONObject().put("method","nativeCanvas").put("mode","reviewRaster").put("expected",revision)
             .put("regime","selective-transformation").put("sourceSha256",sourceSha).put("referenceRasterSha256",referenceSha)
@@ -116,7 +104,7 @@ internal object NexusProgressiveCanvas {
                 val w=min(bw,layer.w-x);val h=min(bh,layer.h-y)
                 val pixels=layer.project(actual,x,y,w,h,layer.w,layer.h,signal)
                 val ref=reference.project(original,x,y,w,h,layer.w,layer.h,signal)
-                val mask=ByteArray(w*h){i->if(edit.contains(x+i%w,y+i/w))255.toByte()else 0.toByte()}
+                val mask=edit.window(x,y,w,h,signal::throwIfCanceled)
                 q.put("width",w).put("height",h).put("rgba",wire(pixels)).put("referenceRgba",wire(ref)).put("editableMask",wire(mask))
                     .put("window",JSONObject().put("x",x).put("y",y).put("canvasWidth",layer.w).put("canvasHeight",layer.h))
                 val observed=reviewed(native,revision,q).getJSONObject("regime")
@@ -153,7 +141,7 @@ internal object NexusProgressiveCanvas {
                 q.put("rgba","").put("referenceRgba","").put("editableMask","")
             }
         }}
-        require(protectedPixels+editable==layer.w.toLong()*layer.h&&editable==edit.width().toLong()*edit.height())
+        require(protectedPixels+editable==layer.w.toLong()*layer.h&&editable==edit.editablePixels)
         require(rasterDigest(reference,signal)==referenceSha){"The decoded source changed during pixel review"}
         val exact=JSONObject().put("kind","selective-transformation").put("sourceSha256",sourceSha)
             .put("referenceRasterSha256",referenceSha).put("actualRasterSha256",rasterDigest(layer,signal))
@@ -164,7 +152,7 @@ internal object NexusProgressiveCanvas {
             .put("channelMAE",if(protectedPixels>0)JSONArray(sums.map{it/protectedPixels})else JSONObject.NULL)
             .put("changedProtectedBounds",if(changed>0)JSONArray(bounds.toList())else JSONObject.NULL)
             .put("meanEditableChange",if(editable>0)editChange/editable else JSONObject.NULL)
-            .put("editableRectangle",JSONArray(listOf(edit.left,edit.top,edit.right,edit.bottom)))
+            .apply{edit.describe(this)}
             .put("pixelPreservation",if(protectedPixels==0L)"not-applicable-no-protected-pixels" else if(changed==0L)"observed-intact" else "observed-violation")
             .put("spatialDifferenceScales",JSONArray(scales.values.toList()))
             .put("finiteDifferenceCoverage","within-window pairs; cross-window pairs were not observed")
@@ -237,11 +225,12 @@ internal object NexusProgressiveCanvas {
         }
     }
 
-    private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
+    private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:NexusCanvasEditRegion?,signal:CancellationSignal,
                        progress:(String)->Unit,generate:(Int,Int,ByteArray)->ByteArray):Int{
         val xs=origins(next.w,tw);val ys=origins(next.h,th)
         val sums=FloatArray(next.w*th*4);val mass=FloatArray(next.w*th)
         val row=ByteArray(next.w*4);val base=ByteArray(next.w*4)
+        val editRow=ByteArray(if(edit==null)0 else next.w)
         val wx=FloatArray(tw){sin(Math.PI*(it+0.5)/tw).toFloat().let{v->v*v}}
         val wy=FloatArray(th){sin(Math.PI*(it+0.5)/th).toFloat().let{v->v*v}}
         val toLinear=FloatArray(256){i->
@@ -258,7 +247,7 @@ internal object NexusProgressiveCanvas {
                 for((iy,y) in ys.withIndex()){
                     signal.throwIfCanceled()
                     for(x in xs){
-                        if(edit!=null&&!Rect.intersects(edit,Rect(x,y,x+tw,y+th)))continue
+                        if(edit?.intersects(x,y,min(tw,next.w-x),min(th,next.h-y),signal::throwIfCanceled)==false)continue
                         val data=generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h,signal))
                         for(j in 0 until min(th,next.h-y))for(i in 0 until min(tw,next.w-x)){
                             val at=((y+j)%th)*next.w+x+i
@@ -271,10 +260,13 @@ internal object NexusProgressiveCanvas {
                     }
                     val end=ys.getOrNull(iy+1)?:next.h
                     for(v in y until end){
-                        if(edit!=null){input.seek(v.toLong()*next.w*4);input.readFully(base)}
+                        if(edit!=null){
+                            input.seek(v.toLong()*next.w*4);input.readFully(base)
+                            edit?.span(v,0,next.w,editRow,0)
+                        }
                         for(u in 0 until next.w){
                             val at=(v%th)*next.w+u
-                            val preserve=edit!=null&&!edit.contains(u,v)
+                            val preserve=edit!=null&&editRow[u]==0.toByte()
                             if(!preserve)require(mass[at]>0f)
                             for(k in 0..3){
                                 val q=at*4+k
@@ -389,9 +381,12 @@ internal object NexusProgressiveCanvas {
             selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,
             retainedEdit:NexusCanvasOriginal?=null,onSaved:((NexusIntegratedResults.Saved)->Unit)?=null,
             signedSource:NexusPrivateReviewSource.Binding?=null,beforeSignedSave:(()->Unit)?=null,
+            signedMask:NexusCanvasEditRegion.Mask?=null,
             progress:(String)->Unit){
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(beforeSignedSave==null||signedSource!=null)
+        require(signedMask==null||(signedSource!=null&&beforeSignedSave!=null&&retainedEdit!=null&&
+            permit==null&&measurement==null&&rect==null&&signedMask.width==width&&signedMask.height==height))
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
@@ -416,8 +411,10 @@ internal object NexusProgressiveCanvas {
         val lossless=retainedEdit?.straightRgba==true&&route==null&&measurement==null
         val source=retainedEdit?.verified(c,width,height,signal)
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
-        require((source==null)==(rect==null))
+        require((source==null)==(rect==null&&signedMask==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
+        val region=signedMask?:rect?.let{NexusCanvasEditRegion.Rectangle(width,height,
+            NexusCanvasCrop(it.left,it.top,it.right,it.bottom))}
         val rules=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         NexusSceneGoals.compose(scene,rules)
         val regional=JSONArray()
@@ -435,11 +432,16 @@ internal object NexusProgressiveCanvas {
                 .put("revision",task.revision).put("sha256",task.sha).put("bytes",task.bytes))
         }
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
-        val signedRect=signedSource!=null&&rect!=null
-        if(signedRect){
-            val exact=checkNotNull(rect)
-            require(lossless&&beforeSignedSave!=null&&source!=null&&exact.width().toLong()*exact.height()<width.toLong()*height)
-            record.put("signedEditPolicy",NexusCanvasEditEvidence.POLICY)
+        val signedEdit=signedSource!=null&&region!=null
+        if(signedEdit){
+            val exact=checkNotNull(region)
+            require(lossless&&beforeSignedSave!=null&&source!=null&&exact.editablePixels in 1 until width.toLong()*height)
+            if(signedMask==null)record.put("signedEditPolicy",NexusCanvasEditEvidence.POLICY)
+            else record.put("signedEditPolicy",NexusCanvasEditRegion.Mask.POLICY).put("signedMask",signedMask.witness())
+        }
+        fun checkSigned(){
+            beforeSignedSave?.invoke()
+            signedMask?.recheck(signal::throwIfCanceled)
         }
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
@@ -477,7 +479,7 @@ internal object NexusProgressiveCanvas {
                         it.isFile&&it.canonicalFile==it.absoluteFile&&it.length()>0
                     }
                     route?.check(c)
-                    beforeSignedSave?.invoke()
+                    checkSigned()
                     val recovered=NexusIntegratedResults.recoverCanvasResult(c,pin,retained,extent,
                         finished||resumable,signal,project)
                     if(recovered!=null||finished){
@@ -534,7 +536,7 @@ internal object NexusProgressiveCanvas {
                         NexusCanvasCapacity.Grid(pin.revision,tw,th),width,height,source!=null)
                     if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     // Keep the copied source raster with its disposable original, not in the resume journal.
-                    val scratch=if(signedRect)checkNotNull(checkNotNull(source).parentFile)else dir
+                    val scratch=if(signedEdit)checkNotNull(checkNotNull(source).parentFile)else dir
                     val base=File(scratch,"base.rgba")
                     fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage)
                     val resources=ReviewResources(spec.getJSONObject("reviewResources"))
@@ -558,7 +560,7 @@ internal object NexusProgressiveCanvas {
                         if(reference!=null){
                             require(reference.w==layer.w&&reference.h==layer.h)
                             val original=RandomAccessFile(reference.file,"r").use{reference.project(it,0,0,sw,sh,sw,sh,signal)}
-                            q.put("referenceRgba",wire(original)).put("editableMask",wire(projectedMask(requireNotNull(rect),sw,sh,layer.w,layer.h)))
+                            q.put("referenceRgba",wire(original)).put("editableMask",wire(requireNotNull(region).projected(sw,sh,signal::throwIfCanceled)))
                         }
                         val answer=reviewed(native,pin.revision,q)
                         require(answer.getJSONArray("observedResolution").toString()==JSONArray(listOf(sw,sh)).toString())
@@ -571,7 +573,7 @@ internal object NexusProgressiveCanvas {
                             val hash=referenceSha?:rasterDigest(reference,signal).also{referenceSha=it}
                             answer.put("projectedRegime",answer.getJSONObject("regime"))
                             answer.put("regime",preservation(native,pin.revision,resources,layer,reference,
-                                requireNotNull(source).nameWithoutExtension,hash,requireNotNull(rect),signal))
+                                requireNotNull(source).nameWithoutExtension,hash,requireNotNull(region),signal))
                         }
                         return answer
                     }
@@ -655,17 +657,17 @@ internal object NexusProgressiveCanvas {
                         }
                         for((level,size) in sizes.reversed().withIndex()){
                             val next=coverLayer(File(scratch,"level-${level%2}.rgba"),size.first,size.second)
-                            val changes=refine(layer,next,tw,th,journal,rect,signal,progress){x,y,data->
+                            val changes=refine(layer,next,tw,th,journal,region,signal,progress){x,y,data->
                                 generate(journal,"refine",next.w,next.h,x,y,data)
                             }
-                            if(rect!=null)require(changes>0){"No decoded changes inside this selection"}
+                            if(region!=null)require(changes>0){"No decoded changes inside this selection"}
                             val measured=observe(next)
                             val delta=NexusSceneGoals.changes(observation,measured)
                             val levelRecord=JSONObject().put("width",next.w).put("height",next.h)
                                 .put("windowsThrough",journal.index).put("changes",delta)
                             // One selective repair pass. Revert only damaged supports
                             // to their parent projection and feather inside each box.
-                            if(route==null&&rect==null&&delta.getJSONArray("losses").length()>0){
+                            if(route==null&&region==null&&delta.getJSONArray("losses").length()>0){
                                 val repaired=coverLayer(File(dir,"repair.rgba"),next.w,next.h)
                                 if(repair(layer,next,repaired,observation,delta,signal)){
                                     val trial=observe(repaired)
@@ -694,7 +696,7 @@ internal object NexusProgressiveCanvas {
                             if(source!=null)require(observation.getJSONObject("regime").getLong("changedProtectedPixels")==0L){
                                 "The observed output changed protected source pixels"
                             }
-                            if(signedRect){
+                            if(signedEdit){
                                 val observedEdit=observation.getJSONObject("regime")
                                 require(observedEdit.getString("coverage")=="complete-original-pixels"&&
                                     observedEdit.getDouble("meanEditableChange")>0.0){
@@ -711,7 +713,7 @@ internal object NexusProgressiveCanvas {
                                 require(bounds.outWidth==width&&bounds.outHeight==height)
                                 signal.throwIfCanceled()
                                 route?.check(c)
-                                beforeSignedSave?.invoke()
+                                checkSigned()
                                 record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
                                 val retained=if(previousPublication==null){
                                     NexusPhoneReview.save(publish,JSONObject().put("schema","nexus.canvas-publication/1")
