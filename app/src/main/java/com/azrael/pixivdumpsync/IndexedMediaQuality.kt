@@ -28,9 +28,23 @@ object IndexedMediaQuality {
         "artworks","artwork","novel","book","books","chapter","chapters",
         "works","products","product","downloads","file","release","torrent",
         "game","games","id","item")
-    fun navigationTitle(title:String):Boolean {
+    fun navigationTitle(title:String):Boolean = navigationTitle(title,false)
+
+    /** Length alone cannot disqualify an exact film title, such as 初恋.
+     * Allow a short title only with existing evidence for its own video URL,
+     * not with a thumbnail, generic description or short menu text. */
+    internal fun visibleVideoTitle(title:String,url:String,videoEvidence:Boolean):Boolean {
+        val trimmed=title.trim()
+        if(trimmed.any(Char::isISOControl))return false
+        val shortExact=trimmed.length<3&&!trimmed.equals("ad",true)&&
+            trimmed.codePoints().anyMatch(Character::isLetterOrDigit)&&
+            SearchRanking.videoDiscoveryCandidate(RankedHit(trimmed,url,"",videoEvidence=videoEvidence))
+        return !navigationTitle(trimmed,shortExact)
+    }
+
+    private fun navigationTitle(title:String,allowShort:Boolean):Boolean {
         val cleaned=title.trim().replace(Regex("\\s+")," ").lowercase(Locale.ROOT)
-        return cleaned.isBlank() || cleaned.length<3 ||
+        return cleaned.isBlank() || cleaned.length<3 && !allowShort ||
             siteMenu.matches(cleaned) || localeMenu.matches(cleaned) ||
             cleaned in setOf("ad information","notice to users",
                 "advertising information","cookie policy","user agreement") ||
