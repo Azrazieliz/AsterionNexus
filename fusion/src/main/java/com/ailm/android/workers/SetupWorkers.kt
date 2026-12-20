@@ -1052,8 +1052,19 @@ class LibraryAutomationWorker(
 
         /** Headless boot registration needs no artwork database startup. */
         fun ensureAutomaticDiscovery(context: Context) {
-            ensureRecoveryScheduled(context)
-            enqueueDiscovery(context).result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+            ensureAutomaticDiscovery(context) { enqueue -> enqueue() }
+        }
+
+        /** Each boot delivery submits only while it is still current. Android
+         * acknowledgment waits are deliberately outside the delivery gate. */
+        fun ensureAutomaticDiscovery(
+            context: Context, submit: (() -> androidx.work.Operation) -> androidx.work.Operation?,
+        ): Boolean {
+            val watchdog = submit { enqueueRecovery(context) } ?: return false
+            watchdog.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+            val discovery = submit { enqueueDiscovery(context) } ?: return false
+            discovery.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+            return true
         }
 
         /** Foreground recovery retries only the same durable registrations.
