@@ -98,14 +98,15 @@ class MediaStoreFiles @JvmOverloads constructor(
     }
 
     private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
-        val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route)
+        val retained=NexusCloudPublication.retainedGalleryEvidence(context,category(media),sourceIdentity(media),route)
             ?:return null
+        val item=retained.item
         val registry=NexusRegistry(context)
         val edition=pdfFormat(media)
         if(edition!=null){
             if(!registry.hasDerivedPdfReceipt(item.sha256,null,media.expectedOriginalBytes,edition))return null
         }else if(media.expectedOriginalBytes!=null&&media.expectedOriginalBytes!=item.length)return null
-        val local=if(registry.localPresent(item))registry.original(item)else null
+        val local=retained.verifiedLocal
         if(local!=null&&edition!=null)
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.verify(category(media),item.displayName,local)
         else if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))

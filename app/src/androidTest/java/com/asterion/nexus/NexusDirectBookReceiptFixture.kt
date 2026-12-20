@@ -153,11 +153,16 @@ internal object NexusDirectBookReceiptFixture {
         try{
             check(runCatching{registry.original(item)}.isFailure)
             check(NexusDirectOriginal.evidence(context,row)==retained)
+            val reused=checkNotNull(NexusCloudPublication.retainedGalleryEvidence(context,"comics",request.origin(),route))
+            check(reused.item.locationId==item.locationId&&reused.verifiedLocal==null)
+            check(NexusCloudPublication.galleryReceiptRecorded(context,request.origin(),item.sha256,size)==true)
             check(runCatching{NexusSavedOriginal.registered(context,registry,item,item.sha256,size,
                 NexusSavedOriginal.Reservation(browser,"comics",folder))}.isFailure)
             check(privateFile.readBytes().contentEquals(partial))
             registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Another/$name",size,manifest.md5)
             check(!NexusDirectOriginal.evidence(context,row).openable)
+            check(runCatching{NexusCloudPublication.retainedGalleryEvidence(context,"comics",request.origin(),route)}.isFailure)
+            check(NexusCloudPublication.galleryReceiptRecorded(context,request.origin(),item.sha256,size)==false)
         }finally{check(privateFile.delete())}
         check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
         check(!NexusDirectOriginal.evidence(context,row).openable)
