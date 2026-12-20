@@ -15,6 +15,7 @@ import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.launch
 import com.openlocal.office.core.FgCloudRevision
@@ -635,7 +636,9 @@ internal fun NexusFolderSearch(
                         if(isCurrent()&&choosingEpisodes)assemblyError="Selected originals changed. Review the selection and try again."
                         return@launch
                     }
-                    NexusVideoCloudEdit.openAssembly(owner,originals,entries.map{it.account.label+" · "+it.parent})
+                    NexusVideoCloudEdit.openAssembly(owner,originals,entries.map{it.account.label+" · "+it.parent}){
+                        selectionTasks.isActive&&current()
+                    }
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){
                     if(isCurrent()&&choosingEpisodes)assemblyError="Could not verify every selected video. Check TeraBox access and try again."

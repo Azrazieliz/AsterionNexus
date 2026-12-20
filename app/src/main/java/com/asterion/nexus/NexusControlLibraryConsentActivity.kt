@@ -397,7 +397,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     val asset = checkNotNull(review.output)
                     Text("${result.codec.w} × ${result.codec.h} · ${result.codec.count} frames · ${asset.length} bytes" +
                         "\n" + asset.digest + "\nOut-of-view samples before any protected pixels are restored: " + result.record.getLong("coverageGaps"))
-                    AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy)
+                    AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy, expectedSaved = result.saved)
                     Text("Control can read the displayed output and signed editable shot list, including this brief, camera, exact dependency IDs and hashes, generation evidence and limitations. No originals, model bytes, write access or permission to train.")
                 } else {
                     Text(if (review.accepted) "Reopen the same private plan" else "Choose the destination in Astra")

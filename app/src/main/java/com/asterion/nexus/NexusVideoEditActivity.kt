@@ -15,7 +15,10 @@ class NexusVideoEditActivity:ComponentActivity(){
     companion object{
         private const val OBSERVE="com.asterion.nexus.OBSERVE_EPISODE_ASSEMBLY"
         private const val RESUME="com.asterion.nexus.RESUME_SAVED_TIMELINE"
+        // Main-thread tickets: persisting an order is not authority to launch a stale editor.
+        private val pendingCloudOrders=java.util.WeakHashMap<android.app.Activity,Any>()
         internal fun resume(context:Context,entry:NexusTimelineHistory.Header){
+            (context as? android.app.Activity)?.let{pendingCloudOrders.remove(it)}
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java).setAction(RESUME)
                 .putExtra("timeline",entry.key).putExtra("revision",entry.revision))
         }
@@ -33,13 +36,35 @@ class NexusVideoEditActivity:ComponentActivity(){
         internal fun openSelection(context:Context,ids:List<String>,title:String,locations:List<Long>,
                                    automatic:Boolean=false,autoExport:Boolean=false){
             require(locations.isEmpty() || locations.size==ids.size && locations.all{it>0})
+            (context as? android.app.Activity)?.let{pendingCloudOrders.remove(it)}
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
                 .putExtra("source_locations",locations.toLongArray())
                 .putStringArrayListExtra("sources",ArrayList(ids)).putExtra("title",title).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
         }
         internal fun openCloud(context:android.app.Activity,files:List<NexusFileOpen.PlaybackItem>,title:String,
-                               automatic:Boolean,autoExport:Boolean){
+                               automatic:Boolean,autoExport:Boolean,stillSelected:()->Boolean={true}){
+            pendingCloudOrders.remove(context)
+            if(context.isFinishing||context.isDestroyed)return
+            if(!stillSelected()){
+                Toast.makeText(context,"Episode selection changed. Choose the exact originals again.",Toast.LENGTH_LONG).show()
+                return
+            }
             if(files.size>1){
+                val lifecycle=(context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+                if(lifecycle==null){
+                    Toast.makeText(context,"Reopen the selected episodes in Library.",Toast.LENGTH_LONG).show()
+                    return
+                }
+                fun canDispatchEpisodeOrder()=!context.isFinishing&&!context.isDestroyed&&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)&&stillSelected()
+                if(!canDispatchEpisodeOrder())return
+                val ticket=Any()
+                pendingCloudOrders[context]=ticket
+                val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+                    if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE&&pendingCloudOrders[context]===ticket)
+                        pendingCloudOrders.remove(context)
+                }
+                lifecycle.addObserver(observer)
                 // Large queues must not cross Binder as hundreds of cloud
                 // URIs and revision strings. The Activity restores only a
                 // rehashed app-private order, including on process recreation.
@@ -53,7 +78,10 @@ class NexusVideoEditActivity:ComponentActivity(){
                         NexusAssemblyRequests.save(app,request)
                     }
                     context.runOnUiThread{
-                        if(context.isFinishing || context.isDestroyed)return@runOnUiThread
+                        lifecycle.removeObserver(observer)
+                        if(pendingCloudOrders[context]!==ticket)return@runOnUiThread
+                        pendingCloudOrders.remove(context)
+                        if(!canDispatchEpisodeOrder())return@runOnUiThread
                         result.onSuccess{pin->
                             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
                                 .putExtra("cloud_order",pin).putExtra("automatic",automatic)
