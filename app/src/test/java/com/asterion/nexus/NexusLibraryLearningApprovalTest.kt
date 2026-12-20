@@ -144,6 +144,42 @@ class NexusLibraryLearningApprovalTest {
         }
     }
 
+    @Test fun expiredExactGroupCanRefreshWithoutCheckingAnExcludedRestoredOrRenamedOriginal() {
+        val address="b".repeat(64)
+        val reviewTime=now+10*60*1000+1
+        val unchanged=Preview(photo(9),"same picture")
+        val unchecked=Preview(photo(7),"left out")
+        val renamed=Preview(photo(4),"old name")
+        val restored=Preview(photo(1),"restored later")
+        fun review(rows:List<Preview>,whenOpened:Long,stamp:Int)=Review(Profile.DRAWING,"",4,128L shl 20,
+            "c".repeat(32)+":"+stamp,whenOpened,rows,false,previousApproval=address,unavailableOriginals=4-rows.size)
+        val before=review(listOf(unchanged,unchecked,renamed),now,7)
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java){
+            NexusLibraryLearningApproval.requireFreshReview(before,reviewTime)
+        }
+        val refreshed=review(listOf(unchanged,unchecked,renamed.copy(displayName="new name"),restored),reviewTime,8)
+        NexusLibraryLearningApproval.requireFreshReview(refreshed,reviewTime)
+        val excluded=NexusLibraryLearningApproval.refreshedGroupExclusions(before,refreshed,setOf(7L))
+        assertEquals(setOf(7L,4L,1L),excluded)
+        val checked=refreshed.withSelected(refreshed.entries.map{it.pin.locationId}.toSet()-excluded)
+        assertEquals(listOf(unchanged),checked.entries)
+        assertEquals(address,checked.previousApproval)
+        assertEquals(1,before.unavailableOriginals)
+        assertEquals(0,refreshed.unavailableOriginals)
+    }
+
+    @Test fun refreshingAnExactGroupNeverAcceptsADifferentApprovalOrPrivateProfile() {
+        fun review(profile:Profile,approval:String?)=Review(profile,"",1,128L shl 20,
+            "c".repeat(32)+":7",now,listOf(Preview(photo(9),"original")),false,previousApproval=approval)
+        val prior=review(Profile.DRAWING,"b".repeat(64))
+        listOf(review(Profile.DRAWING,"a".repeat(64)),review(Profile.DRAWING,null),
+            review(Profile.SCENE,"b".repeat(64))).forEach{unrelated->
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryLearningApproval.refreshedGroupExclusions(prior,unrelated,emptySet())
+            }
+        }
+    }
+
     @Test fun codecPinsExactLocationOrderBoundAndTime() {
         val scope = manifest()
         val decoded = Manifest.read(scope.wire())

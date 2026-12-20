@@ -426,6 +426,22 @@ internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, 
         }
     }
 
+    fun refreshReviewedGroup(previous:NexusLibraryLearningApproval.Review) {
+        val address=previous.previousApproval?:return
+        if(review!==previous || selected!=address || current?.approvalSha256!=address || loadError)return
+        val excludedBefore=excluded
+        requestedStart=null
+        perform("Checking the same approved originals…","Couldn’t refresh this exact group. No original was substituted."){check->
+            val next=withContext(Dispatchers.IO){NexusLibraryLearningApproval.reviewApproved(app,address,check)}
+            check.throwIfCanceled()
+            if(review===previous && selected==address) {
+                excluded=NexusLibraryLearningApproval.refreshedGroupExclusions(previous,next,excludedBefore)
+                review=next
+                notice="Review refreshed. Check the selection before approving."
+            }
+        }
+    }
+
     val checked = review
     val list = rememberLazyListState()
     LaunchedEffect(checked) { list.scrollToItem(0) }
@@ -534,6 +550,10 @@ internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, 
                                 Text(sourceCount(checked.unavailableOriginals)+" from the saved group can’t be reopened. No files replaced them.")
                             if(unreadable?.let{it.first==checked.previousApproval && it.second in excluded}==true)
                                 Text("The file that couldn’t be read is unchecked. You can include it if you’ve restored it.")
+                            TextButton(onClick={refreshReviewedGroup(checked)},
+                                enabled=idle && resumed && !loadError && current?.approvalSha256==checked.previousApproval) {
+                                Text("Refresh this approved group")
+                            }
                         }
                         if (included.isEmpty()) Text("Include at least one original to continue.")
                         if(checked.selectionLimited || checked.beforeLocationId!=null) {

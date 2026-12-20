@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import com.openlocal.office.core.FgProviderRateGate
+import com.openlocal.office.core.FgTeraboxClient
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
@@ -599,6 +600,16 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     }
                     break
                 }catch(e:Exception){
+                    if(lease!=null&&e is FgTeraboxClient.MetadataFailure&&e.sessionExpired&&
+                        e.operation in setOf("directory listing","file metadata")){
+                        // The selected account can expire after bootstrap,
+                        // during folder or original metadata verification.
+                        // Keep the accepted task and deadline; let the same
+                        // verified account reconnect before an owner retry.
+                        if(!cancelled()&&NduSettings.holdRemoteImports(ctx,lease,e))
+                            DownloadStateSignals.changed(ctx)
+                        break
+                    }
                     val submittedOrUncertain=job.state=="SUBMITTED"
                     val n=job.attempts+1
                     val mappingPending=e is com.asterion.nexus.DestinationMappingPending

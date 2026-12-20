@@ -251,8 +251,17 @@ object NduSettings {
 
     /** Serialize the old session's rejection with credential renewal. */
     @Synchronized internal fun holdRemoteImports(ctx:Context,account:UploadAccount,
-                                                  rejected:NduTeraboxClient.SessionRejected):Boolean{
-        if(rejected.code !in setOf(-6,-9,2)||!stillAuthorized(ctx,account))return false
+                                                  rejected:NduTeraboxClient.SessionRejected):Boolean=
+        holdRemoteImports(ctx,account,rejected.code)
+
+    @Synchronized internal fun holdRemoteImports(ctx:Context,account:UploadAccount,
+            rejected:com.openlocal.office.core.FgTeraboxClient.MetadataFailure):Boolean=
+        rejected.sessionExpired&&rejected.operation in setOf("directory listing","file metadata")&&
+            holdRemoteImports(ctx,account,rejected.providerCode)
+
+    // Only the two typed entry points above may request this scoped hold.
+    private fun holdRemoteImports(ctx:Context,account:UploadAccount,code:Int):Boolean{
+        if(code !in setOf(-6,-9,2)||!stillAuthorized(ctx,account))return false
         return TeraBoxRemoteQueue(ctx).use{it.holdRejectedLogin(account.scope)}>0
     }
 

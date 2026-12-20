@@ -431,6 +431,17 @@ internal object NexusLibraryLearningApproval {
         }
     }.also { check() }
 
+    /** Reopening the exact saved group refreshes the unsigned review, not
+     * the saved approval. Keep a checkmark only for the same displayed pin
+     * and name. A newly readable or changed row needs another explicit check. */
+    internal fun refreshedGroupExclusions(previous:Review,refreshed:Review,excluded:Set<Long>):Set<Long> {
+        require(previous.previousApproval!=null && previous.previousApproval==refreshed.previousApproval &&
+            previous.profile==refreshed.profile && previous.maximumOriginals==refreshed.maximumOriginals &&
+            previous.approvedStorageBytes==refreshed.approvedStorageBytes)
+        val retained=previous.entries.filterNot{it.pin.locationId in excluded}.toSet()
+        return refreshed.entries.asSequence().filterNot{it in retained}.map{it.pin.locationId}.toSet()
+    }
+
     private fun exactRows(db:SQLiteDatabase, selected:List<Pin>,signal:CancellationSignal):Map<Long,NexusRegistry.Item> {
         require(selected.size in 1..MAX_ORIGINALS && selected.map { it.locationId }.distinct().size == selected.size)
         signal.throwIfCanceled()
@@ -477,9 +488,13 @@ internal object NexusLibraryLearningApproval {
             throw Unavailable("A checked Library original changed. Review it again before approving.")
     }
 
-    private fun recheck(c: Context, selected: Review, signal: CancellationSignal) {
-        if (System.currentTimeMillis() - selected.capturedAtUtcMs !in 0..REVIEW_WINDOW)
+    internal fun requireFreshReview(review:Review,now:Long) {
+        if (now - review.capturedAtUtcMs !in 0..REVIEW_WINDOW)
             throw Unavailable("This review is out of date. Refresh the Library selection.")
+    }
+
+    private fun recheck(c: Context, selected: Review, signal: CancellationSignal) {
+        requireFreshReview(selected,System.currentTimeMillis())
         require(supports(selected.profile.code) && selected.entries.size in 1..selected.maximumOriginals &&
             selected.entries.all { it.pin.mime in selected.profile.mime &&
                 it.pin.length in selected.profile.minimumSourceBytes..selected.profile.maximumSourceBytes &&

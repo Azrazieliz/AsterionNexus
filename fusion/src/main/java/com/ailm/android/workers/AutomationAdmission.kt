@@ -11,6 +11,7 @@ import androidx.work.WorkQuery
 import com.ailm.android.runtime.AutomationSourcePolicy
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.StandaloneRuntime
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -21,12 +22,14 @@ import java.util.concurrent.TimeUnit
 internal object AutomationAdmission {
     enum class Outcome { QUEUED, ACTIVE, SUPERSEDED, DISABLED }
 
-    fun active(context: Context): Boolean {
+    fun active(context: Context): Boolean = liveWork(context).isNotEmpty()
+
+    private fun liveWork(context: Context): List<WorkInfo> {
         val query = WorkQuery.Builder.fromUniqueWorkNames(listOf(LibraryAutomationWorker.UNIQUE_WORK_NAME))
             .addStates(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED))
             .build()
         return WorkManager.getInstance(context.applicationContext).getWorkInfos(query)
-            .get(5, TimeUnit.SECONDS).isNotEmpty()
+            .get(5, TimeUnit.SECONDS)
     }
 
     /** A notification can only resume the exact paused run it named. */
@@ -141,15 +144,24 @@ internal object AutomationAdmission {
 
     /** Only the exact retained pass may be restored after an uncertain
      * handoff. A failed queue read is not proof of no Android worker. */
-    suspend fun recoverContinuation(context: Context, expected: Long): Outcome = StandaloneRuntime.withAutomationAdmission {
+    suspend fun recoverContinuation(
+        context: Context, expected: Long, predecessor: UUID? = null, successor: UUID? = null,
+    ): Outcome = StandaloneRuntime.withAutomationAdmission {
         fun pending(): Map<String, Any>? = StandaloneRuntime.automationProgress().takeIf {
             it["automation_generation"] == expected && it["automation_status"] in setOf("queued", "running") &&
                 !StandaloneRuntime.automationPauseRequested()
         }
         if (pending() == null) return@withAutomationAdmission Outcome.SUPERSEDED
-        val live = active(context)
+        val live = liveWork(context)
         val current = pending() ?: return@withAutomationAdmission Outcome.SUPERSEDED
-        if (live) return@withAutomationAdmission Outcome.ACTIVE
+        if (successor != null && live.any { it.id == successor }) return@withAutomationAdmission Outcome.QUEUED
+        if (live.isNotEmpty()) {
+            // The fast check only waits for its own predecessor. Other live
+            // work is not confirmation of this handoff, but it does not
+            // authorize a replacement. The periodic watchdog remains armed.
+            return@withAutomationAdmission if (predecessor != null && live.none { it.id == predecessor })
+                Outcome.DISABLED else Outcome.ACTIVE
+        }
         restoreLostWorker(context.applicationContext, expected, current, StandaloneRuntime.automationCheckpoint())
     }
 
@@ -157,10 +169,10 @@ internal object AutomationAdmission {
 
     fun appendCurrentPass(
         context: Context, generation: Long, forceAll: Boolean,
-        delayMillis: Long = 0L, sourceWaitStreak: Int? = null,
+        delayMillis: Long = 0L, sourceWaitStreak: Int? = null, onRequest: (UUID) -> Unit = {},
     ): Continuation = try {
         when (enqueueConfirmed(context, generation, forceAll, delayMillis,
-            policy = ExistingWorkPolicy.APPEND_OR_REPLACE, sourceWaitStreak = sourceWaitStreak)) {
+            policy = ExistingWorkPolicy.APPEND_OR_REPLACE, sourceWaitStreak = sourceWaitStreak, onRequest = onRequest)) {
             Outcome.QUEUED -> Continuation.CONFIRMED
             Outcome.SUPERSEDED -> Continuation.SUPERSEDED
             else -> Continuation.UNCONFIRMED
@@ -232,7 +244,8 @@ internal object AutomationAdmission {
 
     private fun enqueueConfirmed(app: Context, generation: Long, forceAll: Boolean,
                                  delayMillis: Long = 0L, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
-                                 tag: String? = null, sourceWaitStreak: Int? = null): Outcome {
+                                 tag: String? = null, sourceWaitStreak: Int? = null,
+                                 onRequest: (UUID) -> Unit = {}): Outcome {
         val manager = WorkManager.getInstance(app.applicationContext)
         val input = Data.Builder()
             .putBoolean(LibraryAutomationWorker.FORCE_ALL_KEY, forceAll)
@@ -245,6 +258,7 @@ internal object AutomationAdmission {
                 if (policy == ExistingWorkPolicy.APPEND_OR_REPLACE)
                     setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
             }.build()
+        onRequest(request.id)
         // KEEP can acknowledge another job without persisting ours. An
         // uncertain acknowledgment never causes an automatic second enqueue.
         fun propagateCancellation(failure: Exception) {
