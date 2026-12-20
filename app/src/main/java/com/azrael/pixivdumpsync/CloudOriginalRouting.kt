@@ -31,8 +31,8 @@ internal object CloudOriginalRouting {
         "ASSETS/KOIKATSU STUDIO","ASSETS/MMD","ASSETS/LIVE2D","ASSETS/ANIMATION"->"assets"
         else->"originals"
     }
-    fun enqueue(context:Context,url:String,module:String,
-                filename:String?=null):Boolean{
+    fun enqueue(context:Context,url:String,module:String,filename:String?=null,
+                pinRemote:(id:String,accountScope:String)->Unit):Boolean{
         check(NduSettings.cloudOnly(context)){
             "Cloud original route requires cloud-only download mode"
         }
@@ -52,8 +52,11 @@ internal object CloudOriginalRouting {
             "This selected source is not a public original HTTPS file URL; "+
                 "it needs a cloud-capable source resolver, not a local fallback"
         }
+        val account=NduSettings.accountScope(context)
+        check(account.isNotBlank()){"Cloud account identity unavailable"}
+        pinRemote(TeraBoxRemoteOriginals.identity(url),account)
         TeraBoxRemoteQueue(context).use{
-            it.enqueue(context,url,category(module),filename)
+            it.enqueue(context,url,category(module),filename,account)
         }
         // If Android delays JobScheduler, the encrypted durable row remains
         // available to the existing periodic retry and read-after-write pass.
