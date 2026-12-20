@@ -1799,22 +1799,32 @@ internal object SourceIndexParser {
     /** Only extensionless, stable, explicitly named controls qualify.
      * An archive of another type, transient token, title or watch cannot
      * turn a series page into a ZIP download. */
-    private fun offeredBookName(item:IndexedItem):String?{
+    private fun offeredBookName(item:IndexedItem,selectedPost:String?):String?{
         val suffix=when{
             item.area=="COMICS"&&item.kind=="archive"->".zip"
             item.area=="BOOKS"&&item.kind=="epub"->".epub"
             else->return null
         }
         val name=item.filename?.takeIf{plainName(it)&&it.endsWith(suffix,true)}?:return null
-        val target=AdaptiveProviderUrl.parse(item.url)?.pathSegments?.lastOrNull()?:return null
-        if(target.isBlank()||target.any{it in "./\\"})return null
+        val address=AdaptiveProviderUrl.parse(item.url)?:return null
+        val target=address.pathSegments.lastOrNull()?:return null
+        if(target.isBlank()||target.any{it=='.'||it=='\\'||it.isISOControl()}||
+            target.split('/').any{it.isBlank()})return null
+        if('/' in target){
+            // A query-only control may replace the query on the exact
+            // selected post, including an escaped slash in its raw slug.
+            // That evidence never admits a second encoded-slash endpoint.
+            val post=selectedPost?.let(AdaptiveProviderUrl::parse)?:return null
+            if(post.host!=address.host||post.encodedPath!=address.encodedPath||
+                post.encodedQuery==address.encodedQuery||address.encodedQuery.isNullOrBlank())return null
+        }
         return name
     }
     internal fun publisherBookName(item:IndexedItem):String?{
-        val name=offeredBookName(item)?:return null
-        val post=item.publisherBook?.post
+        val post=item.publisherBook?.post?:item.referer
         if(post!=null&&(!sameSite(item.source,post)||!AsterionSearchHub.stablePublicLink(post)||
                 ProviderRetirement.isRetired(post)))return null
+        val name=offeredBookName(item,post)?:return null
         if(!listOf(item.source,item.url).all{safe(it)&&!ProviderRetirement.isRetired(it)&&GalleryListing.retainable(it)&&
                 AsterionSearchHub.publicDraft(it.substringAfter('?',""))})return null
         return name
@@ -2087,9 +2097,10 @@ internal object SourceIndexParser {
                 source.source,source.area,
                 if(creatorOriginal || galleryOriginal ||
                     (verticalOriginal && type=="image"))"original" else type,
-                clock,false,filename=named.takeIf{opaque&&source.area in setOf("BOOKS","COMICS")})
+                clock,false,filename=named.takeIf{opaque&&book},
+                referer=source.url.takeIf{opaque&&book})
             if(candidate.filename!=null&&(!AdaptiveProviderUrl.sameSelection(source.url,doc.location())||
-                    offeredBookName(candidate)==null))return
+                    offeredBookName(candidate,source.url)==null))return
             val previous=results.putIfAbsent(url,candidate)
             require(previous==null||previous.filename==candidate.filename){
                 "Conflicting publisher download names on the same original"

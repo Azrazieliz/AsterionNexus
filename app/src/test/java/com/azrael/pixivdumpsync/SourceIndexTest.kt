@@ -310,6 +310,7 @@ class SourceIndexTest {
         val html="""<main>
           <button data-filename="Chapter 12.zip" data-download-url="?files=3&amp;files=1">Read</button>
           <a download="wrong.zip" href="/books/wrong.rar">Wrong concrete type</a>
+          <a download="different.zip" href="/api/a%2Fb?files=3">Different escaped path</a>
           <a download="session.zip" href="/api/b?token=temporary">Transient</a>
           <a download="fragment.zip" href="/api/b#choice">Fragment</a>
           <a download="../alias.zip" href="/api/c">Not a basename</a>
@@ -318,8 +319,11 @@ class SourceIndexTest {
           <a href="/api/f">Title alone.zip</a>
         </main>"""
         val originals=SourceIndexParser.detailOriginals(Jsoup.parse(html,page),source,123L)
-        assertEquals(1,originals.size)
-        assertFalse(originals.any{it.url.contains("token=")})
+        assertEquals(2,originals.size)
+        val sessionOnly=originals.single{it.url.endsWith("?token=temporary")}
+        assertNull(SourceIndexParser.publisherBookName(sessionOnly))
+        assertNull(SourceIndexParser.publicCard(sessionOnly))
+        assertFalse(originals.any{it.url.contains("/api/a%2Fb")})
         val file=originals.mapNotNull(SourceIndexParser::publicCard).single()
         assertEquals("https://example.org/post/a%2Fb?files=3&files=1",file.url)
         assertEquals("Chapter 12.zip",file.filename)
