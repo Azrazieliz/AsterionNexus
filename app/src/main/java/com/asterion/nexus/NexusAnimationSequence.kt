@@ -426,7 +426,7 @@ internal object NexusAnimationSequence {
             if(take.cues.isNotEmpty()){
                 val remaining=minOf(grant,NexusCreatorSpans.STORAGE_LIMIT)-animation.length()
                 record.put("movie",NexusAnimationMovie.render(c,base,take,animation,codec,proof,
-                    remaining,signal,::invoke,report))
+                    record.getString("encodedApngSha256"),remaining,signal,::invoke,report))
             }
             store.write(File(identities,sha(checkNotNull(identity))),checkNotNull(identity))
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
