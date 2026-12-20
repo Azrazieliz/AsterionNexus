@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.CancellationSignal
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,12 +59,80 @@ internal object NexusIdentificationEvidence {
 
     data class SavedObservation(val output:NexusIntegratedResults.Saved,val message:String)
 
+    data class CoreObservation(val producerSha:String,val sourceSha:String,val taskSha:String,
+                               val observation:SavedObservation,val receiptSha:String)
+
+    fun verifyCoreProducer(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,current:()->Unit){
+        signal.throwIfCanceled();current()
+        require(NexusControlAssetWork.general(c,"E08")==pin){"The approved general Identification edition changed."}
+        NexusVisualKnowledge.read(c,pin,signal){native->layout(native,pin)}
+        signal.throwIfCanceled();current()
+    }
+
+    /** Core supplies only the original it has already resolved and scoped.
+     * An independently opened K01 must name those bytes and the instruction.
+     * The native result is evidence, not a Core tag or aesthetic prediction. */
+    fun observeExact(c:Context,pin:NexusPrivateReviewSource.Binding,originalFile:File,
+                     original:NexusCoreAnalysisContract.Original,signal:CancellationSignal,current:()->Unit):CoreObservation?{
+        fun stillCurrent(){
+            signal.throwIfCanceled();current()
+            require(NexusControlAssetWork.general(c,"E08")==pin){"The approved general Identification edition changed."}
+        }
+        stillCurrent()
+        val signed=NexusSignedIdentification.exactTask(NexusSignedIdentification.options(c,"",signal),original.sha,original.bytes)
+            ?:return null
+        stillCurrent()
+        require(originalFile.absoluteFile==originalFile.canonicalFile&&originalFile.isFile&&originalFile.length()==original.bytes){
+            "Core's exact original is no longer available."
+        }
+        val maximum=maximum(c,pin,signal)
+        require(original.bytes in 1..maximum){"The original exceeds the signed Identification input limit."}
+        NexusSignedIdentification.verifyOriginal(c,"",signed,signal,::stillCurrent)
+        stillCurrent()
+        val saved=observeWith(c,pin,"",signed.brief,null,signal,signed,::stillCurrent){max,consume->
+            require(original.bytes in 1..max && originalFile.length()==original.bytes)
+            val snapshot=originalFile.inputStream().buffered().use{input->
+                NexusIdentificationOriginal.copy(input,object:OutputStream(){
+                    override fun write(value:Int)=Unit
+                    override fun write(bytes:ByteArray,offset:Int,count:Int)=Unit
+                },original.bytes,signal::throwIfCanceled){_,_->}
+            }
+            stillCurrent()
+            require(snapshot.size==original.bytes&&p.hex(snapshot.digest)==original.sha&&originalFile.length()==original.bytes){
+                "The stage no longer contains Core’s exact original."
+            }
+            val shape=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeFile(originalFile.path,shape)
+            require(shape.outWidth>0&&shape.outHeight>0&&shape.outMimeType==original.mime){
+                "Core's staged original is not the signed native image input."
+            }
+            consume(originalFile,JSONObject().put("sha256",original.sha).put("size",original.bytes).put("mime",original.mime)
+                .put("height",shape.outHeight).put("width",shape.outWidth))
+        }
+        stillCurrent()
+        val output=saved.output
+        val proof=JSONObject().put("schema","nexus.core-e08-observation/1").put("producer",pin.sha)
+            .put("revision",pin.revision).put("signedTask",signed.pin.sha).put("sourceSha256",original.sha)
+            .put("size",original.bytes).put("mime",original.mime).put("retained",output.locator)
+            .put("outputSha256",output.sha).put("identity","deferred-review")
+        return CoreObservation(pin.sha,original.sha,signed.pin.sha,saved,p.digest(proof))
+    }
+
     fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,brief:String,
-                permit:String?,signal:CancellationSignal,signed:NexusSignedIdentification.Task?=null):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
+                permit:String?,signal:CancellationSignal,signed:NexusSignedIdentification.Task?=null):SavedObservation=
+        observeWith(c,pin,project,brief,permit,signal,signed){max,consume->
+            capture(c,uri,c.cacheDir.canonicalFile,max,signal,consume)
+        }
+
+    private fun observeWith(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,brief:String,
+                            permit:String?,signal:CancellationSignal,signed:NexusSignedIdentification.Task?,
+                            scopedCurrent:()->Unit={},acquire:(Long,(File,JSONObject)->SavedObservation)->SavedObservation)
+        :SavedObservation=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val pins=store.productionKnowledge(c,pin)
         val rules=if(pins!=null&&pins.length()>0)NexusJointActivation.production(c,pin,pins,signal) else JSONArray()
         fun current(){
+            scopedCurrent()
             NexusPhoneBudget.ready(c,signal)
             if (signed!=null) {
                 check(permit==null && brief==signed.brief)
@@ -84,7 +153,7 @@ internal object NexusIdentificationEvidence {
             val contract=layout(native,pin)
             require(brief.isNotBlank()&&p.utf8(brief).size<=contract.getLong("maximumBrief")){"Shorten the observation brief."}
             val max=contract.getLong("maximumBytes")
-            capture(c,uri,c.cacheDir.canonicalFile,max,signal){file,row->
+            acquire(max){file,row->
                 require(signed==null || (row.getString("sha256")==signed.sha && row.getLong("size")==signed.size)) {
                     "The staged original does not match the signed task."
                 }
@@ -109,6 +178,8 @@ internal object NexusIdentificationEvidence {
                     "Unexpected Character comparison on a spatial-only route."
                 }
                 route?.mark(result)
+                if(signed!=null)result.put("signedTask",JSONObject().put("namespace",signed.pin.namespace)
+                    .put("revision",signed.pin.revision).put("sha256",signed.pin.sha).put("instructionSha256",p.digest(signed.brief)))
                 current()
                 val delivery=NexusIntegratedResults.Delivery(pin,project)
                 NexusIntegratedResults.retain(c,pin,native,result.toString(),signal,delivery)
