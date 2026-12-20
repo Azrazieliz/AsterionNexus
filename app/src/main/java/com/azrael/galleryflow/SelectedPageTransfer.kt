@@ -19,7 +19,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 import java.io.File
+import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -30,7 +35,7 @@ internal object SelectedPageTransfer {
     private const val PREFIX="nexus-selected-item:1\n"
     class FragmentUnavailable:Exception("Selected fragment could not be resolved")
     class SelectionChanged:Exception("Selected page changed")
-    class FrozenSelectionUnavailable:Exception("Saved selection plan unavailable")
+    class FrozenSelectionUnavailable(cause:Throwable?=null):Exception("Saved selection plan unavailable",cause)
     class SourcePaused:Exception("Creator source is paused")
     class SourceRetired:Exception("Creator source was removed")
     class Request(val address:String,val area:String,val account:String,val creator:CreatorAttachment?=null){
@@ -128,19 +133,42 @@ internal object SelectedPageTransfer {
         return album.originals
     }
 
+    private fun selectionBackup(base:File)=File(base.path+".bak")
+
+    /** File.exists() answers false on some IO errors (and dangling aliases).
+     * Only observed absence permits inspecting a new publisher plan. */
+    private fun selectionEntry(file:File):Boolean{
+        val state=try{Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)}
+        catch(_:NoSuchFileException){return false}
+        catch(failed:IOException){throw FrozenSelectionUnavailable(failed)}
+        catch(failed:SecurityException){throw FrozenSelectionUnavailable(failed)}
+        if(!state.isRegularFile)throw FrozenSelectionUnavailable()
+        return true
+    }
+
+    internal fun hasRetainedSelection(base:File):Boolean{
+        val primary=selectionEntry(base)
+        val backup=selectionEntry(selectionBackup(base))
+        return primary||backup
+    }
+
     /** Persist exact inspected candidates before the first body transfer.
      * Sealing also protects signed subresources and the full selected query;
      * no provider credentials or locators are placed in the catalogue. */
     private fun freeze(file:AtomicFile,binding:String,resolve:()->List<AdaptiveOriginal>):JSONArray{
         fun read():JSONArray{
             val payload=file.openRead().use{input->
+                // AtomicFile normally restores its legacy backup on open.
+                // A failed restore can leave a stale base readable; don't
+                // adopt it if the authoritative backup is still present.
+                if(selectionEntry(selectionBackup(file.baseFile)))throw FrozenSelectionUnavailable()
                 require(input.channel.size() in 1L..12_000_000L)
                 JSONObject(DirectRetryVault.reveal(input.reader(Charsets.UTF_8).readText()))
             }
             if(payload.getString("request")!=binding)throw SelectionChanged()
             return payload.getJSONArray("entries").also{require(it.length() in 1..160)}
         }
-        if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())return read()
+        if(hasRetainedSelection(file.baseFile))return read()
         val rows=JSONArray()
         for(original in resolve()){
             val media=original.candidate
