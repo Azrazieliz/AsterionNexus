@@ -1258,12 +1258,15 @@ object NexusCollectionActions{
         val core:FusionSmartCollections.Entry?=null,val sha:String?=null,val location:Long=0,
         val remote:NexusCloudOperations.Remote?=null,val device:NexusDeviceRevision.Observation?=null
     )
-    private fun resolve(ctx:android.content.Context,uri:Uri,mime:String):Member{
+    private class NeedsCloudVerification(val original:NexusCloudOperations.Remote):IllegalStateException(
+        "This TeraBox original needs verification before adding.")
+
+    private fun resolve(ctx:android.content.Context,uri:Uri,mime:String,registeredCloud:Boolean=false):Member{
         val images=mime.startsWith("image/")
         val store=StandaloneRuntime.nexusSmartCollections(ctx)
         if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             val remote=NexusCloudIdentity.selected(ctx,uri)
-            if(images){
+            if(images&&!registeredCloud){
                 val stored=NexusCloudIdentity.boundArtwork(ctx,uri,remote)
                 if(stored!=null){
                     val core=store.directEntry(stored.uri)
@@ -1272,7 +1275,7 @@ object NexusCollectionActions{
                 }
             }
             val selected=NexusCloudIdentity.verifiedRegistration(ctx,remote)
-                ?:error("Verify this TeraBox original in File actions before adding it.")
+                ?:throw NeedsCloudVerification(remote)
             return Member(sha=selected.sha256,location=selected.locationId,remote=remote)
         }
         val registered=if(NexusArchiveOperation.available(ctx,uri))NexusLibraryProvider.selectedOriginal(ctx,uri)else null
@@ -1291,7 +1294,7 @@ object NexusCollectionActions{
         check(registered!=null){"Open the registered original or add this folder to Library first."}
         return Member(sha=registered.sha256,location=if(uri.getQueryParameter("location")==null)0L else registered.locationId)
     }
-    fun add(activity:Activity,uri:Uri,mime:String){
+    fun add(activity:Activity,uri:Uri,mime:String,title:String,stillHere:()->Boolean){
         val ctx=activity.applicationContext
         // File actions on a local receipt must use the same exact-device
         // transaction as a grid selection, even for just one image. A
@@ -1307,7 +1310,8 @@ object NexusCollectionActions{
         fun save(row:FusionSmartCollections.Collection,expected:Member){
             worker.execute{
                 val added=runCatching{
-                    check(resolve(ctx,uri,mime)==expected){"The original changed. Reopen it before adding."}
+                    val registeredCloud=expected.remote!=null&&expected.sha!=null
+                    check(resolve(ctx,uri,mime,registeredCloud)==expected){"The original changed. Reopen it before adding."}
                     val store=StandaloneRuntime.nexusSmartCollections(ctx)
                     store.withManual(row){
                         val core=expected.core
@@ -1332,7 +1336,19 @@ object NexusCollectionActions{
                 }
             }
         }
-        chooseManual(activity,{resolve(ctx,uri,mime)},::save)
+        chooseManual(activity,{resolve(ctx,uri,mime)},stillHere=stillHere,onUnavailable={failure->
+            if(!stillHere())true
+            else if(failure is NeedsCloudVerification){
+                NexusCloudActions.verifyForCollection(activity,uri,title,mime,failure.original){item->
+                    if(stillHere())chooseManual(activity,{
+                        check(item.locationId>0&&item.sourceKind=="cloud-verified"&&
+                            item.accountKey==failure.original.account&&item.length==failure.original.bytes)
+                        Member(sha=item.sha256,location=item.locationId,remote=failure.original)
+                    },stillHere=stillHere,save=::save)
+                }
+                true
+            }else false
+        },save=::save)
     }
 
     /** One explicit set of already registered device locations. The same
@@ -1439,11 +1455,13 @@ object NexusCollectionActions{
         }
     }
 
-    private fun <T:Any> chooseManual(activity:Activity,resolveSelection:()->T,save:(FusionSmartCollections.Collection,T)->Unit){
+    private fun <T:Any> chooseManual(activity:Activity,resolveSelection:()->T,
+                                     stillHere:()->Boolean={true},onUnavailable:(Throwable)->Boolean={false},
+                                     save:(FusionSmartCollections.Collection,T)->Unit){
         val ctx=activity.applicationContext
         fun feedback(message:String)=NativeAlertDialog.Builder(activity).setMessage(message).setPositiveButton("Close",null).show()
         fun page(member:T?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false,term:String=""){
-            if(activity.isDestroyed||activity.isFinishing)return
+            if(activity.isDestroyed||activity.isFinishing||!stillHere())return
             val stopped=java.util.concurrent.atomic.AtomicBoolean(false)
             val reading=NativeAlertDialog.Builder(activity).setMessage("Opening manual collections…")
                 .setNegativeButton("Cancel"){_,_->stopped.set(true)}
@@ -1457,7 +1475,10 @@ object NexusCollectionActions{
                 activity.runOnUiThread{
                     if(stopped.get()||activity.isDestroyed||activity.isFinishing)return@runOnUiThread
                     reading.dismiss()
-                    result.onFailure{feedback(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable")}
+                    if(!stillHere())return@runOnUiThread
+                    result.onFailure{
+                        if(!onUnavailable(it))feedback(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable")
+                    }
                     result.onSuccess{(selected,current)->
                         val rows=current.rows
                         fun create()=newManual(activity,term,{page(selected,anchor,back,term)}){save(it,selected)}

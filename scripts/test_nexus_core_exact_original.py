@@ -120,6 +120,19 @@ class CoreExactOriginalTest(unittest.TestCase):
             self.assertEqual([row[0] for row in self.deliverable(mode, independent=9)],
                              [] if mode == "failed" else [11, 12])
 
+    def test_native_handoff_cannot_reopen_or_consume_displaced_stage(self):
+        workflow = SOURCE.split("val preparedBase = prepareAiPipelinePayload(", 1)[1]
+        entry = workflow.split("val classifierResponse = runVisualStage", 1)[0]
+        self.assertIn("VerifiedAutomationInput(input.uri, stagedRemote, input.bytes)", entry)
+        self.assertIn('"status" to "verified_stage_unavailable"', entry)
+        self.assertIn("if (!runCurrent()) return interruptedAutomationResult()", entry)
+        prepare = SOURCE.split("private data class VerifiedAutomationInput", 1)[1].split(
+            "private fun applyPipelineSideEffects", 1)[0]
+        self.assertIn('image?.get("uri")?.toString() != exactInput.uri) return null', prepare)
+        verified, generic = prepare.split("} else if (requiresAiStaging(originalUri))", 1)
+        self.assertNotIn("materializeRemoteImageForAi(", verified)
+        self.assertIn("materializeRemoteImageForAi(", generic)
+
     def test_preflight_holds_exact_staged_pin_through_sqlite_publication(self):
         frame = SOURCE.split("private fun automationImagePreflight(", 1)[1].split(
             "private fun automationFingerprintSourceChanged(", 1)[0]
@@ -158,7 +171,8 @@ class CoreExactOriginalTest(unittest.TestCase):
                         body.index("runAutomationOriginal("))
         self.assertIn('outcome["status"] == "source_identity_conflict"', body)
         self.assertIn("!selected.matchesRevision(StandaloneRuntime.nexusRatingSource(imageId))", body)
-        retry = body.split('if (result["status"] == "catalogue_row_displaced")', 1)[1].split("val cloud", 1)[0]
+        retry = body.split('if (result["status"] in setOf("catalogue_row_displaced", "verified_stage_unavailable"))',
+                           1)[1].split("val cloud", 1)[0]
         self.assertIn("return waitForSource(outage)", retry)
         self.assertIn("return Result.retry()", retry)
         self.assertNotIn("saveCursor", retry)

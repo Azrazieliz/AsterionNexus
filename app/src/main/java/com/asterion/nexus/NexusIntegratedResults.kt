@@ -694,6 +694,37 @@ internal object NexusIntegratedResults {
         val count=record.getJSONArray("sections").length()
         return retainOrderedStream(c,pin,source,"Document · $count sections",record,signal,"txt","text/plain")
     }
+    /** Reopen a visible ordered document from its existing signed assembly,
+     * without loading the native producer or relying on per-section scratch. */
+    fun reopenWritingCapture(c:Context,pin:NexusPrivateReviewSource.Binding,scope:JSONObject,signal:CancellationSignal,
+                             sealed:(JSONObject,Long)->Boolean):JSONObject?{
+        val plan=scope.getString("plan")
+        val project=scope.getString("project")
+        require(pin.kind=="integrated"&&pin.profile=="E07"&&scope.getString("schema")==NexusWritingSequence.SCHEMA&&
+            scope.getString("revision")==pin.revision&&scope.getString("executable")==pin.sha&&p.sha.matches(plan)&&
+            scope.getLong("maximumTextBytes")<=grant(c,pin))
+        signal.throwIfCanceled()
+        val id=UUID.nameUUIDFromBytes(p.utf8(pin.profile+"/"+pin.sha+"/"+plan)).toString()
+        val directory=File(root(c),id)
+        require(directory.canonicalFile==directory)
+        if(!directory.exists())return null
+        val meta=File(directory,"receipt.json")
+        require(directory.isDirectory&&meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+        val receipt=JSONObject(meta.readText())
+        val result=receipt.getJSONObject("nativeResult")
+        val artifact=readFiles(receipt,id).single()
+        require(artifact.profile=="E07"&&artifact.mime=="text/plain"&&artifact.file=="output-0.txt"&&
+            artifact.namespace==pin.namespace&&artifact.revision==pin.revision&&artifact.producer==pin.sha&&
+            artifact.project.orEmpty()==project&&artifact.bytes in 1..streamLimit("E07","text/plain",result))
+        NexusWritingRetainedCapture.matchScope(scope,result)
+        if(!sealed(result,artifact.bytes))return null
+        NexusAnimationWriting.index(result,artifact)
+        val (resolved,file)=resolve(c,uri(c,artifact))
+        require(resolved==artifact)
+        verify(file,artifact,signal)
+        return result
+    }
+
     /** A signed assembly handoff can finish an interrupted publish without
      * rebuilding or duplicating the document. The caller has already opened
      * the exact section plan and established the current producer authority. */
@@ -721,12 +752,9 @@ internal object NexusIntegratedResults {
             verify(resolve(c,uri(c,artifact)).second,artifact,signal)
             return true
         }
-        if(!stage.exists())return false
-        require(stage.canonicalFile==stage&&stage.isDirectory&&
-            stage.list()?.all{it in setOf("output-0.txt","receipt.pending")}==true)
-        val staged=File(stage,"output-0.txt")
-        if(!staged.exists())return false
-        require(staged.canonicalFile==staged&&staged.isFile&&staged.length()==extent)
+        val staged=NexusWritingRetainedCapture.fullPayload(stage,extent){
+            require(Os.stat(it.path).st_nlink.toLong()==1L)
+        }?:return false
         val artifact=Saved(id,"E07",title,"text/plain",staged.name,extent,sha,0)
         verify(staged,artifact,signal)
         signal.throwIfCanceled()

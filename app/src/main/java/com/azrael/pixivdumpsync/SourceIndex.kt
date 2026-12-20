@@ -1190,8 +1190,30 @@ class SourceIndexDb(context:Context):
                 put("source",item.source);put("area",item.area);put("kind",item.kind);put("discovery_only",0)
             }
             db.update("entries",native,"url=? AND discovery_only=1",arrayOf(item.url))
+            // A previously indexed PDF was stored as a page. An exact new
+            // publisher file control may repair that card after refresh,
+            // not reassign the source, age, publication or dispatch.
+            if(SourceIndexParser.selectablePublisherPdf(item)){
+                db.update("entries",ContentValues().apply{
+                    put("kind","pdf");put("detail_checked",1);put("detail_attempts",0)
+                    put("detail_retry_after",0L);putNull("detail_error")
+                },"url=? AND source=? AND area=? AND kind=? AND discovery_only=0 AND queued=0 "+
+                    "AND publisher_file IS NULL AND dispatch_claim IS NULL AND EXISTS (SELECT 1 FROM sources s "+
+                    "WHERE s.url=entries.source AND s.area=entries.area AND s.adapter='generic')",
+                    arrayOf(item.url,item.source,item.area,item.area.lowercase(Locale.ROOT)))
+            }
         }
         return inserted
+    }
+
+    internal fun retainedPublisherPdf(item:IndexedItem):Boolean{
+        if(!SourceIndexParser.selectablePublisherPdf(item))return false
+        return readableDatabase.rawQuery(
+            "SELECT 1 FROM entries WHERE url=? AND source=? AND area=? AND kind='pdf' AND discovered_at=? "+
+                "AND discovery_only=0 AND queued=0 AND detail_checked<>2 AND publisher_file IS NULL "+
+                "AND EXISTS (SELECT 1 FROM sources s "+
+                "WHERE s.url=entries.source AND s.area=entries.area AND s.adapter='generic')",
+            arrayOf(item.url,item.source,item.area,item.discoveredAt.toString())).use{it.moveToFirst()}
     }
 
     internal fun visitedListing(source:String,page:String):Boolean=readableDatabase.rawQuery(
@@ -1338,7 +1360,7 @@ class SourceIndexDb(context:Context):
     private val detailEligible="""discovery_only=0 AND detail_checked=0
         AND area IN ('BOOKS','COMICS','GAMES','ASSETS','VIDEOS','ADULT','HENTAI','CREATORS',
             'COSPLAY','ARTWORK','STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE')
-        AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio')"""
+        AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio','pdf')"""
     // Generic artwork originals are the only automatic file route. The
     // gallery engine owns Cosplay, other modules require explicit selection.
     // Manual Backfill retains its native adapters and separate pending ledger.
@@ -1510,7 +1532,7 @@ class SourceIndexDb(context:Context):
     private fun manualRows(source:String,details:Boolean,limit:Int,dueOnly:Boolean):List<Pair<IndexedItem,Long>>{
         val due=if(details)"detail_retry_after" else "MAX(retry_after,dispatch_until)"
         val condition=if(details)
-            "detail_checked=0 AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio')"
+            "detail_checked=0 AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio','pdf')"
         else "queued=0 AND kind IN ('epub','archive','apk','model','torrent','original','creative','mod','audio','books','comics')"
         val where="source=? AND discovery_only=0 AND "+condition+(if(dueOnly)" AND $due<=CAST(? AS INTEGER)" else "")
         val args=if(dueOnly)arrayOf(source,System.currentTimeMillis().toString())else arrayOf(source)
@@ -1774,6 +1796,7 @@ internal object SourceIndexParser {
     private fun pathKind(path:String,area:String):String{
         return when{
             path.endsWith(".epub")->"epub"
+            (area=="BOOKS"||area=="COMICS")&&path.endsWith(".pdf")->"pdf"
             path.endsWith(".torrent")->"torrent"
             path.endsWith(".apk")->"apk"
             listOf(".blend",".fbx",".obj",".glb",".gltf",".stl",
@@ -1792,6 +1815,25 @@ internal object SourceIndexParser {
 
     private fun comicArchiveName(path:String):Boolean=
         path.endsWith(".zip",true)||path.endsWith(".cbz",true)
+
+    private val bookPreviewName=Regex("(?i)(?:^|[-_.])(preview|sample|teaser|thumb|thumbnail)(?:[-_.]|$)")
+    private const val BOOK_SIDE_CONTENT=
+        "nav,header,footer,aside,.related,.recommendations,.ads,.advertisement,[data-ad],"+
+            ".preview,.trailer,.teaser,[hidden],[disabled],[aria-disabled=true],.disabled"
+    /** A PDF discovered in a book module is only an individually selectable
+     * conversion input. A description page, excerpt or foreign host is not
+     * proof of a first-party download and never becomes an automatic job. */
+    private fun exactPublisherPdf(url:String,base:String):Boolean=
+        sameSite(base,url)&&!ProviderRetirement.isRetired(url)&&
+            SelectedOriginalDestination.exactFilename(url)?.let{
+                it.endsWith(".pdf",true)&&!bookPreviewName.containsMatchIn(it.replace(' ','-'))
+            }==true
+
+    internal fun selectablePublisherPdf(item:IndexedItem):Boolean=
+        item.kind=="pdf"&&item.area in setOf("BOOKS","COMICS")&&exactPublisherPdf(item.url,item.source)
+
+    private fun explicitAttachment(link:Element):Boolean=link.hasAttr("download")||
+        link.hasClass("download")||link.closest(".attachments,.attachment,.downloads,.download")!=null
 
     private fun plainName(name:String)=name.length in 3..180&&name==name.trim()&&
         !name.startsWith('.')&&".." !in name&&name.none{it in "/\\:*?\"<>|#"}&&AsterionSearchHub.publicDraft(name)
@@ -1976,10 +2018,14 @@ internal object SourceIndexParser {
             "a[href*='/post/'],a[href*='/view/']")
         val candidates=if(scoped.isEmpty())doc.select("a[href]") else scoped
         for(link in candidates.take(8000)){
-            val url=link.absUrl("href").substringBefore('#')
+            val target=link.absUrl("href")
+            val url=target.substringBefore('#')
             if(!safe(url)||!sameSite(base,url)||junk.containsMatchIn(url))continue
             val path=URI(url).path.orEmpty()
-            val direct=media.containsMatchIn(url)||area=="COMICS"&&path.endsWith(".cbz",true)
+            val pdf=(area=="BOOKS"||area=="COMICS")&&path.endsWith(".pdf",true)
+            if(pdf&&('#' in target||!explicitAttachment(link)||
+                    link.closest(BOOK_SIDE_CONTENT)!=null||!exactPublisherPdf(url,base)))continue
+            val direct=pdf||media.containsMatchIn(url)||area=="COMICS"&&path.endsWith(".cbz",true)
             val knownVideo=area in setOf("ADULT","HENTAI","VIDEOS","CREATORS") &&
                 com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url)
             val detail=path.count{it=='/'}>=2 || path.endsWith(".html") ||
@@ -1987,7 +2033,7 @@ internal object SourceIndexParser {
                 path.contains("/video")||path.contains("/product")||path.contains("/gallery")
             if(!direct && !detail && !knownVideo)continue
             val type=if(knownVideo)"video" else kind(url,area)
-            if(area=="BOOKS" && type!="epub" && !(path.contains("novel")||path.contains("book")))continue
+            if(area=="BOOKS" && type !in setOf("epub","pdf") && !(path.contains("novel")||path.contains("book")))continue
             if(area=="GAMES" && type !in listOf("torrent","apk","archive") &&
                 !(path.contains("game")||path.contains("view")))continue
             val title=link.attr("title").ifBlank{link.text()}.ifBlank{
@@ -2000,7 +2046,7 @@ internal object SourceIndexParser {
             // the generic multi-segment/thumbnail heuristic. JAVIDEO uses
             // localized /en/fc2ppv-... links and HentaiBros uses one slug.
             if(!IndexedMediaQuality.isMedia(url,title,image,area) &&
-                !knownVideo)continue
+                !knownVideo&&!pdf)continue
             out.putIfAbsent(url,IndexedItem(url,title,image,base,area,type,clock,false))
             require(out.size<5000){
                 "Provider page exceeds 5000 discovered originals; cursor is not advanced"
@@ -2048,9 +2094,7 @@ internal object SourceIndexParser {
         // bounded cap must be visible, not silently reported as full backfill.
         val maxOriginals=5000
         val book=source.area=="BOOKS"||source.area=="COMICS"
-        fun usableControl(node:Element)=!book||node.closest(
-            "nav,header,footer,aside,.related,.recommendations,.ads,.advertisement,[data-ad],"+
-            ".preview,.trailer,.teaser,[hidden],[disabled],[aria-disabled=true],.disabled")==null
+        fun usableControl(node:Element)=!book||node.closest(BOOK_SIDE_CONTENT)==null
         /** Creator image links can be thumbnails: accept non-video files only from
          * explicit attachments or download controls, never preview listings.
          */
@@ -2060,8 +2104,7 @@ internal object SourceIndexParser {
             val path=runCatching{URI(url).path.orEmpty().lowercase(Locale.ROOT)}
                 .getOrDefault("")
             val basename=path.substringAfterLast('/')
-            if(Regex("(?i)(?:^|[-_.])(preview|sample|teaser|thumb|thumbnail)(?:[-_.]|$)")
-                .containsMatchIn(basename))return
+            if(bookPreviewName.containsMatchIn(basename))return
             // Signed CDN endpoints often have no extension. Only an explicit
             // provider-supplied download filename may identify the file type.
             val pathType=kind(url,source.area)
@@ -2076,9 +2119,10 @@ internal object SourceIndexParser {
                 "STUDIO","MMD","LIVE2D","ANIMATION","MODS","VOICE") &&
                 explicitAttachment && type in setOf(
                     "image","model","creative","mod","audio","archive","apk")
+            val exactPdf=book&&pathType=="pdf"&&explicitAttachment&&exactPublisherPdf(url,source.source)
             val allowed=when(source.area){
-                "BOOKS"->type=="epub"
-                "COMICS"->type=="archive" &&
+                "BOOKS"->type=="epub"||exactPdf
+                "COMICS"->exactPdf||type=="archive" &&
                     (comicArchiveName(path)||opaque&&named.orEmpty().endsWith(".zip",ignoreCase=true))
                 "GAMES"->type in setOf("apk","archive")
                 "ASSETS"->type in setOf("model","archive")
@@ -2112,9 +2156,7 @@ internal object SourceIndexParser {
         }
         for(link in bounded(content)){
             if(!usableControl(link))continue
-            val explicit=link.hasAttr("download") ||
-                link.hasClass("download") ||
-                link.closest(".attachments,.attachment,.downloads,.download")!=null
+            val explicit=explicitAttachment(link)
             val nameHint=link.attr("download").ifBlank{link.attr("data-filename")}
             val target=link.attr("href").trim()
             if(book&&'#' in target)continue
@@ -3003,6 +3045,7 @@ object SourceIndex {
                         SourceIndexParser.detailOriginals(doc,item,clock))
                         .distinctBy{it.url}
                         .filter{file->
+                            SourceIndexParser.selectablePublisherPdf(file)||
                             file.filename!=null&&file.area in setOf("BOOKS","COMICS")||IndexedMediaQuality.isMedia(
                                 file.url,file.title,file.preview,file.area) ||
                             (file.kind in setOf("original","epub","archive",

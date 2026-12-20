@@ -189,13 +189,33 @@ object AsterionContentSuggestions {
     private fun isDismissed(keys:Set<String>,url:String):Boolean =
         keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.discoveryKey(url)) in keys
 
+    private data class ExactInterest(val label:String,val phrase:List<String>,val evidence:Set<String>)
+
     /** Compile owner evidence once per page rather than once per scan
      * chunk and again on the final candidates. Never conflate an explicit
      * preference with a Library rating, creator identity or public watch. */
     private class Profile(interests:List<String>,coreTerms:List<String>,libraryTerms:List<String>,
                           feedback:List<Choice>,personal:List<String>){
-        val local=personal.flatMap{words(it)}.toSet()
-        val follow=local+interests.flatMap{words(it)}
+        private val local=personal.map{ExactInterest(it,SearchExactness.terms(it),words(it))}
+            .filter{it.phrase.isNotEmpty()&&it.evidence.isNotEmpty()}.groupBy{it.phrase.first()}
+        val follow=interests.flatMap{words(it)}.toSet()
+
+        // Each declared name/phrase must occur in one real displayed field.
+        // Two separate creator credits are never one creator's name.
+        fun privateMatches(fields:List<String>):Set<ExactInterest>{
+            if(local.isEmpty())return emptySet()
+            return buildSet{
+                for(field in fields){
+                    val candidate=SearchExactness.terms(field)
+                    for((start,word) in candidate.withIndex()){
+                        for(topic in local[word].orEmpty()){
+                            if(topic.phrase.size<=candidate.size-start&&
+                                topic.phrase.indices.all{topic.phrase[it]==candidate[start+it]})add(topic)
+                        }
+                    }
+                }
+            }
+        }
         val core=coreTerms.flatMap{words(it)}.toSet()
         val activity=libraryTerms.flatMap{words(it)}.toSet()
         val chosen=feedback.asSequence().filter{it.accepted}.sortedByDescending{it.updatedAt}
@@ -216,9 +236,11 @@ object AsterionContentSuggestions {
 
     private fun scored(items:List<IndexedItem>,profile:Profile):List<Pick> = with(profile){
         items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
-            val evidenceText=(listOf(x.title)+x.creators).joinToString(" ")
-            val terms=words(evidenceText)
-            val (followScore,followReason)=relevanceWords(follow,terms)
+            val fields=listOf(x.title)+x.creators
+            val terms=fields.flatMap{words(it)}.toSet()
+            val personal=privateMatches(fields)
+            val confirmedFollow=follow+personal.flatMap{it.evidence}
+            val (followScore,followReason)=relevanceWords(confirmedFollow,terms)
             val (coreScore,coreReason)=relevanceWords(core,terms)
             val libraryScore=relevanceWords(library,terms).first
             val search=x.discoveryQuery?.takeIf(AsterionSearchHub::watchable)
@@ -228,8 +250,7 @@ object AsterionContentSuggestions {
                 // even though it is not a suitable general preference token.
                 if(score==0&&SearchExactness.catalogueMatches(it,x.title,x.filename,x.creators))1 else score
             }?:0
-            val personal=terms.filter{it in local}.take(3)
-            val reason=listOf(if(personal.isNotEmpty())"Your interests: "+personal.joinToString(", ")
+            val reason=listOf(if(personal.isNotEmpty())"Your interests: "+personal.take(3).joinToString(", "){it.label}
                     else followReason.takeIf{followScore>0},
                 coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "),
                 "Related to your library activity".takeIf{terms.any(activity::contains)},
@@ -240,7 +261,7 @@ object AsterionContentSuggestions {
             // character, series or creator merely because one work was dismissed.
             val penalty=words(x.title).sumOf{ term ->
                 val difference=(rejectedWords[term]?:0)-(acceptedWords[term]?:0)
-                if(term in follow || term in core || difference<2) 0 else minOf(difference*4,16)
+                if(term in confirmedFollow || term in core || difference<2) 0 else minOf(difference*4,16)
             }.coerceAtMost(32)
             x.pick(reason,(followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0))
         }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})

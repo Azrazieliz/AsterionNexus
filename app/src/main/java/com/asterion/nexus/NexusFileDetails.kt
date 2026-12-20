@@ -434,7 +434,7 @@ object NexusFileDetails {
         if(NexusArchiveOperation.available(activity,uri)||type.startsWith("image/")||uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
                 text="Add to collection"
-                setOnClickListener{NexusCollectionActions.add(activity,uri,type)}
+                setOnClickListener{NexusCollectionActions.add(activity,uri,type,title?:"File",::visible)}
             })
         }
         if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){

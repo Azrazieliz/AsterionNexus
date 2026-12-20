@@ -107,7 +107,10 @@ object AuthenticatedItemDownloader {
         val accepted=ModuleOriginalAgents.submitUser(app,item.area,item.url){
             val found=runCatching{
                 check(AppPower.enabled(app))
-                AuthorizedOriginalResolver.resolve(item.url,item.area,app)
+                if(item.kind=="pdf"&&item.area in setOf("BOOKS","COMICS")){
+                    check(SourceIndexDb(app).use{it.retainedPublisherPdf(item)}){"Selected publisher file changed"}
+                    checkNotNull(BookEntryPolicy.selectedPublisherPdf(item)){"Selected publisher file changed"}
+                }else AuthorizedOriginalResolver.resolve(item.url,item.area,app)
             }
             // Ordinary file submission belongs to the accepted request, not
             // the Activity. Navigating away must not discard the resolved file.

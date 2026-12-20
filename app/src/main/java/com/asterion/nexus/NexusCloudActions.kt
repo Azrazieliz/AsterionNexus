@@ -81,22 +81,46 @@ object NexusCloudActions {
         }
     }
     fun verifyIdentity(a:Activity,uri:Uri,title:String,mime:String,complete:()->Unit){
+        verifyIdentity(a,uri,title,mime,null){complete()}
+    }
+
+    /** Verification is a separate choice before any collection membership.
+     * A path-only capability cannot stand in for the display revision. */
+    internal fun verifyForCollection(a:Activity,uri:Uri,title:String,mime:String,
+                                     expected:NexusCloudOperations.Remote,complete:(NexusRegistry.Item)->Unit){
+        val exact=runCatching{
+            val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+            val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return@runCatching false
+            file.scope==expected.account&&file.path==expected.path&&file.size==expected.bytes&&
+                revision.path==expected.path&&revision.objectId==expected.fsId&&revision.size==expected.bytes&&
+                revision.matchesChecksum(expected.md5)
+        }.getOrDefault(false)
+        if(!exact){error(a,"Refresh the TeraBox folder and reopen this file before adding it.");return}
+        verifyIdentity(a,uri,title,mime,expected,complete)
+    }
+
+    private fun verifyIdentity(a:Activity,uri:Uri,title:String,mime:String,
+                               expected:NexusCloudOperations.Remote?,complete:(NexusRegistry.Item)->Unit){
         val selected=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrElse{error(a,"Scoped cloud file required");return}
-        AlertDialog.Builder(a).setTitle("Verify file identity")
-            .setMessage("Read all "+android.text.format.Formatter.formatFileSize(a,selected.size)+" to establish the exact SHA-256 identity. No permanent local copy is created.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Verify"){_,_->
+        val size=android.text.format.Formatter.formatFileSize(a,selected.size)
+        AlertDialog.Builder(a).setTitle(if(expected==null)"Verify file identity" else "Verify before adding to a collection")
+            .setMessage((if(expected==null)"" else literal(title)+"\n\n")+
+                "Read all $size to establish the exact SHA-256 identity. No permanent local copy is created."+
+                (if(expected==null)"" else " You’ll choose a collection after verification."))
+            .setNegativeButton("Cancel",null).setPositiveButton(if(expected==null)"Verify" else "Verify and continue"){_,_->
                 val stop=java.util.concurrent.atomic.AtomicBoolean(false)
                 val progress=AlertDialog.Builder(a).setTitle("Verifying cloud original")
                     .setMessage("Checking the selected cloud object").setCancelable(false)
                     .setNegativeButton("Stop",null).show()
                 val future=worker.submit{
-                    val result=runCatching{NexusCloudIdentity.verify(a.applicationContext,uri,title,mime,{stop.get()||a.isDestroyed||a.isFinishing}){read,total->
+                    val result=runCatching{NexusCloudIdentity.verifySelected(a.applicationContext,uri,title,mime,expected,
+                        {stop.get()||a.isDestroyed||a.isFinishing}){read,total->
                         a.runOnUiThread{if(active(a)&&progress.isShowing)progress.setMessage(android.text.format.Formatter.formatFileSize(a,read)+" / "+android.text.format.Formatter.formatFileSize(a,total))}
                     }}
                     a.runOnUiThread{
                         if(!active(a)||stop.get())return@runOnUiThread
                         progress.dismiss()
-                        result.onSuccess{complete()}.onFailure{error(a,it.message.orEmpty().take(180))}
+                        result.onSuccess(complete).onFailure{error(a,it.message.orEmpty().take(180))}
                     }
                 }
                 progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{stop.set(true);future.cancel(true);progress.dismiss()}

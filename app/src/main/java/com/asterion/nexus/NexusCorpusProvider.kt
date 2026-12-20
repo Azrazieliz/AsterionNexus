@@ -251,11 +251,9 @@ class NexusCorpusProvider:ContentProvider(){
                             val position=offset+done
                             if(cached==null||position<cachedOffset||position>=cachedOffset+cached!!.size){
                                 val client=checkCloudBinding(grant,signal)
-                                checkCloudRevision(grant,client,signal,selected)
                                 val fetch=minOf(2L*1024*1024,extent-position).toInt()
-                                val bytes=client.readRange(selected.path,position,fetch,selected.size,selected)
-                                P.require(bytes.size==fetch,"INTEGRITY","Cloud original range incomplete")
-                                checkCloudRevision(grant,client,signal,selected)
+                                val bytes=NexusCloudObservation.readRetainedRange(selected,position,fetch,
+                                    {checkCloudRevision(grant,client,signal,it)},client::readRange)
                                 cachedOffset=position;cached=bytes
                             }
                             val block=cached!!
@@ -494,16 +492,23 @@ class NexusCorpusProvider:ContentProvider(){
                 client.requireScope(expected.account)
                 return client
             }
-            fun checkRemote():FgTeraboxClient{
+            fun checkRemote(client:FgTeraboxClient,
+                            pinned:FgCloudRevision.Selection?=null):FgCloudRevision.Selection{
+                signal?.throwIfCanceled()
                 val expected=checkNotNull(remote)
-                val client=checkRemoteBinding()
-                val actual=NexusCloudOperations.inspect(c,expected.account,expected.path)
-                P.require(actual.fsId==expected.fsId&&actual.bytes==expected.length&&actual.md5==expected.md5,
-                    "STALE","Cloud backing changed")
+                val actual=NexusCloudOperations.exactFileDetails(client,expected.account,expected.path)
+                val revision=NexusCloudObservation.retainedRevision(expected.path,expected.fsId,
+                    expected.length,expected.md5,actual,pinned)
+                    ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","TeraBox original revision clock unavailable")
+                signal?.throwIfCanceled()
+                checkRemoteBinding()
                 client.requireScope(expected.account)
-                return client
+                return revision
             }
-            if(remote!=null)checkRemote()
+            // An eviction receipt binds the already approved Library
+            // original, not an arbitrary current path download. Keep its
+            // first live clock for every fetch on this descriptor.
+            val remoteRevision=remote?.let{checkRemote(checkRemoteBinding())}
             fun checkInode(){
                 val before=checkNotNull(stat)
                 val now=Os.fstat(checkNotNull(fd).fileDescriptor)
@@ -538,22 +543,27 @@ class NexusCorpusProvider:ContentProvider(){
                         // even when a network fetch is unnecessary.
                         checkRemoteBinding()
                         var done=0
-                        val backing=checkNotNull(remote)
+                        val selected=checkNotNull(remoteRevision)
                         while(done<n){
                             val position=offset+done
                             if(block==null||position<offsetAt||position>=offsetAt+block!!.size){
-                                val client=checkRemote()
+                                val client=checkRemoteBinding()
                                 val fetch=minOf(2L*1024*1024,item.length-position).toInt()
-                                val bytes=client.readRange(backing.path,position,fetch,item.length)
-                                P.require(bytes.size==fetch,"INTEGRITY","Cloud backing range incomplete")
-                                checkRemote();offsetAt=position;block=bytes
+                                val bytes=NexusCloudObservation.readRetainedRange(selected,position,fetch,
+                                    {checkRemote(client,it)},client::readRange)
+                                offsetAt=position;block=bytes
                             }
                             val start=(position-offsetAt).toInt()
                             val count=minOf(n-done,block!!.size-start)
                             System.arraycopy(block!!,start,data,done,count);done+=count
                         }
                         checkRemoteBinding();return done
-                    }catch(_:Exception){throw ErrnoException("Registered original unavailable or revoked",OsConstants.EIO)}
+                    }catch(_:Exception){
+                        // Once a block check has failed, an earlier cache hit
+                        // must not conceal the failed source boundary.
+                        block=null;offsetAt=-1L
+                        throw ErrnoException("Registered original unavailable or revoked",OsConstants.EIO)
+                    }
                 }
                 @Synchronized override fun onRelease(){block=null;try{fd?.close()}finally{release()}}
             }

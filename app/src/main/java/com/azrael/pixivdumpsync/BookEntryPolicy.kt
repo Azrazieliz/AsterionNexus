@@ -32,9 +32,21 @@ internal object BookEntryPolicy {
         item.area == "COMICS" && item.kind == "comics" && host(item.url) != null &&
             (series(item.url) || NhentaiChapters.isGallery(item.url))
 
+    /** Return the existing conversion input, not a new provider lookup.
+     * The exact public catalogue card can be shown and tapped without
+     * making its input format eligible for bulk or automatic publication. */
+    fun selectedPublisherPdf(item:IndexedItem):AccessibleOriginal?{
+        if(item.reviewCurrentPost||item.publisherBook!=null||host(item.url)==null||host(item.source)==null||
+            !SourceIndexParser.selectablePublisherPdf(item)||SourceIndexParser.publicCard(item)==null||
+            URI(item.url).rawFragment!=null)return null
+        val leaf=SelectedOriginalDestination.exactFilename(item.url)?:return null
+        val name=AuthorizedEndpointInspector.safeName(leaf)
+        return name.takeIf{it.endsWith(".pdf",true)}?.let{AccessibleOriginal(item.url,it,"pdf",item.source)}
+    }
+
     fun listedEdition(item: IndexedItem): Boolean =
         item.area in setOf("BOOKS", "COMICS") && host(item.url) != null &&
-            (comicEdition(item) || SourceIndexParser.autoOriginal(item))
+            (comicEdition(item)||SourceIndexParser.autoOriginal(item)||selectedPublisherPdf(item)!=null)
 
     // A stored WebView connection may be anonymous or expired. It does not
     // attest that the publisher accepted a login or permits a particular book.
