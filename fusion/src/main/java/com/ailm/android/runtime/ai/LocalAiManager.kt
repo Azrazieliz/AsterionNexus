@@ -618,6 +618,12 @@ class LocalAiManager(
         return repository.listModels(installedOnly = false).filterNot(::isRetiredQwen).map { it.toMap() }
     }
 
+    internal fun bundledCoreFallbackRecord(): Map<String, Any>? {
+        ensureInitialized()
+        return repository.getModel(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION)
+            ?.takeIf(::modelArtifactsPresent)?.toMap()
+    }
+
     fun listInstalledModels(): List<Map<String, Any>> {
         ensureInitialized()
         return repository.listModels(installedOnly = true).filterNot(::isRetiredQwen).map { it.toMap() }
@@ -2197,7 +2203,11 @@ class LocalAiManager(
 
         val finalStage = stages.lastOrNull { it in stageOutputs } ?: stageOutputs.keys.last()
         val finalStageOutput = stageOutputs[finalStage] ?: emptyMap()
-        val cacheReceipt = persistPipelineOutputCache(
+        // Core owns its exact original/visual checkpoint and commits Fusion
+        // separately. Do not overwrite the generic latest-result alias after
+        // that Core request's approval could have been withdrawn.
+        val cacheReceipt = if (com.ailm.android.runtime.CoreArtworkFallbackPolicy.TASK_AUTHORITY in payload)
+            emptyMap() else persistPipelineOutputCache(
             pipelineId = pipelineId,
             pipelineType = pipelineType,
             model = checkNotNull(finalStageModel),
@@ -2284,6 +2294,8 @@ class LocalAiManager(
 
         stagePayload.putAll(payload)
         stagePayload.putAll(nestedPayload)
+        val coreKey = com.ailm.android.runtime.CoreArtworkFallbackPolicy.TASK_AUTHORITY
+        if (coreKey in payload) stagePayload[coreKey] = payload.getValue(coreKey)
         stagePayload.remove("items")
         stagePayload.remove("stages")
 

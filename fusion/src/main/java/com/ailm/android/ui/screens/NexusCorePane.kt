@@ -178,6 +178,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
     val waitingForModel=info["automation_readiness_deferred_model_installation"]==true
     val waitingForSetup=!ready&&(waitingForKnowledge||waitingForModel)
+    val fallbackAllowed=info["automation_readiness_core_wd_fallback_allowed"] as? Boolean
+    val fallbackAuthority=info["automation_readiness_core_wd_fallback_authority"] as? Long
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
@@ -189,6 +191,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     var menu by remember{mutableStateOf(false)}
     var stopConfirmGeneration by remember{mutableStateOf<Long?>(null)}
     var resumeConfirm by remember{mutableStateOf<Pair<Long,String>?>(null)}
+    var fallbackConfirm by remember{mutableStateOf<Triple<Long,Long,Boolean>?>(null)}
     val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun start(failedOnly:Boolean=false){
         // Submit the exact scope at tap time. Android can delay or discard a
@@ -278,6 +281,12 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     Text("Retry source access now")
                 }
             }
+            if(fallbackAllowed!=null&&generation!=null&&fallbackAuthority!=null){
+                TextButton(enabled=!state.modelActionPending,onClick={fallbackConfirm=Triple(generation,fallbackAuthority,!fallbackAllowed)}){
+                    Text(if(fallbackAllowed)"Turn off WD ViT fallback" else "Allow WD ViT fallback")
+                }
+                if(fallbackAllowed&&ready)Text("Using the approved WD ViT fallback",style=MaterialTheme.typography.bodySmall)
+            }
             if(!running&&!ready&&!waitingForSetup&&status!=null)
                 TextButton(onClick={onRoute("Core:PluginManager")}){Text("Check visual model")}
             else if(!running&&total==0&&status!=null)
@@ -313,10 +322,24 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             val reason=info["automation_readiness_message"]?.toString().orEmpty()
             if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
         }
+        if(fallbackAllowed!=null&&!state.modelActionNotice.isNullOrBlank())item{
+            Text(state.modelActionNotice.orEmpty(),style=MaterialTheme.typography.bodySmall)
+        }
         if(!state.errorMessage.isNullOrBlank())item{
             Text(state.errorMessage.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
         }
         item{activityExtras()}
+    }
+    fallbackConfirm?.let{(expected,authority,enable)->
+        AlertDialog(onDismissRequest={fallbackConfirm=null},
+            title={Text(if(enable)"Allow WD ViT as Core’s fallback?" else "Turn off Core’s WD ViT fallback?")},
+            text={Text(if(enable)
+                "This is not your Asterion Analysis file. Core will use only the verified bundled edition as a fallback."
+                else "Core will keep your saved work and wait for an approved analysis model.")},
+            confirmButton={TextButton(onClick={
+                fallbackConfirm=null;vm.changeCoreWdFallback(expected,authority,enable)
+            }){Text(if(enable)"Allow fallback" else "Turn off fallback")}},
+            dismissButton={TextButton(onClick={fallbackConfirm=null}){Text("Not now")}})
     }
     resumeConfirm?.let{(expected,heldStatus)->
         AlertDialog(onDismissRequest={resumeConfirm=null},title={Text("Resume saved processing?")},

@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteException
 import android.os.Debug
 import android.util.Log
+import com.ailm.android.runtime.CoreArtworkFallbackPolicy
+import com.ailm.android.runtime.StandaloneRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1871,7 +1873,11 @@ class LocalAiTaskDispatcher(
         val model = resolveTaskModel(runningTask)
         val availableBackends = backendManager.snapshotBackends()
         val runtimeCandidates = runtimeSelector.select(runningTask, model, availableBackends)
-        val backendSelection = backendSelector.select(runtimeCandidates, runningTask.taskType, model)
+        val coreArtwork = CoreArtworkFallbackPolicy.TASK_AUTHORITY in runningTask.payload
+        val coreWd = coreArtwork && runningTask.taskType == "tag_prediction"
+        val backendSelection = backendSelector.select(
+            if (coreWd) listOf(AiRuntimeType.ONNX.raw) else runtimeCandidates, runningTask.taskType, model)
+            ?.takeIf { !coreWd || it.backend is OnnxRuntimeBackend }
 
         val sessionId = UUID.randomUUID().toString()
         if (!queue.setTaskSession(runningTask.taskId, sessionId)) return
@@ -1883,6 +1889,18 @@ class LocalAiTaskDispatcher(
         var savedResult = false
 
         try {
+            if (coreArtwork) {
+                val ticket = CoreArtworkFallbackPolicy.ticket(runningTask.payload[CoreArtworkFallbackPolicy.TASK_AUTHORITY])
+                if (ticket == null || !StandaloneRuntime.coreArtworkAuthorityCurrent(ticket)) {
+                    handleFailure(runningTask, sessionId, "cancelled", CoreArtworkFallbackPolicy.AUTHORITY_CHANGED, emptyMap())
+                    return
+                }
+                if (coreWd && CoreArtworkFallbackPolicy.installed(model?.toMap()) != ticket.pin) {
+                    handleFailure(task = runningTask, sessionId = sessionId, status = "incompatible",
+                        message = "Core's exact approved WD ViT fallback changed. No inference was run.")
+                    return
+                }
+            }
             if (AiTaskTypes.isExecutionTask(runningTask.taskType) && backendSelection == null) {
                 handleFailure(
                     task = runningTask,
@@ -2033,7 +2051,7 @@ class LocalAiTaskDispatcher(
             runtimeHealthMonitor.capture(backendSelection!!.backend, phase = "before_execute")
             modelLifetimeManager.acquire(model, runtimeId)
 
-            val cachedResult = executionCache.lookup(context)
+            val cachedResult = if (coreArtwork) null else executionCache.lookup(context)
             if (cachedResult != null) {
                 savedResult = publishSuccessfulResult(runningTask, sessionId, cachedResult, mapOf("cache_hit" to true))
                 if (!savedResult) return
@@ -2096,8 +2114,10 @@ class LocalAiTaskDispatcher(
             // A cache/telemetry failure after an exact native output was
             // saved cannot turn that result into another task attempt.
             runCatching {
-                val cache = executionCache.store(context, runtimeResult)
-                if (cache.isNotEmpty()) repository.attachSuccessfulDispatchCache(runningTask, sessionId, cache)
+                if (!coreArtwork) {
+                    val cache = executionCache.store(context, runtimeResult)
+                    if (cache.isNotEmpty()) repository.attachSuccessfulDispatchCache(runningTask, sessionId, cache)
+                }
                 sessionCache.markCompiledSession(sessionId, runningTask.modelId, runtimeId, backendSelection.backend.runtimeId)
                 keepCompiledSessionCache = true
                 runtimeHealthMonitor.capture(backendSelection.backend, phase = "after_execute")
@@ -2140,11 +2160,23 @@ class LocalAiTaskDispatcher(
         }
     }
 
-    private fun publishSuccessfulResult(
+    private suspend fun publishSuccessfulResult(
         task: AiTaskRecord, sessionId: String, result: AiExecutionResult, extras: Map<String, Any> = emptyMap(),
     ): Boolean {
-        val saved = repository.settleSuccessfulDispatch(task, sessionId,
+        fun settle() = repository.settleSuccessfulDispatch(task, sessionId,
             result.details + mapOf("status" to result.status, "message" to result.message) + extras)
+        val coreKey = CoreArtworkFallbackPolicy.TASK_AUTHORITY
+        val saved = if (coreKey in task.payload) {
+            val ticket = CoreArtworkFallbackPolicy.ticket(task.payload[coreKey])
+            // A revocation after native return can still win the journal CAS.
+            var receipt: LocalAiRepository.SuccessfulDispatch? = null
+            val admitted = ticket?.let { StandaloneRuntime.withCoreArtworkAuthority(it) { receipt = settle(); true } }
+            if (admitted != true) {
+                handleFailure(task, sessionId, "cancelled", CoreArtworkFallbackPolicy.AUTHORITY_CHANGED, emptyMap())
+                return false
+            }
+            receipt
+        } else settle()
         runCatching {
             executionHistory.completeSession(
                 sessionId = sessionId,

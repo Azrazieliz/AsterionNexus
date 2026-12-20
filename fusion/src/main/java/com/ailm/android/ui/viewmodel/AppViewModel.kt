@@ -1105,6 +1105,14 @@ class AppViewModel : ViewModel() {
         }
     }
 
+    internal fun changeCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean) {
+        modelAction("Checking Core’s fallback choice") {
+            val result = StandaloneRuntime.setCoreWdFallback(expectedGeneration,expectedAuthority,enable)
+            _uiState.update { it.copy(modelActionNotice = result) }
+            refreshAutomationHeartbeat()
+        }
+    }
+
     fun refreshLocalAiState() {
         runIoAction {
             refreshLocalAiStateInternal(clearError = true)

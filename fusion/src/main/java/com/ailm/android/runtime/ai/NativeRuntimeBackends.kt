@@ -100,6 +100,14 @@ class OnnxRuntimeBackend(
 
     override suspend fun execute(request: AiExecutionRequest, reporter: AiProgressReporter): AiExecutionResult {
         val registeredModel = modelResolver(request.modelId, request.version) ?: return unavailable("Model is not installed")
+        val coreKey = com.ailm.android.runtime.CoreArtworkFallbackPolicy.TASK_AUTHORITY
+        if (coreKey in request.payload && AiTaskTypes.normalize(request.taskType) == "tag_prediction") {
+            val policy = com.ailm.android.runtime.CoreArtworkFallbackPolicy
+            // This descriptor is read again inside the physical backend.
+            val ticket = policy.ticket(request.payload[coreKey])
+            if (ticket == null || policy.installed(registeredModel.toMap()) != ticket.pin)
+                return incompatible("Core’s exact approved WD ViT fallback changed. No inference was run.")
+        }
         if (AiTaskTypes.normalize(request.taskType) == "ocr" && registeredModel.metadata["paddle_ocr"] != null) {
             return PaddleOcrRuntime(context).execute(
                 model = registeredModel,

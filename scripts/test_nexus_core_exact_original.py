@@ -125,11 +125,11 @@ class CoreExactOriginalTest(unittest.TestCase):
 
     def test_known_staged_digest_conflict_uses_exact_durable_integrity_hold(self):
         frame = SOURCE.split("val digestMismatch =", 1)[1].split("val sourceReadyAt", 1)[0]
-        self.assertLess(frame.index("cleanupPreparedRemoteImage"), frame.index("commitAutomationResult(generation)"))
+        self.assertLess(frame.index("cleanupPreparedRemoteImage"), frame.index("commitOwnedResult"))
         self.assertLess(frame.index("if (!sourceStillCurrent) return interruptedAutomationResult()"),
                         frame.index("if (sourceStage != null && (stagedRemote == null || digestMismatch))"))
         self.assertIn("if (digestMismatch) AutomationSourcePolicy.INTEGRITY", frame)
-        exact_receipt = frame.split("commitAutomationResult(generation)", 1)[1]
+        exact_receipt = frame.split("commitOwnedResult", 1)[1]
         self.assertLess(exact_receipt.index("nexusRatingSource(imageId) != admission"),
                         exact_receipt.index("resolutionStore.markAutomationState("))
         self.assertIn('"automation_state" to "retry_required", "automation_skipped" to 1', exact_receipt)
@@ -140,6 +140,10 @@ class CoreExactOriginalTest(unittest.TestCase):
         entry = workflow.split("val classifierResponse = runVisualStage", 1)[0]
         self.assertIn("VerifiedAutomationInput(input.uri, stagedRemote, input.bytes)", entry)
         self.assertIn('"status" to "verified_stage_unavailable"', entry)
+        self.assertIn("CoreArtworkFallbackPolicy.TASK_AUTHORITY to ticket.encode()", entry)
+        missing_model = entry.split("val nativeTagger = resolvedNativeTaggerModel(fallback) ?: run {", 1)[1]
+        self.assertLess(missing_model.index("cleanupPreparedRemoteImage(preparedBase)"),
+                        missing_model.index("return holdForCoreAnalysis("))
         self.assertIn("if (!runCurrent()) return interruptedAutomationResult()", entry)
         prepare = SOURCE.split("private data class VerifiedAutomationInput", 1)[1].split(
             "private fun applyPipelineSideEffects", 1)[0]
@@ -247,8 +251,15 @@ class CoreExactOriginalTest(unittest.TestCase):
         opening = SOURCE.split("val checkpoint = VisualStageCheckpoint.open(", 1)[1].split(
             "val classifierResponse = runVisualStage(", 1)[0]
         self.assertIn("sourceCurrent = ::runCurrent", opening)
-        self.assertIn("commitAutomationResult(generation)", opening)
-        self.assertIn("if (!Thread.currentThread().isInterrupted) operation()", opening)
+        self.assertIn("commitOwnedResult { operation() }", opening)
+        owned = SOURCE.split("fun <T> commitOwnedResult(", 1)[1].split("fun fallbackCurrent", 1)[0]
+        self.assertIn("withCoreArtworkAuthority(ticket)", owned)
+        self.assertIn("if (Thread.currentThread().isInterrupted) null else action()", owned)
+        fence = SOURCE.split("internal fun <T> withCoreArtworkAuthority(", 1)[1].split(
+            "internal fun coreArtworkAuthorityCurrent(", 1)[0]
+        self.assertIn("automationRuns.inspect", fence)
+        self.assertLess(fence.index("state.isCurrent(ticket.generation)"), fence.index("action()"))
+        self.assertLess(fence.index("CoreArtworkFallbackPolicy.permits(ticket"), fence.index("action()"))
         force_all = SOURCE.split("fun prepareAutomationRun(", 1)[1].split("fun requestAutomationPause(", 1)[0]
         self.assertLess(force_all.index("automationRuns.begin(expectedGeneration, expectedStatus)"),
                         force_all.index('delete("fusion_visual_checkpoints"'))
@@ -270,7 +281,7 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertLess(staging.index("if (available > 0"), staging.index("val sourceStream ="))
         hold = SOURCE.split("if (sourceStage != null &&", 1)[1].split("val sourceReadyAt", 1)[0]
         self.assertLess(hold.index("if (errorCode == AutomationSourcePolicy.STAGING_STORAGE) return"),
-                        hold.index("commitAutomationResult(generation)"))
+                        hold.index("commitOwnedResult"))
         no_attempt = hold.split("if (errorCode == AutomationSourcePolicy.STAGING_STORAGE) return", 1)[1].split(
             "// A confirmed network outage", 1)[0]
         self.assertNotIn("automation_skipped", no_attempt)

@@ -2,6 +2,8 @@ package com.ailm.android.runtime.ai
 
 import ai.onnxruntime.OnnxTensorLike
 import ai.onnxruntime.OrtSession
+import com.ailm.android.runtime.CoreArtworkFallbackPolicy
+import com.ailm.android.runtime.StandaloneRuntime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -17,12 +19,26 @@ class NativeInferenceCancelledException(val deadline: Boolean) : CancellationExc
     if (deadline) "Native inference deadline reached" else "Native inference cancelled",
 )
 
-internal class NativeInferenceScope(val automation: Boolean, val generation: Long? = null) : AutoCloseable {
+internal class NativeInferenceScope(
+    val automation: Boolean,
+    val generation: Long? = null,
+    private val coreAuthority: CoreArtworkFallbackPolicy.Ticket? = null,
+    private val isCoreCurrent: (CoreArtworkFallbackPolicy.Ticket) -> Boolean = { false },
+) : AutoCloseable {
     private val callbacks = linkedSetOf<() -> Unit>()
     private var reason: Boolean? = null
     private var closed = false
 
     fun supersededBy(nextGeneration: Long): Boolean = automation && generation != null && generation < nextGeneration
+
+    fun withdrawnBefore(revision: Long): Boolean = coreAuthority?.revision?.let { it < revision } == true
+
+    // Never hold this request's monitor while reading the owner fence.
+    fun checkAuthorized() {
+        checkActive()
+        if (coreAuthority != null && !isCoreCurrent(coreAuthority)) cancel()
+        checkActive()
+    }
 
     @Synchronized fun checkActive() {
         reason?.let { throw NativeInferenceCancelledException(it) }
@@ -58,10 +74,23 @@ object NativeInferenceCancellation {
         Thread(runnable, "nexus-native-deadline").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
 
+    suspend fun <T> withRequest(request: AiExecutionRequest, block: suspend () -> T): T =
+        withRequest(request, StandaloneRuntime::automationRunIsCurrent, StandaloneRuntime::coreArtworkAuthorityCurrent, block)
+
     @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
-    suspend fun <T> withRequest(request: AiExecutionRequest, block: suspend () -> T): T {
-        val generation = (request.payload["automation_generation"] as? Number)?.toLong()
-        val scope = NativeInferenceScope(generation != null && request.payload["independent_request"] != true, generation)
+    internal suspend fun <T> withRequest(
+        request: AiExecutionRequest,
+        isAutomationCurrent: (Long) -> Boolean,
+        isCoreCurrent: (CoreArtworkFallbackPolicy.Ticket) -> Boolean,
+        block: suspend () -> T,
+    ): T {
+        val coreKey = CoreArtworkFallbackPolicy.TASK_AUTHORITY
+        val coreAuthority = CoreArtworkFallbackPolicy.ticket(request.payload[coreKey])
+        if (coreKey in request.payload && coreAuthority == null) throw NativeInferenceCancelledException(false)
+        val generation = if (coreAuthority != null) coreAuthority.generation
+            else (request.payload["automation_generation"] as? Number)?.toLong()
+        val automation = generation != null && (coreAuthority != null || request.payload["independent_request"] != true)
+        val scope = NativeInferenceScope(automation, generation, coreAuthority, isCoreCurrent)
         check(active.putIfAbsent(request.sessionId, scope) == null) { "Native request is already active" }
         val timeout = if (request.deadlineAtMs > 0) watchdog.schedule(
             { scope.cancel(deadline = true) },
@@ -76,12 +105,14 @@ object NativeInferenceCancellation {
         try {
             // Close the Stop/register race before the first native call.
             if (scope.automation && generation != null &&
-                !com.ailm.android.runtime.StandaloneRuntime.automationRunIsCurrent(generation)) scope.cancel()
+                !isAutomationCurrent(generation)) scope.cancel()
+            // Register before checking durable approval: a concurrent
+            // withdrawal sees this request, or the request sees the withdrawal.
             val delivered = withContext(current.asContextElement(scope)) {
-                scope.checkActive()
+                scope.checkAuthorized()
                 val value = block()
                 undelivered = value
-                scope.checkActive()
+                scope.checkAuthorized()
                 value
             }
             undelivered = null
@@ -108,16 +139,21 @@ object NativeInferenceCancellation {
         active.values.filter { it.supersededBy(beforeGeneration) }.forEach { it.cancel() }
     }
 
+    internal fun cancelWithdrawnCoreArtwork(nextRevision: Long) {
+        // A delayed callback must not kill work admitted by a later approval.
+        active.values.filter { it.withdrawnBefore(nextRevision) }.forEach { it.cancel() }
+    }
+
     /** Every call gets separate RunOptions; cancellation never poisons a later run. */
     fun run(session: OrtSession, inputs: Map<String, out OnnxTensorLike>): OrtSession.Result {
         val scope = current.get()
-        scope?.checkActive()
+        scope?.checkAuthorized()
         return OrtSession.RunOptions().use { options ->
             val registration = scope?.attach { options.setTerminate(true) }
             try {
-                scope?.checkActive()
+                scope?.checkAuthorized()
                 val result = session.run(inputs, options)
-                try { scope?.checkActive(); result }
+                try { scope?.checkAuthorized(); result }
                 catch (cancelled: Throwable) { result.close(); throw cancelled }
             } finally { registration?.close() }
         }

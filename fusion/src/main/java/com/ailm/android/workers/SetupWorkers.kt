@@ -424,7 +424,7 @@ class LibraryAutomationWorker(
                     return holdForReadiness(emptyMap(), AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE)
             }
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            StandaloneRuntime.beginDeferredBundledModelSetup()
+            // Core model fallback is never installed or selected by admission.
             // Start's exact scope and queued intent are already durable. A
             // lengthy cloud metadata scan therefore survives process death,
             // and cannot be mistaken for an analysed image or empty library.
@@ -779,6 +779,8 @@ class LibraryAutomationWorker(
                         !StandaloneRuntime.automationRunIsCurrent(generation)) {
                         return Result.success()
                     }
+                    if (result["status"] == com.ailm.android.runtime.CoreArtworkFallbackPolicy.HOLD)
+                        return holdForReadiness(result, AutomationStartPolicy.Decision.BLOCKED)
                     if (result["status"] in setOf("catalogue_row_displaced", "verified_stage_unavailable")) {
                         // Neither a changed row nor a lost exact local stage is
                         // an image outcome. Re-page without moving either cursor.

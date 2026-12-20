@@ -18,6 +18,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.ailm.android.runtime.ai.AiTaskTypes
 import com.ailm.android.runtime.ai.ArtworkPairRanking
 import com.ailm.android.runtime.ai.LocalAiManager
+import com.ailm.android.runtime.ai.NativeInferenceCancellation
 import com.ailm.android.workers.CharacterSheetIndexWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -2251,9 +2252,33 @@ object StandaloneRuntime {
         val generation = if (followsLibraryRun) {
             (payload["automation_generation"] as? Number)?.toLong() ?: automationGeneration()
         } else null
+        val authority = coreModelPrefs().all[CORE_WD_REV] as? Long
+            ?: return holdForCoreAnalysis(false)
+        val fallback = coreFallbackPin(includeHeldPass = generation != null, authority = authority)
+            ?: return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))
+        if (generation != null) {
+            var pinnedModel = false
+            if (!registerAutomationWork(generation) {
+                    val prefs = coreModelPrefs()
+                    val state = prefs.all
+                    if (state[CORE_WD_REV] == authority &&
+                        CoreArtworkFallbackPolicy.resolve(state[CORE_WD_APPROVED], state[CORE_WD_RUN], fallback) == fallback) {
+                        if (!prefs.contains(CORE_WD_RUN))
+                            check(prefs.edit().putString(CORE_WD_RUN,fallback.encode()).commit())
+                        pinnedModel = true
+                    }
+                }) return interruptedAutomationResult()
+            if (!pinnedModel) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))
+        }
+        val ticket = CoreArtworkFallbackPolicy.Ticket(fallback, authority, generation)
         var admittedSource = pinned
+        fun <T> commitOwnedResult(action: () -> T): T? = withCoreArtworkAuthority(ticket) {
+            if (Thread.currentThread().isInterrupted) null else action()
+        }
+        fun fallbackCurrent(): Boolean = coreArtworkAuthorityCurrent(ticket) &&
+            coreFallbackPin(includeHeldPass = generation != null, authority = authority) == fallback
         fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
-            (generation == null || automationRunIsCurrent(generation)) &&
+            (generation == null || automationRunIsCurrent(generation)) && fallbackCurrent() &&
             (admittedSource?.matchesRevision(nexusRatingSource(imageId)) != false)
         fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
         if (!runCurrent()) return interruptedAutomationResult()
@@ -2317,7 +2342,7 @@ object StandaloneRuntime {
                 "The original did not match its saved fingerprint. No analysis or move was performed."
             else "Image source unavailable (provider=$provider, code=$errorCode). " +
                 "Original retained for retry; no inference or organization attempted."
-            val stored = commitAutomationResult(generation) {
+            val stored = commitOwnedResult {
                 database.writableDatabase.transaction(exclusive = false) {
                     if (nexusRatingSource(imageId) != admission) return@transaction false
                     resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
@@ -2347,7 +2372,7 @@ object StandaloneRuntime {
 
         try {
         val input = when (val preflight = automationImagePreflight(
-            imageId, admission, stagedRemote, sourceStage?.sha256, generation,
+            imageId, admission, stagedRemote, sourceStage?.sha256, ticket,
         )) {
             is AutomationImagePreflight.Ready -> preflight.original
             is AutomationImagePreflight.Terminal -> {
@@ -2379,13 +2404,14 @@ object StandaloneRuntime {
         if (!runCurrent()) return interruptedAutomationResult()
         fun blocked(stageName:String,reason:String){
             if(!runCurrent()||!input.matchesRevision(nexusRatingSource(imageId)))return
-            commitAutomationResult(generation){
+            commitOwnedResult{
                 resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("runtime_failure",
                     ReviewProcessing.revision(imageId,input),emptySet(),mapOf(stageName to "unavailable"),reason))
                 resolutionStore.markAutomationState(imageId,"retry_required",false,false,true,reason)
             }
         }
-        val readiness = automationReadiness()
+        val readiness = if (generation != null) automationReadiness() else computeAutomationReadiness(includeHeldPass = false)
+        if (readiness["status"] == CoreArtworkFallbackPolicy.HOLD) return readiness
         if (readiness["ready"] != true) {
             blocked("readiness","Required local models are not ready. Check Models before retrying.")
             return mapOf(
@@ -2407,7 +2433,8 @@ object StandaloneRuntime {
         }
         val preparedBase = prepareAiPipelinePayload(
             payload + mapOf("task_type" to "autonomous_image_workflow") +
-                (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload,
+                (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload +
+                (CoreArtworkFallbackPolicy.TASK_AUTHORITY to ticket.encode()),
             VerifiedAutomationInput(input.uri, stagedRemote, input.bytes),
         ) ?: return mapOf(
             "ok" to false, "status" to "verified_stage_unavailable",
@@ -2430,14 +2457,9 @@ object StandaloneRuntime {
         }
         // Fixed-head specialist labels are the only model evidence admitted
         // to the native Fusion taxonomy. No generative fallback exists.
-        val nativeTagger = resolvedNativeTaggerModel() ?: run {
-            blocked("native_visual_tagger","The visual classifier is unavailable. Check Models before retrying.")
+        val nativeTagger = resolvedNativeTaggerModel(fallback) ?: run {
             cleanupPreparedRemoteImage(preparedBase)
-            return mapOf(
-                "ok" to false, "status" to "incompatible",
-                "message" to "Native visual classifier unavailable; source remains unchanged.",
-                "automation_state" to "retry_required",
-            )
+            return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))
         }
         stage("Image #$imageId: native Fusion visual classification")
         if (!runCurrent()) return interruptedAutomationResult()
@@ -2448,9 +2470,7 @@ object StandaloneRuntime {
                 // The same control fence owns the explicit Force All reset.
                 // Keep already committed evidence readable on exact Resume,
                 // but an old worker may no longer change it after Pause/Stop.
-                commitAutomationResult(generation) {
-                    if (!Thread.currentThread().isInterrupted) operation()
-                }
+                commitOwnedResult { operation() }
             },
         )
         val classifierResponse = runVisualStage(checkpoint, "image",
@@ -2471,7 +2491,8 @@ object StandaloneRuntime {
         // A second compact ONNX model supplies real person boxes; WD ViT
         // operates on individual crops only when the artwork requires it.
         val subjectAnalysis = classifyDetectedSubjects(preparedBase, imageId, nativeTagger,
-                stopOnAutomationCancel = followsLibraryRun, deadlineElapsedMs = SystemClock.elapsedRealtime() + 10_000L, checkpoint = checkpoint)
+                stopOnAutomationCancel = followsLibraryRun, deadlineElapsedMs = SystemClock.elapsedRealtime() + 10_000L,
+                checkpoint = checkpoint, coreAuthority = ticket)
 
         if (!runCurrent()) return interruptedAutomationResult()
         val fusionClassifier = mapNativeClassifierToFusion(
@@ -2589,7 +2610,7 @@ object StandaloneRuntime {
                     ),
                 )),
             )
-            val fastWorkflow = commitAutomationResult(generation) { aiWorkflowCoordinator.applyImageWorkflow(
+            val fastWorkflow = commitOwnedResult { aiWorkflowCoordinator.applyImageWorkflow(
                 imageId,
                 mapOf(
                     "ok" to true, "stage_outputs" to fastOutputs,
@@ -2621,7 +2642,7 @@ object StandaloneRuntime {
             if (!organized && stagedRemote != null) {
                 retainStagedReviewPreview(source?.uri.orEmpty(), stagedRemote)
             }
-            commitAutomationResult(generation) {
+            commitOwnedResult {
                 if (organized) resolutionStore.resolveAutomationReviews(imageId)
                 resolutionStore.markAutomationState(
                     imageId = imageId,
@@ -2634,7 +2655,7 @@ object StandaloneRuntime {
             } ?: return interruptedAutomationResult()
             val completedAt = SystemClock.elapsedRealtime()
             val elapsed = completedAt - startedAt
-            commitAutomationResult(generation) {
+            commitOwnedResult {
                 appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
                     .putLong(AUTOMATION_LAST_TOTAL_MS, elapsed)
                     .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId).apply()
@@ -2785,8 +2806,8 @@ object StandaloneRuntime {
         }-stageFailuresByName.keys
         val attempt=ReviewProcessing.Attempt("runtime_failure",ReviewProcessing.revision(imageId,input),
             observedStages,stageFailuresByName,"Required analysis stages did not finish. Original retained.")
-        val workflow = commitAutomationResult(generation) {
-            if(!input.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
+        val workflow = commitOwnedResult {
+            if(!input.matchesRevision(nexusRatingSource(imageId)))return@commitOwnedResult null
             aiWorkflowCoordinator.applyImageWorkflow(imageId,combinedResponse,attempt){
                 input.matchesRevision(nexusRatingSource(imageId))
             }?.also { refreshArtworkPreference(imageId) }
@@ -2859,7 +2880,7 @@ object StandaloneRuntime {
             organized -> "complete"
             else -> "review_pending"
         }
-        commitAutomationResult(generation) {
+        commitOwnedResult {
             if (haveNativeTagEvidence) resolutionStore.resolveVisualAbstention(imageId)
             if (semanticNoTags && blockingStageFailures.isEmpty()) resolutionStore.queueReview(imageId = imageId, reviewType = "visual_abstention",
                 reason = "Visual analysis finished without supported observations.",
@@ -2933,7 +2954,7 @@ object StandaloneRuntime {
 
         val finishedAt = SystemClock.elapsedRealtime()
         val totalDurationMs = finishedAt - startedAt
-        commitAutomationResult(generation) {
+        commitOwnedResult {
             appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
                 .putLong(AUTOMATION_LAST_TOTAL_MS, totalDurationMs)
                 .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId)
@@ -2981,7 +3002,7 @@ object StandaloneRuntime {
 
     private fun automationImagePreflight(
         imageId: Int, expected: NexusRatingSource, stagedRemote: File?,
-        stagedSha256: String?, generation: Long?,
+        stagedSha256: String?, ticket: CoreArtworkFallbackPolicy.Ticket,
     ): AutomationImagePreflight {
         fun displaced() = AutomationImagePreflight.Terminal(automationFingerprintSourceChanged())
         fun interrupted() = AutomationImagePreflight.Terminal(interruptedAutomationResult())
@@ -3010,7 +3031,7 @@ object StandaloneRuntime {
 
         // File I/O is over. Check and write against the same SQLite snapshot:
         // the source catalogue has its own writer, independent of Core's run lock.
-        return commitAutomationResult(generation) {
+        return withCoreArtworkAuthority(ticket) {
             database.writableDatabase.transaction(exclusive = false) {
                 val current = nexusRatingSource(imageId) ?: return@transaction displaced()
                 val sameBytes = current.sha256 == null || fingerprint?.sha256 == current.sha256 ||
@@ -3222,10 +3243,14 @@ object StandaloneRuntime {
     )
 
     /** Select a native ONNX classification head with live Fusion family coverage. */
-    private fun resolvedNativeTaggerModel(): NativeTaggerModel? {
+    private fun resolvedNativeTaggerModel(onlyCoreFallback: CoreArtworkFallbackPolicy.Pin? = null): NativeTaggerModel? {
         val taxonomy = fusionTaxonomy.allTags()
         if (taxonomy.isEmpty()) return null
-        return localAiManager.listInstalledModels().asSequence().mapNotNull { model ->
+        val installed = if (onlyCoreFallback != null)
+            listOfNotNull(localAiManager.bundledCoreFallbackRecord()).filter {
+                CoreArtworkFallbackPolicy.installed(it) == onlyCoreFallback
+            } else localAiManager.listInstalledModels()
+        return installed.asSequence().mapNotNull { model ->
             val id = model["model_id"]?.toString().orEmpty()
             val version = model["version"]?.toString().orEmpty()
             val metadata = model["metadata"] as? Map<*, *> ?: return@mapNotNull null
@@ -3988,6 +4013,85 @@ object StandaloneRuntime {
         )
     }
 
+    private const val CORE_WD_APPROVED = "core_wd_fallback_approved_v1"
+    private const val CORE_WD_RUN = "core_wd_fallback_pass_v1"
+    private const val CORE_WD_REV = "core_wd_fallback_authority_v1"
+
+    private fun coreModelPrefs() = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+
+    private fun coreFallbackPin(includeHeldPass: Boolean, authority: Long? = null): CoreArtworkFallbackPolicy.Pin? {
+        val values = coreModelPrefs().all
+        val revision = (values[CORE_WD_REV] as? Long) ?: return null
+        if (revision <= 0L || authority != null && revision != authority) return null
+        val installed = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
+        return CoreArtworkFallbackPolicy.resolve(values[CORE_WD_APPROVED],
+            if (includeHeldPass) values[CORE_WD_RUN] else null, installed)
+    }
+
+    // Read the saved approval and held pass under the same controller fence
+    // as owner Stop/Pause and model changes. Never call native cancellation or
+    // model verification while holding this fence.
+    internal fun <T> withCoreArtworkAuthority(ticket: CoreArtworkFallbackPolicy.Ticket, action: () -> T): T? =
+        automationRuns.inspect { state ->
+            if (ticket.generation != null && !state.isCurrent(ticket.generation)) return@inspect null
+            val prefs = coreModelPrefs().all
+            if (!CoreArtworkFallbackPolicy.permits(ticket, prefs[CORE_WD_REV], prefs[CORE_WD_APPROVED], prefs[CORE_WD_RUN]))
+                return@inspect null
+            action()
+        }
+
+    internal fun coreArtworkAuthorityCurrent(ticket: CoreArtworkFallbackPolicy.Ticket): Boolean =
+        withCoreArtworkAuthority(ticket) { true } == true
+
+    internal fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
+        ensureInitialized()
+        val prefs = coreModelPrefs()
+        val values = prefs.all
+        val observed = values[CORE_WD_APPROVED]
+        if (expectedAuthority != ((values[CORE_WD_REV] as? Long) ?: 0L) ||
+            automationGeneration() != expectedGeneration) return "Core’s model choice changed. No action was taken."
+        if (enable == (observed != null)) return "Core's fallback choice is unchanged."
+        val selected = if (enable) {
+            val model = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
+            if (model == null) {
+                if (automationGeneration() == expectedGeneration)
+                    localAiManager.requestBundledArtworkTaggerInstallation()
+                return "WD ViT is not verified for Core yet. When it is prepared, choose the fallback again."
+            }
+            val verified = localAiManager.verifyInstalledModel(mapOf("model_id" to CoreArtworkFallbackPolicy.MODEL_ID,
+                "version" to CoreArtworkFallbackPolicy.VERSION))
+            if (verified["ok"] != true || resolvedNativeTaggerModel(model) == null ||
+                CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord()) != model)
+                return "WD ViT verification failed or changed. Core kept its saved position."
+            model
+        } else null
+        val nextAuthority = Math.addExact(expectedAuthority, 1L)
+        var committed = false
+        finishAutomationControl(expectedGeneration) {
+            val live = prefs.all
+            if (expectedAuthority != ((live[CORE_WD_REV] as? Long) ?: 0L) ||
+                !CoreArtworkFallbackPolicy.approvalChange(observed, live[CORE_WD_APPROVED], selected))
+                return@finishAutomationControl
+            val change = prefs.edit().putLong(CORE_WD_REV, nextAuthority)
+            if (selected == null) change.remove(CORE_WD_APPROVED) else change.putString(CORE_WD_APPROVED,selected.encode())
+            check(change.commit()) { "Could not save this Core model choice." }
+            committed = true
+        }
+        if (!committed) return "Core changed while checking the fallback. No model choice changed."
+        if (!enable) NativeInferenceCancellation.cancelWithdrawnCoreArtwork(nextAuthority)
+        signalCoreModelDependency()
+        return if (enable) "Core’s WD ViT fallback is allowed for this exact edition."
+            else "Core’s WD ViT fallback is off. Saved work is unchanged."
+    }
+
+    private fun holdForCoreAnalysis(approved: Boolean) = mapOf(
+        "ok" to false, "status" to CoreArtworkFallbackPolicy.HOLD,
+        "missing_stages" to listOf("native_visual_tagger"),
+        "message" to if (approved)
+            "Core is waiting for the same verified WD ViT fallback edition. Saved progress is unchanged."
+        else "Core Analysis has not been verified here. You can explicitly allow the bundled WD ViT fallback.",
+    )
+
     private val automationReadinessSnapshot = ReadinessSnapshotCache<Map<String, Any>>(5_000L) {
         android.os.SystemClock.elapsedRealtime()
     }
@@ -4005,10 +4109,18 @@ object StandaloneRuntime {
     /** Fresh local checks only: this observation cannot acquire another
      * model, start an installer, or run inference. */
     internal fun automationModelDependencyReady(): Boolean =
-        AutomationStartPolicy.decide(computeAutomationReadiness(requestSetup = false)) == AutomationStartPolicy.Decision.RUN
+        AutomationStartPolicy.decide(computeAutomationReadiness(includeHeldPass = true)) == AutomationStartPolicy.Decision.RUN
 
     fun automationReadiness(): Map<String, Any> {
-        val result=automationReadinessSnapshot.get { computeAutomationReadiness() }
+        val result=automationReadinessSnapshot.get {
+            computeAutomationReadiness(includeHeldPass = AutomationStartPolicy.retainsExistingPage(
+                automationProgress()["automation_status"].toString()))
+        }
+        val fallback = coreModelPrefs().all
+        val resultWithChoice = result + mapOf(
+            "core_wd_fallback_allowed" to (fallback[CORE_WD_APPROVED] != null),
+            "core_wd_fallback_authority" to ((fallback[CORE_WD_REV] as? Long) ?: 0L),
+        )
         val missing=(result["missing_stages"] as? List<*>)?.filterIsInstance<String>()
             ?.filter{it.matches(Regex("[a-z_]{1,60}"))}?.take(16).orEmpty()
         appContext.getSharedPreferences(AUTOMATION_PREFS,Context.MODE_PRIVATE).edit()
@@ -4017,7 +4129,7 @@ object StandaloneRuntime {
             .putBoolean("bridge_character_knowledge_ready",result["character_knowledge_ready"]==true)
             .putString("bridge_model_install_state",localAiManager.bundledArtworkTaggerState())
             .putLong("bridge_readiness_observed_at_ms",System.currentTimeMillis()).apply()
-        return result
+        return resultWithChoice
     }
 
     /** Bounded read-only diagnostic snapshot; no model initialization, content
@@ -4081,7 +4193,7 @@ object StandaloneRuntime {
         return snapshot
     }
 
-    private fun computeAutomationReadiness(requestSetup: Boolean = true): Map<String, Any> {
+    private fun computeAutomationReadiness(includeHeldPass: Boolean): Map<String, Any> {
         ensureInitialized()
         val migrationProblem = fusionMigrationProblem
         if (migrationProblem != null && (migrationProblem == "preparing" || fusionTaxonomy.allTags().isEmpty())) {
@@ -4103,7 +4215,8 @@ object StandaloneRuntime {
         val stages = resolvedAutonomousImageStages()
         val hasCharacterKnowledge = fusionMigrationProblem == null && fusionKnowledge.hasCharacters()
         // The specialist fixed-head native classifier is mandatory.
-        val nativeModel = resolvedNativeTaggerModel()
+        val fallback = coreFallbackPin(includeHeldPass)
+        val nativeModel = fallback?.let { resolvedNativeTaggerModel(it) }
         val nativeAvailable = nativeModel != null
         val nativeContentHeadAvailable = nativeModel?.let {
             FusionNsfwRatingPolicy.supportsArtworkHead(it.id, it.labels)
@@ -4113,17 +4226,10 @@ object StandaloneRuntime {
             missingStages += "content_rating_classifier"
         }
         if (!nativeAvailable) missingStages += "native_visual_tagger"
-        if (!nativeAvailable || "content_rating_classifier" in missingStages){
-            if (requestSetup) localAiManager.requestBundledArtworkTaggerInstallation()
-            if(localAiManager.bundledArtworkTaggerState() in setOf("installing","failed"))return mapOf(
-                "ready" to false,"state" to "initializing","stages" to stages,
-                "missing_stages" to missingStages,"character_knowledge_ready" to hasCharacterKnowledge,
-                "deferred_model_installation" to true,
-                "model_install_state" to localAiManager.bundledArtworkTaggerState(),
-                "message" to if(localAiManager.bundledArtworkTaggerState()=="failed")
-                    "Visual model setup was interrupted. Retrying after a short cooldown; no image was analysed."
-                else "Preparing the bundled visual classifier. Organisation will start after model verification.")
-        }
+        if (!nativeAvailable) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
+            "ready" to false, "state" to "blocked", "stages" to stages,
+            "character_knowledge_ready" to hasCharacterKnowledge,
+        )
 
         return when {
             stages.isEmpty() && missingStages.isNotEmpty() -> mapOf(
@@ -4148,15 +4254,15 @@ object StandaloneRuntime {
                 "stages" to (stages + "native_visual_tagger"),
                 "content_rating_source" to if (nativeContentHeadAvailable) "wd_dedicated_rating_head"
                     else "nsfw_classification",
-                "recognition_mode" to "native_classifier",
+                "recognition_mode" to "wd_vit_fallback",
                 "missing_stages" to emptyList<String>(),
                 "character_knowledge_ready" to hasCharacterKnowledge,
                 "message" to when {
                     migrationProblem != null -> "Visual analysis ready. Character filing deferred: $migrationProblem"
                     hasCharacterKnowledge ->
-                        "Native visual classifier available; character filing requires verified identity evidence."
+                        "Using your approved WD ViT fallback. Character filing still needs verified identity evidence."
                     else ->
-                        "Analysis ready. Character-based filing waits for verified Character Knowledge."
+                        "Using your approved WD ViT fallback. Character filing waits for verified Character Knowledge."
                 },
             )
         }
@@ -4246,6 +4352,7 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_REVIEW_KEY, review.coerceAtLeast(0))
                 .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
             if (resetCheckpoint) editor
+                .remove(CORE_WD_RUN)
                 .remove(AUTOMATION_INDEPENDENT_ORDER_KEY)
                 .remove(AUTOMATION_INDEPENDENT_ID_KEY)
                 .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
@@ -4794,9 +4901,11 @@ object StandaloneRuntime {
         stopOnAutomationCancel: Boolean = false,
         deadlineElapsedMs: Long? = null,
         checkpoint: VisualStageCheckpoint? = null,
+        coreAuthority: CoreArtworkFallbackPolicy.Ticket? = null,
     ): Map<String, Any> {
         val generation = (prepared["automation_generation"] as? Number)?.toLong()
         fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
+            (coreAuthority == null || coreArtworkAuthorityCurrent(coreAuthority)) &&
             (!stopOnAutomationCancel || (generation != null && automationRunIsCurrent(generation)))
         if (!runCurrent()) return mapOf("subjects" to emptyList<Any>(),
             "subject_detection_status" to "interrupted", "subject_detection_incomplete" to true)
@@ -4817,7 +4926,7 @@ object StandaloneRuntime {
             )
             val detected = detector.detect(File(sourcePath),
                 automationGeneration = if (stopOnAutomationCancel) generation else null,
-                timeoutMs = detectorBudgetMs)
+                timeoutMs = detectorBudgetMs, coreAuthority = coreAuthority)
             detected.use { detection ->
                 val cropDirectory = File(appContext.cacheDir, "subject_observations")
                 val totalArea = (detection.bitmap.width.toLong() * detection.bitmap.height).coerceAtLeast(1L)
@@ -4880,7 +4989,8 @@ object StandaloneRuntime {
                                 } ?: 120_000L),
                                 "max_retries" to 0,
                             )
-                            val response = runVisualStage(checkpoint, "subject/${box.bounds().joinToString(",")}", source)
+                            val response = runVisualStage(checkpoint, "subject/${box.bounds().joinToString(",")}",
+                                source)
                             if (response["ok"] == true) {
                                 mapNativeClassifierToFusion(
                                     response, model,
@@ -4966,7 +5076,8 @@ object StandaloneRuntime {
                                         "max_retries" to 0,
                                     )
                                     upperRecoveryPasses++
-                                    val focusedResult = runVisualStage(checkpoint, "upper/${box.bounds().joinToString(",")}", inputs)
+                                    val focusedResult = runVisualStage(checkpoint, "upper/${box.bounds().joinToString(",")}",
+                                        inputs)
                                     if (focusedResult["ok"] == true) {
                                         val mapped = mapNativeClassifierToFusion(
                                             focusedResult, model,

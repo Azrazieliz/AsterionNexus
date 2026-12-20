@@ -10,7 +10,10 @@ internal class AutomationRunController(
     private val read: () -> State,
     private val write: (State) -> Unit,
 ) {
-    data class State(val generation: Long, val status: String, val paused: Boolean)
+    data class State(val generation: Long, val status: String, val paused: Boolean) {
+        fun isCurrent(expected: Long): Boolean =
+            generation == expected && !paused && status !in setOf("paused", "pausing", "stopped")
+    }
     private val lock = Any()
     private val admission = Mutex()
 
@@ -23,10 +26,10 @@ internal class AutomationRunController(
 
     fun snapshot(): State = synchronized(lock) { read() }
 
-    fun isCurrent(generation: Long): Boolean = synchronized(lock) {
-        val state = read()
-        state.generation == generation && !state.paused && state.status !in setOf("paused", "pausing", "stopped")
-    }
+    fun isCurrent(generation: Long): Boolean = inspect { it.isCurrent(generation) }
+
+    /** A short, non-suspending check or local receipt under the owner fence. */
+    fun <T> inspect(operation: (State) -> T): T = synchronized(lock) { operation(read()) }
 
     fun begin(expectedGeneration: Long, expectedStatus: String? = null,
               save: (State) -> Unit = write): Long? = synchronized(lock) {

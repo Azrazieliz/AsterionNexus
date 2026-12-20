@@ -38,14 +38,18 @@ internal class AnimePersonDetector(private val context: Context) {
         @Synchronized override fun close() { if (!bitmap.isRecycled) bitmap.recycle() }
     }
 
-    fun detect(image: File, automationGeneration: Long? = null, timeoutMs: Long = 6_000L): Detection {
+    fun detect(
+        image: File, automationGeneration: Long? = null, timeoutMs: Long = 6_000L,
+        coreAuthority: CoreArtworkFallbackPolicy.Ticket? = null,
+    ): Detection {
         val requestId = UUID.randomUUID().toString()
         val request = AiExecutionRequest(
             sessionId = requestId, taskId = requestId, taskType = "detection",
             modelId = MODEL_ASSET, version = MODEL_SHA, runtimeHint = "onnx", attempt = 1,
             deadlineAtMs = System.currentTimeMillis() + timeoutMs.coerceIn(1L, 6_000L),
-            payload = if (automationGeneration != null) mapOf("automation_generation" to automationGeneration)
-                else mapOf("independent_request" to true),
+            payload = (if (automationGeneration != null) mapOf("automation_generation" to automationGeneration)
+                else mapOf("independent_request" to true)) +
+                (coreAuthority?.let { mapOf(CoreArtworkFallbackPolicy.TASK_AUTHORITY to it.encode()) } ?: emptyMap()),
         )
         // Keep the JNI call on a separate coroutine. Interrupting the caller
         // cancels that coroutine and reaches its native RunOptions immediately.
