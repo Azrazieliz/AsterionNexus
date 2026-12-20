@@ -157,6 +157,7 @@ object DirectDownloadRetry {
         if(retained.isEmpty())return unresolved
         DirectDownloadTracker.recoverRetained(ctx,retained)
         val states=DirectDownloadTracker.allStates(ctx).associateBy{it.job.id}
+        if(states.values.any{it.job.recoveredZeroSince>0L})runCatching{scheduleStallCheck(ctx)}
         var running=unresolved
         var legacySaved=false
         for(request in retained){
@@ -448,7 +449,9 @@ object DirectDownloadRetry {
      * slots indefinitely, and progressing transfers are untouched.
      */
     fun reconcileStalled(ctx:Context):Int {
-        if(!AppPower.enabled(ctx))return 0
+        val power=AppPower.ticket(ctx)
+        fun active()=!Thread.currentThread().isInterrupted&&AppPower.current(ctx,power)
+        if(!active())return 0
         val now=System.currentTimeMillis()
         val pending=runCatching{DirectRetryVault.all(ctx).associateBy{it.id}}
             .getOrDefault(emptyMap())
@@ -456,41 +459,33 @@ object DirectDownloadRetry {
         var stalled=0
         DirectDownloadTracker.recoverRetained(ctx,pending.values.toList())
         for(state in DirectDownloadTracker.allStates(ctx)){
-            if(Thread.currentThread().isInterrupted)break
+            if(!active())break
             if(state.job.id !in pending)continue
             if(!DirectTransferStallPolicy.stalled(
                     state.status==DownloadManager.STATUS_PENDING ||
                     state.status==DownloadManager.STATUS_RUNNING,
-                    state.bytes,state.job.created,now))continue
-            val original=pending[state.job.id]?:continue
-            // Recheck right before cancellation: the OS could have started
-            // receiving bytes after the first snapshot. Never remove it then.
-            val stillEmpty=runCatching{
-                manager.query(DownloadManager.Query().setFilterById(state.job.id))
-                    ?.use{cursor->
-                        if(!cursor.moveToFirst())false
-                        else {
-                            val statusColumn=cursor.getColumnIndex(
-                                DownloadManager.COLUMN_STATUS)
-                            val bytesColumn=cursor.getColumnIndex(
-                                DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-                            statusColumn>=0 && bytesColumn>=0 &&
-                                cursor.getInt(statusColumn) in setOf(
-                                    DownloadManager.STATUS_PENDING,
-                                    DownloadManager.STATUS_RUNNING) &&
-                                cursor.getLong(bytesColumn)==0L
-                        }
-                    }?:false
-            }.getOrDefault(false)
-            if(!stillEmpty)continue
-            // Android returns 0 when the request was already gone; never
-            // label a completed/unrelated file stalled in that race.
-            if(runCatching{manager.remove(state.job.id)}.getOrDefault(0)<=0)continue
-            DirectRetryVault.remember(ctx,original.copy(
-                attempts=DirectTransferStallPolicy.TERMINAL_RETRY_ATTEMPTS,
-                after=Long.MAX_VALUE))
-            OriginalReceiptState.set(ctx,state.job.id,"STALLED")
-            stalled++
+                    state.bytes,state.job.created.takeIf{it>0L}?:state.job.recoveredZeroSince,now))continue
+            val id=state.job.id
+            val original=pending[id]?:continue
+            if(manualScheduled.contains(id)||!inFlight.add(id))continue
+            try{
+                if(!active()||manualScheduled.contains(id)||AndroidTransferAdmission.pending(ctx,id)||
+                    DirectRetryVault.find(ctx,id)!=original)continue
+                // A fresh real row may withdraw the recovered clock. Never
+                // remove from a synthetic pending row or a stale zero sample.
+                val fresh=runCatching{DirectDownloadTracker.observedState(ctx,id)}.getOrNull()
+                val stillEmpty=fresh!=null&&fresh.job==state.job&&fresh.bytes==0L&&
+                    (fresh.status==DownloadManager.STATUS_PENDING||fresh.status==DownloadManager.STATUS_RUNNING)
+                if(!stillEmpty||!active()||manualScheduled.contains(id))continue
+                // Android returns 0 when the request was already gone; never
+                // label a completed/unrelated file stalled in that race.
+                if(runCatching{manager.remove(id)}.getOrDefault(0)<=0)continue
+                DirectRetryVault.remember(ctx,original.copy(
+                    attempts=DirectTransferStallPolicy.TERMINAL_RETRY_ATTEMPTS,
+                    after=Long.MAX_VALUE))
+                OriginalReceiptState.set(ctx,id,"STALLED")
+                stalled++
+            }finally{inFlight.remove(id)}
         }
         return stalled
     }

@@ -164,6 +164,7 @@ internal object AcquisitionRecoverySimulation {
         isolated(::renewalRecovery)
         isolated(SavedOwnerUpgradeSimulation::run)
         isolated(::savedReceiptRecovery)
+        isolated(::managedZeroClockRecovery)
         isolated(::galleryReceiptRecovery)
         isolated(com.asterion.nexus.NexusDirectBookReceiptFixture::run)
     }
@@ -267,6 +268,28 @@ internal object AcquisitionRecoverySimulation {
         }
         check(!NduSettings.enabled(context)&&NduSettings.oneOffEpoch(context)==0L)
     }
+    private fun managedZeroClockRecovery(context:IsolatedContext){
+        val id=701L
+        val request=DirectRetryVault.Request(id,"https://example.invalid/original.webp","Artwork",
+            "original.webp",null,0,0L,true)
+        DirectDownloadTracker.recoverRetained(context,listOf(request))
+        fun read()=DirectDownloadTracker.read(context).single()
+        fun sample(job:DirectDownloadTracker.Tracked,bytes:Long)=DirectDownloadTracker.State(job,
+            android.app.DownloadManager.STATUS_RUNNING,bytes,-1L,0,null)
+        val cold=read()
+        check(cold.created==0L&&cold.recoveredZeroSince==0L)
+        check(DirectDownloadTracker.observeRecoveredZeros(context,listOf(cold),emptyMap(),1_000L).isEmpty())
+        check(DirectDownloadTracker.observeRecoveredZeros(context,listOf(cold),mapOf(id to sample(cold,0L)),2_000L)
+            .getValue(id).recoveredZeroSince==2_000L)
+        val restored=read()
+        check(restored.id==id&&restored.created==0L&&restored.recoveredZeroSince==2_000L)
+        check(DirectDownloadTracker.observeRecoveredZeros(context,listOf(cold),mapOf(id to sample(cold,0L)),3_000L).isEmpty())
+        check(read().recoveredZeroSince==2_000L)
+        check(DirectDownloadTracker.observeRecoveredZeros(context,listOf(restored),mapOf(id to sample(restored,-1L)),3_000L)
+            .getValue(id).recoveredZeroSince==0L)
+        check(read().recoveredZeroSince==0L)
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         offlineRepairs(instrumentation)
         val context=IsolatedContext(instrumentation.targetContext)

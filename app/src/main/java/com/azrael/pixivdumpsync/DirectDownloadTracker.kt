@@ -14,9 +14,10 @@ import org.json.JSONObject
 object DirectDownloadTracker {
     private const val PREF="asterion_direct_downloads"
     private const val KEY="jobs"
+    private val observationLock=Any()
     data class Tracked(val id:Long,val filename:String,val folder:String,
                        val sourceHost:String,val created:Long,
-                       val requiresPublication:Boolean=false)
+                       val requiresPublication:Boolean=false,val recoveredZeroSince:Long=0L)
     data class State(val job:Tracked,val status:Int,val bytes:Long,
                      val total:Long,val reason:Int,val localUri:String?)
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,0)
@@ -25,7 +26,8 @@ object DirectDownloadTracker {
         (0 until a.length()).mapNotNull{i->
             val o=a.optJSONObject(i)?:return@mapNotNull null
             Tracked(o.optLong("id"),o.optString("filename"),o.optString("folder"),
-                o.optString("host"),o.optLong("created"),o.optBoolean("requires_publication"))
+                o.optString("host"),o.optLong("created"),o.optBoolean("requires_publication"),
+                o.optLong("recovered_zero_since"))
         }.filter{it.id>0}
     }.getOrDefault(emptyList())
     @Synchronized fun record(c:Context,id:Long,filename:String,folder:String,url:String,
@@ -48,6 +50,7 @@ object DirectDownloadTracker {
             put("id",job.id);put("filename",job.filename)
             put("folder",job.folder);put("host",job.sourceHost)
             put("created",job.created);put("requires_publication",job.requiresPublication)
+            if(job.recoveredZeroSince>0L)put("recovered_zero_since",job.recoveredZeroSince)
         })
         check(prefs(c).edit().putString(KEY,arr.toString()).commit()){"Transfer record could not be saved"}
     }
@@ -65,26 +68,57 @@ object DirectDownloadTracker {
         }
         if(recovered.isNotEmpty())write(c,(saved+recovered).distinctBy{it.id})
     }
+    /** Only actual cursor rows count; synthetic pending/missing UI rows
+     * are added later. Commit changes once per query without overwriting a
+     * tracker row that another attempt changed while Android was read. */
+    @Synchronized internal fun observeRecoveredZeros(c:Context,saved:List<Tracked>,
+                            observed:Map<Long,State>,now:Long):Map<Long,Tracked>{
+        val changes=hashMapOf<Long,Pair<Tracked,Long>>()
+        for(job in saved){
+            if(job.created!=0L)continue
+            val sample=observed[job.id]?.takeIf{it.job==job}
+            val active=sample?.status==DownloadManager.STATUS_PENDING||sample?.status==DownloadManager.STATUS_RUNNING
+            val since=DirectTransferStallPolicy.recoveredZeroSince(active,sample?.bytes?:-1L,
+                job.recoveredZeroSince,now)
+            if(since!=job.recoveredZeroSince)changes[job.id]=job to since
+        }
+        if(changes.isEmpty())return emptyMap()
+        val accepted=hashMapOf<Long,Tracked>()
+        val current=read(c).map{job->
+            val update=changes[job.id]
+            if(update!=null&&update.first==job)job.copy(recoveredZeroSince=update.second).also{accepted[job.id]=it}
+            else job
+        }
+        if(accepted.isNotEmpty())write(c,current)
+        return accepted
+    }
+
     private fun visibleJobs(c:Context)=read(c).filter{
         OriginalReceiptState.get(c,it.id) !in setOf("DISMISSED","STAGED")
     }
     fun states(c:Context,limit:Int=50):List<State> =
-        queryStates(c,visibleJobs(c).take(limit.coerceAtLeast(1)))
-    internal fun allStates(c:Context):List<State> = queryStates(c,visibleJobs(c))
+        queryStates(c){visibleJobs(c).take(limit.coerceAtLeast(1))}
+    internal fun allStates(c:Context):List<State> = queryStates(c){visibleJobs(c)}
     internal fun state(c:Context,id:Long):State?=
-        queryStates(c,visibleJobs(c).filter{it.id==id}).firstOrNull()
-    private fun queryStates(c:Context,saved:List<Tracked>):List<State>{
-        if(saved.isEmpty())return emptyList()
+        queryStates(c){visibleJobs(c).filter{it.id==id}}.firstOrNull()
+    internal fun observedState(c:Context,id:Long):State?=
+        queryStates(c,fillMissing=false){visibleJobs(c).filter{it.id==id}}.firstOrNull()
+    // Select the current tracker snapshot under the same lock as its OS
+    // sample so a later progress read cannot leave an older zero sample.
+    private fun queryStates(c:Context,fillMissing:Boolean=true,selection:()->List<Tracked>):List<State> = synchronized(observationLock){
+        val saved=selection()
+        if(saved.isEmpty())return@synchronized emptyList()
         val manager=c.getSystemService(DownloadManager::class.java)
         val byId=HashMap<Long,State>()
+        try{
         for(batch in saved.chunked(200)){
         val query=DownloadManager.Query().setFilterById(*batch.map{it.id}.toLongArray())
         val response=manager.query(query)
             ?:throw java.io.IOException("Android download records are temporarily unavailable")
         response.use{cursor->
-            fun long(name:String):Long{
+            fun long(name:String,absent:Long=0L):Long{
                 val i=cursor.getColumnIndex(name)
-                return if(i>=0&&!cursor.isNull(i))cursor.getLong(i) else 0L
+                return if(i>=0&&!cursor.isNull(i))cursor.getLong(i) else absent
             }
             fun str(name:String):String?{
                 val i=cursor.getColumnIndex(name)
@@ -95,20 +129,28 @@ object DirectDownloadTracker {
                 val id=long(DownloadManager.COLUMN_ID)
                 val job=lookup[id]?:continue
                 byId[id]=State(job,long(DownloadManager.COLUMN_STATUS).toInt(),
-                    long(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+                    long(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR,-1L),
                     long(DownloadManager.COLUMN_TOTAL_SIZE_BYTES),
                     long(DownloadManager.COLUMN_REASON).toInt(),
                     str(DownloadManager.COLUMN_LOCAL_URI))
             }
         }
         }
+        }catch(failure:Exception){
+            // A failed observation is not missing-file evidence, but it
+            // cannot extend a recovered zero-progress clock.
+            runCatching{observeRecoveredZeros(c,saved,emptyMap(),System.currentTimeMillis())}
+                .exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
         // The OS request was deliberately stopped after a verified
         // zero-byte timeout. Keep the original in the native Downloads list,
         // as a FAILED row rather than an invisible, forever-queued entry.
         // Its encrypted metadata and dedup claim survive for manual retry.
         val now=System.currentTimeMillis()
-        return saved.mapNotNull{job->
-            byId[job.id] ?: run {
+        val observed=observeRecoveredZeros(c,saved,byId,now)
+        saved.mapNotNull{job->
+            byId[job.id]?.let{state->observed[job.id]?.let{state.copy(job=it)}?:state} ?: if(!fillMissing)null else run {
                 val previous=OriginalReceiptState.get(c,job.id)
                 // Preserve verified receipts even if Android purges its
                 // DownloadManager record. Saved files appear in native Files.
