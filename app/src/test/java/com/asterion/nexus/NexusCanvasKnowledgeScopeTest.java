@@ -14,11 +14,4 @@ public class NexusCanvasKnowledgeScopeTest {
         assertFalse(NexusCanvasKnowledgeScope.applies("K06",false));
         assertFalse(NexusCanvasKnowledgeScope.applies("K07",true));
     }
-
-    @Test public void independentKnowledgeDisclosureDoesNotChangeTheAdvancedList(){
-        assertFalse(NexusCanvasKnowledgeScope.showChoices(true,false));
-        assertTrue(NexusCanvasKnowledgeScope.showChoices(true,true));
-        assertTrue(NexusCanvasKnowledgeScope.showChoices(false,false));
-        assertTrue(NexusCanvasKnowledgeScope.showChoices(false,true));
-    }
 }

@@ -38,19 +38,34 @@ class NexusCanvasActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}
-            .getOrNull()?.takeIf{it.kind=="integrated"&&it.profile in setOf("E01","E02")}
+            .getOrNull()?.takeIf{it.kind=="integrated"&&NexusImageEntry.applies(it.profile)}
+        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val route=NexusImageEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),
+            intent.hasExtra(NexusMeasuredProduction.EXTRA),permit!=null&&NexusCorpusProtocol.sha.matches(permit))
+        val project=intent.getStringExtra("project")
         setContent{NexusSkin{
-            if(pin!=null)CanvasForm(pin)
-            else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp)){
-                Text("This edition could not be reopened. Select the image tool from your workspace.")
-                TextButton(onClick={finish()}){Text("Back")}
+            val unavailable="This image route could not be reopened. No image was started."
+            if(pin==null)CanvasUnavailable(unavailable)
+            else when(route){
+                NexusImageEntry.SIGNED_INPUT_UNAVAILABLE->CanvasUnavailable(NexusImageEntry.SIGNED_INPUT_NOTICE,pin.profile,project)
+                NexusImageEntry.MANUAL,NexusImageEntry.REVIEWED->CanvasForm(pin,permit)
+                NexusImageEntry.INVALID->CanvasUnavailable(unavailable)
             }
         }}
     }
-    @Composable private fun CanvasForm(pin:NexusPrivateReviewSource.Binding){
+    @Composable private fun CanvasUnavailable(message:String,profile:String?=null,project:String?=null){
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Workspace")}
+            Text(message)
+            if(profile!=null)TextButton(onClick={
+                startActivity(NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,profile,project))
+            }){Text("Saved images")}
+        }
+    }
+    @Composable private fun CanvasForm(pin:NexusPrivateReviewSource.Binding,permit:String?){
         val scope=rememberCoroutineScope()
         var brief by draft.brief
-        val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
         var seed by rememberSaveable(pin.sha){mutableStateOf(if(permit==null)"1" else "0")}
         var width by rememberSaveable(pin.sha){mutableStateOf(if(permit==null)"512" else "1536")}
         var height by rememberSaveable(pin.sha){mutableStateOf(if(permit==null)"512" else "1024")}
@@ -63,11 +78,8 @@ class NexusCanvasActivity:ComponentActivity(){
         var requestedCrop by remember{mutableStateOf<Pair<NexusCanvasCrop,String>?>(null)}
         var box by rememberSaveable(pin.sha){mutableStateOf("")}
         var options by rememberSaveable(pin.sha){mutableStateOf(false)}
-        var knowledgeOpen by rememberSaveable(pin.sha){mutableStateOf(false)}
         var knowledgeRetry by remember(pin.sha){mutableIntStateOf(0)}
         var knowledge by remember(pin.sha,knowledgeRetry){mutableStateOf<CanvasKnowledgeListing?>(null)}
-        val simpleTask = permit == null && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
-        val showDetails = !simpleTask || options
         val editing=sourceKey!=null
         val area=source?.let{NexusCanvasCrop.parse(box,it.width,it.height)}
         val pixels=source?.let{it.width.toLong()*it.height}
@@ -182,7 +194,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text(if(pin.profile=="E01")"Anime canvas" else "Realistic canvas",style=MaterialTheme.typography.headlineSmall)
-                Text(if(editing)"Edit the original" else if(simpleTask)"Create an image" else "Progressive generation",
+                Text(if(editing)"Edit the original" else "Progressive generation",
                     color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelLarge)
                 if(permit==null)NexusAssetBriefPanel(this@NexusCanvasActivity,pin,idle,
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
@@ -198,10 +210,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 OutlinedTextField(brief,{brief=it},Modifier.fillMaxWidth(),enabled=idle,
                     minLines=2,maxLines=8,label={Text(if(editing)"Describe the change" else "Visual brief")})
                 if(permit!=null)Text("Reviewed canvas · plain instructions, opaque images of at least one megapixel and partial rectangular edits only. Seed 0 and pinned Knowledge. No scene markup or calibrated reference work.")
-                if(permit==null&&simpleTask)TextButton(onClick={options=!options},enabled=idle){
-                    Text(if(options)"Hide image options" else "Image options")
-                }
-                if(!editing&&showDetails)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(!editing)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     OutlinedTextField(width,{width=it.take(8)},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Width")})
                     OutlinedTextField(height,{height=it.take(8)},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Height")})
                 }
@@ -209,7 +218,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 if(visible!=null){
                     Text(visible.width.toString()+" × "+visible.height+" px · "+NexusDownloadMeter.size(visible.bytes)+" · private original")
                     NexusCanvasSelection(visible,area,box,idle,permit==null,locked=signedCrop!=null,
-                        technical=showDetails){box=it}
+                        technical=true){box=it}
                     if(area!=null&&!validArea)Text("This edition requires a partial edit. Leave some pixels protected.")
                 }
                 if(signedCrop==null)OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){
@@ -224,7 +233,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     TextButton(onClick={intake?.cancel()}){Text("Stop opening image")}
                 }
                 if(permit==null){
-                    if(!simpleTask)TextButton(onClick={options=!options}){
+                    TextButton(onClick={options=!options}){
                         Text(if(options)"Hide scene controls" else "Seed and scene controls")
                     }
                     if(options){
@@ -236,44 +245,39 @@ class NexusCanvasActivity:ComponentActivity(){
                         NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)
                     }
                     val choices=selected.filter{NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)}
-                    if(simpleTask)OutlinedButton(onClick={knowledgeOpen=!knowledgeOpen},enabled=idle){
-                        Text(if(knowledgeOpen)"Hide Knowledge files" else "Choose Knowledge files · ${choices.size} selected")
+                    Text("Knowledge files",style=MaterialTheme.typography.titleMedium)
+                    when{
+                        currentKnowledge==null->Text("Checking retained Knowledge…")
+                        !currentKnowledge.complete->{
+                            Text("Some Knowledge could not be checked. Retrying won’t change your choices.")
+                            TextButton(enabled=idle,onClick={knowledgeRetry++}){Text("Check Knowledge again")}
+                        }
+                        rows.isEmpty()->Text("No compatible Knowledge files are retained for this canvas.")
                     }
-                    if(NexusCanvasKnowledgeScope.showChoices(simpleTask,knowledgeOpen)){
-                        Text("Knowledge files",style=MaterialTheme.typography.titleMedium)
-                        when{
-                            currentKnowledge==null->Text("Checking retained Knowledge…")
-                            !currentKnowledge.complete->{
-                                Text("Some Knowledge could not be checked. Retrying won’t change your choices.")
-                                TextButton(enabled=idle,onClick={knowledgeRetry++}){Text("Check Knowledge again")}
+                    if(editing&&choices.size<selected.size)
+                        Text("Character and layout choices are kept for generation. Only regional Knowledge applies to this edit.")
+                    fun id(row:JSONObject)=listOf("profile","namespace","revision","sha256","manifestChunk")
+                        .map{row.optString(it)}
+                    for(row in rows){
+                        val checked=choices.any{id(it)==id(row)}
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked,enabled=idle,role=Role.Checkbox,
+                            onValueChange={on->
+                                selected=if(on)selected.filter{it.getString("profile")!=row.getString("profile")}+row
+                                    else selected.filterNot{id(it)==id(row)}
+                            }),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Checkbox(checked,onCheckedChange=null,enabled=idle)
+                            Text(NexusVisualKnowledge.label(row))
+                        }
+                    }
+                    val unlisted=if(currentKnowledge==null)emptyList()
+                        else choices.filter{old->rows.none{id(it)==id(old)}}
+                    if(unlisted.isNotEmpty()){
+                        Text("Previously selected revisions, not replaced:")
+                        unlisted.forEach{Text(NexusVisualKnowledge.label(it))}
+                        if(currentKnowledge?.complete==true)
+                            TextButton(enabled=idle,onClick={selected=selected.filterNot{old->unlisted.any{id(it)==id(old)}}}){
+                                Text("Clear unlisted selections")
                             }
-                            rows.isEmpty()->Text("No compatible Knowledge files are retained for this canvas.")
-                        }
-                        if(editing&&choices.size<selected.size)
-                            Text("Character and layout choices are kept for generation. Only regional Knowledge applies to this edit.")
-                        fun id(row:JSONObject)=listOf("profile","namespace","revision","sha256","manifestChunk")
-                            .map{row.optString(it)}
-                        for(row in rows){
-                            val checked=choices.any{id(it)==id(row)}
-                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked,enabled=idle,role=Role.Checkbox,
-                                onValueChange={on->
-                                    selected=if(on)selected.filter{it.getString("profile")!=row.getString("profile")}+row
-                                        else selected.filterNot{id(it)==id(row)}
-                                }),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                                Checkbox(checked,onCheckedChange=null,enabled=idle)
-                                Text(NexusVisualKnowledge.label(row))
-                            }
-                        }
-                        val unlisted=if(currentKnowledge==null)emptyList()
-                            else choices.filter{old->rows.none{id(it)==id(old)}}
-                        if(unlisted.isNotEmpty()){
-                            Text("Previously selected revisions, not replaced:")
-                            unlisted.forEach{Text(NexusVisualKnowledge.label(it))}
-                            if(currentKnowledge?.complete==true)
-                                TextButton(enabled=idle,onClick={selected=selected.filterNot{old->unlisted.any{id(it)==id(old)}}}){
-                                    Text("Clear unlisted selections")
-                                }
-                        }
                     }
                 }
                 if(extended&&grid==null){
@@ -290,12 +294,12 @@ class NexusCanvasActivity:ComponentActivity(){
                             catch(_:LinkageError){status="Native runtime unavailable"}
                             finally{job=null}
                         }
-                    }){Text(if(simpleTask)"Check room for this image" else "Calculate large canvas requirements")}
+                    }){Text("Calculate large canvas requirements")}
                 }
                 if(validDimensions==null)Text("Use at least 16 pixels per side and no more than 536,870,911 pixels in total.")
                 else if(!enoughPixels)Text("This reviewed edition needs at least 1,048,576 pixels.")
                 if(seed.isBlank())Text("Choose a seed under Seed and scene controls.")
-                if(plan!=null&&showDetails){
+                if(plan!=null){
                     fun mib(bytes:Long)=(bytes+1048575)/1048576
                     Text("Up to ${plan.windows} windows of ${plan.grid.w} × ${plan.grid.h} pixels. Allow ${mib(plan.peakFor(oneCopy))} MiB for layers, journal and the verified PNG${if(oneCopy)"" else " plus its retained copy"}. Up to ${mib(plan.output)} MiB per PNG. Scanline workspace estimate · ${mib(plan.band)} MiB.")
                     if(plan.edit)Text("The private original is already retained. No additional original copy is needed.")
@@ -330,7 +334,7 @@ class NexusCanvasActivity:ComponentActivity(){
                             }
                             signal.throwIfCanceled()
                             savedImage=checkNotNull(produced){"The image receipt was not reopened"}
-                            status=if(simpleTask)"Image saved privately on this phone." else "PNG retained. $findings"
+                            status="PNG retained. $findings"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else e.message?:"Canvas incomplete"}
                         catch(_:LinkageError){status="Native runtime unavailable"}
@@ -340,7 +344,6 @@ class NexusCanvasActivity:ComponentActivity(){
                     extended&&editing->"Authorize and apply this edit"
                     extended->"Authorize this canvas and generate or resume"
                     editing->"Apply or resume edit"
-                    simpleTask->"Create image"
                     else->"Generate or resume"
                 })}
                 else if(job!=null){

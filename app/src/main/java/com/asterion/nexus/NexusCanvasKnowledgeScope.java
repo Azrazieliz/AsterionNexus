@@ -11,8 +11,4 @@ final class NexusCanvasKnowledgeScope {
             default->false;
         };
     }
-
-    static boolean showChoices(boolean simpleTask,boolean opened){
-        return !simpleTask||opened;
-    }
 }
