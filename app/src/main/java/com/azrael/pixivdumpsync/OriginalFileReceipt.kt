@@ -102,7 +102,7 @@ internal object OriginalFileReceipt {
             "gif" -> ascii(head,0,"GIF87a") || ascii(head,0,"GIF89a")
             "webp" -> ascii(head,0,"RIFF") && ascii(head,8,"WEBP")
             "avif" -> OriginalPayloadVerifier.avif(head,head.size,total)
-            "mp4","m4a","m4v","mov" -> ascii(head,4,"ftyp")
+            "mp4","m4a","m4v","mov" -> OriginalPayloadVerifier.bmffSignature(head,head.size,total)=="mp4"
             "webm","mkv" -> first(head,0x1a,0x45,0xdf,0xa3)
             "avi" -> ascii(head,0,"RIFF") && ascii(head,8,"AVI ")
             "mp3" -> ascii(head,0,"ID3") ||
