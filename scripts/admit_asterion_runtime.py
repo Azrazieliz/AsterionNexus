@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "0fe6dc81afc52dd8ede71704195cbd089dbe0e72"
-FILES_TREE = "0d5035878c40add645cfb44de4b6660325214b86"
+FILES_COMMIT = "6a6ab2d76874c76b495d8f87e274f59707417cca"
+FILES_TREE = "d4f45c711b6825aa8679a1f26a9803dec7bc6321"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -177,10 +177,9 @@ RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
 RESOLVER_VERIFY = {b"verifyPairedStored": PAIR_INPUTS + b"[B[B[B[B)[B"}
 RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
-# The reviewed changes after the Creator baseline are cloud-original Java
-# binding plus host build-profile/checkout rules; Creator Java/JNI source is
-# unchanged. Keep projection, mapped export and method-table checks mandatory.
-CREATOR_PAIR = ("0fe6dc81afc52dd8ede71704195cbd089dbe0e72", "0d5035878c40add645cfb44de4b6660325214b86")
+# Recent changes affect cloud-original Java binding, desktop build inputs and
+# the E08 native task route, not Creator Java/JNI source. Keep projection, mapped export and method-table checks mandatory.
+CREATOR_PAIR = ("6a6ab2d76874c76b495d8f87e274f59707417cca", "d4f45c711b6825aa8679a1f26a9803dec7bc6321")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",
