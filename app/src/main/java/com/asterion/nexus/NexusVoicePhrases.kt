@@ -38,11 +38,17 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
+                literalText:Boolean=false,signedTask:NexusPrivateReviewSource.Binding?=null,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
+        if(signedTask!=null)require(permit==null && literalText && character==null && !listening &&
+            !reopenOnly && gapMs==0 && signedTask.profile=="K01" && signedTask.kind in setOf("knowledge","first") &&
+            NexusControlAssetWork.general(c,"E06")==pin){"Reopen the exact approved general Voice edition."}
         val lines=scriptRows(script,literalText)
+        if(signedTask!=null)require(lines.size==1 && lines.single().getString("text")==script){
+            "The exact signed words must fit one phrase without normalization."
+        }
         val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
             NexusListeningReview.requireReference(it)
         }else null
@@ -56,6 +62,10 @@ internal object NexusVoicePhrases {
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
+        signedTask?.let{
+            identity.put("signedTask",JSONObject().put("namespace",it.namespace).put("profile",it.profile)
+                .put("revision",it.revision).put("sha256",it.sha).put("bytes",it.bytes))
+        }
         route?.mark(identity)
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
