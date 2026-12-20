@@ -70,8 +70,14 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             return (maximum-occupied-free).coerceAtLeast(0L)
         }
 
-        private fun capacity(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?,
-                             pending:(File,Long)->Boolean){
+        /** A previously signed frame can be reinspected without promising
+         * disk for future writes. Never ignore excess retained data or an
+         * invalid span store on this path. */
+        fun verifyRetained(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?=null){
+            occupied(base,job,maximum,signal)
+        }
+
+        private fun occupied(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?):Pair<File,Long>{
             range(maximum)
             require(NexusCorpusProtocol.uuid.matches(job) && base.canonicalFile == base && base.isDirectory)
             val retained = File(base, "nexus-creator-components/$job/spans")
@@ -90,6 +96,14 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
                     }
                 }
             }
+            if(occupied>maximum)throw StorageUnavailable()
+            signal?.throwIfCanceled()
+            return retained to occupied
+        }
+
+        private fun capacity(base:File,job:String,maximum:Long,signal:android.os.CancellationSignal?,
+                             pending:(File,Long)->Boolean){
+            val (retained,occupied)=occupied(base,job,maximum,signal)
             val free=NexusPhoneBudget.spendable(base)
             val missing=shortfall(maximum,occupied,free)
             if(missing>0&&(free<MIN_BYTES||!pending(retained,missing)))throw StorageUnavailable()
