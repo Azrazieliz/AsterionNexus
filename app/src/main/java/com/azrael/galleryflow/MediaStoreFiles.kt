@@ -98,14 +98,15 @@ class MediaStoreFiles @JvmOverloads constructor(
     }
 
     private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
-        val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route)
+        val retained=NexusCloudPublication.retainedGalleryEvidence(context,category(media),sourceIdentity(media),route)
             ?:return null
+        val item=retained.item
         val registry=NexusRegistry(context)
         val edition=pdfFormat(media)
         if(edition!=null){
             if(!registry.hasDerivedPdfReceipt(item.sha256,null,media.expectedOriginalBytes,edition))return null
         }else if(media.expectedOriginalBytes!=null&&media.expectedOriginalBytes!=item.length)return null
-        val local=if(registry.localPresent(item))registry.original(item)else null
+        val local=retained.verifiedLocal
         if(local!=null&&edition!=null)
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.verify(category(media),item.displayName,local)
         else if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))
@@ -189,13 +190,14 @@ class MediaStoreFiles @JvmOverloads constructor(
             val lock=handle.channel.tryLock()?:throw AdapterException("Illustrated selection already being processed")
             lock.use{
                 val archive=File(dir,"complete.zip")
+                val pendingArchive=File(dir,"complete.zip.part")
                 val archiveReceipt=android.util.AtomicFile(File(dir,"complete.json"))
                 fun cleanupPages(){
                     dir.listFiles()?.filter{it.name.matches(Regex("[0-9]{6}\\.(?:jpg|jpeg|png|webp|gif|avif|part|json)(?:\\.(?:bak|new))?"))}
                         ?.forEach{it.delete()}
                 }
                 fun cleanup(){
-                    cleanupPages();archiveReceipt.delete();archive.delete();File(dir,"complete.zip.part").delete()
+                    cleanupPages();archiveReceipt.delete();archive.delete();pendingArchive.delete()
                 }
                 retained(media,destination)?.let{cleanup();return DownloadOutcome(it,emptyList())}
                 // A sealed archive or page can be adopted while TeraBox is
@@ -216,7 +218,12 @@ class MediaStoreFiles @JvmOverloads constructor(
                 fun sha(file:File)=com.azrael.pixivdumpsync.NexusPdfEditionJournal.sha(file,::checkActive)
                 fun read(file:android.util.AtomicFile):org.json.JSONObject?=
                     try{org.json.JSONObject(file.readFully().toString(Charsets.UTF_8))}
-                    catch(_:java.io.FileNotFoundException){null}catch(_:org.json.JSONException){null}
+                    catch(failure:java.io.FileNotFoundException){
+                        val base=file.baseFile.toPath()
+                        val backup=base.resolveSibling(base.fileName.toString()+".bak")
+                        if(!java.nio.file.Files.notExists(base)||!java.nio.file.Files.notExists(backup))throw failure
+                        null
+                    }catch(_:org.json.JSONException){null}
                 fun write(file:android.util.AtomicFile,value:org.json.JSONObject){
                     val out=file.startWrite()
                     try{out.write(value.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
@@ -238,12 +245,17 @@ class MediaStoreFiles @JvmOverloads constructor(
                         it.optInt("pages"),it.optLong("bytes",-1),it.optString("sha256")
                     )
                 }
-                GalleryReceiptRecovery.reopenIllustrated(
+                fun promoteArchive(){
+                    checkActive()
+                    java.nio.file.Files.move(pendingArchive.toPath(),archive.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+                GalleryReceiptRecovery.reopenIllustratedStage(
                     witness,media.stableId,archiveBinding,media.illustratedPages.size,
                     media.illustratedPages.none{it.observedTag!=null},
-                    archive.takeIf{it.isFile}?.length(),{sha(archive)}
+                    archive,pendingArchive,::sha,::promoteArchive
                 )?.let{return publish(it)}
-                archiveReceipt.delete();archive.delete()
+                archiveReceipt.delete();archive.delete();pendingArchive.delete()
                 val receipts=org.json.JSONArray()
                 val pages=ArrayList<File>()
                 for((index,page) in media.illustratedPages.withIndex()){
@@ -308,9 +320,9 @@ class MediaStoreFiles @JvmOverloads constructor(
                 }
                 checkActive()
                 onIllustratedPage?.invoke(0,media.illustratedPages.size)
-                val part=File(dir,"complete.zip.part")
+                var keepCompleted=false
                 try{
-                    java.io.FileOutputStream(part).use{raw->
+                    java.io.FileOutputStream(pendingArchive).use{raw->
                         java.util.zip.ZipOutputStream(raw.buffered()).use{zip->
                             zip.setLevel(0)
                             for(page in pages){
@@ -329,15 +341,24 @@ class MediaStoreFiles @JvmOverloads constructor(
                             zip.closeEntry();zip.finish();zip.flush();raw.fd.sync()
                         }
                     }
-                    part.inputStream().use{com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(it,"ZIP",pages.size)}
-                    val hash=sha(part)
+                    pendingArchive.inputStream().use{
+                        com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(it,"ZIP",pages.size)
+                    }
+                    val hash=sha(pendingArchive)
                     checkActive()
-                    if(!part.renameTo(archive))throw java.io.IOException("Cannot retain complete illustrated archive")
-                    write(archiveReceipt,org.json.JSONObject().put("selection",media.stableId)
-                        .put("binding",archiveBinding).put("pages",pages.size).put("bytes",archive.length()).put("sha256",hash))
+                    // Seal the exact assembled bytes before the rename.
+                    // A stop or rename failure leaves the proof and its part
+                    // for the next exact selection, without rebuilding pages.
+                    keepCompleted=true
+                    val sealed=org.json.JSONObject().put("selection",media.stableId)
+                        .put("binding",archiveBinding).put("pages",pages.size).put("bytes",pendingArchive.length()).put("sha256",hash)
+                    write(archiveReceipt,sealed)
+                    if(read(archiveReceipt)?.toString()!=sealed.toString())
+                        throw java.io.IOException("Could not retain the illustrated archive receipt")
+                    promoteArchive()
                     cleanupPages()
                     return publish(hash)
-                }finally{part.delete()}
+                }finally{if(!keepCompleted)pendingArchive.delete()}
             }
         }
     }

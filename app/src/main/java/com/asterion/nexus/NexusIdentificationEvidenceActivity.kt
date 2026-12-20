@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -48,6 +49,7 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         var brief by remember{mutableStateOf("")}
         var image by remember{mutableStateOf<Uri?>(null)}
         var status by remember{mutableStateOf("")}
+        var savedToken by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null){image=uri;status=""}
@@ -75,14 +77,28 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                 job=signal
                 scope.launch{
                     try{
-                        status=withContext(Dispatchers.IO){
+                        val exact=withContext(Dispatchers.IO){
                             NexusIdentificationEvidence.observe(applicationContext,pin,project,selected,prompt,permit,signal)
                         }
+                        savedToken=NexusResultReference.save(applicationContext,exact.output)
+                        status=exact.message
                     }catch(cancel:CancellationException){throw cancel}
                     catch(e:Exception){status=if(signal.isCanceled)"Observation interrupted." else e.message?:"Observation unavailable"}
                     finally{job=null}
                 }
             }){Text("Inspect and save evidence")}
+            savedToken?.let{token->
+                TextButton(enabled=job==null,onClick={
+                    scope.launch{
+                        try{
+                            val exact=readResultWindow{NexusResultReference.reopen(applicationContext,"E08",token)}
+                            val ref=NexusResultIndex.media(exact)
+                            startActivity(NexusExecutableResultsActivity.focus(this@NexusIdentificationEvidenceActivity,ref))
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(_:Exception){status="The exact saved observation is unavailable. No other result was opened."}
+                    }
+                }){Text("Open the saved observation")}
+            }
             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusIdentificationEvidenceActivity,"E08",project))}){
                 Text("Review saved evidence")
             }

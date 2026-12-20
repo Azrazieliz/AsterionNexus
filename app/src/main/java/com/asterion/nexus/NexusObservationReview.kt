@@ -68,7 +68,7 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
     })}
     if(!open)return
     val context=LocalContext.current.applicationContext
-    var page by rememberSaveable(file.locator,file.sha){mutableIntStateOf(0)}
+    var page by rememberSaveable(file.locator,file.sha){mutableIntStateOf(-1)}
     var plane by rememberSaveable(file.locator,file.sha,page){mutableIntStateOf(0)}
     var section by rememberSaveable(file.locator,file.sha,page){mutableIntStateOf(0)}
     var attempt by remember(file){mutableIntStateOf(0)}
@@ -81,7 +81,7 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
         val index=page;val channel=plane;val details=section
         try{
             val source=pages?:readResultWindow{NexusIntegratedResults.observations(context,file,signal)}.also{pages=it}
-            current=readResultWindow{projectObservation(source,index,creator,channel,details,signal)}
+            current=readResultWindow{projectObservation(source,if(index<0)source.firstPage else index,creator,channel,details,signal)}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:OutOfMemoryError){failure="Not enough memory for this record. The saved original is unchanged."}
         catch(_:StackOverflowError){failure="This record is too deeply nested to preview."}
@@ -90,13 +90,14 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
     val error=failure
     val shown=current
     val count=shown?.count?:pages?.count?:0
-    if(count>1)ObservationStep("Record ${page+1} of $count",
-        if(page>0)({page-=1}) else null,if(page+1<count)({page+=1}) else null)
+    val displayed=page.takeIf{it>=0}?:pages?.firstPage?:0
+    if(count>1)ObservationStep("Record ${displayed+1} of $count",
+        if(displayed>0)({page=displayed-1}) else null,if(displayed+1<count)({page=displayed+1}) else null)
     when{
         error!=null->{
             Text(error,color=NexusVisual.error)
             TextButton(onClick={attempt++}){Text("Retry verification")}
-            if(page>0)TextButton(onClick={page=0}){Text("First record")}
+            if(page>=0)TextButton(onClick={page=-1}){Text("Default record")}
         }
         shown==null->Text("Verifying the retained record…")
         else->{

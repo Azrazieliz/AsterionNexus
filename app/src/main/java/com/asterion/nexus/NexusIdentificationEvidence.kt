@@ -56,8 +56,10 @@ internal object NexusIdentificationEvidence {
         } finally { file.delete() }
     }
 
+    data class SavedObservation(val output:NexusIntegratedResults.Saved,val message:String)
+
     fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,brief:String,
-                permit:String?,signal:CancellationSignal):String=NexusPhoneBudget.exclusive(c,signal){
+                permit:String?,signal:CancellationSignal):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val pins=store.productionKnowledge(c,pin)
         val rules=if(pins!=null&&pins.length()>0)NexusJointActivation.production(c,pin,pins,signal) else JSONArray()
@@ -88,7 +90,8 @@ internal object NexusIdentificationEvidence {
                     .put("expectedBytes",row.getLong("size")).put("expectedSha256",row.getString("sha256"))
                 current()
                 val original=JSONObject(native.request(input.toString()))
-                require(original.getString("state")=="observed_input"&&original.getString("sha256")==row.getString("sha256"))
+                require(original.getString("state")=="observed_input"&&original.getString("sha256")==row.getString("sha256")&&
+                    original.getLong("size")==row.getLong("size")&&original.getString("mime")==row.getString("mime"))
                 val request=JSONObject().put("method","nativeIdentificationEvidence").put("mode","observe")
                     .put("expected",pin.revision).put("brief",brief).put("knowledge",rules).put("original",original)
                 current()
@@ -100,13 +103,16 @@ internal object NexusIdentificationEvidence {
                 }
                 route?.mark(result)
                 current()
-                NexusIntegratedResults.retain(c,pin,native,result.toString(),signal,NexusIntegratedResults.Delivery(pin,project))
+                val delivery=NexusIntegratedResults.Delivery(pin,project)
+                NexusIntegratedResults.retain(c,pin,native,result.toString(),signal,delivery)
+                val saved=NexusIntegratedResults.savedIdentification(c,pin,delivery,original,signal)
                 val support=result.getJSONArray("appearanceSupport").length()
-                when {
+                val message=when {
                     rules.length()==0->"Spatial evidence saved. No approved Character roster was compared."
                     support==0->"Spatial evidence saved. No appearance fell within the observed variations."
                     else->"Evidence saved. $support of "+rules.length()+" references fit the observed appearance. Identity remains undecided."
                 }
+                SavedObservation(saved,message)
             }
         }
     }

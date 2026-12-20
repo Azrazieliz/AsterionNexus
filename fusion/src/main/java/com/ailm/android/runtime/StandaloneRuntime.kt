@@ -4688,8 +4688,8 @@ object StandaloneRuntime {
         checkpoint: VisualStageCheckpoint? = null,
     ): Map<String, Any> {
         val generation = (prepared["automation_generation"] as? Number)?.toLong()
-        fun runCurrent(): Boolean = !stopOnAutomationCancel ||
-            (generation != null && automationRunIsCurrent(generation))
+        fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
+            (!stopOnAutomationCancel || (generation != null && automationRunIsCurrent(generation)))
         if (!runCurrent()) return mapOf("subjects" to emptyList<Any>(),
             "subject_detection_status" to "interrupted", "subject_detection_incomplete" to true)
         val sourcePath = sequenceOf(
@@ -4947,19 +4947,16 @@ object StandaloneRuntime {
                             try {
                                 val crop = detector.crop(detection, box, cropDirectory)
                                 try {
-                                    val response = localAiManager.runPipeline(mapOf(
-                                        "task_type" to "embedding_generation",
-                                        "stages" to listOf("embedding_generation"),
-                                        "path" to crop.absolutePath,
-                                        "image_path" to crop.absolutePath,
-                                        "image_uri" to crop.absolutePath,
-                                        "max_retries" to 0,
-                                    ))
+                                    val request = if (runCurrent()) AutomationSubjectEmbeddingRequest.create(
+                                        crop.absolutePath, stopOnAutomationCancel, generation,
+                                        analysisDeadline?.let { it - SystemClock.elapsedRealtime() },
+                                    ) else null
+                                    val response = request?.let(localAiManager::runPipeline).orEmpty()
                                     val result = (response["result"] as? Map<*, *>)
                                         ?.toStringAnyMap().orEmpty()
                                     val rawVector = (result["embedding"] as? List<*>)
                                         ?.mapNotNull { (it as? Number)?.toDouble() }.orEmpty()
-                                    if (response["ok"] == true &&
+                                    if (runCurrent() && response["ok"] == true &&
                                         rawVector.size in 16..8192 &&
                                         rawVector.all(Double::isFinite)) {
                                         embeddingPasses++
@@ -5591,10 +5588,7 @@ object StandaloneRuntime {
         fun retained(): Retained? = db.rawQuery(
             """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
                     NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum,
-                    CASE WHEN f.image_id IS NOT NULL AND f.sha256 NOT GLOB '*[^a-f0-9]*'
-                         AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
-                         AND s.pipeline_complete=1 AND s.needs_review=0
-                         AND s.state IN ('complete','waiting_for_knowledge') THEN 1 ELSE 0 END
+                    ${FusionArtworkOrder.reviewedOriginal}
                 FROM images i
                 JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
                 LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id

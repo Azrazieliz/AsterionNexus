@@ -103,6 +103,8 @@ internal object NexusIntegratedResults {
         val output=JSONObject(raw)
         val id=delivery.outputId
         val maximum=delivery.remaining(c,pin)
+        val primary=if(pin.profile=="E08")NexusIdentificationRetained.primary(output,pin.namespace,pin.revision)else null
+        if(primary!=null)require(output.getJSONArray("artifacts").length()==0)
         val directory=File(root(c),"pending-$id");check(directory.mkdir())
         val files=JSONArray()
         val created=System.currentTimeMillis()
@@ -212,7 +214,16 @@ internal object NexusIntegratedResults {
                             ?:error("Native output records unavailable")
                         val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
                         require(actual.jsonObject["id"]==JsonPrimitive(handle.getString("object")))
-                        if(pin.profile=="E08"&&handles.length()==1&&actual.jsonObject["type"]==JsonPrimitive("owned:E08-result")){
+                        if(i==primary?.page){
+                            // Check the binding without building a second in-memory DOM of the tensors.
+                            val obj=actual.jsonObject
+                            val body=obj.getValue("payload").jsonObject
+                            val fields=setOf("schema","source_revision","observationRole","canonical_write","empiricalAcceptance","source")
+                            val binding=JsonObject(obj.filterKeys{it=="id"||it=="type"}+
+                                ("payload" to JsonObject(body.filterKeys{it in fields})))
+                            observedOriginal=NexusIdentificationRetained.source(primary,JSONObject(binding.toString())).getString("sha256")
+                        }else if(primary==null&&pin.profile=="E08"&&handles.length()==1&&
+                            actual.jsonObject["type"]==JsonPrimitive(NexusIdentificationRetained.TYPE)){
                             val body=actual.jsonObject["payload"] as? JsonObject
                             val source=body?.get("source") as? JsonObject
                             if(body!=null&&body["schema"]==JsonPrimitive("asterion.initial-recognition-observation/1")&&
@@ -250,8 +261,10 @@ internal object NexusIntegratedResults {
      * Legacy documents have no index and were capped at one metadata window. */
     class ObservationPages internal constructor(private val source:File,private val size:Long,
                                                private val spans:JSONArray?,private val handles:JSONArray?,
-                                               private val owner:Saved?=null,private val resultSha:String?=null){
+                                               private val owner:Saved?=null,private val resultSha:String?=null,
+                                               internal val identification:NexusIdentificationRetained.Primary?=null){
         val count=spans?.length()?:1
+        val firstPage get()=identification?.page?:0
         data class Verified(val records:JSONArray,val origin:String?)
         fun read(page:Int,signal:CancellationSignal)=verified(page,signal).records
         fun verified(page:Int,signal:CancellationSignal):Verified {
@@ -270,6 +283,7 @@ internal object NexusIntegratedResults {
             require(p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))==span.getString("sha256"))
             val record=JSONObject(bytes.toString(Charsets.UTF_8))
             require(record.getString("id")==checkNotNull(handles).getJSONObject(page).getString("object"))
+            if(page==identification?.page)NexusIdentificationRetained.source(identification,record)
             val origin=if(owner==null||resultSha==null)null else
                 NexusProposal.origin(owner,page,span.getString("sha256"),resultSha)
             return Verified(JSONArray().put(record),origin)
@@ -307,9 +321,28 @@ internal object NexusIntegratedResults {
         val file=(0 until files.length()).map(files::getJSONObject).single{it.getString("file")==saved.file}
         require(file.getString("sha256")==saved.sha&&file.getLong("bytes")==saved.bytes)
         val spans=file.optJSONArray("recordSpans")
-        val handles=receipt.getJSONObject("nativeResult").optJSONArray("objects")
+        val native=receipt.getJSONObject("nativeResult")
+        val handles=native.optJSONArray("objects")
         if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
-        return ObservationPages(source,saved.bytes,spans,handles,saved,receipt.opt("resultSha256") as? String)
+        val primary=if(saved.profile=="E08")NexusIdentificationRetained.primary(native,saved.namespace,saved.revision)else null
+        require(primary==null||spans!=null&&primary.page in 0 until spans.length())
+        return ObservationPages(source,saved.bytes,spans,handles,saved,receipt.opt("resultSha256") as? String,primary)
+    }
+
+    /** Return the one durable native observation from this exact invocation. */
+    fun savedIdentification(c:Context,pin:NexusPrivateReviewSource.Binding,delivery:Delivery,original:JSONObject,
+                            signal:CancellationSignal):Saved{
+        require(pin.profile=="E08"&&pin.kind=="integrated")
+        val item=receiptRows(File(root(c),delivery.outputId)).single()
+        require(item.id==delivery.outputId&&item.profile=="E08"&&item.mime=="application/json"&&item.file=="output-0.json"&&
+            item.namespace==pin.namespace&&item.revision==pin.revision&&item.producer==pin.sha&&item.project.orEmpty()==delivery.project.orEmpty())
+        val pages=observations(c,item,signal)
+        val primary=checkNotNull(pages.identification)
+        val source=NexusIdentificationRetained.source(primary,pages.verified(primary.page,signal).records.getJSONObject(0))
+        for(field in listOf("namespace","revision","object","sha256","size","mime"))
+            require(NexusReviewStatements.same(source.get(field),original.get(field)))
+        signal.throwIfCanceled()
+        return item
     }
     fun retainMask(c:Context,pin:NexusPrivateReviewSource.Binding,mask:JSONObject,provenance:JSONObject,signal:CancellationSignal,project:String?=null){
         require(pin.profile=="E08")

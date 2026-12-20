@@ -64,7 +64,7 @@ private class Sample(
 
 private fun inspectObservation(c:Context,f:Artifact,signal:CancellationSignal):Sample{
     val pages=NexusIntegratedResults.observations(c,f,signal)
-    val rows=pages.read(0,signal)
+    val rows=pages.read(pages.firstPage,signal)
     val first=rows.getJSONObject(0)
     val observed=first.optJSONObject("payload")?:first
     val count=if(pages.count>1)pages.count else rows.length()

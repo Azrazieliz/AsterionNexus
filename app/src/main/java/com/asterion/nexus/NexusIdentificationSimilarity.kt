@@ -78,10 +78,10 @@ internal object NexusIdentificationSimilarity{
 
     private fun read(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Descriptor?{
         val pages=NexusIntegratedResults.observations(c,saved,signal)
-        // The normal original-image operation owns one output. Do not
-        // select an arbitrary record from alternate/imported observations.
-        if(pages.count!=1)return null
-        val rows=pages.verified(0,signal).records
+        // The native route declares one public result even when its
+        // construction is also retained. Never guess on other routes.
+        if(pages.identification==null&&pages.count!=1)return null
+        val rows=pages.verified(pages.firstPage,signal).records
         if(rows.length()!=1)return null
         val row=rows.getJSONObject(0)
         if(row.optString("type")!="owned:E08-result")return null

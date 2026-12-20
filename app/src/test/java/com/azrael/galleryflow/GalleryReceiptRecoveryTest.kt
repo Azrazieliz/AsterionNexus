@@ -52,6 +52,49 @@ class GalleryReceiptRecoveryTest {
         ) { "b".repeat(64) })
     }
 
+    @Test fun aVerifiedIllustratedZipCanReopenAfterInterruptedPromotion(){
+        val dir=java.nio.file.Files.createTempDirectory("nexus-illustrated-promotion").toFile()
+        try{
+            val final=java.io.File(dir,"complete.zip")
+            val pending=java.io.File(dir,"complete.zip.part")
+            val png=java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQmGAAAAGcANmP2yD7AAAAAElFTkSuQmCC")
+            java.util.zip.ZipOutputStream(pending.outputStream()).use{zip->
+                for(page in listOf("000001.png","000002.png")){
+                    zip.putNextEntry(java.util.zip.ZipEntry(page))
+                    zip.write(png)
+                    zip.closeEntry()
+                }
+            }
+            val exact=pending.readBytes()
+            fun hash(file:java.io.File)=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(file.readBytes()).joinToString(""){"%02x".format(it)}
+            val receipt=GalleryReceiptRecovery.IllustratedArchive("selected","binding",2,pending.length(),hash(pending))
+            fun reopen(proof:GalleryReceiptRecovery.IllustratedArchive?,promote:()->Unit)=
+                GalleryReceiptRecovery.reopenIllustratedStage(proof,"selected","binding",2,true,
+                    final,pending,::hash,promote)
+            assertFalse(final.exists())
+            assertNull(reopen(null){error("Archive was never sealed")})
+            assertNull(reopen(receipt.copy(binding=null)){error("Legacy pending file was not bound")})
+            assertNull(reopen(receipt.copy(sha256="0".repeat(64))){error("Changed archive")})
+            assertThrows(IOException::class.java){
+                reopen(receipt){throw IOException("Rename interrupted")}
+            }
+            assertArrayEquals(exact,pending.readBytes())
+            assertFalse(final.exists())
+            assertEquals(receipt.sha256,reopen(receipt){
+                java.nio.file.Files.move(pending.toPath(),final.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            })
+            assertFalse(pending.exists())
+            assertArrayEquals(exact,final.readBytes())
+            assertEquals(receipt.sha256,reopen(receipt){error("Already promoted")})
+            java.util.zip.ZipFile(final).use{zip->
+                assertEquals(listOf("000001.png","000002.png"),zip.entries().asSequence().map{it.name}.toList())
+                assertArrayEquals(png,zip.getInputStream(zip.getEntry("000002.png")).use{it.readBytes()})
+            }
+        }finally{dir.deleteRecursively()}
+    }
+
     @Test fun differentOrUnboundIllustratedArchiveIsNotOpenedForValidatorPinnedPages() {
         val plan = GalleryReceiptRecovery.IllustratedArchive("selected", "old", 2, 128L, "a".repeat(64))
         val notRead: () -> String = { error("Unrelated archive was read") }

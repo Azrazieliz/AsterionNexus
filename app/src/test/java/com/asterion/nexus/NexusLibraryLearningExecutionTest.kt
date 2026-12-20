@@ -6,8 +6,63 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 class NexusLibraryLearningExecutionTest {
+    @get:Rule val folder=TemporaryFolder()
+
+    @Test fun realNativeJournalIsRecognizedEvenWithoutTheSeparateDraftLockDirectory() {
+        val root=folder.newFolder("no-backup").canonicalFile
+        val id=NexusLibraryLearningExecution.identity("E01","1".repeat(64)).first
+        val draft=File(root,"nexus-creator-drafts/$id")
+        val journal=File(root,"nexus-creator-components/$id")
+        assertTrue(journal.mkdirs())
+        assertTrue(!draft.exists())
+        assertTrue(NexusCreatorTraining.libraryJournalPresent(root,id,{}){error("Presence is not a progress claim")})
+        assertTrue(!draft.exists())
+    }
+
+    @Test fun missingWitnessedJournalIsNotConfusedWithAnUnstartedApproval() {
+        val root=folder.newFolder("no-backup").canonicalFile
+        val id=NexusLibraryLearningExecution.identity("E02","2".repeat(64)).first
+        val consulted=mutableListOf<Int>()
+        assertTrue(!NexusCreatorTraining.libraryJournalPresent(root,id,{}) { consulted.add(it);false })
+        assertEquals(listOf(0,4,8,12,16),consulted)
+        for(mark in listOf(0,4,16)){
+            assertThrows(IllegalStateException::class.java){
+                NexusCreatorTraining.libraryJournalPresent(root,id,{}) { it==mark }
+            }
+        }
+        assertTrue(!File(root,"nexus-creator-components").exists())
+    }
+
+    @Test fun evenStepZeroEnrollmentMustMatchTheExactApprovedScopeAndOrderedOriginals() {
+        val (id,binding)=NexusLibraryLearningExecution.identity("E01","3".repeat(64))
+        val expected=listOf("4".repeat(64),"5".repeat(64))
+        val maximum=128L shl 20
+        fun request()=JSONObject().put("schema",NexusCreatorSpans.SCHEMA)
+            .put("job",id).put("profile","E01")
+            .put("proposal",JSONObject().put("architecture",JSONObject().put("source",
+                JSONObject().put("approvalBinding",binding))))
+            .put("authority",JSONObject().put("partition","construction").put("learningAllowed",true)
+                .put("sealedTruth",false).put("originals",JSONArray(expected)).put("maximumStorageBytes",maximum))
+        NexusLibraryLearningExecution.checkEnrollment(request(),id,"E01",binding,maximum,expected)
+        for(changed in listOf(
+            request().put("profile","E02"),request().put("job",java.util.UUID.randomUUID().toString()),
+            request().apply{getJSONObject("authority").put("originals",JSONArray(expected.reversed()))},
+            request().apply{getJSONObject("authority").put("sealedTruth",true)},
+            request().apply{getJSONObject("authority").put("maximumStorageBytes",maximum*2)}
+        )){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryLearningExecution.checkEnrollment(changed,id,"E01",binding,maximum,expected)
+            }
+        }
+    }
+
     @Test fun exactScopeAndRoleDetermineTheSameJournalOnResume() {
         val scope = "f".repeat(64)
         val drawing = NexusLibraryLearningExecution.identity("E01", scope)

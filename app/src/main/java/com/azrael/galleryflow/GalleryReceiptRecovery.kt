@@ -26,4 +26,19 @@ internal object GalleryReceiptRecovery {
             !receipt.sha256.matches(Regex("[0-9a-f]{64}")))return null
         return sha().takeIf{it==receipt.sha256}
     }
+
+    /** The fully verified archive may still be under its staging name
+     * after interruption. Never adopt an unbound legacy pending file. */
+    internal fun reopenIllustratedStage(receipt:IllustratedArchive?,selection:String,binding:String,
+            pages:Int,allowLegacy:Boolean,archive:java.io.File,pending:java.io.File,
+            sha:(java.io.File)->String,promote:()->Unit):String?{
+        fun length(file:java.io.File):Long?=try{
+            java.nio.file.Files.readAttributes(file.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS).takeIf{it.isRegularFile}?.size()
+        }catch(_:java.nio.file.NoSuchFileException){null}
+        reopenIllustrated(receipt,selection,binding,pages,allowLegacy,length(archive),{sha(archive)})?.let{return it}
+        val exact=reopenIllustrated(receipt,selection,binding,pages,false,length(pending),{sha(pending)})?:return null
+        promote()
+        return exact
+    }
 }

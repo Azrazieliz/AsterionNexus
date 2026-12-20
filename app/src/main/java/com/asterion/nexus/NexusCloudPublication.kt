@@ -457,10 +457,24 @@ object NexusCloudPublication {
             throw GalleryDestinationDeferred("The reserved TeraBox account changed during transfer preparation")
     }
 
+    /** A verified cloud proof is not a request to read damaged local
+     * staging, and no caller may infer one from a matching SHA alone. */
+    internal data class RetainedGallery(val item:NexusRegistry.Item,val verifiedLocal:java.io.File?)
+
+    private fun verifiedGalleryCloud(context:Context,registry:NexusRegistry,item:NexusRegistry.Item,
+            route:NexusRegistry.GalleryRoute,outbox:(()->NduCloudQueue)?=null):Boolean=
+        NexusSavedOriginal.registered(context,registry,item,item.sha256,item.length,
+            NexusSavedOriginal.Reservation(route.accountScope,route.category,route.destination),
+            preferLocal=false,outbox=outbox).state==NexusSavedOriginal.State.CLOUD_RECEIPT
+
     /** Existing adaptive obligations were staged under kyora. Keep that
      * durable source identity and destination on a retry; route only new originals. */
     internal fun retainedGalleryOriginal(context:Context,category:String,source:String,
-                                         route:NexusRegistry.GalleryRoute?):NexusRegistry.Item?{
+                                         route:NexusRegistry.GalleryRoute?):NexusRegistry.Item?=
+        retainedGalleryEvidence(context,category,source,route)?.item
+
+    internal fun retainedGalleryEvidence(context:Context,category:String,source:String,
+                                         route:NexusRegistry.GalleryRoute?):RetainedGallery?{
         val registry=NexusRegistry(context)
         val item=if(route!=null)
             registry.findSourceIdentity("downloader/"+route.category,route.accountScope,source)
@@ -469,11 +483,20 @@ object NexusCloudPublication {
                 registry.findSourceIdentity("downloader/kyora","device",source) else null
         if(item==null)return null
         if(registry.localPresent(item)){
-            if(!registry.verifyOriginal(item))
-                throw GalleryDestinationDeferred("Previously retained original failed SHA-256 verification")
-            if(route!=null&&!enqueueIfConnected(context,item))
-                throw GalleryDestinationDeferred("Verified original retained; publication reservation awaits recovery")
-            return item
+            val local=try{if(registry.verifyOriginal(item))registry.original(item) else null}
+                catch(problem:java.io.IOException){
+                    if(problem is java.io.InterruptedIOException||Thread.currentThread().isInterrupted)throw problem
+                    null
+                }
+            if(local!=null){
+                if(route!=null&&!enqueueIfConnected(context,item))
+                    throw GalleryDestinationDeferred("Verified original retained; publication reservation awaits recovery")
+                return RetainedGallery(item,local)
+            }
+            // Only independent cloud proof for the same Gallery obligation
+            // can keep the selected batch moving past damaged local bytes.
+            if(route!=null&&verifiedGalleryCloud(context,registry,item,route))return RetainedGallery(item,null)
+            throw GalleryDestinationDeferred("Previously retained original failed SHA-256 verification")
         }
         // A verified, evicted cloud copy is not a failed download. Reuse its
         // exact durable readback receipt rather than contacting the publisher.
@@ -488,7 +511,7 @@ object NexusCloudPublication {
                 publicationProven(proof,item.sha256,item.length)
             }
         }
-        return item.takeIf{recovered}
+        return if(recovered)RetainedGallery(item,null)else null
     }
 
     /** Acquisition evidence is not a live network availability probe.
@@ -510,7 +533,10 @@ object NexusCloudPublication {
             if(registry.localPresent(item)){
                 // The bytes were SHA-verified at ingestion. Check the
                 // immutable file/length without rereading gigabytes per scan.
-                return try{registry.original(item);true}catch(e:java.io.IOException){false}
+                return try{registry.original(item);true}catch(problem:java.io.IOException){
+                    if(problem is java.io.InterruptedIOException||Thread.currentThread().isInterrupted)throw problem
+                    verifiedGalleryCloud(context,registry,item,route,outbox={queue})
+                }
             }
             // An independently verified upload remains an acquisition
             // receipt when its account or network is temporarily offline.
