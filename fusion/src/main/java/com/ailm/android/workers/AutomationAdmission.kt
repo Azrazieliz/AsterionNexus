@@ -45,7 +45,7 @@ internal object AutomationAdmission {
      * Pause/Stop invalidate the epoch even while Android answers a queue read. */
     suspend fun admit(
         context: Context,
-        automatic: Boolean = false,
+        backgroundWake: AutomationStartPolicy.BackgroundWake? = null,
         forceAll: Boolean = false,
         failedOnly: Boolean = false,
         restart: Boolean = false,
@@ -54,6 +54,7 @@ internal object AutomationAdmission {
         displayedResumeStatus: String? = null,
     ): Outcome = StandaloneRuntime.withAutomationAdmission {
         require(!(forceAll && failedOnly))
+        val automatic = backgroundWake != null
         if (displayedResumeStatus != null) {
             require(!automatic && resume && !forceAll && !failedOnly && !restart)
             val observed = StandaloneRuntime.automationProgress()
@@ -88,8 +89,8 @@ internal object AutomationAdmission {
             if (active) return@withAutomationAdmission Outcome.ACTIVE
             return@withAutomationAdmission restoreLostWorker(app, expected, previous, saved)
         }
-        val policy = if (automatic) {
-            AutomationStartPolicy.backgroundPlan(state, StandaloneRuntime.automationPauseRequested(), saved)
+        val policy = if (backgroundWake != null) {
+            AutomationStartPolicy.backgroundPlan(state, StandaloneRuntime.automationPauseRequested(), saved, backgroundWake)
                 ?: return@withAutomationAdmission Outcome.DISABLED
         } else {
             val plan = AutomationStartPolicy.resumePlan(state, saved, forceAll, resume, restart, failedOnly)
@@ -123,9 +124,11 @@ internal object AutomationAdmission {
         check(!(policy.forceAll && policy.failedOnly))
         fun previousCount(key: String) = if (policy.resetCheckpoint) 0 else
             (previous["automation_$key"] as Number).toInt()
-        // The watchdog covers process death between preference commit and
-        // enqueue. Neither its I/O nor the model cache holds the control lock.
-        if (!ensureCurrentWatchdog(app, expected, displayedResumeStatus))
+        // Recover an interrupted pass promptly, but do not rescan a finished
+        // Library every time the watchdog fires. Register both jobs before
+        // making this pass durable; Android acknowledgments never hold the fence.
+        if (!ensureCurrentDaily(app, expected, displayedResumeStatus) ||
+            !ensureCurrentWatchdog(app, expected, displayedResumeStatus))
             return@withAutomationAdmission Outcome.SUPERSEDED
         val generation = StandaloneRuntime.prepareAutomationRun(
             expectedGeneration = expected, expectedStatus = displayedResumeStatus, resetCheckpoint = policy.resetCheckpoint,
@@ -228,13 +231,20 @@ internal object AutomationAdmission {
         return enqueueConfirmed(app, generation, forceAll, policy = ExistingWorkPolicy.REPLACE, tag = tag)
     }
 
-    private fun ensureCurrentWatchdog(app: Context, expected: Long, expectedStatus: String? = null): Boolean {
-        var watchdog: androidx.work.Operation? = null
+    private fun ensureCurrentWatchdog(app: Context, expected: Long, expectedStatus: String? = null): Boolean =
+        ensurePassSchedule(app, expected, expectedStatus, LibraryAutomationWorker::enqueueRecovery)
+
+    private fun ensureCurrentDaily(app: Context, expected: Long, expectedStatus: String?): Boolean =
+        ensurePassSchedule(app, expected, expectedStatus, LibraryAutomationWorker::enqueueDailyDiscovery)
+
+    private fun ensurePassSchedule(app: Context, expected: Long, expectedStatus: String?,
+                                   enqueue: (Context) -> androidx.work.Operation): Boolean {
+        var registered: androidx.work.Operation? = null
         if (!StandaloneRuntime.finishAutomationControl(expected) {
                 if (expectedStatus == null || StandaloneRuntime.automationProgress()["automation_status"] == expectedStatus)
-                    watchdog = LibraryAutomationWorker.enqueueRecovery(app)
+                    registered = enqueue(app)
             }) return false
-        val accepted = watchdog ?: return false
+        val accepted = registered ?: return false
         accepted.result.get(5L, TimeUnit.SECONDS)
         return true
     }

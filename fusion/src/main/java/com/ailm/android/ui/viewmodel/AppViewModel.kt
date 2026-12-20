@@ -1337,6 +1337,7 @@ class AppViewModel : ViewModel() {
                 }
                 manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                 manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
+                manager.cancelUniqueWork(LibraryAutomationWorker.DAILY_DISCOVERY_WORK_NAME)
             }
             _uiState.update { it.copy(lastActionMessage = when {
                 !sent -> "Artwork controls changed. Showing the current run."

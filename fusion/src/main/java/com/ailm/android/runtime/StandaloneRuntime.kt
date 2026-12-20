@@ -4648,6 +4648,16 @@ object StandaloneRuntime {
         return automationRuns.snapshot().paused
     }
 
+    /** Boot and background requests do not need to open the Library merely
+     * to observe a persisted owner Pause or Stop. Admission rechecks later. */
+    internal fun automationBackgroundAllowed(context: Context): Boolean {
+        val saved = context.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
+        return AutomationStartPolicy.backgroundAllowed(
+            (saved[AUTOMATION_STATUS_KEY] as? String).orEmpty().ifBlank { "idle" },
+            saved[AUTOMATION_PAUSE_REQUESTED_KEY] == true,
+        )
+    }
+
     fun repairLegacyIncompleteAutomationStates(): Int {
         ensureInitialized()
         val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
