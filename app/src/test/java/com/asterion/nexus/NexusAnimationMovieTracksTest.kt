@@ -3,6 +3,7 @@ package com.asterion.nexus
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -45,6 +46,43 @@ class NexusAnimationMovieTracksTest {
             assertFalse(NexusAnimationMovieTracks.verify(file,row,hash("substitute".toByteArray()),rgba){})
             row.getJSONObject("nativeTrackReadback").put("indexOffset",38L)
             assertFalse(NexusAnimationMovieTracks.verify(file,row,source,rgba){})
+        }
+    }
+
+    @Test fun exactCompletedMovieNeedsOnlyItsAuthenticatedBindingAndPhysicalTracks(){
+        fixture{f,media,index->
+            val file=f.canonicalFile
+            val basis=hash("finished take, exact cues and picture".toByteArray())
+            val rate=48000
+            val cues=JSONArray().put(JSONObject().put("firstMixSample",0).put("endMixSample",16).put("gain",0.5))
+            val frames=media.getLong("audioFrames")
+            val size=media.getLong("bytes")
+            media.put("rate",rate).put("placements",cues)
+            NexusAnimationMovieTracks.bind(media,source,rgba,index)
+            val receipt=JSONObject().put("schema","nexus.timed-movie-recovery/1").put("basis",basis).put("movie",media)
+            var looks=0
+            fun recover(cut:String=basis,clock:Int=rate,span:Long=frames,placements:JSONArray=cues,
+                        limit:Long=size,picture:String=source,active:()->Unit={}):JSONObject?=
+                NexusAnimationMovie.reopenCompleted(receipt,cut,clock,span,placements,limit,picture,rgba,{digest->
+                    assertEquals(media.getString("sha256"),digest);looks++;file
+                },active)
+            assertNull(recover(cut=hash("different take".toByteArray())))
+            assertNull(recover(clock=44100))
+            assertNull(recover(span=frames-1))
+            assertNull(recover(placements=JSONArray()))
+            assertNull(recover(limit=size-1))
+            assertEquals(0,looks)
+            assertEquals(media,recover())
+            assertEquals(1,looks)
+            assertNull(recover(picture=hash("different APNG".toByteArray())))
+            assertTrue(runCatching{recover(active={throw java.util.concurrent.CancellationException()})}
+                .exceptionOrNull() is java.util.concurrent.CancellationException)
+            val damaged=f.readBytes()
+            damaged[media.getLong("audioOffset").toInt()]=5
+            f.writeBytes(damaged)
+            assertNull(recover())
+            assertTrue(f.delete())
+            assertNull(recover())
         }
     }
 

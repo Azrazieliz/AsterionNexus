@@ -63,18 +63,22 @@ internal object NexusAnimationMovie{
         return AtomicFile(File(dir,key+".signed").also{require(it.canonicalFile==it)})
     }
 
-    private fun recovered(base:File,receipt:AtomicFile,basis:String,rate:Int,frames:Long,placements:JSONArray,
-                          allowance:Long,picture:String,rgba:String,check:()->Unit):JSONObject?{
-        val signed=NexusPhoneReview.load(receipt)?:return null
+    /** The caller authenticates the recovery record before passing its body.
+     * Exact already-mixed tracks are a finished output, not permission to
+     * regenerate them without their original cues. */
+    internal fun reopenCompleted(signed:JSONObject,basis:String,rate:Int,frames:Long,placements:JSONArray,
+                                 allowance:Long,picture:String,rgba:String,locate:(String)->File,check:()->Unit):JSONObject?{
+        check()
         if(signed.optString("schema")!="nexus.timed-movie-recovery/1"||signed.optString("basis")!=basis)return null
         val saved=signed.optJSONObject("movie")?:return null
         if(saved.optString("format")!="quicktime-png-sowt/1"||saved.optInt("rate")!=rate||
             saved.optLong("audioFrames")!=frames||p.canonical(saved.getJSONArray("placements"))!=p.canonical(placements))return null
         val digest=saved.optString("sha256")
         if(!p.sha.matches(digest))return null
-        val location=file(base,digest)
         val length=saved.getLong("bytes")
-        if(length !in 1L..allowance||!location.isFile||location.length()!=length)return null
+        if(length !in 1L..allowance)return null
+        val location=locate(digest)
+        if(location.canonicalFile!=location||!location.isFile||location.length()!=length)return null
         return saved.takeIf{NexusAnimationMovieTracks.verify(location,it,picture,rgba,check)}
     }
 
@@ -88,12 +92,8 @@ internal object NexusAnimationMovie{
         val samples=E04Cue.tick(codec.count,take.fps,rate)
         val pcmBytes=Math.multiplyExact(4L,samples)
         require(samples in 1..0xffff_ffffL&&allowance>pcmBytes){"This timed movie exceeds the output allowance"}
-        require(codec.count.toLong()*384<Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}/3){
-            "The sample index needs more memory. Shorten this cut or free memory."
-        }
-        val sources=take.cues.map{it.sound}.distinct().associateWith{it.source(c,signal)}
         fun check(){NexusPhoneBudget.ready(c,signal)}
-        report("Checking the exact picture and approved sound sources")
+        report("Checking the exact picture and any already-finished soundtrack")
         var nextCheck=0L
         fun scan(){
             signal.throwIfCanceled()
@@ -108,8 +108,12 @@ internal object NexusAnimationMovie{
             .put("pictureSha256",exactPicture).put("orderedRgbaSha256",orderedRgba)
             .put("frames",codec.count).put("fps",take.fps).put("rate",rate).put("placements",placementsWire))
         val journal=receipt(base,basis)
-        val prior=try{recovered(base,journal,basis,rate,samples,placementsWire,allowance,exactPicture,orderedRgba,::scan)}
-            catch(e:android.os.OperationCanceledException){throw e}
+        val prior=try{
+            NexusPhoneReview.load(journal)?.let{signed->
+                reopenCompleted(signed,basis,rate,samples,placementsWire,allowance,exactPicture,orderedRgba,
+                    {file(base,it)},::scan)
+            }
+        }catch(e:android.os.OperationCanceledException){throw e}
             catch(e:NexusPhoneBudget.NotReady){throw e}
             catch(_:Exception){null}
         val scratch=store.directory(base,"work").canonicalFile
@@ -117,6 +121,14 @@ internal object NexusAnimationMovie{
             NexusPortableStage.sweep(scratch.toPath(),signal::throwIfCanceled)
             report("Recovered the verified timed movie");return prior
         }
+        // Only a new mix may need these resources. A previously verified,
+        // attributable movie remains its own output after cue originals
+        // were removed or after a restart on a lower-memory phone.
+        require(codec.count.toLong()*384<Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}/3){
+            "The sample index needs more memory. Shorten this cut or free memory."
+        }
+        report("Checking the exact approved sound sources for the new mix")
+        val sources=take.cues.map{it.sound}.distinct().associateWith{it.source(c,signal)}
         val stage=NexusPortableStage.open(scratch,signal::throwIfCanceled){
             require(NexusPhoneBudget.spendable(scratch)>nextWriteBytes(36L,pcmBytes)){
                 "Not enough private storage above the reserve for the picture and sound tracks"
