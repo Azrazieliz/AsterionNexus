@@ -223,9 +223,11 @@ def certificate_digest_from_keytool(keytool, key, env):
     assert re.fullmatch(r"[a-f0-9]{64}", digest)
     return digest
 
-def ensure_owner_signing_identity(env):
+def ensure_owner_signing_identity(env, *, allow_initial_provision=True):
     """Serialize first-release identity creation and verification on Windows."""
     assert os.name == "nt"
+    if not allow_initial_provision:
+        assert OWNER.is_dir(), "Existing owner signing identity required for update"
     OWNER.mkdir(parents=True, exist_ok=True)
     import msvcrt
     lock_path = OWNER / "nexus-signing-identity.lock"
@@ -237,12 +239,12 @@ def ensure_owner_signing_identity(env):
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
         try:
-            return _ensure_owner_signing_identity_locked(env)
+            return _ensure_owner_signing_identity_locked(env, allow_initial_provision=allow_initial_provision)
         finally:
             lock.seek(0)
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
-def _ensure_owner_signing_identity_locked(env):
+def _ensure_owner_signing_identity_locked(env, *, allow_initial_provision=True):
     """Provision ONCE, only after all mandatory source acceptance gates passed.
 
     The first real APK requires a certificate; it is not pre-existing.
@@ -260,6 +262,7 @@ def _ensure_owner_signing_identity_locked(env):
     assert keytool.is_file(), "Pinned first-release JDK keytool unavailable"
     existing = [p.is_file() for p in (key, encrypted, pin)]
     if not any(existing):
+        assert allow_initial_provision, "Existing owner signing identity required for update"
         assert BRANCH == FIRST_RELEASE_BRANCH, "Existing owner signing identity required for recovery update"
         # Creating a new identity is valid only on the FIRST verified release.
         password = secrets.token_urlsafe(48)
@@ -298,7 +301,40 @@ def _ensure_owner_signing_identity_locked(env):
         "Local Nexus signing identity has changed; refusing APK")
     return key, expected
 
-def sign(unsigned, *, expected_cert=None):
+def require_compiled_update_identity(badging, resources, head, installed_version):
+    """Compare the actual package/resource dump with the live installed version."""
+    if type(installed_version) is not int or installed_version <= 0:
+        raise ValueError("A verified installed Nexus version code is required")
+    if not re.fullmatch(r"[a-f0-9]{40}", head):
+        raise ValueError("An exact Nexus source revision is required")
+    package = re.search(
+        r"^package: name='com[.]asterion[.]nexus' versionCode='([0-9]+)' versionName='([^'\r\n]+)'(?:[ \t]|$)",
+        badging, flags=re.MULTILINE,
+    )
+    if not package or int(package[1]) <= installed_version:
+        raise ValueError("Not a newer in-place production Nexus update")
+    rows = resources.splitlines()
+    hits = [i for i, line in enumerate(rows) if re.match(
+        r"^\s*resource 0x[0-9a-fA-F]+ (?:com[.]asterion[.]nexus:)?string/nexus_source_revision(?:\s|$)",
+        line,
+    )]
+    if len(hits) != 1:
+        raise ValueError("Missing or ambiguous compiled Nexus source revision")
+    values = []
+    for line in rows[hits[0] + 1:]:
+        stripped = line.strip()
+        if stripped.startswith(("resource ", "type ", "Package ")):
+            break
+        if stripped:
+            values.append(stripped)
+    if values != ['() "' + head + '"']:
+        raise ValueError("Compiled Nexus source does not match the authorized revision")
+    return int(package[1]), package[2]
+
+
+def sign(unsigned, *, expected_cert=None, installed_version=None):
+    if installed_version is not None and not re.fullmatch(r"[a-f0-9]{64}", expected_cert or ""):
+        raise ValueError("An in-place update requires the retained signer fingerprint")
     env=os.environ.copy()
     temp=TOOLS/"tmp"
     temp.mkdir(parents=True,exist_ok=True)
@@ -309,11 +345,23 @@ def sign(unsigned, *, expected_cert=None):
     assert signer,"Existing signer unavailable"
     aapt=signer.parent/"aapt.exe"
     assert aapt.is_file()
-    key, cert = ensure_owner_signing_identity(env)
+    def compiled_identity(apk):
+        badging = run([aapt, "dump", "badging", apk], env=env, capture_output=True,
+                      text=True, timeout=180).stdout
+        if installed_version is None:
+            assert "package: name='com.asterion.nexus'" in badging, "Wrong package"
+            return None
+        aapt2 = aapt.with_name("aapt2.exe")
+        if not aapt2.is_file():
+            raise ValueError("Compiled Nexus source revision inspector unavailable")
+        resources = run([aapt2, "dump", "resources", apk], env=env, capture_output=True,
+                        text=True, timeout=180).stdout
+        return require_compiled_update_identity(badging, resources, HEAD, installed_version)
+
+    package_identity = compiled_identity(unsigned)
+    key, cert = ensure_owner_signing_identity(env, allow_initial_provision=expected_cert is None)
     if expected_cert is not None:
         assert cert == expected_cert, "Unexpected signing identity for this update"
-    package=run([aapt,"dump","badging",unsigned],env=env,capture_output=True,text=True,timeout=180).stdout
-    assert "package: name='com.asterion.nexus'" in package,"Wrong package"
     signed=ROOT/("AsterionNexus-"+HEAD[:12]+".apk")
     part=signed.with_suffix(".part.apk")
     part.unlink(missing_ok=True)
@@ -325,6 +373,8 @@ def sign(unsigned, *, expected_cert=None):
     actual=re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)",verify)
     assert actual and actual.group(1).lower().replace(":","")==cert,"Owner signing certificate mismatch"
     assert "Verified using v2 scheme (APK Signature Scheme v2): true" in verify or "Verified using v3 scheme (APK Signature Scheme v3): true" in verify, "No supported APK signature scheme verified"
+    if installed_version is not None and compiled_identity(part) != package_identity:
+        raise ValueError("Signed Nexus APK identity differs from verified unsigned APK")
     part.replace(signed)
     log("NEXUS_SIGNED",json.dumps({"sha256":sha(signed),"bytes":signed.stat().st_size,"cert_sha256":cert}))
     return signed
