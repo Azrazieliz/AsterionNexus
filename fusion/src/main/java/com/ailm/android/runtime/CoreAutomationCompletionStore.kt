@@ -1,0 +1,75 @@
+package com.ailm.android.runtime
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+
+/** One bounded, exact handoff between Fusion's completed image and its
+ * separate SharedPreferences checkpoint. It stores no URI or original bytes. */
+internal object CoreAutomationCompletionStore {
+    fun ensureSchema(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt (
+                slot INTEGER PRIMARY KEY CHECK(slot = 1),
+                generation INTEGER NOT NULL,
+                image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+                revision TEXT NOT NULL,
+                before_main_order INTEGER NOT NULL, before_main_id INTEGER NOT NULL,
+                before_independent_order INTEGER NOT NULL, before_independent_id INTEGER NOT NULL,
+                after_main_order INTEGER NOT NULL, after_main_id INTEGER NOT NULL,
+                after_independent_order INTEGER NOT NULL, after_independent_id INTEGER NOT NULL
+            )
+        """.trimIndent())
+    }
+
+    fun save(db: SQLiteDatabase, generation: Long, step: AutomationSourcePolicy.CompletionStep, revision: String) {
+        val values = ContentValues().apply {
+            put("slot", 1)
+            put("generation", generation)
+            put("image_id", step.imageId)
+            put("revision", revision)
+            fun putCursor(prefix: String, cursor: AutomationSourcePolicy.Cursor) {
+                put("${prefix}_main_order", cursor.main.order)
+                put("${prefix}_main_id", cursor.main.id)
+                put("${prefix}_independent_order", cursor.independent.order)
+                put("${prefix}_independent_id", cursor.independent.id)
+            }
+            putCursor("before", step.before)
+            putCursor("after", step.after)
+        }
+        if (db.insertWithOnConflict("fusion_core_completion_receipt", null, values,
+                SQLiteDatabase.CONFLICT_REPLACE) == -1L)
+            throw SQLiteException("Could not retain the completed Core image receipt.")
+    }
+
+    data class Receipt(val step: AutomationSourcePolicy.CompletionStep, val revision: String)
+
+    fun pending(db: SQLiteDatabase, generation: Long, before: AutomationSourcePolicy.Cursor): Receipt? =
+        db.rawQuery("""
+            SELECT r.image_id, r.revision, r.after_main_order, r.after_main_id,
+                   r.after_independent_order, r.after_independent_id
+            FROM fusion_core_completion_receipt r
+            JOIN fusion_automation_state s ON s.image_id = r.image_id
+            JOIN images i ON i.image_id = r.image_id
+            WHERE i.active = 1 AND i.imported_order = CASE
+                WHEN r.after_main_order != r.before_main_order OR r.after_main_id != r.before_main_id
+                THEN r.after_main_order ELSE r.after_independent_order END
+              AND r.slot = 1 AND r.generation = ?
+              AND r.before_main_order = ? AND r.before_main_id = ?
+              AND r.before_independent_order = ? AND r.before_independent_id = ?
+              AND s.state = 'complete' AND s.pipeline_complete = 1 AND s.organization_complete = 1 AND s.needs_review = 0
+        """.trimIndent(), arrayOf(generation.toString(), before.main.order.toString(), before.main.id.toString(),
+            before.independent.order.toString(), before.independent.id.toString())).use { row ->
+            if (!row.moveToFirst()) return@use null
+            val step = try {
+                AutomationSourcePolicy.CompletionStep(before, AutomationSourcePolicy.Cursor(
+                    AutomationSourcePolicy.Key(row.getLong(2), row.getInt(3)),
+                    AutomationSourcePolicy.Key(row.getLong(4), row.getInt(5)),
+                ))
+            } catch (_: IllegalArgumentException) {
+                return@use null
+            }
+            if (step.imageId <= 0 || step.imageId != row.getInt(0)) return@use null
+            Receipt(step, row.getString(1))
+        }
+}

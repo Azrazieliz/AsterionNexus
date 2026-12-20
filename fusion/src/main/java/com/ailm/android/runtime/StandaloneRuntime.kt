@@ -2182,12 +2182,14 @@ object StandaloneRuntime {
 
     internal fun runAutomationOriginal(
         imageId: Int, generation: Long, selected: NexusRatingSource,
+        completionStep: AutomationSourcePolicy.CompletionStep,
     ): Map<String, Any> {
+        require(completionStep.imageId == imageId)
         autonomousImageGate.lockInterruptibly()
         try {
             if (!selected.matchesRevision(nexusRatingSource(imageId))) return automationFingerprintSourceChanged()
             return runAutonomousImageWorkflowLocked(
-                mapOf("image_id" to imageId, "automation_generation" to generation), selected,
+                mapOf("image_id" to imageId, "automation_generation" to generation), selected, completionStep,
             )
         } finally { autonomousImageGate.unlock() }
     }
@@ -2230,8 +2232,10 @@ object StandaloneRuntime {
         }finally{autonomousImageGate.unlock()}
     }
 
-    private fun runAutonomousImageWorkflowLocked(payload: Map<String, Any>,
-                                                  pinned:NexusRatingSource?=null): Map<String, Any> {
+    private fun runAutonomousImageWorkflowLocked(
+        payload: Map<String, Any>, pinned: NexusRatingSource? = null,
+        completionStep: AutomationSourcePolicy.CompletionStep? = null,
+    ): Map<String, Any> {
         ensureInitialized()
         val imageId = payload["image_id"].toIntOrNullValue()
             ?: return mapOf("ok" to false, "status" to "invalid", "message" to "image_id is required")
@@ -2852,29 +2856,38 @@ object StandaloneRuntime {
                     payload = mapOf("organization" to organization, "workflow" to workflow),
                 )
             }
-            resolutionStore.markAutomationState(
-                imageId = imageId,
-                state = state,
-                pipelineComplete = !pipelineFailed &&
-                    (workflow["canonical_profile_complete"] == true || trainedJunk),
-                organizationComplete = !sourceCleanupPending && organized &&
-                    (workflow["canonical_profile_complete"] == true || trainedJunk),
-                needsReview = needsReview || organizationFailed || pipelineFailed || sourceCleanupPending,
-                lastError = when {
-                    organizationFailed -> organization["message"]?.toString().orEmpty()
-                    pipelineFailed -> combinedResponse["message"]?.toString().orEmpty()
-                    else -> ""
-                },
-            )
-            if (state == "complete") {
-                resolutionStore.resolveAutomationReviews(imageId)
-            } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
-                !needsReview && !pipelineFailed) {
-                // An old false "native_visual_tagger" failure must not keep a
-                // now-tagged image stuck in Review forever. Technical notices
-                // require separate stage evidence. Only the unresolved name
-                // can be retired by the pending-reference state here.
-                resolutionStore.resolveRecoveredVisualReviews(imageId)
+            database.writableDatabase.transaction(exclusive = false) {
+                resolutionStore.markAutomationState(
+                    imageId = imageId,
+                    state = state,
+                    pipelineComplete = !pipelineFailed &&
+                        (workflow["canonical_profile_complete"] == true || trainedJunk),
+                    organizationComplete = !sourceCleanupPending && organized &&
+                        (workflow["canonical_profile_complete"] == true || trainedJunk),
+                    needsReview = needsReview || organizationFailed || pipelineFailed || sourceCleanupPending,
+                    lastError = when {
+                        organizationFailed -> organization["message"]?.toString().orEmpty()
+                        pipelineFailed -> combinedResponse["message"]?.toString().orEmpty()
+                        else -> ""
+                    },
+                )
+                if (state == "complete") {
+                    resolutionStore.resolveAutomationReviews(imageId)
+                    if (completionStep != null && generation != null && input.sha256 != null) {
+                        val published = nexusRatingSource(imageId)
+                        val revision = ReviewProcessing.revision(imageId, published)
+                        if (revision != null && published?.sha256 == input.sha256) {
+                            CoreAutomationCompletionStore.save(this, generation, completionStep, revision)
+                        }
+                    }
+                } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
+                    !needsReview && !pipelineFailed) {
+                    // An old false "native_visual_tagger" failure must not keep a
+                    // now-tagged image stuck in Review forever. Technical notices
+                    // require separate stage evidence. Only the unresolved name
+                    // can be retired by the pending-reference state here.
+                    resolutionStore.resolveRecoveredVisualReviews(imageId)
+                }
             }
         } ?: return interruptedAutomationResult()
         val finalCanonicalIds = (workflow["canonical_tag_ids"] as? List<*>)
@@ -4290,6 +4303,40 @@ object StandaloneRuntime {
             "automation_last_content_ratings" to integer("automation_last_content_ratings"),
             "automation_last_tagging_state" to string("automation_last_tagging_state"),
         )
+    }
+
+    /** If Fusion committed a real completion but Android stopped before the
+     * preference checkpoint, account for it once without reopening the bytes. */
+    internal fun recoverAutomationCompletion(generation: Long): Boolean {
+        ensureInitialized()
+        return automationRuns.mutate(generation) {
+            val checkpoint = automationCheckpoint()
+            if (!AutomationStartPolicy.savedPageScope(checkpoint)) return@mutate
+            val before = AutomationSourcePolicy.cursor(checkpoint)
+            database.writableDatabase.transaction(exclusive = false) {
+                val receipt = CoreAutomationCompletionStore.pending(this, generation, before) ?: return@transaction
+                val image = receipt.step.imageId
+                val revision = ReviewProcessing.revision(image, nexusRatingSource(image))
+                if (receipt.revision != revision) return@transaction
+                val old = automationProgress()
+                // An outstanding hold owns its observed timestamp for Retry.
+                if (AutomationSourcePolicy.waitingReason(old) != null ||
+                    AutomationStartPolicy.modelHold(old) != null) return@transaction
+                fun count(field: String) = (old["automation_$field"] as Int)
+                val processed = Math.addExact(count("processed"), 1)
+                val next = receipt.step.after
+                check(updateAutomationStatus(
+                    status = old["automation_status"].toString(),
+                    total = maxOf(processed, count("total")), processed = processed, failed = count("failed"),
+                    review = count("review"), skipped = count("skipped"), currentImageId = image,
+                    message = "Recovered an already completed original; no analysis repeated.",
+                    cursorOrder = next.main.order, cursorImageId = next.main.id,
+                    independentOrder = next.independent.order, independentId = next.independent.id,
+                    expectedGeneration = generation, sourceWait = old["automation_source_wait"].toString(),
+                    modelWait = old["automation_model_wait"] == true,
+                )) { "Verified image checkpoint was superseded." }
+            }
+        }
     }
 
     fun updateAutomationStatus(

@@ -31,6 +31,7 @@ class LocalDatabase @JvmOverloads constructor(
         createArtworkThumbnailState(db)
         createRelocationJournalArtifacts(db)
         NexusArtworkCatalogStore.createSchema(db)
+        CoreAutomationCompletionStore.ensureSchema(db)
         FusionDatabaseSchema.createAll(db, ifNotExists = false)
         LocalAiSchema.createAll(db, ifNotExists = false)
         FusionDatabaseSchema.recordSchemaHistory(db, schemaVersion = DB_VERSION, notes = "Initial schema creation")
@@ -202,6 +203,7 @@ class LocalDatabase @JvmOverloads constructor(
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         NexusArtworkCatalogStore.createSchema(db)
+        CoreAutomationCompletionStore.ensureSchema(db)
         // Recover the base Fusion schema, revision row and triggers before any
         // dependent maintenance or reads. Same-version legacy databases can
         // have missing artifacts despite a current SQLite user_version.
