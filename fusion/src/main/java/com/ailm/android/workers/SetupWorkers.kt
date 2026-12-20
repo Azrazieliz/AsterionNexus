@@ -291,6 +291,16 @@ class AutomationRecoveryWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             StandaloneRuntime.initialize(applicationContext)
+            val wakeInput = inputData.keyValueMap
+            if (LibraryAutomationWorker.MODEL_WAKE_GENERATION in wakeInput ||
+                LibraryAutomationWorker.MODEL_WAKE_STAMP in wakeInput) {
+                val hold = AutomationStartPolicy.ModelHold(
+                    inputData.getLong(LibraryAutomationWorker.MODEL_WAKE_GENERATION, -1L),
+                    inputData.getLong(LibraryAutomationWorker.MODEL_WAKE_STAMP, -1L))
+                if (hold.generation < 0L || hold.observedUpdate <= 0L) return@withContext Result.success()
+                val wake = LibraryAutomationWorker.resumeVerifiedModelDependency(applicationContext, hold)
+                return@withContext if (wake == AutomationAdmission.Outcome.ACTIVE) Result.retry() else Result.success()
+            }
             val outcome = AutomationAdmission.admit(applicationContext, automatic = true)
             if (outcome == AutomationAdmission.Outcome.ACTIVE &&
                 inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY, false))
@@ -348,6 +358,7 @@ class LibraryAutomationWorker(
             fun holdForReadiness(readiness: Map<String, Any>, decision: AutomationStartPolicy.Decision): Result {
                 val current = StandaloneRuntime.automationProgress()
                 val retry = AutomationStartPolicy.isDeferred(decision)
+                val modelWait = AutomationStartPolicy.needsModel(decision, readiness)
                 val message = when (decision) {
                     AutomationStartPolicy.Decision.WAIT_FOR_MODEL ->
                         if (current["automation_catalog_prepared"] == true)
@@ -360,15 +371,19 @@ class LibraryAutomationWorker(
                         .ifBlank { "Required analysis dependency unavailable." }
                 }
                 if (!StandaloneRuntime.updateAutomationStatus(
-                    expectedGeneration = generation, status = if (retry) "queued" else "failed",
+                    expectedGeneration = generation, status = if (retry || modelWait) "queued" else "failed",
                     total = (current["automation_total"] as? Number)?.toInt() ?: 0,
                     processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
                     failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
                     review = (current["automation_review"] as? Number)?.toInt() ?: 0,
                     skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
-                    message = message,
+                    message = message, modelWait = modelWait,
                 )) return Result.success()
-                return if (retry) Result.retry() else Result.failure()
+                // If installation completed just before the hold was durable,
+                // the publisher saw no wait to wake. Close that race locally.
+                if (modelWait) runCatching { requestModelDependencyWake(applicationContext) }
+                    .onFailure { Log.w("AsterionAutomation", "Core model wake deferred; saved hold retained.", it) }
+                return if (retry || modelWait) Result.retry() else Result.failure()
             }
             // On a cold process, initial migration can outlive a worker
             // that returns retry immediately. Stay alive for a bounded wait,
@@ -1019,6 +1034,44 @@ class LibraryAutomationWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
         }
+        internal const val MODEL_WAKE_GENERATION = "core_ready_model_generation"
+        internal const val MODEL_WAKE_STAMP = "core_ready_model_wait_stamp"
+
+        internal fun requestModelDependencyWake(context: Context) {
+            val hold = AutomationStartPolicy.modelHold(StandaloneRuntime.automationProgress()) ?: return
+            if (!StandaloneRuntime.automationModelDependencyReady() ||
+                AutomationStartPolicy.modelHold(StandaloneRuntime.automationProgress()) != hold) return
+            val request = OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
+                .setInputData(workDataOf(MODEL_WAKE_GENERATION to hold.generation, MODEL_WAKE_STAMP to hold.observedUpdate))
+                .setInitialDelay(1L, java.util.concurrent.TimeUnit.SECONDS)
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10L, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "asterion_core_model_ready_${hold.generation}_${hold.observedUpdate}", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        }
+
+        internal suspend fun resumeVerifiedModelDependency(context: Context, hold: AutomationStartPolicy.ModelHold):
+            AutomationAdmission.Outcome = StandaloneRuntime.withAutomationAdmission {
+            fun matchesWait() = !StandaloneRuntime.automationPauseRequested() &&
+                AutomationStartPolicy.modelHold(StandaloneRuntime.automationProgress()) == hold
+            if (!matchesWait()) return@withAutomationAdmission AutomationAdmission.Outcome.SUPERSEDED
+            if (!automationExecutionGate.tryLock()) return@withAutomationAdmission AutomationAdmission.Outcome.ACTIVE
+            try {
+                if (!matchesWait()) return@withAutomationAdmission AutomationAdmission.Outcome.SUPERSEDED
+                val saved = StandaloneRuntime.automationCheckpoint()
+                if (saved["retained_worker_scope"] != true || saved["checkpoint_present"] != true ||
+                    !(saved["force_all"] is Boolean && saved["failed_only"] is Boolean) ||
+                    (saved["force_all"] == true && saved["failed_only"] == true))
+                    return@withAutomationAdmission AutomationAdmission.Outcome.DISABLED
+                AutomationSourcePolicy.cursor(saved)
+                if (!StandaloneRuntime.automationModelDependencyReady() || !matchesWait())
+                    return@withAutomationAdmission AutomationAdmission.Outcome.SUPERSEDED
+                AutomationAdmission.wakeHeldModel(context, hold, saved["force_all"] == true)
+            } finally {
+                automationExecutionGate.unlock()
+            }
+        }
+
         /** Only a source-waiting generation may be woken by this button.
          * Do not cancel a running pass or call arbitrary Start. The same
          * exclusive execution gate fences both fresh and pre-upgrade work. */

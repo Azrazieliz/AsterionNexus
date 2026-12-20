@@ -18,6 +18,7 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -136,19 +137,25 @@ class NexusCorpusProvider:ContentProvider(){
         P.require(actual.bytes==s.asset.getLong("originalBytes")&&actual.modified==modified&&actual.mime==s.asset.getString("mime"),
             "STALE","Device original revision changed")
     }
-    private fun checkCloud(g:OpenGrant):FgTeraboxClient{
+    private fun checkCloudBinding(g:OpenGrant,signal:CancellationSignal?):FgTeraboxClient{
+        signal?.throwIfCanceled()
         val c=app();val source=g.source;val scope=live(g).scope
         P.require(scope.kind=="terabox"&&scope.account==source.account&&P.inside(scope.root,source.path),
             "PERMISSION","Remote original is outside approved provider root")
-        val registry=NexusRegistry(c)
-        val current=registry.remote(source.account,source.fsId)
-        val sha=source.asset.getString("originalSha256")
-        P.require(current!=null&&current.path==source.path&&current.length==source.asset.getLong("originalBytes")&&
-            current.md5==source.md5&&current.sha256==sha,"STALE","Registered provider revision changed")
-        val live=NexusCloudOperations.inspect(c,source.account,source.path)
-        P.require(live.fsId==source.fsId&&live.bytes==source.asset.getLong("originalBytes")&&live.md5==source.md5,
-            "STALE","Live TeraBox original changed")
+        val actualProof=NexusObservedLibrary.retainedCloudProof(c,source.account,source.fsId,source.path,
+            source.asset.getLong("originalBytes"),source.md5)
+        P.require(actualProof==source.asset.getString("originalSha256"),"STALE","Registered provider proof changed")
         return FgTeraboxClient.forScope(c,source.account).also{it.requireScope(source.account)}
+    }
+    private fun checkCloudRevision(g:OpenGrant,client:FgTeraboxClient,signal:CancellationSignal?,
+                                   pinned:FgCloudRevision.Selection?=null):FgCloudRevision.Selection?{
+        val source=g.source
+        signal?.throwIfCanceled()
+        val details=client.selectedFileDetails(source.path)
+        val selected=NexusCloudObservation.retainedRevision(source.path,source.fsId,
+            source.asset.getLong("originalBytes"),source.md5,details,pinned)
+        checkCloudBinding(g,signal)
+        return selected
     }
     override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor=openFile(uri,mode,null)
     override fun openFile(uri:Uri,mode:String,signal:CancellationSignal?):ParcelFileDescriptor{
@@ -173,8 +180,9 @@ class NexusCorpusProvider:ContentProvider(){
             val extent=grant.source.asset.getLong("originalBytes")
             val cloud=grant.source.kind=="terabox"
             val device=grant.source.kind=="device-tree"
+            val cloudRevision=if(cloud)
+                checkCloudRevision(grant,checkCloudBinding(grant,signal),signal) else null
             if(cloud){
-                checkCloud(grant)
                 val sha=grant.source.asset.getString("originalSha256")
                 // Reuse already-present exact bytes after the actual remote
                 // source binding has been checked. The native reader still
@@ -189,6 +197,7 @@ class NexusCorpusProvider:ContentProvider(){
                     grant.source.asset.getJSONObject("metadata").getLong("sourceModifiedEpochMs"),grant.source.asset.getString("mime"),signal)
             }
             val retained=local
+            P.require(!cloud||retained!=null||cloudRevision!=null,"UNAVAILABLE","TeraBox original revision clock unavailable")
             val stat=retained?.let{Os.fstat(it.fileDescriptor)}
             val seekable=retained!=null&&stat!=null&&OsConstants.S_ISREG(stat.st_mode)&&
                 runCatching{Os.lseek(retained.fileDescriptor,0,OsConstants.SEEK_SET);true}.getOrDefault(false)
@@ -209,40 +218,53 @@ class NexusCorpusProvider:ContentProvider(){
                 private var cachedOffset=-1L
                 private var cached:ByteArray?=null
                 override fun onGetSize():Long{
-                    return try{live(grant);if(retained!=null)checkInode();extent}catch(_:Exception){throw ErrnoException("Corpus lease",OsConstants.EACCES)}
+                    return try{
+                        if(cloud)checkCloudBinding(grant,signal) else live(grant)
+                        if(retained!=null)checkInode()
+                        extent
+                    }catch(_:Exception){throw ErrnoException("Corpus lease",OsConstants.EACCES)}
                 }
                 @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
                     try{
-                        signal?.throwIfCanceled();live(grant)
+                        signal?.throwIfCanceled()
+                        if(cloud)checkCloudBinding(grant,signal) else live(grant)
                         P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid read range")
                         if(size==0||offset>=extent)return 0
                         val n=minOf(size.toLong(),extent-offset).toInt()
                         if(retained!=null){
                             if(device)checkDevice(grant)
-                            else if(offset+n==extent)checkCloud(grant)
                             checkInode()
                             val count=readExact(retained,data,n,offset){
                                 signal?.throwIfCanceled();live(grant);checkInode()
                             }
                             if(device)checkDevice(grant)
-                            checkInode();live(grant);return count
+                            else if(offset+n==extent)
+                                checkCloudRevision(grant,checkCloudBinding(grant,signal),signal,cloudRevision)
+                            checkInode()
+                            if(cloud)checkCloudBinding(grant,signal) else live(grant)
+                            return count
                         }
+                        val selected=checkNotNull(cloudRevision)
                         var done=0
                         while(done<n){
+                            signal?.throwIfCanceled()
                             val position=offset+done
                             if(cached==null||position<cachedOffset||position>=cachedOffset+cached!!.size){
-                                val client=checkCloud(grant)
+                                val client=checkCloudBinding(grant,signal)
+                                checkCloudRevision(grant,client,signal,selected)
                                 val fetch=minOf(2L*1024*1024,extent-position).toInt()
-                                val bytes=client.readRange(grant.source.path,position,fetch,extent)
+                                val bytes=client.readRange(selected.path,position,fetch,selected.size,selected)
                                 P.require(bytes.size==fetch,"INTEGRITY","Cloud original range incomplete")
-                                checkCloud(grant);cachedOffset=position;cached=bytes
+                                checkCloudRevision(grant,client,signal,selected)
+                                cachedOffset=position;cached=bytes
                             }
                             val block=cached!!
                             val start=(position-cachedOffset).toInt()
                             val count=minOf(n-done,block.size-start)
                             System.arraycopy(block,start,data,done,count);done+=count
                         }
-                        live(grant);return done
+                        checkCloudBinding(grant,signal)
+                        return done
                     }catch(_:Exception){throw ErrnoException("Nexus original unavailable or revoked",OsConstants.EIO)}
                 }
                 @Synchronized override fun onRelease(){

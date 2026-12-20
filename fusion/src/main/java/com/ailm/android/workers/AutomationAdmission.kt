@@ -146,14 +146,20 @@ internal object AutomationAdmission {
     /** Called with both the worker execution gate and admission held. A
      * rejected replacement must leave the existing delayed request valid.
      * Its exact generation, wait and both cursors are not changed here. */
-    internal fun retryHeldSource(app: Context, generation: Long, observedUpdate: Long, forceAll: Boolean): Outcome {
-        val tag = "asterion-core-source-retry:$generation:$observedUpdate"
+    internal fun retryHeldSource(app: Context, generation: Long, observedUpdate: Long, forceAll: Boolean): Outcome =
+        requeueHeldWorker(app, generation, forceAll, "asterion-core-source-retry:$generation:$observedUpdate")
+
+    internal fun wakeHeldModel(app: Context, hold: AutomationStartPolicy.ModelHold, forceAll: Boolean): Outcome =
+        requeueHeldWorker(app, hold.generation, forceAll,
+            "asterion-core-ready-model:${hold.generation}:${hold.observedUpdate}")
+
+    private fun requeueHeldWorker(app: Context, generation: Long, forceAll: Boolean, tag: String): Outcome {
         val query = WorkQuery.Builder.fromUniqueWorkNames(listOf(LibraryAutomationWorker.UNIQUE_WORK_NAME))
             .addTags(listOf(tag)).addStates(confirmedStates).build()
         val manager = WorkManager.getInstance(app.applicationContext)
         val prior = manager.getWorkInfos(query).get(5L, TimeUnit.SECONDS)
         if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Outcome.SUPERSEDED
-        // This wait has not changed yet. A previous tap may have submitted
+        // This wait has not changed yet. A prior signal may have submitted
         // this exact request even though Android's acknowledgment was lost.
         if (prior.any { tag in it.tags && it.state in confirmedStates }) return Outcome.QUEUED
         if (!ensureCurrentWatchdog(app, generation)) return Outcome.SUPERSEDED

@@ -108,7 +108,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private volatile NexusBookIndex.Anchor indexedMatch;
     private int indexedChapter=-1;
     private boolean matchFocusPending;
-    private boolean scopedCloud;
+    private boolean scopedCloud,scopedGeneratedWriting;
+    private volatile NexusGeneratedWritingBinding generatedWriting;
     private volatile NexusDeviceRevision deviceRevision;
     private final NexusReaderRevisionGate revisionGate=new NexusReaderRevisionGate();
     private volatile String cloudRevision;
@@ -206,6 +207,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(NexusArchiveOperation.available(this,source))canonicalSha=source.getLastPathSegment();
         scopedCloud=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority());
         String type=getIntent().getType();
+        scopedGeneratedWriting="text/plain".equals(type)&&
+            (getPackageName()+".generated-content").equals(source.getAuthority())&&
+            source.getPathSegments().size()==3&&"E07".equals(source.getPathSegments().get(0));
         String path=source.toString().toLowerCase(java.util.Locale.ROOT);
         if("application/pdf".equals(type)||path.endsWith(".pdf"))mode=1;
         else if("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(type)
@@ -619,7 +623,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
         state.putInt("reader-mode",mode);
-        String revision=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
+        String revision=readerRevision();
         if(revision!=null){
             state.putString("reader-revision",revision);
             if(registeredSelection!=null)state.putString("reader-selection",registeredSelection);
@@ -914,6 +918,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 // read must have the same object, path, size and timestamp.
                 source=NexusPlaybackHistory.boundCloudUri(historySource,binding);
                 cloudRevision=binding.identity();
+            }else if(scopedGeneratedWriting){
+                var observed=observeGeneratedWriting();
+                revisionGate.admit(observed==null?null:observed.identity(),selected,restoredRevision);
+                if(observed==null)throw new IOException("Retained Writing output unavailable");
+                generatedWriting=observed;
             }else if(canonicalSha==null){
                 NexusDeviceRevision observed=NexusDeviceRevision.read(getApplicationContext(),source);
                 revisionGate.admit(observed==null?null:observed.identity(),
@@ -942,7 +951,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         indexedMatch.crossesSection()!=getIntent().getBooleanExtra("nexus_private_boundary",false))
                     throw new IOException("Indexed match changed; search the private Library again");
             }
-            String revision=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
+            String revision=readerRevision();
             // URI-only legacy positions are retained for recovery, not
             // applied to a different revision of a mutable provider path.
             if(revision!=null)sourceKey=NexusOriginalStore.sourceKey("reader-revision:"+revision);
@@ -1019,8 +1028,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(count<=0)throw new IOException("No readable pages in this source");
             if(indexedMatch!=null && (indexedChapter>=count || indexedMatch.crossesSection() &&
                 (mode!=4 || indexedChapter+1>=count)))throw new IOException("Indexed section no longer exists");
-            int saved=(scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)?
-                0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
+            int saved=revision==null?0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
             if(cloudRevision!=null&&mode!=5&&mode!=7){
                 long retained=new NexusRegistry(this).cloudPosition(historySource,cloudRevision,false);
                 if(retained>=0&&retained<Integer.MAX_VALUE)saved=(int)retained;
@@ -1045,7 +1053,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 reviewTarget(); // Retain the marker; never replace the restored page.
             if(reviewed)requested=reviewTarget();
             final boolean unavailableReview=reviewed&&requested<0;
-            if((scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null))requested=-1;
+            if(revision==null)requested=-1;
             if(cloudRevision!=null){
                 var currentBinding=NexusPlaybackHistory.bind(getApplicationContext(),
                     new NexusFileOpen.PlaybackItem(source,getIntent().getType()==null?"application/octet-stream":getIntent().getType(),
@@ -1064,7 +1072,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     "No unique reading page for this entry. Opened the book normally.",android.widget.Toast.LENGTH_LONG).show();
                 textScale=Math.max(80,Math.min(180,getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100)));
                 web.getSettings().setTextZoom(textScale);
-                boolean bound=canonicalSha!=null||cloudRevision!=null||deviceRevision!=null;
+                boolean bound=revision!=null;
                 boolean restoredBound=bound&&restoredRevision!=null&&(restoredMode<0||restoredMode==mode);
                 int savedLayout=!supportsContinuous()?0:restoredBound&&restoredLayout>=0?restoredLayout:
                     useBookmark&&initialBookmark.layout>=0?initialBookmark.layout:
@@ -1336,7 +1344,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
         }
         if(expected>=0&&out.size()!=expected)throw new IOException("Incomplete cloud document");
-        return out.toByteArray();
+        byte[] raw=out.toByteArray();
+        // The provider validates its current receipt. Reading or opening a
+        // copy also requires the bytes admitted by this Reader's selection.
+        if(scopedGeneratedWriting){
+            var selected=generatedWriting;
+            if(selected==null)throw new IOException("Retained Writing output unavailable");
+            selected.verifyBody(raw);
+        }
+        return raw;
     }
 
     private InputStream openCloudDocument(Uri uri)throws IOException{
@@ -1432,7 +1448,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             mode==7&&spreadsheet!=null?spreadsheet.label(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
         syncReadingSeek();
-        if(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)
+        if(readerRevision()!=null)
             getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey,current).apply();
         scheduleReadingPosition();
     }
@@ -1505,9 +1521,31 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         return item;
     }
 
+    /** Already admitted identity; safe on the UI thread. A generated
+     * output has private Reader state only, not a Library history entry. */
+    private String readerRevision(){
+        if(scopedCloud)return cloudRevision;
+        if(canonicalSha!=null)return canonicalSha;
+        NexusDeviceRevision device=deviceRevision;
+        if(device!=null)return device.identity();
+        NexusGeneratedWritingBinding writing=generatedWriting;
+        return writing==null?null:writing.identity();
+    }
+
+    /** Worker-only; resolve this exact local receipt, never search or acquire an original. */
+    private NexusGeneratedWritingBinding observeGeneratedWriting(){
+        try{
+            return NexusIntegratedResults.INSTANCE.resolve(getApplicationContext(),source).getFirst().writingReaderBinding();
+        }catch(Exception unavailable){return null;}
+    }
+
     /** Worker-only: never query a document provider from a frame or Compose cache lookup. */
     private void verifyOriginalRevision()throws IOException{
         revisionGate.verify(()->{
+            if(scopedGeneratedWriting){
+                var observed=observeGeneratedWriting();
+                return observed==null?null:observed.identity();
+            }
             if(canonicalSha!=null){
                 try{return registeredOriginal(getApplicationContext(),source,canonicalSha).registeredSelectionKey();}
                 catch(IOException|RuntimeException unavailable){return null;}
@@ -1883,7 +1921,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         });
     }
     private void captureReadingViewport(){
-        if(count>0&&current>=0&&sourceKey!=null&&(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)){
+        if(count>0&&current>=0&&sourceKey!=null&&readerRevision()!=null){
             if(continuous!=null){
                 NexusContinuousReader.Anchor anchor=continuous.readingAnchor();
                 if(anchor!=null)getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)

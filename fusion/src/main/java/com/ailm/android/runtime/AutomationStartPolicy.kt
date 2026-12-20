@@ -14,6 +14,26 @@ internal object AutomationStartPolicy {
     fun isDeferred(decision: Decision): Boolean =
         decision == Decision.WAIT_FOR_KNOWLEDGE || decision == Decision.WAIT_FOR_MODEL
 
+    /** A verified dependency publication cannot wake a source wait, a
+     * different generation, or an owner Pause. Re-read the same wait stamp. */
+    data class ModelHold(val generation: Long, val observedUpdate: Long)
+
+    fun modelHold(status: Map<String, Any>): ModelHold? {
+        if (status["automation_status"] != "queued" || status["automation_model_wait"] != true ||
+            status["automation_source_wait"] != "") return null
+        val generation = (status["automation_generation"] as? Long)?.takeIf { it >= 0L } ?: return null
+        val updated = (status["automation_updated_at_ms"] as? Long)?.takeIf { it > 0L } ?: return null
+        return ModelHold(generation, updated)
+    }
+
+    /** A genuinely unavailable required model can be resolved later by an
+     * explicit verified selection; an unrelated fatal dependency cannot. */
+    fun needsModel(decision: Decision, readiness: Map<String, Any>): Boolean =
+        decision == Decision.WAIT_FOR_MODEL ||
+            (decision == Decision.BLOCKED && (readiness["missing_stages"] as? List<*>)?.any {
+                it == "native_visual_tagger" || it == "content_rating_classifier"
+            } == true)
+
     /** A persisted Start is not evidence that Android still has its worker.
      * Absence must be observed positively; slow/failed scheduler reads never
      * authorize a second run. Keep both the owner scope and cursor intact. */

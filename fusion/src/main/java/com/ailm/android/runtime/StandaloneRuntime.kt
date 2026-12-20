@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
@@ -139,6 +140,7 @@ object StandaloneRuntime {
     private const val AUTOMATION_INDEPENDENT_ORDER_KEY = "independent_order"
     private const val AUTOMATION_INDEPENDENT_ID_KEY = "independent_id"
     private const val AUTOMATION_SOURCE_WAIT_KEY = "source_wait"
+    private const val AUTOMATION_MODEL_WAIT_KEY = "model_dependency_wait"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
     private const val AUTOMATION_CATALOG_PREPARED_KEY = "catalog_prepared"
     private const val AUTOMATION_CATALOG_ATTEMPTED_KEY = "catalog_attempted"
@@ -356,6 +358,11 @@ object StandaloneRuntime {
                     // first-run backup, reconciliation and indexing are kept
                     // in the ordered background maintenance coroutine above.
                     initialized = true
+                    runtimeScope.launch(Dispatchers.IO) {
+                        localAiManager.modelSetup.collect { state ->
+                            if (state == "idle" || state == "ready") signalCoreModelDependency()
+                        }
+                    }
                     // The worker must start only after all runtime collaborators
                     // (including resolutionStore) have been initialized.
                     runtimeScope.launch(Dispatchers.IO) {
@@ -742,6 +749,9 @@ object StandaloneRuntime {
         }.onSuccess { ready ->
             fusionMigrationProblem = null
             tagRegistry.value = ready
+            // A previously installed model may have been blocked only by
+            // the reconciliation that owned the database at cold startup.
+            signalCoreModelDependency()
         }.onFailure { error ->
             val blocked = FusionTagPreparation.failed(tagRegistry.value.message, error)
             fusionMigrationProblem = blocked.message
@@ -1901,7 +1911,11 @@ object StandaloneRuntime {
 
     fun activateInstalledAiModel(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
-        return localAiManager.activateInstalledModel(payload)
+        return localAiManager.activateInstalledModel(payload).also {
+            val task = it["task_type"]?.toString().orEmpty()
+            if (it["ok"] == true && task in setOf("", "tag_prediction", "nsfw_classification"))
+                signalCoreModelDependency()
+        }
     }
 
     fun removeAiModel(payload: Map<String, Any>): Map<String, Any> {
@@ -3814,6 +3828,7 @@ object StandaloneRuntime {
                 .remove(AUTOMATION_INDEPENDENT_ORDER_KEY)
                 .remove(AUTOMATION_INDEPENDENT_ID_KEY)
                 .remove(AUTOMATION_SOURCE_WAIT_KEY)
+                .remove(AUTOMATION_MODEL_WAIT_KEY)
                 .putBoolean(AUTOMATION_PROBED_KEY, false)
                 .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
                 .putBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false)
@@ -3879,6 +3894,19 @@ object StandaloneRuntime {
     }
 
     fun invalidateAutomationReadiness() = automationReadinessSnapshot.invalidate()
+
+    private fun signalCoreModelDependency() {
+        invalidateAutomationReadiness()
+        runtimeScope.launch(Dispatchers.IO) {
+            runCatching { com.ailm.android.workers.LibraryAutomationWorker.requestModelDependencyWake(appContext) }
+                .onFailure { Log.w("AsterionAutomation", "Core model wake deferred; worker recovery remains scheduled.", it) }
+        }
+    }
+
+    /** Fresh local checks only: this observation cannot acquire another
+     * model, start an installer, or run inference. */
+    internal fun automationModelDependencyReady(): Boolean =
+        AutomationStartPolicy.decide(computeAutomationReadiness(requestSetup = false)) == AutomationStartPolicy.Decision.RUN
 
     fun automationReadiness(): Map<String, Any> {
         val result=automationReadinessSnapshot.get { computeAutomationReadiness() }
@@ -3954,7 +3982,7 @@ object StandaloneRuntime {
         return snapshot
     }
 
-    private fun computeAutomationReadiness(): Map<String, Any> {
+    private fun computeAutomationReadiness(requestSetup: Boolean = true): Map<String, Any> {
         ensureInitialized()
         val migrationProblem = fusionMigrationProblem
         if (migrationProblem != null && (migrationProblem == "preparing" || fusionTaxonomy.allTags().isEmpty())) {
@@ -3987,7 +4015,7 @@ object StandaloneRuntime {
         }
         if (!nativeAvailable) missingStages += "native_visual_tagger"
         if (!nativeAvailable || "content_rating_classifier" in missingStages){
-            localAiManager.requestBundledArtworkTaggerInstallation()
+            if (requestSetup) localAiManager.requestBundledArtworkTaggerInstallation()
             if(localAiManager.bundledArtworkTaggerState() in setOf("installing","failed"))return mapOf(
                 "ready" to false,"state" to "initializing","stages" to stages,
                 "missing_stages" to missingStages,"character_knowledge_ready" to hasCharacterKnowledge,
@@ -4083,6 +4111,7 @@ object StandaloneRuntime {
             .putLong(AUTOMATION_GENERATION_KEY, state.generation)
             .putString(AUTOMATION_STATUS_KEY, state.status)
             .remove(AUTOMATION_SOURCE_WAIT_KEY)
+            .remove(AUTOMATION_MODEL_WAIT_KEY)
             .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
             .putString(AUTOMATION_MESSAGE_KEY, message ?: when (state.status) {
                 "paused" -> "Paused; current image checkpoint retained."
@@ -4202,6 +4231,7 @@ object StandaloneRuntime {
             "automation_skipped" to integer(AUTOMATION_SKIPPED_KEY),
             "automation_current_image_id" to integer(AUTOMATION_CURRENT_IMAGE_KEY),
             "automation_source_wait" to string(AUTOMATION_SOURCE_WAIT_KEY),
+            "automation_model_wait" to (snapshot[AUTOMATION_MODEL_WAIT_KEY] == true),
             "automation_message" to string(AUTOMATION_MESSAGE_KEY),
             "automation_updated_at_ms" to long(AUTOMATION_UPDATED_AT_KEY),
             "automation_catalog_prepared" to (snapshot[AUTOMATION_CATALOG_PREPARED_KEY] == true),
@@ -4229,6 +4259,7 @@ object StandaloneRuntime {
         independentOrder: Long? = null,
         independentId: Int? = null,
         sourceWait: String = "",
+        modelWait: Boolean = false,
     ): Boolean {
         ensureInitialized()
         return automationRuns.publish(expectedGeneration, status) { state ->
@@ -4245,6 +4276,7 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_CURRENT_IMAGE_KEY, currentImageId.coerceAtLeast(0))
                 .putString(AUTOMATION_MESSAGE_KEY, message)
                 .putString(AUTOMATION_SOURCE_WAIT_KEY, sourceWait)
+                .putBoolean(AUTOMATION_MODEL_WAIT_KEY, modelWait)
                 .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
             if (cursorOrder != null && cursorImageId != null) {
                 require((independentOrder == null) == (independentId == null))

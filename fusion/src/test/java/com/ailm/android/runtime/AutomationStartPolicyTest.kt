@@ -94,6 +94,20 @@ class AutomationStartPolicyTest {
                 AutomationStartPolicy.backgroundPlan(status, false, saved(cursor = 17, forceAll = true)))
         }
     }
+    @Test fun modelHoldRequiresAnExactCurrentQueuedDependency() {
+        val status = mapOf<String, Any>("automation_generation" to 7L, "automation_updated_at_ms" to 19L,
+            "automation_status" to "queued", "automation_model_wait" to true, "automation_source_wait" to "")
+        assertEquals(AutomationStartPolicy.ModelHold(7L, 19L), AutomationStartPolicy.modelHold(status))
+        assertEquals(null, AutomationStartPolicy.modelHold(status + ("automation_status" to "paused")))
+        assertEquals(null, AutomationStartPolicy.modelHold(status + ("automation_source_wait" to AutomationSourcePolicy.DNS)))
+        assertEquals(null, AutomationStartPolicy.modelHold(status - "automation_updated_at_ms"))
+        assertEquals(null, AutomationStartPolicy.modelHold(status - "automation_model_wait"))
+        assertEquals(true, AutomationStartPolicy.needsModel(AutomationStartPolicy.Decision.BLOCKED,
+            mapOf("missing_stages" to listOf("native_visual_tagger"))))
+        assertEquals(false, AutomationStartPolicy.needsModel(AutomationStartPolicy.Decision.BLOCKED,
+            mapOf("missing_stages" to listOf("fusion_knowledge_reconciliation"))))
+    }
+
     @Test fun preparingKnowledgeDefersWithoutFailure() {
         assertEquals(AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE,
             AutomationStartPolicy.decide(mapOf(
