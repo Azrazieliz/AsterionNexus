@@ -295,18 +295,25 @@ internal fun NexusFirstUsePanel(
         if(!expertOpen)return
         HorizontalDivider()
     } else if (ordinary && !inLearning && !hasCreatorStudy) {
-        Text(guide.output, style = MaterialTheme.typography.bodyMedium)
-        if (unavailable) {
+        val ordinaryIdentification=NexusIdentificationEntry.requiresSignedInput(profile)
+        Text(if(ordinaryIdentification)"Identification from signed Knowledge" else guide.output,
+            style = MaterialTheme.typography.bodyMedium)
+        if(ordinaryIdentification){
+            Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE,style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick={
+                activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
+            },enabled=free){Text("Saved evidence")}
+        }else if (unavailable) {
             Text("Couldn’t check your saved edition. Try again.")
             TextButton(onClick = { epoch++ }, enabled = free) { Text("Retry") }
         } else if (active == null && observed != null && !browseCreator && !canOpen) {
             Text(if (hasTrial) "Your new work hasn’t been approved for creating yet."
             else "This tool doesn’t have a ready edition on this phone yet.")
         }
-        if (active != null || (observed == null && !unavailable)) {
+        if (!ordinaryIdentification && (active != null || (observed == null && !unavailable))) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        Button(
+        if(!ordinaryIdentification)Button(
             enabled = free && (canOpen || browseCreator),
             modifier = Modifier.fillMaxWidth(),
             onClick = {
