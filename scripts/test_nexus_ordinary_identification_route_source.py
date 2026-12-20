@@ -17,13 +17,16 @@ assert "NexusExecutableResultsActivity.intent(activity,profile,project)" in ordi
 assert "if (!expertOpen) return" in ordinary
 
 assert "NexusIdentificationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),permit!=null)" in form
-assert "NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE->SignedInputsUnavailable(project)" in form
+assert "NexusIdentificationEntry.SIGNED_TASK->SignedTask(pin,project)" in form
 assert "NexusIdentificationEntry.ADVANCED->Evidence(pin,project,null)" in form
 assert "NexusIdentificationEntry.REVIEWED->Evidence(pin,project,permit)" in form
-start = form.index("private fun SignedInputsUnavailable")
+start = form.index("private fun SignedTask")
 end = form.index("private fun Evidence",start)
 ordinary_form = form[start:end]
 assert "NexusExecutableResultsActivity.intent" in ordinary_form
+assert "verify(directTarget,simpleTask=true)" in ordinary
+assert "NexusSignedIdentification.run(app,pin,project,task,s)" in ordinary_form
+assert "NexusResultReference.reopen(app,\"E08\",token)" in ordinary_form
 for manual in ("rememberLauncherForActivityResult", "OutlinedTextField", "NexusIdentificationEvidence.observe"):
     assert manual not in ordinary_form and manual in form[end:]
 assert "putExtra(NexusMeasuredProduction.EXTRA,route.certificate)" in surface

@@ -117,7 +117,8 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
         text={
             if(confirmation!=null){
                 Text((if(confirmation.job.start)"Reopen the approved start for " else "Continue ")+confirmation.job.name+" with the same "+confirmation.originals+
-                    " verified originals. The existing approval and independent review requirements stay in place.")
+                    " verified originals. "+(if(confirmation.retained)"This is its previously approved catalogue, not the current Library view. " else "")+
+                    "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("Continue an existing authorized run for this Library. Reviewing this list does not read or train on any originals.")
                 if(problem.isNotBlank())Text(problem)
@@ -129,7 +130,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                         items(entries,key={it.job.id}){entry->
                             OutlinedButton(onClick={if(active()&&pending==null)picked=entry},
                                 modifier=Modifier.fillMaxWidth()){
-                                Text(entry.job.name+" · "+entry.originals+" verified originals")
+                                Text(entry.job.name+" · "+entry.originals+" verified originals"+if(entry.retained)" · saved catalogue" else "")
                             }
                         }
                     }

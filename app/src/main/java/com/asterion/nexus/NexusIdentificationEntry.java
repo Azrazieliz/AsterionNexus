@@ -2,15 +2,15 @@ package com.asterion.nexus;
 
 /** Ordinary Identification is not the manually directed evidence editor. */
 enum NexusIdentificationEntry {
-    SIGNED_INPUT_UNAVAILABLE, ADVANCED, REVIEWED;
+    SIGNED_TASK, ADVANCED, REVIEWED, INVALID;
 
     static final String SIGNED_INPUT_NOTICE=
-        "This build can’t run a signed Identification task. It needs a K01 file that binds the instruction and its original. Saved evidence is still available.";
+        "Choose an approved K01 task that contains an instruction and the exact original. A Character appearance alone is not a task.";
 
     static boolean requiresSignedInput(String profile){return "E08".equals(profile);}
 
     static NexusIdentificationEntry from(boolean simpleTask,boolean reviewed){
-        if(simpleTask)return SIGNED_INPUT_UNAVAILABLE;
+        if(simpleTask)return reviewed?INVALID:SIGNED_TASK;
         return reviewed?REVIEWED:ADVANCED;
     }
 }

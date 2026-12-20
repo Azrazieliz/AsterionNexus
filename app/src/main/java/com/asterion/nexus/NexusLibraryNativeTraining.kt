@@ -7,14 +7,15 @@ import org.json.JSONObject
 
 /** The normal Cloud Library can reopen an independently authorized native
  * run. A browser grant alone neither enrols new material nor starts work.
- * Only the newest reviewed catalogue for this exact source is offered here;
- * older retained jobs still belong to their original recovery controls. */
+ * A previously started job may also reopen its own still-admitted capture,
+ * but neither a fresh start nor another job can borrow that historical scope. */
 internal object NexusLibraryNativeTraining {
     private val P=NexusCorpusProtocol
     private val resumable=setOf("paused","blocked","waiting")
     data class Job(val id:String,val generation:Long,val pin:String,val name:String,val derivative:String,val start:Boolean)
     data class Review(val requestedAccount:String,val source:NexusCorpusConsent.Scope,
-                      val catalogue:NexusLibraryInventory.PreparedObservation,val job:Job,val originals:Long)
+                      val catalogue:NexusLibraryInventory.PreparedObservation,val job:Job,val originals:Long,
+                      val retained:Boolean=false)
 
     enum class Missing { ACCOUNT, CATALOGUE, REVIEWABLE_GRANT }
     data class Listing(val choices:List<Review>,val missing:Missing?){
@@ -97,8 +98,38 @@ internal object NexusLibraryNativeTraining {
         return result?.takeIf{it.capture!=null}
     }
 
+    /** Historical review is stricter than ordinary latest-catalogue enrolment:
+     * legacy records without the pre-start capture witness are not recoverable
+     * from this shortcut. Files and native preparation still recheck every
+     * admitted bank and all source/evaluation rights at dispatch. */
+    internal fun recoveredObservation(source:NexusCorpusConsent.Scope,id:String,record:JSONObject,
+                                     observed:NexusCorpusInventory.RetainedObservation?):NexusLibraryInventory.PreparedObservation{
+        require(observed!=null&&observed.state=="READY"&&observed.id==id&&observed.key==record.optString("inventoryKey")&&
+            record.optString("collection")==source.id&&record.optString("connectionEpoch")==source.connectionEpoch&&
+            record.optString("reviewedInventoryId")==id)
+        val cap=observed.capture
+        val reviewed=record.optJSONObject("reviewedCatalogue")
+        require(cap!=null&&reviewed!=null&&P.same(cap.json(),reviewed)){"The original reviewed cloud capture is unavailable"}
+        return NexusLibraryInventory.PreparedObservation(id,observed.key,emptyList(),cap)
+    }
+
+    private fun retainedCatalogue(c:Context,job:Job,grant:NexusNativeAcquisition.Grant,source:NexusCorpusConsent.Scope,
+                                  signal:CancellationSignal):NexusLibraryInventory.PreparedObservation?{
+        if(job.start)return null
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val exact=grant.bindings.keys().asSequence().map{name->
+            cancelled(signal)
+            val binding=grant.bindings.getJSONObject(name)
+            val record=checkNotNull(NexusNativePreparation.read(c,binding.getString("jobId")))
+            require(record.optString("collection")==source.id&&record.has("reviewedCatalogue"))
+            val observed=NexusCorpusInventory.findObservationByKey(c,owner,source.id,record.getString("inventoryKey"),includeCapture=true)
+            recoveredObservation(source,binding.getString("inventoryId"),record,observed)
+        }.toSet()
+        return exact.singleOrNull()
+    }
+
     private fun validate(c:Context,row:JSONObject,requested:String,source:NexusCorpusConsent.Scope,
-                         catalogue:NexusLibraryInventory.PreparedObservation,signal:CancellationSignal):Review{
+                         latest:NexusLibraryInventory.PreparedObservation?,signal:CancellationSignal):Review{
         cancelled(signal)
         val job=checkNotNull(job(row)){"The selected retained training is not paused or waiting"}
         val opening=NexusNativeAcquisitionJobs.opening(c,row,signal)
@@ -108,17 +139,26 @@ internal object NexusLibraryNativeTraining {
             grant.request.getString("derivative")==job.derivative){
             "The reviewed native job and its target no longer have the same authority"
         }
+        val current=latest?.takeIf{shown->grant.bindings.length()>0&&grant.bindings.keys().asSequence().all{
+            grant.bindings.getJSONObject(it).getString("inventoryId")==shown.id
+        }}
+        val catalogue=current?:checkNotNull(retainedCatalogue(c,job,grant,source,signal)){
+            "This training's previously reviewed cloud snapshot cannot be reopened"
+        }
         val count=NexusNativeAcquisition.libraryFrontiers(c,grant,source,catalogue,signal)
         cancelled(signal)
-        return Review(requested,source,catalogue,job,count)
+        return Review(requested,source,catalogue,job,count,current==null)
     }
+
+    private fun latest(c:Context,source:NexusCorpusConsent.Scope,signal:CancellationSignal)=
+        try{catalogue(c,source)}catch(e:OperationCanceledException){throw e}
+        catch(_:Exception){cancelled(signal);null}
 
     fun available(c:Context,requested:String,signal:CancellationSignal):Listing{
         cancelled(signal)
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val source=exactSource(requested,NexusCorpusConsent.scopes(c,owner))?:return Listing(emptyList(),Missing.ACCOUNT)
-        val currentCatalogue=try{catalogue(c,source)}catch(e:OperationCanceledException){throw e}
-            catch(_:Exception){cancelled(signal);null}?:return Listing(emptyList(),Missing.CATALOGUE)
+        val currentCatalogue=latest(c,source,signal)
         val choices=ArrayList<Review>()
         for(row in NexusNativeAcquisitionJobs.displayRecords(c)){
             cancelled(signal)
@@ -127,23 +167,37 @@ internal object NexusLibraryNativeTraining {
             }catch(e:OperationCanceledException){throw e}
              catch(_:Exception){cancelled(signal)}
         }
-        require(exactSource(requested,NexusCorpusConsent.scopes(c,owner))==source&&catalogue(c,source)==currentCatalogue){
+        require(exactSource(requested,NexusCorpusConsent.scopes(c,owner))==source&&latest(c,source,signal)==currentCatalogue){
             "Cloud Library changed. Review the current source again."
         }
         cancelled(signal)
-        return Listing(choices,Missing.REVIEWABLE_GRANT.takeIf{choices.isEmpty()})
+        return Listing(choices,when{
+            choices.isNotEmpty()->null
+            currentCatalogue==null->Missing.CATALOGUE
+            else->Missing.REVIEWABLE_GRANT
+        })
     }
 
     fun requireCurrent(c:Context,row:JSONObject,review:Review,signal:CancellationSignal){
         cancelled(signal)
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val source=exactSource(review.requestedAccount,NexusCorpusConsent.scopes(c,owner))
-        requireReviewedIdentity(review,source,if(source==review.source)catalogue(c,review.source)else null,row)
-        require(validate(c,row,review.requestedAccount,review.source,review.catalogue,signal)==review){
+        require(source==review.source){"The reviewed TeraBox connection changed"}
+        // Reopening never upgrades an old job to a different catalogue. If
+        // the current view changes mid-confirmation, require a fresh review.
+        val current=latest(c,review.source,signal)
+        val verified=validate(c,row,review.requestedAccount,review.source,current,signal)
+        requireReviewedIdentity(review,source,verified.catalogue,row)
+        require(verified==review){
             "The reviewed native job changed. Open Train again."
         }
         require(exactSource(review.requestedAccount,NexusCorpusConsent.scopes(c,owner))==source&&
-            catalogue(c,review.source)==review.catalogue){"The Cloud Library changed during review"}
+            latest(c,review.source,signal)==current&&(!review.retained||
+                NexusCorpusInventory.findObservationByKey(c,owner,review.source.id,review.catalogue.key,includeCapture=true)?.let{
+                    it.state=="READY"&&it.id==review.catalogue.id&&it.capture==review.catalogue.capture
+                }==true)){
+                "The Cloud Library changed during review"
+        }
         cancelled(signal)
     }
 }

@@ -305,6 +305,8 @@ internal fun NexusFirstUsePanel(
             style = MaterialTheme.typography.bodyMedium)
         if(ordinaryIdentification){
             Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE,style=MaterialTheme.typography.bodySmall)
+            if (canOpen) Button(onClick={verify(directTarget,simpleTask=true)},enabled=free){Text("Choose Knowledge")}
+            else if (observed!=null) Text("No approved Identification edition is ready. Restore or approve the E08 edition before running a task.")
             TextButton(onClick={
                 activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
             },enabled=free){Text("Saved evidence")}

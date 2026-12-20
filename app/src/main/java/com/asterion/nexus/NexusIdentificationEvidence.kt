@@ -59,12 +59,16 @@ internal object NexusIdentificationEvidence {
     data class SavedObservation(val output:NexusIntegratedResults.Saved,val message:String)
 
     fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,brief:String,
-                permit:String?,signal:CancellationSignal):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
+                permit:String?,signal:CancellationSignal,signed:NexusSignedIdentification.Task?=null):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val pins=store.productionKnowledge(c,pin)
         val rules=if(pins!=null&&pins.length()>0)NexusJointActivation.production(c,pin,pins,signal) else JSONArray()
         fun current(){
             NexusPhoneBudget.ready(c,signal)
+            if (signed!=null) {
+                check(permit==null && brief==signed.brief)
+                check(NexusKnowledgeFiles.requireStudySelection(c,NexusKnowledgeFiles.metadata(c,signed.pin))==signed.pin)
+            }
             route?.check(c)
             require(p.same(pins?:JSONObject(),store.productionKnowledge(c,pin)?:JSONObject())){
                 "Character references changed. Reopen Identification."
@@ -81,6 +85,9 @@ internal object NexusIdentificationEvidence {
             require(brief.isNotBlank()&&p.utf8(brief).size<=contract.getLong("maximumBrief")){"Shorten the observation brief."}
             val max=contract.getLong("maximumBytes")
             capture(c,uri,c.cacheDir.canonicalFile,max,signal){file,row->
+                require(signed==null || (row.getString("sha256")==signed.sha && row.getLong("size")==signed.size)) {
+                    "The staged original does not match the signed task."
+                }
                 // Keep the measured route's opaque-image admission without reopening
                 // the provider or substituting the review projection for native input.
                 if(route!=null)NexusProductionComparison.localizationTensor(
