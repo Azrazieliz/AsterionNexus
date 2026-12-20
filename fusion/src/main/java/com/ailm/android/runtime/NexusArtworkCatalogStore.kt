@@ -592,6 +592,78 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         ).use { it.moveToFirst() }
     }
 
+    /** Rebind only the exact existing original after a verified same-account
+     * provider move. Retain the identity and observations; the previous path
+     * is no longer the source of this binding when its tombstone arrives. */
+    internal fun commitVerifiedRelocation(imageId: Int, oldUri: String, newUri: String,
+        folderUri: String, parentUri: String, folderName: String, filename: String, relativePath: String,
+        proof: StandaloneRuntime.NexusCloudArtworkMoveProof): Boolean {
+        val (account, from, to, objectId, bytes, checksum, sha, observedModified) = proof
+        fun exactFile(uri: String, path: String) = scopedPath(uri) == (account to path) &&
+            documentId(uri)?.substringAfterLast('.')?.substringBefore('~')?.toLongOrNull() == bytes
+        val parent = to.substringBeforeLast('/').ifEmpty { "/" }
+        if (imageId <= 0 || objectId <= 0L || bytes <= 0L || observedModified < 0L ||
+            !checksum.matches(Regex("[a-f0-9]{32}")) || !sha.matches(Regex("[a-f0-9]{64}")) ||
+            oldUri == newUri || from == to || filename.isBlank() || filename != to.substringAfterLast('/') ||
+            !exactFile(oldUri, from) || !exactFile(newUri, to) ||
+            scopedPath(folderUri)?.first != account || scopedPath(parentUri) != (account to parent)) return false
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val row = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull() ?: return false
+            if (row.active != 1 || row.sizeBytes != bytes || row.uri !in setOf(oldUri, newUri) ||
+                hasSourceConflict(imageId)) return false
+            val boundPath = db.rawQuery(
+                """SELECT b.path FROM nexus_artwork_catalog_bindings b
+                    JOIN nexus_artwork_catalog_accounts a ON a.account=b.account
+                    WHERE b.image_id=? AND b.account=? AND b.remote_id=? AND lower(b.checksum)=?
+                    AND b.authorized=1 AND b.conflicted=0 AND a.authorized=1 AND b.path IN (?,?)""",
+                arrayOf(imageId.toString(), account, objectId.toString(), checksum, from, to),
+            ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return false
+            val fingerprint = db.rawQuery(
+                """SELECT 1 FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id
+                    WHERE f.image_id=? AND f.sha256=? AND f.source_size_bytes=? AND i.active=1
+                    AND ${FusionArtworkOrder.currentFingerprint}""",
+                arrayOf(imageId.toString(), sha, bytes.toString()),
+            ).use { it.moveToFirst() }
+            if (!fingerprint) return false
+            val priorClock = row.modifiedAtMs ?: row.lastModifiedMs
+            val destinationClock = observedModified.takeIf { it > 0L } ?: priorClock
+            // A recheck of an already committed projection need not write
+            // through a destination folder that the owner subsequently disabled.
+            if (row.uri == newUri && boundPath == to && priorClock == destinationClock) return true
+            val canWrite = db.rawQuery(
+                "SELECT 1 FROM images i WHERE i.image_id=? AND " + ELIGIBLE_SCOPE,
+                arrayOf(imageId.toString()),
+            ).use { it.moveToFirst() }
+            if (!canWrite) return false
+            val conflictingPath = db.rawQuery(
+                "SELECT 1 FROM nexus_artwork_catalog_bindings WHERE account=? AND path=? AND image_id<>? LIMIT 1",
+                arrayOf(account, to, imageId.toString()),
+            ).use { it.moveToFirst() }
+            if (conflictingPath) return false
+            if (!repository.updateImagePathAndClearThumbnails(imageId, newUri, filename, folderUri, parentUri,
+                    folderName, relativePath, destinationClock, row.uri)) return false
+            val updated = db.update("nexus_artwork_catalog_bindings", ContentValues().apply { put("path", to) },
+                "image_id=? AND account=? AND path=? AND remote_id=? AND lower(checksum)=? AND authorized=1 AND conflicted=0",
+                arrayOf(imageId.toString(), account, boundPath, objectId.toString(), checksum))
+            if (updated != 1) return false
+
+            // The provider may update mtime on rename. The verified same
+            // object/extent/checksum and exact stored SHA preserve evidence;
+            // this is not a new inference or a new content revision.
+            val clock = destinationClock?.takeIf { it > 0L } ?: 0L
+            val rebound = db.update("fusion_image_fingerprints", ContentValues().apply { put("source_modified_ms", clock) },
+                "image_id=? AND sha256=? AND source_size_bytes=?",
+                arrayOf(imageId.toString(), sha, bytes.toString()))
+            if (rebound != 1) return false
+            db.execSQL("UPDATE fusion_automation_state SET source_modified_at_ms=? WHERE image_id=? AND source_modified_at_ms=?",
+                arrayOf(clock, imageId, priorClock ?: 0L))
+            db.setTransactionSuccessful()
+            return true
+        } finally { db.endTransaction() }
+    }
+
     fun hasSourceConflict(imageId: Int): Boolean = database.readableDatabase.rawQuery(
         "SELECT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings WHERE image_id=? AND conflicted=1) " +
             "OR EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions WHERE image_id=?)",
