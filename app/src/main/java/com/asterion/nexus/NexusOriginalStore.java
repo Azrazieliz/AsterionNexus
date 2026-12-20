@@ -79,11 +79,14 @@ public final class NexusOriginalStore {
     /** Internal destination witness, not a transfer grant. All fields are
      * already validated by the exact Gallery route and the on-disk seal. */
     public static String galleryIntakeBinding(String origin,String category,String scope,String path){
+        return galleryIntakeBinding(origin,category,scope,path,null);
+    }
+    public static String galleryIntakeBinding(String origin,String category,String scope,String path,Long folder){
         if(origin==null||!origin.matches("[a-f0-9]{64}")||category==null||!category.matches("[a-z-]+")||
                 scope==null||!scope.matches("[a-f0-9-]{36}")||path==null||!path.startsWith("/")||
-                path.chars().anyMatch(Character::isISOControl))
+                path.chars().anyMatch(Character::isISOControl)||folder!=null&&folder<=0)
             throw new IllegalArgumentException("Invalid Gallery intake binding");
-        return sourceKey(origin+"\n"+category+"\n"+scope+"\n"+path);
+        return sourceKey(origin+"\n"+category+"\n"+scope+"\n"+path+(folder==null?"":"\nfolder="+folder));
     }
 
     static File galleryCandidate(File noBackup,String key)throws IOException{

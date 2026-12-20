@@ -209,6 +209,7 @@ object NduUploadEngine {
                         attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
                             "videos"->if(job.editionLocation!=null)edition?.current()==true else videos.publicationAllowed(job)
+                            "images"->job.editionLocation==null||edition?.current()==true
                             "comics"->ChapterPublication.allowed(chapters,job)
                             "books"->runCatching{NovelPublication.allowed(novels,job)}.getOrDefault(false)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
@@ -386,7 +387,8 @@ object NduUploadEngine {
                                     receipt.readbackSha256==location.sha256
                             }&&shared.all{required->
                                 val browser=NduSettings.browserForReceipt(context,required.scope())?:return@all false
-                                val row=queue.savedOriginalPublication(uri,required.scope(),"videos",required.name(),
+                                if(required.browser()!=null&&required.browser()!=browser)return@all false
+                                val row=queue.savedOriginalPublication(uri,required.scope(),required.category(),required.name(),
                                     required.destination(),required.folder(),required.location())?:return@all false
                                 val id=row.fsId?:return@all false
                                 val path=row.path?:return@all false

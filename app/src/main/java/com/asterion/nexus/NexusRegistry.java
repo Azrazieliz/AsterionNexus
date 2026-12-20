@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,25);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,26);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -116,7 +116,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=25||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=26||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -149,6 +149,7 @@ public final class NexusRegistry {
                 while(c.moveToNext())if("folder_object".equals(c.getString(1)))folderColumn=true;
             }
             if(!folderColumn)db.execSQL("ALTER TABLE gallery_routes ADD COLUMN folder_object INTEGER CHECK(folder_object IS NULL OR folder_object>0)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS adaptive_gallery_folders(origin_key TEXT PRIMARY KEY REFERENCES gallery_routes(origin_key) ON DELETE CASCADE,browser_scope TEXT NOT NULL CHECK(length(browser_scope)=36))");
             db.execSQL("CREATE TABLE IF NOT EXISTS shared_public_video(plan_key TEXT PRIMARY KEY NOT NULL CHECK(length(plan_key)=64),job TEXT UNIQUE NOT NULL,origin_key TEXT UNIQUE NOT NULL REFERENCES gallery_routes(origin_key),seal TEXT NOT NULL,stamp INTEGER NOT NULL CHECK(stamp>0),phase INTEGER NOT NULL DEFAULT 0 CHECK(phase IN(0,1,2)))");
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_outbox_due ON gallery_route_outbox(queued_at,location_id)");
@@ -660,12 +661,13 @@ public final class NexusRegistry {
         return NexusPublicationLock.withLock(app.getFilesDir(),()->{
             GalleryRoute route=galleryRoute(source);
             if(route==null||!route.originKey.equals(expected.originKey)||!route.category.equals(expected.category)||
-                    !route.accountScope.equals(expected.accountScope)||!route.destination.equals(expected.destination))
+                    !route.accountScope.equals(expected.accountScope)||!route.destination.equals(expected.destination)||
+                    !Objects.equals(route.folderObject,expected.folderObject))
                 throw new IOException("Gallery download destination changed");
             File ready=NexusOriginalStore.galleryCandidate(app.getNoBackupFilesDir(),selection);
             File journal=new File(ready.getParentFile(),"verified.json").getAbsoluteFile();
             if(!journal.equals(journal.getCanonicalFile()))throw new IOException("Invalid Gallery proof path");
-            String intake=NexusOriginalStore.galleryIntakeBinding(route.originKey,route.category,route.accountScope,route.destination);
+            String intake=NexusOriginalStore.galleryIntakeBinding(route.originKey,route.category,route.accountScope,route.destination,route.folderObject);
             try(InputStream sealed=new android.util.AtomicFile(journal).openRead()){
                 byte[] extent=sealed.readNBytes(8193);
                 if(extent.length>8192)throw new IOException("Invalid Gallery proof extent");
@@ -1228,6 +1230,40 @@ public final class NexusRegistry {
             if(result==null)throw new IllegalStateException("Gallery route was not retained");
             return result;
         }finally{helper.close();}
+    }
+    /** New adaptive image/video originals carry the selected folder object.
+     * First writer wins; legacy rows never acquire or change a folder pin. */
+    public GalleryRoute reserveAdaptiveGalleryMember(String source,String category,String scope,String path,long folder,String browser){
+        if(!source.startsWith("adaptive:")||!Set.of("images","videos").contains(category)||
+                !scope.matches("[0-9a-f-]{36}")||!browser.matches("[0-9a-f-]{36}")||folder<=0||path.length()<2||!path.startsWith("/"))
+            throw new IllegalArgumentException("Invalid selected media destination");
+        String origin=NexusOriginalStore.sourceKey(source);
+        try(Database helper=new Database(app)){
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                try(android.database.sqlite.SQLiteStatement create=db.compileStatement(
+                        "INSERT OR IGNORE INTO gallery_routes(origin_key,category,account_scope,destination,folder_object) VALUES(?,?,?,?,?)")){
+                    create.bindString(1,origin);create.bindString(2,category);create.bindString(3,scope);
+                    create.bindString(4,path);create.bindLong(5,folder);
+                    if(create.executeInsert()!=-1)db.execSQL("INSERT INTO adaptive_gallery_folders(origin_key,browser_scope) VALUES(?,?)",
+                        new Object[]{origin,browser});
+                }
+                try(Cursor c=db.rawQuery("SELECT origin_key,category,account_scope,destination,folder_object FROM gallery_routes WHERE origin_key=?",
+                        new String[]{origin})){
+                    if(!c.moveToFirst())throw new IllegalStateException("Selected media route was not retained");
+                    GalleryRoute route=new GalleryRoute(c);
+                    db.setTransactionSuccessful();
+                    return route;
+                }
+            }finally{db.endTransaction();}
+        }
+    }
+    public String adaptiveGalleryBrowser(String origin){
+        try(Database helper=new Database(app); Cursor c=helper.getReadableDatabase().rawQuery(
+                "SELECT browser_scope FROM adaptive_gallery_folders WHERE origin_key=?",new String[]{origin})){
+            return c.moveToFirst()?c.getString(0):null;
+        }
     }
     /** Pin the reviewed folder in the same store as the immutable route.
      * Without a verified location this record has no worker or upload rights.
@@ -1973,7 +2009,7 @@ public final class NexusRegistry {
         }
         return out;
     }
-    public record SharedVideoStaging(long location,String scope,String name,String destination,long folder){}
+    public record SharedVideoStaging(long location,String scope,String name,String destination,long folder,String category,String browser){}
     private record StagingRequirements(Set<String> legacy,List<SharedVideoStaging> shared){}
     private StagingRequirements stagingRequirements(SQLiteDatabase db,String sha){
         Set<String> legacy=new HashSet<>();
@@ -1982,16 +2018,17 @@ public final class NexusRegistry {
         // use the same upload account. A completed activity may be removed
         // without deleting this exact Library-to-folder registration.
         try(Cursor c=db.rawQuery(
-            "SELECT l.id,l.account_key,l.display_name,r.destination,r.folder_object FROM locations l "+
+            "SELECT l.id,l.account_key,l.display_name,r.destination,r.folder_object,r.category,b.browser_scope FROM locations l "+
             "LEFT JOIN gallery_routes r ON r.origin_key=l.origin_key AND r.account_scope=l.account_key "+
-            "AND r.category='videos' AND l.source_kind='downloader/videos' AND r.folder_object>0 "+
+            "AND r.category IN ('images','videos') AND l.source_kind='downloader/'||r.category AND r.folder_object>0 "+
+            "LEFT JOIN adaptive_gallery_folders b ON b.origin_key=r.origin_key "+
             "WHERE l.sha256=? AND (l.source_kind LIKE 'downloader/%' OR l.source_kind='downloader-direct')",
             new String[]{sha})){
             while(c.moveToNext()){
                 String scope=c.getString(1);
                 if(scope==null||!scope.matches("[0-9a-f-]{36}"))continue;
                 if(c.isNull(4))legacy.add(scope);
-                else shared.add(new SharedVideoStaging(c.getLong(0),scope,c.getString(2),c.getString(3),c.getLong(4)));
+                else shared.add(new SharedVideoStaging(c.getLong(0),scope,c.getString(2),c.getString(3),c.getLong(4),c.getString(5),c.getString(6)));
             }
         }
         return new StagingRequirements(legacy,shared);

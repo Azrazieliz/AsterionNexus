@@ -45,15 +45,23 @@ internal object GalleryArchiveRefererPolicy {
     }
 }
 
-class MediaStoreFiles @JvmOverloads constructor(
+internal class MediaStoreFiles @JvmOverloads constructor(
     private val context:Context,
     private val http:HttpClient,
     private val checkpoint:()->Boolean=SyncControl::checkpoint,
     private val selectedScope:String?=null,
     private val onBytes:((Long,Long?)->Unit)?=null,
     private val onIllustratedPage:((Int,Int)->Unit)?=null,
-    private val watch:((()->Unit)->java.io.Closeable)?=null
+    private val watch:((()->Unit)->java.io.Closeable)?=null,
+    private val selectedDestination:AdaptiveSelectedDestination?=null
 ) {
+    val boundSelection get()=selectedDestination!=null
+    fun matchesSelectedDestination(media:MediaRef):Boolean=selectedDestination?.let{selected->
+        val registry=NexusRegistry(context)
+        val route=registry.galleryRoute(sourceIdentity(media))
+        selected.matches(route)&&registry.adaptiveGalleryBrowser(checkNotNull(route).originKey)==selected.browser
+    }?:true
+
     private fun report(value:String){if(onBytes==null)SyncControl.updateMessage(value)}
 
     private data class StagedFile(
@@ -68,8 +76,13 @@ class MediaStoreFiles @JvmOverloads constructor(
             ?:com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind,media.mimeHint)
     else "kyora"
 
-    private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null)=
-        NexusCloudPublication.reserveGalleryRoute(context,category(media),sourceIdentity(media),parent,selectedScope)
+    private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null):NexusRegistry.GalleryRoute?{
+        val bound=selectedDestination?:return NexusCloudPublication.reserveGalleryRoute(
+            context,category(media),sourceIdentity(media),parent,selectedScope)
+        require(media.source==SourceId.ADAPTIVE&&parent==null&&media.kind in setOf(MediaKind.IMAGE,MediaKind.VIDEO)){
+            "Selected gallery media no longer matches the original request"}
+        return bound.reserve(context,sourceIdentity(media),category(media))
+    }
 
     private fun pdfFormat(media:MediaRef):String?=
         if(com.azrael.pixivdumpsync.NexusBookOutputPolicy.pdfInput(media.publicationArea,media.mimeHint))

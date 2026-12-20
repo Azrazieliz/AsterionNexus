@@ -36,7 +36,9 @@ internal object GalleryRequestLedger {
                        val siteHost:String?=null,
                        val albumUrl:String?=null,
                        val albumTitle:String?=null,
-                       val siteSource:String?=null) {
+                       val siteSource:String?=null,
+                       val destination:AdaptiveSelectedDestination?=null,
+                       val boundSelection:Boolean=destination!=null) {
         val targeted get()=entityId!=null || siteHost!=null || albumUrl!=null
         val retired get()=siteSource=="4kgirl" ||
             siteHost?.let{com.azrael.pixivdumpsync.ProviderRetirement.isRetired("https://"+it+"/")}==true ||
@@ -48,9 +50,10 @@ internal object GalleryRequestLedger {
         }==true
         fun signature():String=listOf(mode.name,entityId,siteHost,albumUrl,siteSource)
             .joinToString(""){value->value?.let{it.length.toString()+":"+it}?:"-:"}
+        fun boundPermit()=destination?.let{com.asterion.nexus.NexusOriginalStore.sourceKey(signature()+"\n"+it.identity())}
     }
 
-    private fun read(context:Context):MutableList<Request>{
+    private fun read(context:Context,strict:Boolean=false):MutableList<Request>{
         val raw=context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .getString(KEY,null)?:return mutableListOf()
         return runCatching{
@@ -66,12 +69,16 @@ internal object GalleryRequestLedger {
                     val title=value.optString("title").takeIf{it.isNotBlank()}
                     val source=value.optString("source").takeIf{it.isNotBlank()}
                         ?:legacySource(host)
-                    val req=Request(mode,entity,host,album,title,source)
+                    val bound=value.has("bound_destination")
+                    val destination=if(bound)runCatching{
+                        AdaptiveSelectedDestination.decode(value.getJSONObject("bound_destination"))
+                    }.getOrNull() else null
+                    val req=Request(mode,entity,host,album,title,source,destination,bound)
                     if(req.targeted && !req.retired && none{it.signature()==req.signature()})
                         add(req)
                 }
             }.toMutableList()
-        }.getOrDefault(mutableListOf())
+        }.getOrElse{if(strict)throw IllegalStateException("Retained Gallery selections cannot be read",it) else mutableListOf()}
     }
 
     private fun write(context:Context,requests:List<Request>){
@@ -82,7 +89,9 @@ internal object GalleryRequestLedger {
                 .put("host",r.siteHost.orEmpty())
                 .put("album",r.albumUrl.orEmpty())
                 .put("title",r.albumTitle.orEmpty())
-                .put("source",r.siteSource.orEmpty()))
+                .put("source",r.siteSource.orEmpty()).apply{
+                    if(r.boundSelection)put("bound_destination",r.destination?.encode()?:JSONObject.NULL)
+                })
         }
         check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().putString(KEY,array.toString()).commit()){
@@ -106,6 +115,24 @@ internal object GalleryRequestLedger {
         }
     }
 
+    /** The same durable ledger owns the selection and its destination. An
+     * Android intent never supplies or replaces a publication reservation. */
+    fun selected(context:Context,request:Request):Request?=synchronized(lock){
+        read(context).singleOrNull{it.signature()==request.signature()}
+    }
+
+    fun rememberBound(context:Context,request:Request):Request=synchronized(lock){
+        require(request.boundSelection&&request.destination!=null&&request.albumUrl!=null&&
+            request.siteSource==SourceId.ADAPTIVE.wireName&&request.targeted&&!request.retired&&!request.suppressedListing)
+        val all=read(context,strict=true)
+        val old=all.singleOrNull{it.signature()==request.signature()}
+        if(old!=null)return@synchronized old
+        check(all.size<MAX_REQUESTS){"Too many selected albums pending; complete or stop existing jobs first"}
+        all+=request
+        write(context,all)
+        request
+    }
+
     /** Preserve the exact source as well as the local ID (many providers
      * legitimately use the identical entity ID "site:all"). */
     fun launch(context:Context,mode:SyncMode,entity:SourceEntity?=null){
@@ -126,7 +153,8 @@ internal object GalleryRequestLedger {
     fun completed(context:Context,request:Request)=synchronized(lock){
         if(!request.targeted)return@synchronized
         val all=read(context)
-        if(all.removeAll{it.signature()==request.signature()})
+        if(all.removeAll{it.signature()==request.signature()&&it.boundSelection==request.boundSelection&&
+            it.destination==request.destination})
             write(context,all)
     }
 

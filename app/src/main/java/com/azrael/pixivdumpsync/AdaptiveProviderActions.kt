@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import com.azrael.galleryflow.AdaptiveGalleryAdapter
 import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.AdaptiveSelectedDestination
 import com.azrael.galleryflow.GalleryDb
 import com.azrael.galleryflow.GalleryListing
 import com.azrael.galleryflow.GalleryRequestLedger
@@ -474,6 +475,8 @@ internal object AdaptiveProviderActions {
         require(target == null || AdaptiveProviderUrl.sameProvider(normalized, target)) {
             "The item belongs to a different provider"
         }
+        val power=AppPower.ticket(context)
+        var imageVideoCategory:String?=null
         val registration=SourceIndexDb(context).use{db->
             val site=(db.exactSource(source)?:db.exactSource(normalized))
                 ?.takeIf{it.adapter==ADAPTER&&!ProviderRetirement.isRetired(it.url)}
@@ -484,6 +487,12 @@ internal object AdaptiveProviderActions {
                 check(selected?.area==site.area){"The selected original is not registered in this provider's module"}
                 if(selected?.kind==VIDEO)
                     check(!RegistrationMedia.pictureResult(target,VIDEO,site.url)){RegistrationMedia.PICTURE_WEBSITE}
+                val recipe=db.adaptiveSelectionRecipe(site,target)
+                imageVideoCategory=when{
+                    recipe?.kind==MediaKind.IMAGE&&site.area=="ARTWORK"->"images"
+                    selected?.kind==VIDEO&&site.area in setOf("VIDEOS","HENTAI","ADULT")->"videos"
+                    else->null
+                }
             }
             site
         }
@@ -494,15 +503,39 @@ internal object AdaptiveProviderActions {
         val mode = SyncMode.BACKFILL
         val work = GalleryRequestLedger.Request(mode, id,
             albumUrl = target, albumTitle = title?.take(160), siteSource = SourceId.ADAPTIVE.wireName)
-        GalleryRequestLedger.remember(context, work)
-        context.startForegroundService(Intent(context, SyncForegroundService::class.java).apply {
+        val bound=imageVideoCategory?.let{category->
+            val saved=GalleryRequestLedger.selected(context,work)
+            if(saved!=null)saved else {
+                val galleryId=com.azrael.galleryflow.KyoraSelectedGalleryIdentity.galleryId(SourceId.ADAPTIVE,checkNotNull(target))
+                // An album already started by older source must not gain a
+                // new account or pin merely because its card was selected again.
+                if(GalleryDb(context).use{it.galleryMedia(SourceId.ADAPTIVE,galleryId).isNotEmpty()})return@let null
+                val destination=AdaptiveSelectedDestination.capture(context,category)
+                check(AppPower.current(context,power)){"Resume downloads first"}
+                SourceIndexDb(context).use{db->
+                    val current=db.exactSource(seed)
+                    check(current?.url==registration.url&&current.area==registration.area&&
+                        current.adapter==registration.adapter&&current.historyEpoch==registration.historyEpoch&&
+                        db.admittedAdaptiveItems(seed,listOfNotNull(target)).size==1){
+                        "The selected original is not registered in this provider's module"}
+                }
+                GalleryRequestLedger.rememberBound(context,work.copy(destination=destination,boundSelection=true))
+            }
+        }
+        if(bound==null)GalleryRequestLedger.remember(context, work)
+        val retainedPermit=if(bound?.boundSelection==true)
+            bound.boundPermit()?:throw com.asterion.nexus.DestinationMappingPending("Saved selection requires its original destination")
+            else null
+        check(AppPower.current(context,power)){"Resume downloads first"}
+        checkNotNull(context.startForegroundService(Intent(context, SyncForegroundService::class.java).apply {
             action = SyncForegroundService.ACTION_START
+            if(retainedPermit!=null)putExtra(SyncForegroundService.EXTRA_BOUND_SELECTION,retainedPermit)
             putExtra(SyncForegroundService.EXTRA_MODE, mode.name)
             putExtra(SyncForegroundService.EXTRA_SITE_ID, id)
             putExtra(SyncForegroundService.EXTRA_SITE_SOURCE, SourceId.ADAPTIVE.wireName)
             putExtra(SyncForegroundService.EXTRA_ALBUM_URL, target)
             putExtra(SyncForegroundService.EXTRA_ALBUM_TITLE, title?.take(160))
-        })
+        })){"Android did not confirm Gallery acquisition; the selection was retained"}
         return if (target == null) "Provider backfill queued" else "Selected original queued"
     }
 

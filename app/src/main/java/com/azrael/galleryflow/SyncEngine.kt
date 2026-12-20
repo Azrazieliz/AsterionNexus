@@ -105,11 +105,12 @@ class SyncEngine(private val context: Context) {
 
     private val http = HttpClient(context)
 
-    fun run(mode: SyncMode, targetEntityId: String? = null,
+    internal fun run(mode: SyncMode, targetEntityId: String? = null,
             targetSiteHost: String? = null,
             targetSiteSource: String? = null,
             targetGalleryUrl: String? = null,
             targetGalleryTitle: String? = null,
+            selectedDestination: AdaptiveSelectedDestination? = null,
             progress: (String) -> Unit = {}): Stats {
         com.azrael.pixivdumpsync.BackfillPerformance.backgroundWorker()
         val stats = Stats()
@@ -130,7 +131,11 @@ class SyncEngine(private val context: Context) {
             SyncControl.setMode(mode)
             if(targetGalleryUrl!=null){
                 require(targetEntityId!=null){"Selected gallery must belong to a registered site"}
-                runExactAlbum(db,files,flow,stats,progress,targetEntityId,
+                val selectedFiles=if(selectedDestination==null)files else {
+                    selectedDestination.requireFolder(context)
+                    MediaStoreFiles(context,http,selectedDestination=selectedDestination)
+                }
+                runExactAlbum(db,selectedFiles,flow,stats,progress,targetEntityId,
                     targetGalleryUrl,targetGalleryTitle,targetSiteHost,targetSiteSource)
             }else {
                 // Legacy manual site:all requests without their owning host
@@ -219,8 +224,14 @@ class SyncEngine(private val context: Context) {
         check(db.current(entity,true,SyncMode.BACKFILL)){"The selected gallery registration changed."}
         // An exact owner selection is the only action allowed to override a
         // previously cancelled gallery and its unsaved media identities.
-        db.rearmCancelledSelectedAlbum(entity.source,selected)
-        db.rearmSelectedRetry(ref)
+        if(!files.boundSelection){
+            db.rearmCancelledSelectedAlbum(entity.source,selected)
+            db.rearmSelectedRetry(ref)
+        }else if(db.galleryCancelled(ref.source,ref.stableId)){
+            stats.incompleteGalleries++
+            progress("Gallery selection was cancelled; saved originals kept")
+            return
+        }
         progress("Resolving selected media: "+ref.title)
         if(processGallery(entity,ref,adapter,db,files,flow,stats,progress,
                 exactSelection=true)){
@@ -639,6 +650,11 @@ class SyncEngine(private val context: Context) {
             progress("Owner-cancelled gallery skipped • "+ref.title)
             return true
         }
+        // Periodic or site-wide work cannot claim a pending exact tap under
+        // whatever destination happens to be active after the selection.
+        if(!exactSelection&&ref.source==SourceId.ADAPTIVE&&GalleryRequestLedger.pending(context).any{
+                it.boundSelection&&it.siteSource==ref.source.wireName&&it.albumUrl==ref.canonicalUrl
+            })return false
         db.upsertGallery(ref, TransferState.PENDING)
         return try {
             SyncControl.updateMessage("Reading album manifest · "+ref.title.take(90))
@@ -734,7 +750,8 @@ class SyncEngine(private val context: Context) {
                             // even for completed acquisitions. Keep the
                             // old row exactly as recorded; never reinterpret
                             // that uncertainty as a new publisher request.
-                            if(existing.state!=TransferState.COMPLETE||!files.hasSavedReceipt(existing,media)){
+                            if(existing.state!=TransferState.COMPLETE||!files.matchesSelectedDestination(media)||
+                                !files.hasSavedReceipt(existing,media)){
                                 allComplete=false
                                 transferError="Saved receipt retained. Check access from Downloads."
                                 continue

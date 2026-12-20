@@ -44,6 +44,7 @@ class SyncForegroundService : Service() {
         const val EXTRA_SITE_SOURCE = "target_site_source"
         const val EXTRA_ALBUM_URL = "target_album_url"
         const val EXTRA_ALBUM_TITLE = "target_album_title"
+        internal const val EXTRA_BOUND_SELECTION = "target_existing_bound_album"
         private const val CHANNEL_ID = "galleryflow_sync"
         private const val NOTIFICATION_ID = 91
     }
@@ -130,14 +131,31 @@ class SyncForegroundService : Service() {
         val mode=runCatching{
             SyncMode.valueOf(intent?.getStringExtra(EXTRA_MODE)?:SyncMode.LIVE.name)
         }.getOrDefault(SyncMode.LIVE)
-        val requested=if(intent?.action==ACTION_RECOVER)null
+        val received=if(intent?.action==ACTION_RECOVER)null
             else GalleryRequestLedger.Request(
                 mode,intent?.getStringExtra(EXTRA_SITE_ID),
                 intent?.getStringExtra(EXTRA_SITE_HOST),
                 intent?.getStringExtra(EXTRA_ALBUM_URL),
                 intent?.getStringExtra(EXTRA_ALBUM_TITLE),
                 intent?.getStringExtra(EXTRA_SITE_SOURCE))
-        if(requested?.targeted==true)GalleryRequestLedger.remember(this,requested)
+        val selectedPermit=intent?.getStringExtra(EXTRA_BOUND_SELECTION)
+        val requested=received?.let{candidate->
+            val retained=if(candidate.targeted)GalleryRequestLedger.selected(this,candidate) else null
+            when{
+                selectedPermit!=null->retained?.takeIf{it.boundPermit()==selectedPermit}
+                retained!=null->retained
+                else->candidate.also{if(it.targeted)GalleryRequestLedger.remember(this,it)}
+            }
+        }
+        if(selectedPermit!=null&&requested==null){
+            // Delayed IPC is not a request to recreate a cancelled selection
+            // or run a newer tap whose destination/signature differs.
+            if(currentRun==null){
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelfResult(startId)
+            }
+            return START_NOT_STICKY
+        }
         // Recover unfinished album taps first. An untargeted automatic Live
         // run is not persisted and cannot turn an opted-out Sync back on.
         // A user-tapped gallery takes priority over old failed site-wide
@@ -194,10 +212,11 @@ class SyncForegroundService : Service() {
                 while(next!=null&&!Thread.currentThread().isInterrupted&&
                     AppPower.current(applicationContext,power)){
                     val job=next
-                    val result=SyncEngine(applicationContext).run(job.mode,
+                    val result=if(job.boundSelection&&job.destination==null)SyncEngine.Stats(errors=1)
+                    else SyncEngine(applicationContext).run(job.mode,
                         targetEntityId=job.entityId,targetSiteHost=job.siteHost,
                         targetSiteSource=job.siteSource,targetGalleryUrl=job.albumUrl,
-                        targetGalleryTitle=job.albumTitle){notifyNow()}
+                        targetGalleryTitle=job.albumTitle,selectedDestination=job.destination){notifyNow()}
                     if(GalleryCompletionPolicy.completed(job,result,SyncControl.isStopping())){
                         GalleryRequestLedger.completed(applicationContext,job)
                     }else{

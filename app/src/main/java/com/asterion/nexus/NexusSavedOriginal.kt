@@ -50,11 +50,13 @@ internal object NexusSavedOriginal {
                    outbox:(()->NduCloudQueue)?=null):Evidence{
         if(item==null||item.sha256!=sha||item.length<=0||bytes!=null&&item.length!=bytes)
             return Evidence(State.UNAVAILABLE,binding=reservation.scope?.let{binding(context,it)})
+        var exactBrowser:String?=null
         if(reservation.sharedVideoLocation!=null){
             val route=registry.galleryRouteForLocation(item.locationId)
             if(item.locationId!=reservation.sharedVideoLocation||route==null||route.accountScope!=reservation.scope||
                 route.category!=reservation.category||route.destination!=reservation.destination||
                 route.folderObject==null||route.folderObject!=reservation.folder)return unavailable
+            exactBrowser=registry.adaptiveGalleryBrowser(route.originKey)
         }
         // A valid local receipt does not depend on a working network, an
         // automatic-saving setting, or a temporarily unreadable outbox.
@@ -80,6 +82,7 @@ internal object NexusSavedOriginal {
             item.displayName,reservation.destination,reservation.folder,reservation.sharedVideoLocation)
         val row=if(outbox!=null)publication(outbox())else NduCloudQueue(context).use(::publication)
         val exact=(row?.scope?:reservation.scope)?.let{binding(context,it)}
+            ?.takeIf{exactBrowser==null||it.browser==exactBrowser}
         if(row==null)return Evidence(State.UNAVAILABLE,binding=exact)
         val hasProof=row.state=="VERIFIED"&&row.receiptValid
         if(!hasProof)return Evidence(State.PENDING,publication=row,binding=exact)

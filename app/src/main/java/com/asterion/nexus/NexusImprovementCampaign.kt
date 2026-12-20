@@ -23,8 +23,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  * the exact monitored parent. Only the evaluator can release qualification.
  */
 internal object NexusImprovementCampaign {
-    private const val SCHEMA="nexus.improvement-campaign/1"
-    private const val WEEK=7L*24*60*60*1000
     internal const val MAX_TRIALS=8
     private val store=NexusIntegratedExecutables
     private val p=NexusCorpusProtocol
@@ -57,8 +55,10 @@ internal object NexusImprovementCampaign {
             return RandomAccessFile(lock,"rw").use{channel->
                 (channel.channel.tryLock()?:throw Busy()).use{
                     val state=NexusPhoneReview.load(f)
-                    if(state!=null)require(state.getString("schema")==SCHEMA&&
-                        state.getString("profile")==profile&&p.uuid.matches(state.getString("id")))
+                    if(state!=null){
+                        NexusCampaignTiming.orchestrationWindow(state)
+                        require(state.getString("profile")==profile&&p.uuid.matches(state.getString("id")))
+                    }
                     guard.display=snapshot(state)
                     operation(f,state)
                 }
@@ -79,8 +79,7 @@ internal object NexusImprovementCampaign {
         return s.getString("message")
     }
     private fun live(s:JSONObject){
-        val start=s.getLong("created")
-        require(System.currentTimeMillis() in start..Math.addExact(start,WEEK)){
+        require(System.currentTimeMillis() in NexusCampaignTiming.orchestrationWindow(s)){
             "This campaign expired. Close it before approving another one."
         }
     }
@@ -190,8 +189,9 @@ internal object NexusImprovementCampaign {
                 val origin=source(c,profile)
                 require(origin.getString("baseline")==baseline.binding.sha&&
                     store.acquisition(c,profile)?.optString("checkpointSha256")==origin.getString("parent"))
-                val state=JSONObject().put("schema",SCHEMA).put("profile",profile).put("id",UUID.randomUUID().toString())
-                    .put("created",System.currentTimeMillis()).put("origin",origin).put("settings",p.copy(settings))
+                val state=NexusCampaignTiming.newState(System.currentTimeMillis())
+                    .put("profile",profile).put("id",UUID.randomUUID().toString())
+                    .put("origin",origin).put("settings",p.copy(settings))
                     .put("follow",follow).put("maximumTrials",maximumTrials).put("round",1)
                     .put("background",background)
                 measurements.bind(state)
@@ -262,8 +262,7 @@ internal object NexusImprovementCampaign {
     fun backgroundId(c:Context,profile:String):String?=transaction(c,profile){_,row->
         val s=current(row)?:return@transaction null
         if(!s.optBoolean("background"))return@transaction null
-        val started=s.getLong("created")
-        s.getString("id").takeIf{System.currentTimeMillis() in started..Math.addExact(started,WEEK)}
+        s.getString("id").takeIf{System.currentTimeMillis() in NexusCampaignTiming.orchestrationWindow(s)}
     }
     fun ownsBackground(c:Context,profile:String,id:String):Boolean=backgroundId(c,profile)==id
 
@@ -492,8 +491,10 @@ internal object NexusImprovementCampaign {
             s.optJSONObject(NexusCreatorAdvance.START)?.let{require(it.getString("request")==sha)}
             if(!s.has("request"))save(f,s.put("request",sha),"learning",
                 "Learning under the approved limits. Resume with the same files or continue the retained checkpoint.")
-            val start=s.getLong("created")
-            start..Math.addExact(start,WEEK)
+            // The caller still checks its signed intake and time-bounded
+            // construction permit before reading, dispatching and committing
+            // each slice. This window only describes the campaign scheduler.
+            NexusCampaignTiming.orchestrationWindow(s)
         }
 
     private fun opening(c:Context,job:String):AtomicFile{
@@ -1015,7 +1016,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
         }
         TextButton(onClick={run{campaign.close(c,profile,current.id,it)}}){Text("End campaign and keep results")}
     }else{
-        Text("Optional: let Nexus continue approved improvement work. This permission expires after seven days; that is not a training time or a waiting period for using the tool. You can stop at a saved checkpoint.")
+        Text("Continue approved improvement work until the campaign finishes or you stop it. Each set of teaching material and its independent review keeps its own approval and limits. You can stop at a saved checkpoint.")
         Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Scoped review keeps its own route choice.")
         val recovery=offer
         if(recovery!=null)Text("Allow up to "+((recovery.maximum+1048575L)/1048576L)+" MiB for private comparison recovery on this phone. Only observed results are stored, one at a time. This does not reserve memory or storage.")

@@ -238,6 +238,8 @@ object NexusCloudPublication {
         if((route!=null)!=gallery)return
         val scope=route?.accountScope?:targetUploadScope(context,item)?:return
         val account=accounts.singleOrNull{it.scope==scope}?:return
+        val exactBrowser=route?.takeIf{it.folderObject!=null}?.let{registry.adaptiveGalleryBrowser(it.originKey)}
+        if(exactBrowser!=null&&account.browserScope!=exactBrowser)return
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         val key=uri.toString()
         val category=category(item)
@@ -441,8 +443,16 @@ object NexusCloudPublication {
         if(account.scope!=route.accountScope||!NduSettings.stillAuthorized(context,account))
             throw GalleryDestinationDeferred("The reserved TeraBox account changed during transfer preparation")
         val key=route.accountScope+":"+route.category
+        val exactBrowser=if(route.folderObject==null)null else NexusRegistry(context).adaptiveGalleryBrowser(route.originKey)
+        if(exactBrowser!=null&&account.browserScope!=exactBrowser)
+            throw GalleryDestinationDeferred("Reconnect the original TeraBox account before retrying this selection")
         try{
-            synchronized(galleryFolderLocks[(key.hashCode() and Int.MAX_VALUE)%galleryFolderLocks.size]){
+            val exact=route.folderObject
+            if(exact!=null){
+                val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+                check(cloud.directoryIdentity(account.browserScope,route.destination)==exact){
+                    "Reserved TeraBox folder was replaced or moved"}
+            }else synchronized(galleryFolderLocks[(key.hashCode() and Int.MAX_VALUE)%galleryFolderLocks.size]){
                 val now=android.os.SystemClock.elapsedRealtime()
                 val cached=galleryFolders[key]
                 if(cached==null||cached.path!=route.destination||now-cached.checked>=60_000L){
@@ -467,7 +477,8 @@ object NexusCloudPublication {
     private fun verifiedGalleryCloud(context:Context,registry:NexusRegistry,item:NexusRegistry.Item,
             route:NexusRegistry.GalleryRoute,outbox:(()->NduCloudQueue)?=null):Boolean=
         NexusSavedOriginal.registered(context,registry,item,item.sha256,item.length,
-            NexusSavedOriginal.Reservation(route.accountScope,route.category,route.destination),
+            NexusSavedOriginal.Reservation(route.accountScope,route.category,route.destination,
+                route.folderObject,route.folderObject?.let{item.locationId}),
             preferLocal=false,outbox=outbox).state==NexusSavedOriginal.State.CLOUD_RECEIPT
 
     /** Existing adaptive obligations were staged under kyora. Keep that
@@ -727,6 +738,9 @@ object NexusCloudPublication {
                 }
                 val scope=route?.accountScope?:approved?:targetUploadScope(context,item)?:return@withArtworkIntakeLock false
                 if(approved!=null&&approved!=scope)return@withArtworkIntakeLock false
+                val exactBrowser=route?.takeIf{it.folderObject!=null}?.let{registry.adaptiveGalleryBrowser(it.originKey)}
+                if(exactBrowser!=null&&NduSettings.browserForReceipt(context,scope)!=exactBrowser)
+                    return@withArtworkIntakeLock false
                 queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination,route?.folderObject,
                 editionLocation=book?.locationId?:route?.folderObject?.let{item.locationId})
             }
@@ -837,17 +851,24 @@ object NexusCloudPublication {
         val registry=NexusRegistry(context)
         val sha=checkNotNull(uri.lastPathSegment)
         val id=job.editionLocation?:registry.publicationEdition(sha)
-        if(job.category=="videos"&&job.editionLocation!=null){
+        if(job.category in setOf("images","videos")&&job.editionLocation!=null){
             val original=registry.findLocation(id,sha)
             return EditionLease(job,original){
                 val selected=registry.findLocation(id,sha)
                 val route=registry.galleryRouteForLocation(id)
+                val exactBrowser=route?.takeIf{it.folderObject!=null}?.let{registry.adaptiveGalleryBrowser(it.originKey)}
                 original!=null&&selected!=null&&NexusRegistry.sameDeviceChoice(original,selected)&&
-                    selected.sourceKind=="downloader/videos"&&selected.mime=="video/mp4"&&
+                    selected.sourceKind=="downloader/"+job.category&&
+                    when(job.category){
+                        "images"->exactBrowser!=null&&selected.mime.startsWith("image/")
+                        else->selected.mime.startsWith("video/")&&
+                            (selected.mime=="video/mp4"||exactBrowser!=null)
+                    }&&
                     selected.accountKey==account.scope&&selected.displayName==job.name&&
                     uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
                     NduSettings.browserForReceipt(context,account.scope)==account.browserScope&&
-                    route!=null&&route.category=="videos"&&route.accountScope==job.accountScope&&
+                    (exactBrowser==null||exactBrowser==account.browserScope)&&
+                    route!=null&&route.category==job.category&&route.accountScope==job.accountScope&&
                     route.destination==job.destination&&route.folderObject!=null&&route.folderObject==job.destinationFolderId&&
                     registry.publicationEdition(sha)==0L
             }
@@ -927,7 +948,7 @@ object NexusCloudPublication {
         check(!stop()){"TeraBox publication account not aligned"}
         val sha=uri.lastPathSegment?:throw IllegalArgumentException("Original identity missing")
         val registry=NexusRegistry(context)
-        val sharedVideo=edition?.job?.let{it.category=="videos"&&it.editionLocation!=null}==true
+        val sharedVideo=edition?.job?.let{it.category in setOf("images","videos")&&it.editionLocation!=null}==true
         val privateSource=phoneSource||sharedVideo
         val item=if(privateSource)checkNotNull(edition?.original){"Selected original is no longer available"}
             else registry.find(sha)?:throw IllegalArgumentException("Original unavailable")

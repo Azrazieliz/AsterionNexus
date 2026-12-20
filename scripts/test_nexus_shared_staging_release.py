@@ -30,6 +30,7 @@ class StagingEvidence(unittest.TestCase):
               source_kind TEXT, account_key TEXT, origin_key TEXT);
             CREATE TABLE gallery_routes(origin_key TEXT PRIMARY KEY, account_scope TEXT, category TEXT,
               destination TEXT, folder_object INTEGER);
+            CREATE TABLE adaptive_gallery_folders(origin_key TEXT PRIMARY KEY,browser_scope TEXT);
             CREATE TABLE shared_public_video(job TEXT PRIMARY KEY,origin_key TEXT);
             CREATE TABLE verified(account TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,md5 TEXT,sha TEXT);
         """)
@@ -73,11 +74,13 @@ class StagingEvidence(unittest.TestCase):
                                    (URI,scope,MD5,SHA)).fetchone():
                 return False
         selected=None
-        for source,scope,name,target,folder in shared:
+        for source,scope,name,target,folder,category,exact_browser in shared:
+            if exact_browser is not None and exact_browser != self.browser.get(scope):
+                return False
             found=self.db.execute("SELECT remote_fs_id,remote_path FROM jobs WHERE content_uri=? AND "+
-                          "account_scope=? AND name=? AND category='videos' AND edition_location=? "+
+                          "account_scope=? AND name=? AND category=? AND edition_location=? "+
                           "AND destination_folder=? AND destination_folder_id=? AND "+valid,
-                          (URI,scope,name,source,target,folder,MD5,SHA)).fetchall()
+                          (URI,scope,name,category,source,target,folder,MD5,SHA)).fetchall()
             if len(found)!=1 or scope not in self.browser:
                 return False
             fsid,path=found[0]

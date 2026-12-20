@@ -85,7 +85,8 @@ internal object GallerySavedOriginal {
             // and its digest, never the active TeraBox account, bind it.
             val category=route?.category?:"kyora"
             return NexusSavedOriginal.registered(context,registry,owner.item(),hash,row.bytes,
-                NexusSavedOriginal.Reservation(route?.accountScope,category,route?.destination),outbox={queue.value})
+                NexusSavedOriginal.Reservation(route?.accountScope,category,route?.destination,route?.folderObject,
+                    route?.folderObject?.let{owner.item()?.locationId}),outbox={queue.value})
           }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
           catch(cancel:android.os.OperationCanceledException){throw cancel}
           catch(_:Exception){return NexusSavedOriginal.unavailable}

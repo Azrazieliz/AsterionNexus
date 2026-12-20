@@ -215,7 +215,7 @@ internal class GalleryTransferJournal private constructor(
         require(committed&&route.originKey==NexusOriginalStore.sourceKey(source))
         val saved=checkNotNull(json(record))
         require(receipt(saved)==received)
-        val admission=NexusOriginalStore.galleryIntakeBinding(route.originKey,route.category,route.accountScope,route.destination)
+        val admission=NexusOriginalStore.galleryIntakeBinding(route.originKey,route.category,route.accountScope,route.destination,route.folderObject)
         require(!saved.has("intake")||saved.optString("intake")==admission){"Retained download destination changed"}
         if(!saved.has("intake"))atomic(record,saved.put("intake",admission))
         check()

@@ -727,9 +727,13 @@ object SourceIndexPanel {
      */
     internal fun details(a:Activity,item:IndexedItem){
         if (AdaptiveProviderActions.isItem(item.kind)) {
-            val outcome = runCatching { AdaptiveProviderActions.acquire(a, item.source, item.url, item.title) }
-            Toast.makeText(a, outcome.getOrElse { it.message ?: "Original could not be queued" },
-                Toast.LENGTH_LONG).show()
+            thread(name="asterion-selected-provider-original"){
+                val message=try{AdaptiveProviderActions.acquire(a.applicationContext,item.source,item.url,item.title)}
+                    catch(problem:Exception){com.asterion.nexus.NexusOriginalAdmission.failure(problem).detail}
+                a.runOnUiThread{
+                    if(!a.isDestroyed&&!a.isFinishing)Toast.makeText(a,message,Toast.LENGTH_LONG).show()
+                }
+            }
             return
         }
         if(AdultGalleryActions.isAlbum(item.source,item.url)){
