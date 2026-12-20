@@ -94,9 +94,13 @@ if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-
 
 # Independent live qualification uses a published NASA photograph and the
 # same adaptive catalog, selected-original transfer, and readback as Nexus.
+live_exit=0
 timeout --signal=TERM --kill-after=10s 180s adb shell am instrument -w -r \
   -e nexus_live_adaptive true com.asterion.nexus.testphone1111.test/com.azrael.pixivdumpsync.DeviceTransferSimulation \
-  | tee nexus-android-live-adaptive.txt
-if ! grep -F 'AST_SIM: ADAPTIVE_PUBLIC_ORIGINAL_REOPENED_OK' nexus-android-live-adaptive.txt; then
-    grep -E 'AST_SIM: ADAPTIVE_PUBLIC_ORIGINAL_EXTERNAL_HTTP_[0-9]+' nexus-android-live-adaptive.txt
-fi
+  > nexus-android-live-adaptive.txt 2>&1 || live_exit=$?
+cat nexus-android-live-adaptive.txt
+live_gate_exit=0
+python3 -B scripts/nexus_live_acquisition_gate.py nexus-android-live-adaptive.txt "$live_exit" \
+  > nexus-android-live-adaptive-result.json || live_gate_exit=$?
+cat nexus-android-live-adaptive-result.json
+exit "$live_gate_exit"
