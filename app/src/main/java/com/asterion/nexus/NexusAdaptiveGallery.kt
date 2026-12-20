@@ -9,6 +9,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -244,6 +248,22 @@ internal fun <T> NexusAdaptiveGallery(
     var anchorKey by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
     var anchorOffset by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableIntStateOf(0)}
     val requestAnchorPage by rememberUpdatedState(onMissingAnchor)
+    var ownerMoved by remember(list,anchorScope){mutableStateOf(false)}
+    val ownerScroll=remember(list,anchorScope){
+        object:NestedScrollConnection{
+            override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+                if(!ownerMoved&&NexusGalleryScrollPriority.ownerMoved(source==NestedScrollSource.UserInput,consumed.y)){
+                    // The old exact anchor may still be several pages away.
+                    // A real owner scroll supersedes that outstanding jump,
+                    // not the current item chosen when the scroll settles.
+                    ownerMoved=true
+                    anchorKey=null
+                    anchorOffset=0
+                }
+                return Offset.Zero
+            }
+        }
+    }
     LaunchedEffect(list,layout,anchorScope){
         snapshotFlow{pending.isNotEmpty()&&!touching&&!list.isScrollInProgress}.collectLatest{idle->
             if(!idle)return@collectLatest
@@ -254,7 +274,7 @@ internal fun <T> NexusAdaptiveGallery(
             if(corrected!==layout){
                 layout.rows.getOrNull(list.firstVisibleItemIndex)?.let{row->
                     // Never replace an outstanding cold-restore key with page one.
-                    if(anchorKey==null||anchorKey in layout.keys){
+                    if(!ownerMoved&&(anchorKey==null||anchorKey in layout.keys)){
                         anchorKey=layout.keys[row.start]
                         anchorOffset=list.firstVisibleItemScrollOffset
                     }
@@ -264,9 +284,9 @@ internal fun <T> NexusAdaptiveGallery(
             }
         }
     }
-    LaunchedEffect(list,rows,keys,entriesComplete,restoreCanPage,anchorScope){
+    LaunchedEffect(list,rows,keys,entriesComplete,restoreCanPage,anchorScope,ownerMoved,touching,pinching){
         val prior=anchorKey
-        if(prior!=null&&(!touching||pinching)&&!list.isScrollInProgress){
+        if(prior!=null&&NexusGalleryScrollPriority.mayRestore(ownerMoved,touching,pinching,list.isScrollInProgress)){
             val row=NexusGalleryRows.anchorRow(keys,rows,prior)
             if(row>=0){
                 if(row!=list.firstVisibleItemIndex||anchorOffset!=list.firstVisibleItemScrollOffset)
@@ -283,10 +303,20 @@ internal fun <T> NexusAdaptiveGallery(
                 anchorOffset=0
             }
         }
-        snapshotFlow{list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset}.collect{position->
-            rows.getOrNull(position.first)?.let{
-                anchorKey=keys[it.start]
+        snapshotFlow{
+            val missing=anchorKey?.let{it !in layout.keys}==true
+            if(!NexusGalleryScrollPriority.mayRecord(ownerMoved,missing,touching,list.isScrollInProgress))
+                return@snapshotFlow null
+            val index=list.firstVisibleItemIndex
+            val key=rows.getOrNull(index)?.let{keys.getOrNull(it.start)}?:return@snapshotFlow null
+            if(list.layoutInfo.visibleItemsInfo.none{it.index==index&&it.key=="row:"+key})
+                return@snapshotFlow null
+            key to list.firstVisibleItemScrollOffset
+        }.collect{position->
+            if(position!=null){
+                anchorKey=position.first
                 anchorOffset=position.second
+                ownerMoved=false
             }
         }
     }
@@ -346,7 +376,7 @@ internal fun <T> NexusAdaptiveGallery(
     }
     BoxWithConstraints(modifier.fillMaxWidth()){
         val width=maxWidth
-        LazyColumn(state=list,modifier=Modifier.fillMaxSize().pointerInput(Unit){
+        LazyColumn(state=list,modifier=Modifier.fillMaxSize().nestedScroll(ownerScroll).pointerInput(Unit){
             awaitEachGesture{
                 awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 touching=true
