@@ -508,9 +508,65 @@ internal object NexusIntegratedResults {
         val id=if(record.has("audioWork"))audioId(pin,record)else UUID.randomUUID().toString()
         retainStream(c,pin,source,record,"wav","audio/wav",audioTitle("E06",record),signal,id,project)
     }
-    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null){
-        require(pin.kind=="integrated"&&pin.profile=="E03")
-        retainStream(c,pin,source,record,"glb","model/gltf-binary","Stereo surface · "+record.getInt("triangles")+" triangles",signal,project=project)
+    private fun surfaceOwner(c:Context,pin:NexusPrivateReviewSource.Binding,work:NexusSurfacePublication.Work){
+        require(pin.kind=="integrated"&&pin.profile=="E03"&&p.uuid.matches(work.id)&&
+            work.namespace==pin.namespace&&work.revision==pin.revision&&work.producer==pin.sha)
+        NexusIntegratedExecutables.retained(c,pin)
+    }
+
+    private fun surfaceReceipt(directory:File,work:NexusSurfacePublication.Work,maximum:Long):Saved{
+        val meta=File(directory,"receipt.json")
+        require(directory.canonicalFile==directory&&meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
+        val row=JSONObject(meta.readText())
+        NexusSurfacePublication.receipt(work,row,maximum)
+        return readFiles(row,work.id).single()
+    }
+
+    /** The stereo observation journal owns this operation's lock. Only a
+     * sealed receipt can recover an interrupted publish; a loose GLB can't. */
+    fun recoverSurface(c:Context,pin:NexusPrivateReviewSource.Binding,work:NexusSurfacePublication.Work,
+                       maximum:Long,signal:CancellationSignal):Saved?{
+        signal.throwIfCanceled()
+        surfaceOwner(c,pin,work)
+        val base=root(c)
+        val pending=File(base,"pending-${work.id}")
+        val result=File(base,work.id)
+        if(!result.exists()&&File(pending,"receipt.json").exists()){
+            surfaceReceipt(pending,work,maximum)
+            recover(c,work.id,signal)
+            require(result.isDirectory){"The completed surface could not be recovered. The original stage was kept."}
+        }
+        if(!result.exists())return null
+        val expected=surfaceReceipt(result,work,maximum)
+        val (saved,file)=resolve(c,uri(c,expected))
+        require(saved==expected)
+        verify(file,saved,signal)
+        signal.throwIfCanceled()
+        return saved
+    }
+
+    fun retainSurface(c:Context,pin:NexusPrivateReviewSource.Binding,work:NexusSurfacePublication.Work,
+                      source:File,sourceSha:String,record:JSONObject,maximum:Long,signal:CancellationSignal):Saved{
+        surfaceOwner(c,pin,work)
+        val limit=NexusSurfacePublication.record(work,record)
+        val base=File(c.noBackupFilesDir.canonicalFile,"nexus-stereo/${work.digest}")
+        require(p.sha.matches(sourceSha)&&base.canonicalFile==base&&source.parentFile==base&&
+            source.canonicalFile==source&&source.name=="surface.glb"&&source.isFile&&
+            source.length() in 28..minOf(limit,maximum))
+        recoverSurface(c,pin,work,maximum,signal)?.let{return it}
+        val pending=File(root(c),"pending-${work.id}")
+        if(pending.exists()){
+            // A stopped copy has no completed proof. Retire only known,
+            // private scratch names after a new exact GLB is ready.
+            require(pending.canonicalFile==pending&&pending.isDirectory)
+            val pieces=checkNotNull(pending.listFiles())
+            require(pieces.all{it.canonicalFile==it&&it.isFile&&it.name in setOf(NexusSurfacePublication.FILE,"receipt.pending")})
+            signal.throwIfCanceled()
+            require(pieces.all{it.delete()}&&pending.delete()){"Could not retire the incomplete private surface copy."}
+        }
+        retainStream(c,pin,source,record,"glb",NexusSurfacePublication.MIME,
+            "Stereo surface · "+record.getInt("triangles")+" triangles",signal,work.id,work.project,expectedStreamSha=sourceSha)
+        return checkNotNull(recoverSurface(c,pin,work,maximum,signal)){"The retained surface receipt could not be reopened."}
     }
     /** Direct immutable lookup. Do not enumerate unrelated results (or expose
      * their private native records) when resolving a project revision. */
@@ -716,8 +772,10 @@ internal object NexusIntegratedResults {
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
                              suffix:String,mime:String,title:String,signal:CancellationSignal?=null,
-                             id:String=UUID.randomUUID().toString(),project:String?=null){
+                             id:String=UUID.randomUUID().toString(),project:String?=null,expectedStreamSha:String?=null){
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
+        if(expectedStreamSha!=null)require(pin.profile=="E03"&&mime==NexusSurfacePublication.MIME&&
+            p.sha.matches(expectedStreamSha)&&record.has("surfaceWork"))
         NexusIntegratedExecutables.retained(c,pin)
         require(p.uuid.matches(id))
         val dir=File(root(c),"pending-$id")
@@ -827,6 +885,7 @@ internal object NexusIntegratedResults {
             if(isCanvas)require(sha==record.getString("encodedSha256")){"The completed PNG changed during retention"}
             if(isAudio)require(sha==record.getString("waveSha256")){"The exact completed WAV changed during retention"}
             if(isAnimation)require(sha==record.getString("encodedApngSha256")){"The exact completed APNG changed during retention"}
+            if(expectedStreamSha!=null)require(sha==expectedStreamSha){"The exact completed GLB changed during retention"}
             signal?.throwIfCanceled()
             publishStreamReceipt(c,pin,dir,id,target,record,title,mime,sha,project)
         }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}
@@ -895,6 +954,13 @@ internal object NexusIntegratedResults {
                 require(row.getString("schema")=="nexus.generated-content/1"&&row.getString("id")==id&&
                     row.getString("profile") in NexusIntegratedExecutables.profiles)
                 val files=row.getJSONArray("files");require(files.length() in 1..256)
+                val native=row.optJSONObject("nativeResult")
+                if(row.getString("profile")=="E03"&&native?.has("surfaceWork")==true){
+                    val pin=NexusIntegratedExecutables.retainedBinding(c,"E03",row.getString("executableSha256"))
+                    val work=NexusSurfacePublication.workFromCompleted(pin.namespace,pin.revision,pin.sha,row.getString("project"),native)
+                    require(work.id==id)
+                    NexusSurfacePublication.receipt(work,row,0xffff_ffffL)
+                }
                 val retained=if(row.has("retention"))row.getJSONObject("retention")else null
                 val maximum=if(retained!=null){
                     require(retained.getString("schema")=="nexus.edition-output/1")

@@ -657,6 +657,7 @@ internal fun NexusCloudMediaPane(
     // Keep the unresolved selection until the owner reviews or clears it.
     val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
+        if(selectionState.restoring)return
         handoff.cancel()
         requestChrome()
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
@@ -666,6 +667,7 @@ internal fun NexusCloudMediaPane(
     var failedQueue by remember(directoryKey,query,selectedKeys){mutableStateOf<Pair<CloudMedia,Long>?>(null)}
     DisposableEffect(directoryKey,query){onDispose{handoff.cancel()}}
     fun open(item: CloudMedia,position:Long=-1L) {
+        if(selectionState.restoring)return
         handoff.cancel()
         failedQueue=null
         if(selectedKeys.isNotEmpty()){
@@ -709,6 +711,7 @@ internal fun NexusCloudMediaPane(
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
     fun details(item: CloudMedia) {
+        if(selectionState.restoring)return
         handoff.cancel()
         val expected=listOf(item.version)
         NexusFileDetails.showCloud(activity,item.uri,item.mime,item.name){
@@ -717,7 +720,7 @@ internal fun NexusCloudMediaPane(
         }
     }
 
-    BackHandler(enabled=selectedKeys.isNotEmpty()){selectedKeys=emptyList()}
+    BackHandler(enabled=selectionState.active){selectedKeys=emptyList()}
 
     // Keep the directory/grid composed beneath the viewer, including scroll
     // position, original account scopes and the live metadata page cursor.
@@ -745,13 +748,18 @@ internal fun NexusCloudMediaPane(
         // Keep a finger on the same row when a scroll hides the floating
         // controls. Media stays edge-to-edge. Account/retry buttons must
         // remain reachable independently of the overlay's visibility.
-        val canFloat=selectedKeys.isEmpty()&&accounts.isNotEmpty()
+        val canFloat=!selectionState.active&&accounts.isNotEmpty()
         val folderTools=canFloat&&LocalNexusChromeVisible.current
         val hasQueueAction=failedQueue!=null||preparingQueue!=null
         val statusInset=if(!canFloat||hasQueueAction)0.dp else if(failed)152.dp else 104.dp
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)){
-            if(selectedKeys.isNotEmpty()){
+            if(selectionState.restoring){
+                NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
+                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){
+                    selectedKeys=emptyList()
+                }
+            }else if(selectedKeys.isNotEmpty()){
                 val exact=selectedItems.size==selectedKeys.size
                 val organize=NexusSelectionAction("Organize",exact&&browse.available&&
                     selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true}){
@@ -867,7 +875,7 @@ internal fun NexusCloudMediaPane(
                             selected=item.version in selectedLookup,
                             onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope,item.objectId.toLongOrNull()) else open(item)},
                             onSelect={toggle(item)},
-                            onDetails=if(item.folder)null else ({details(item)}))
+                            onDetails=if(item.folder||selectionState.restoring)null else ({details(item)}))
                     }
                     if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
                     if(hasMore&&!busy)item{TextButton(onClick=::more,modifier=Modifier.fillMaxWidth()){

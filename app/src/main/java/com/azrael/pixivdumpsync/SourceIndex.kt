@@ -1785,10 +1785,14 @@ internal object SourceIndexParser {
             listOf(".mp3",".flac",".m4a",".wav",".ogg",".opus").any{path.endsWith(it)}->"audio"
             listOf(".mp4",".m4v",".webm",".mkv",".mov").any{path.endsWith(it)}->"video"
             listOf(".png",".jpg",".jpeg",".webp",".gif",".avif").any{path.endsWith(it)}->"image"
+            (area=="COMICS"||area.isEmpty())&&path.endsWith(".cbz")->"archive"
             listOf(".zip",".7z",".rar").any{path.endsWith(it)}->"archive"
             else->area.lowercase(Locale.ROOT)
         }
     }
+
+    private fun comicArchiveName(path:String):Boolean=
+        path.endsWith(".zip",true)||path.endsWith(".cbz",true)
 
     private fun plainName(name:String)=name.length in 3..180&&name==name.trim()&&
         !name.startsWith('.')&&".." !in name&&name.none{it in "/\\:*?\"<>|#"}&&AsterionSearchHub.publicDraft(name)
@@ -1845,9 +1849,9 @@ internal object SourceIndexParser {
             stem=stem.substring(0,Character.offsetByCodePoints(stem,stem.length,-1))
         return stem+suffix
     }
-    /** Exact original formats for auto-acquisition. Never pass page metadata or
+    /** Exact original formats for queue admission. Never pass page metadata or
      * thumbnails to a generic download: native provider adapters resolve those.
-     * Books remain EPUB-only; comics remain ZIP-only; videos use VideoFlow.
+     * Books remain EPUB-only; comics use ZIP/CBZ; videos use VideoFlow.
      */
     internal fun autoOriginal(item:IndexedItem):Boolean=!item.reviewCurrentPost&&when(item.area){
         "BOOKS"->(item.kind=="epub"&&
@@ -1855,7 +1859,7 @@ internal object SourceIndexParser {
                 item.publisherBook?.let{it.name==publisherBookName(item)}==true)) ||
             (item.kind=="books" && NovelEpubParser.supportedSeries(item.url))
         "COMICS"->(item.kind=="archive" &&
-            (runCatching{URI(item.url).path.endsWith(".zip",true)}.getOrDefault(false)||
+            (runCatching{comicArchiveName(URI(item.url).path.orEmpty())}.getOrDefault(false)||
                 item.publisherBook?.let{it.name==publisherBookName(item)}==true)) ||
             (item.kind=="comics" && (NhentaiChapters.isGallery(item.url) ||
                 MangaDexChapters.isSeries(item.url)))
@@ -1966,7 +1970,7 @@ internal object SourceIndexParser {
             val url=link.absUrl("href").substringBefore('#')
             if(!safe(url)||!sameSite(base,url)||junk.containsMatchIn(url))continue
             val path=URI(url).path.orEmpty()
-            val direct=media.containsMatchIn(url)
+            val direct=media.containsMatchIn(url)||area=="COMICS"&&path.endsWith(".cbz",true)
             val knownVideo=area in setOf("ADULT","HENTAI","VIDEOS","CREATORS") &&
                 com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url)
             val detail=path.count{it=='/'}>=2 || path.endsWith(".html") ||
@@ -2066,7 +2070,7 @@ internal object SourceIndexParser {
             val allowed=when(source.area){
                 "BOOKS"->type=="epub"
                 "COMICS"->type=="archive" &&
-                    (path.endsWith(".zip") || opaque&&named.orEmpty().endsWith(".zip",ignoreCase=true))
+                    (comicArchiveName(path)||opaque&&named.orEmpty().endsWith(".zip",ignoreCase=true))
                 "GAMES"->type in setOf("apk","archive")
                 "ASSETS"->type in setOf("model","archive")
                 "STUDIO","MMD","LIVE2D","ANIMATION"->type in

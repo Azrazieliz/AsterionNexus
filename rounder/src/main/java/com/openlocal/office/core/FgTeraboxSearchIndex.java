@@ -711,10 +711,18 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final String reason;
         public final long revision;
         public final boolean continuationReady;
-        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision,boolean continuationReady){
+        /** Epoch deadline for deferred work. Zero means no timed continuation. */
+        public final long retryAtMs;
+        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision,boolean continuationReady,long retryAtMs){
             this.generation=generation;this.complete=complete;this.reason=reason;this.revision=revision;
-            this.continuationReady=continuationReady;
+            this.continuationReady=continuationReady;this.retryAtMs=retryAtMs;
         }
+    }
+    static long catalogueRetryNotBefore(boolean complete,boolean needsSession,long pendingCount,
+            long pageRetryAt,long accountRetryAt,long providerRetryAt){
+        if(complete||needsSession)return 0L;
+        if(pendingCount<=0)return providerRetryAt;
+        return Math.max(Math.max(pageRetryAt,accountRetryAt),providerRetryAt);
     }
     private static String safeCatalogFailure(Exception error){
         if(error instanceof FgDirectoryFailure.UnavailablePage||error instanceof FgTeraboxClient.MetadataFailure||
@@ -732,7 +740,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
         java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
         boolean acquired=lease.tryLock(200,TimeUnit.MILLISECONDS);
-        boolean finished=false;
+        boolean needsSession=false;
+        long providerRetryAt=0L;
         String reason="Cloud catalogue scan is still in progress";
         try{
             cloud.requireScope(scope);
@@ -740,11 +749,17 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 try{
                     // Avoid blocking automatic recognition on the complete
                     // account scan. The provider cursor persists at each page.
-                    finished=scan(scope,false,keepGoing,24,SystemClock.elapsedRealtime()+12_000L);
+                    scan(scope,false,keepGoing,24,SystemClock.elapsedRealtime()+12_000L);
                 }catch(Exception error){
                     if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||
                             error instanceof InterruptedException)throw error;
                     cloud.requireScope(scope);
+                    if(error instanceof FgProviderRateGate.RateLimitedException)
+                        providerRetryAt=((FgProviderRateGate.RateLimitedException)error).retryAtMs;
+                    if(error instanceof FgTeraboxClient.MetadataFailure){
+                        FgTeraboxClient.MetadataFailure denied=(FgTeraboxClient.MetadataFailure)error;
+                        needsSession=denied.sessionExpired&&"directory listing".equals(denied.operation);
+                    }
                     reason=safeCatalogFailure(error);
                     SQLiteDatabase db=getWritableDatabase();
                     db.execSQL("INSERT OR IGNORE INTO accounts(scope,error) VALUES(?,?)",new Object[]{scope,reason});
@@ -756,14 +771,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
                 throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             State current=state(getReadableDatabase(),scope);
-            int generation=current.building>0?current.building:current.active;
-            boolean complete=current.completedAt>0&&current.active>0&&current.building==0&&current.error.isEmpty();
+            PreviewFrontier frontier=artworkIntakeFrontier(current);
+            boolean complete=frontier.complete;
             if(!complete&&!current.error.isEmpty())reason=current.error;
             PendingStatus pending=pendingStatus(getReadableDatabase(),scope,current.building);
             long now=System.currentTimeMillis();
-            boolean continuationReady=!complete&&acquired&&pending.count>0&&
-                pending.nextRetry<=now&&current.scanRetryAt<=now;
-            return new ArtworkCatalogSlice(generation,complete,complete?"":reason,current.intakeRevision,continuationReady);
+            long retryAt=catalogueRetryNotBefore(complete,needsSession,pending.count,
+                pending.nextRetry,current.scanRetryAt,providerRetryAt);
+            boolean continuationReady=!complete&&!needsSession&&acquired&&pending.count>0&&retryAt<=now;
+            return new ArtworkCatalogSlice(frontier.generation,complete,complete?"":reason,frontier.revision,
+                continuationReady,retryAt>now?retryAt:0L);
         }finally{if(acquired)lease.unlock();}
     }
     /** Read a single actual retained catalogue revision. This does not call
@@ -960,12 +977,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try(Cursor rows=getReadableDatabase().rawQuery(
             "SELECT path,name,parent,size,modified,fs_id,checksum,intake_revision,0 AS removed FROM objects "+
             "WHERE scope=? AND generation=? AND kind='image' AND folder=0 AND size>0 "+
-            "AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
+            "AND intake_revision>=? AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
             "UNION ALL SELECT path,name,parent,size,modified,fs_id,checksum,removal_revision AS intake_revision,1 AS removed FROM removed_objects "+
             "WHERE scope=? AND generation=? AND kind='image' AND size>0 "+
-            "AND (removal_revision>? OR (removal_revision=? AND path>?)) "+
+            "AND removal_revision>=? AND (removal_revision>? OR (removal_revision=? AND path>?)) "+
             "ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
-            new String[]{scope,gen,seq,seq,path,scope,gen,seq,seq,path,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            new String[]{scope,gen,seq,seq,seq,path,scope,gen,seq,seq,seq,path,Integer.toString(Math.max(1,Math.min(256,limit)))})){
             while(rows.moveToNext())result.add(new ArtworkMetadata(rows));
         }
         cloud.requireScope(scope);
@@ -1107,7 +1124,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 android.util.Log.w("FG_CLOUD_SEARCH","Query rejected: "+e.getClass().getSimpleName());
                 try{if(listener!=null)listener.onSearch(new JSONObject().put("token",request)
                     .put("scope",boundScope==null?scope:boundScope).put("items",new JSONArray())
-                    .put("error","Index query unavailable. Retry this source.").toString());}
+                    .put("offset",Math.max(0,offset))
+                    .put("error","Index query unavailable. Retry this page.").toString());}
                 catch(Exception ignored){}
             }
         });
@@ -1466,6 +1484,20 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         int gen=s.active>0?s.active:s.building;
         return new PreviewFrontier(gen,s.intakeRevision,s.completedAt>0&&s.building==0&&s.error.isEmpty());
     }
+    // Core consumes the building generation first, unlike retained previews.
+    private static PreviewFrontier artworkIntakeFrontier(State s){
+        return new PreviewFrontier(s.building>0?s.building:s.active,s.intakeRevision,
+                s.completedAt>0&&s.active>0&&s.building==0&&s.error.isEmpty());
+    }
+    /** The same metadata-only frontier that the Core importer consumes. */
+    public PreviewFrontier artworkIntakeFrontier()throws java.io.IOException{
+        String scope=connectedScope();
+        cloud.requireScope(scope);
+        PreviewFrontier result=artworkIntakeFrontier(state(getReadableDatabase(),scope));
+        cloud.requireScope(scope);
+        return result;
+    }
+
     private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')";
     public java.util.List<PreviewItem> previewDeltaPage(String folder,int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);

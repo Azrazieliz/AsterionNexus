@@ -26,6 +26,51 @@ object NexusArtworkCatalogBridge {
             else NexusCloudIdentity.openForAnalysis(app,imageId,uri)
         }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
+        StandaloneRuntime.installNexusArtworkCatalogAdvanceProbe { keepGoing -> hasCommittedDelta(app, keepGoing) }
+    }
+
+    /** Compare the persisted, scoped host frontier with Core's intake
+     * watermark. Observation cannot connect accounts, scan, or read originals. */
+    private fun hasCommittedDelta(context: Context, keepGoing: () -> Boolean): Boolean {
+        fun current() = keepGoing() && !Thread.currentThread().isInterrupted
+        fun <T> observe(block: () -> T): T? = try {
+            block()
+        } catch (failure: Exception) {
+            if (!current() || failure is InterruptedException || failure is InterruptedIOException ||
+                failure is java.util.concurrent.CancellationException) throw failure
+            null // An unavailable account is not evidence that a different one changed.
+        }
+        if (!current()) return false
+        val accounts = observe { FgTeraboxClient.checkedAccounts(context) } ?: return false
+        val store = StandaloneRuntime.nexusArtworkCatalogStore()
+        for (account in accounts) {
+            if (!current()) return false
+            val advanced = observe {
+                val client = FgTeraboxClient.forScope(context, account.scope)
+                FgTeraboxSearchIndex(context, client, account.scope, null).use { index ->
+                    val frontier = index.artworkIntakeFrontier()
+                    if (frontier.generation <= 0) return@use false
+                    val saved = store.stableDeltaProbe(account.scope, frontier.generation, frontier.revision)
+                        ?: return@use false // Intake never grants saved catalogue authorization.
+                    if (saved.cursor.revision > frontier.revision) return@use false
+                    val changed = if (frontier.complete) saved.finalizationPending else {
+                        // This catalogue clock covers non-artwork edits too. Only an
+                        // actual upsert/removal after the exact revision AND path can
+                        // wake an incomplete intake, not merely complete=0.
+                        index.artworkMetadataChangesPage(frontier.generation,
+                            saved.cursor.revision, saved.cursor.path, 1)
+                            .firstOrNull()?.revision?.let { it <= frontier.revision } == true
+                    }
+                    if (!changed || !current()) return@use false
+                    val after = index.artworkIntakeFrontier()
+                    client.requireScope(account.scope)
+                    after.generation == frontier.generation && after.revision >= frontier.revision &&
+                        (!frontier.complete || after.complete)
+                }
+            }
+            if (advanced == true && current()) return true
+        }
+        return false
     }
 
     /** An unreadable saved account is not a disconnect. Apply the definite

@@ -17,6 +17,8 @@ class NexusLibraryInventoryJob:JobService(){
         private const val JOB=0x4e4c4931
         private const val CONTINUE_A=0x4e4c4932
         private const val CONTINUE_B=0x4e4c4933
+        private const val DEADLINE="catalogueRetryAtEpochMs"
+        private val running=ConcurrentHashMap<Int,AtomicBoolean>()
         /** Install maintenance once. A cold UI launch never enumerates
          * a provider or replaces an existing inventory. */
         @JvmStatic fun ensureMaintenance(c:Context){
@@ -34,24 +36,30 @@ class NexusLibraryInventoryJob:JobService(){
                 "RESOURCE","Retained catalogue maintenance could not be scheduled")
             return true
         }
-        internal fun scheduleContinuation(c:Context,active:Int=-1){
+        @Synchronized internal fun scheduleContinuation(c:Context,active:Int=-1,requestedAt:Long=0){
             val scheduler=c.getSystemService(JobScheduler::class.java)
-            val next=if(active==CONTINUE_A)CONTINUE_B else CONTINUE_A
-            if(listOf(CONTINUE_A,CONTINUE_B).any{it!=active&&scheduler.getPendingJob(it)!=null})return
+            val now=System.currentTimeMillis()
+            val deadline=NexusInventoryWakePolicy.notBefore(now,requestedAt)
+            val inactive=listOf(CONTINUE_A,CONTINUE_B).filter{it!=active&&!running.containsKey(it)}
+                .map{id->id to scheduler.getPendingJob(id)?.extras?.getLong(DEADLINE)}
+            val next=NexusInventoryWakePolicy.slot(inactive,deadline)?:return
+            val extras=android.os.PersistableBundle().apply{putLong(DEADLINE,deadline)}
             val job=JobInfo.Builder(next,ComponentName(c,NexusLibraryInventoryJob::class.java))
-                .setPersisted(true).setRequiresStorageNotLow(true).setMinimumLatency(15_000L).build()
+                .setPersisted(true).setRequiresStorageNotLow(true).setExtras(extras)
+                .setMinimumLatency(deadline-now).build()
             NexusCorpusProtocol.require(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS,
                 "RESOURCE","Catalogue continuation could not be scheduled")
         }
     }
     private val worker=Executors.newSingleThreadExecutor()
-    private val running=ConcurrentHashMap<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
         val token=AtomicBoolean();running.put(params.jobId,token)?.set(true)
         worker.execute{
             try{
-                if(!token.get()&&NexusLibraryInventory.maintain(applicationContext){token.get()}&&!token.get())
-                    scheduleContinuation(applicationContext,params.jobId)
+                if(!token.get()){
+                    val wakeAt=NexusLibraryInventory.maintain(applicationContext){token.get()}
+                    if(wakeAt!=null&&!token.get())scheduleContinuation(applicationContext,params.jobId,wakeAt)
+                }
             }catch(_:Exception){
                 // The periodic job and retained source cursors remain the
                 // durable recovery path if a one-shot dispatch fails.
@@ -63,5 +71,10 @@ class NexusLibraryInventoryJob:JobService(){
         return true
     }
     override fun onStopJob(params:JobParameters):Boolean{running.remove(params.jobId)?.set(true);return true}
-    override fun onDestroy(){running.values.forEach{it.set(true)};worker.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){
+        running.values.forEach{it.set(true)}
+        running.clear()
+        worker.shutdownNow()
+        super.onDestroy()
+    }
 }

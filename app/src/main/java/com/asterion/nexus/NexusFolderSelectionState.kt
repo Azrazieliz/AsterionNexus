@@ -120,15 +120,20 @@ internal data class NexusSelectionRecord(
     val revision:String=UUID.randomUUID().toString(),
     val keys:List<String> = emptyList(),
     val pending:Int=0
-)
+){
+    /** Even an empty choice supersedes a pending disk read. Keep the
+     * folder's cache slot but issue a fresh revision for the new choice. */
+    fun replaceKeys(next:List<String>):NexusSelectionRecord =
+        if(pending==0&&keys==next)this else NexusSelectionRecord(slot=slot,keys=next)
+}
 
 internal class NexusFolderSelectionState(private val state:MutableState<NexusSelectionRecord>){
     val restoring get()=state.value.pending>0
+    val active get()=restoring||state.value.keys.isNotEmpty()
     val menuKey get()=state.value.revision
     operator fun getValue(owner:Any?,property:KProperty<*>)=state.value.keys
     operator fun setValue(owner:Any?,property:KProperty<*>,keys:List<String>){
-        val old=state.value
-        if(old.keys!=keys)state.value=NexusSelectionRecord(slot=old.slot,keys=keys)
+        state.value=state.value.replaceKeys(keys)
     }
 }
 

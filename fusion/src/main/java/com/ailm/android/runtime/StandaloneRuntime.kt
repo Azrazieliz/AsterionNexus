@@ -43,6 +43,7 @@ object StandaloneRuntime {
     data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String,val automationGeneration:Long?=null)
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
     @Volatile private var nexusArtworkCatalogPreparation: ((() -> Boolean) -> Map<String, Any>)? = null
+    @Volatile private var nexusArtworkCatalogAdvanceProbe: ((() -> Boolean) -> Boolean)? = null
 
     @Volatile private var nexusOriginalReader: ((Int, Uri) -> java.io.InputStream?)? = null
 
@@ -52,6 +53,16 @@ object StandaloneRuntime {
 
     fun installNexusArtworkCatalogPreparation(preparer: (() -> Boolean) -> Map<String, Any>) {
         nexusArtworkCatalogPreparation = preparer
+    }
+
+    fun installNexusArtworkCatalogAdvanceProbe(probe: (() -> Boolean) -> Boolean) {
+        nexusArtworkCatalogAdvanceProbe = probe
+    }
+
+    internal fun hasCommittedNexusArtworkDelta(expectedGeneration: Long): Boolean {
+        val probe = nexusArtworkCatalogAdvanceProbe ?: return false
+        fun current() = automationRunIsCurrent(expectedGeneration) && !Thread.currentThread().isInterrupted
+        return current() && probe(::current) && current()
     }
 
     /** Host catalogue metadata is reconciled before the Core candidate count;

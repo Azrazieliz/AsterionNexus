@@ -32,7 +32,6 @@ import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import kotlinx.coroutines.delay
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Never downgrade a search result to a path + size URI. Complete
@@ -118,6 +117,8 @@ internal class ScopedFolderSearch(
     private var observedCount = -1L
     private var catalogueGeneration = 0
     private var catalogueRevision = -1L
+    private val pageFence=NexusCloudSearchPageFence(account.scope)
+    private fun snapshot()=NexusCloudSearchPageFence.Snapshot(catalogueGeneration,catalogueRevision)
     private var queryFailure by mutableStateOf("")
     private val queryFailed get()=queryFailure.isNotEmpty()
     var observedScope by mutableStateOf<String?>(null)
@@ -156,6 +157,7 @@ internal class ScopedFolderSearch(
     fun search(value: String) {
         if(closed||!stillAuthorized())return
         snapshotRetry=false
+        pageFence.clear()
         if (value != term) { rows = emptyList(); observedScope = null }
         term = value
         next = 0
@@ -178,12 +180,48 @@ internal class ScopedFolderSearch(
             "Audio"->"nexus_audio"
             else->"all"
         }
-        index.search(term, indexedKind, offset, ++generation,order,filter.name,filter.minimum,filter.maximum)
+        val ticket=pageFence.begin(++generation,offset,snapshot())
+        try{index.search(term,indexedKind,offset,ticket.token,order,filter.name,filter.minimum,filter.maximum)}
+        catch(_:Exception){
+            pageFence.receive(account.scope,ticket.token,offset)?.let{failPage(it,"Index query could not start. Retry this page.")}
+        }
     }
 
+    val canPage get()=hasMore&&!loading&&!catalogueChanged&&!queryFailed
+
     fun more() {
-        if (catalogueChanged && !loading) search(term)
-        else if (hasMore && !loading) request(next)
+        if(canPage)request(next)
+    }
+
+    fun retryResults(){
+        if(closed||loading||!stillAuthorized())return
+        val offset=pageFence.retryOffset(snapshot())
+        when{
+            catalogueChanged->search(term)
+            offset!=null->request(offset)
+            queryFailed->search(term) // The old offset can no longer be proved.
+            else->refreshCatalogue()
+        }
+    }
+
+    private fun failPage(ticket:NexusCloudSearchPageFence.Ticket,reason:String){
+        pageFence.fail(ticket)
+        loading=false
+        queryFailure=reason
+        unavailable=true
+        refreshPending=false
+        // Earlier pages remain useful in relevance view, but a failed page
+        // cannot certify a complete ordered frontier.
+        observedScope=null
+    }
+
+    private fun catalogueReplaced(){
+        pageFence.clear()
+        catalogueChanged=true
+        hasMore=false
+        refreshPending=false
+        queryFailure="Catalogue changed · update results"
+        unavailable=true
     }
 
     fun refreshCatalogue() {
@@ -203,6 +241,7 @@ internal class ScopedFolderSearch(
             return true
         } catch (_:java.io.IOException) {
             ++generation
+            pageFence.clear()
             accessLost=true
             observedScope=null
             rows=emptyList()
@@ -225,30 +264,37 @@ internal class ScopedFolderSearch(
     override fun onSearch(response: String) {
         val result = runCatching { JSONObject(response) }.getOrNull() ?: return
         main.post {
-            if (closed || result.optInt("token") != generation || result.optString("scope") != account.scope) return@post
-            if (!stillAuthorized()) return@post
+            if(closed)return@post
+            val ticket=pageFence.receive(result.optString("scope"),result.optInt("token",-1),
+                result.optInt("offset",-1))?:return@post
+            if(!stillAuthorized())return@post
             loading = false
             // A query exception is not evidence that the background scan
             // finished. Preserve the last known catalogue state.
             coverage=coverage.update(result)
             if(result.optBoolean("catalogue_changed")){
-                if(!snapshotRetry){
-                    snapshotRetry=true
-                    request(0)
-                    return@post
-                }
-                catalogueChanged=true
-                hasMore=false
+                if(ticket.offset==0&&!snapshotRetry){snapshotRetry=true;request(0);return@post}
+                catalogueReplaced()
+                return@post
             }
             if (result.has("building")) building = result.optBoolean("building")
             observedCount = result.optLong("indexed", observedCount)
-            val validPage=result.has("hasMore")&&result.optJSONArray("items")!=null
-            queryFailure=if(validPage)"" else result.optString("error").ifBlank{"Index query failed. Retry this source."}
-            if(validPage)scannerWarning=result.optString("error") else observedScope=null
             if(result.has("blocked_pages"))blockedPages=result.optLong("blocked_pages")
             if(result.has("pending_pages"))pendingPages=result.optLong("pending_pages")
-            unavailable=queryFailed||(problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry")))
-            val items = result.optJSONArray("items") ?: JSONArray()
+            val items=result.optJSONArray("items")
+            if(!result.has("hasMore")||items==null||items.length()==0&&result.optBoolean("hasMore")){
+                failPage(ticket,result.optString("error").ifBlank{"Index query failed. Retry this page."})
+                return@post
+            }
+            val page=ticket.offset
+            val actual=NexusCloudSearchPageFence.Snapshot(result.optInt("generation",-1),result.optLong("intake_revision",-1L))
+            if(!ticket.acceptsSnapshot(actual)||catalogueChanged&&page>0){
+                catalogueReplaced()
+                return@post
+            }
+            queryFailure=""
+            scannerWarning=result.optString("error")
+            unavailable=problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry"))
             val incoming = buildList {
                 for (i in 0 until items.length()) {
                     val item = items.optJSONObject(i) ?: continue
@@ -264,28 +310,10 @@ internal class ScopedFolderSearch(
                             item.optInt("listingPage",-1),FgCloudRevision.checksum(item.optString("md5"))))
                 }
             }
-            if (queryFailed) {
-                // A failed query must not erase usable results. If the
-                // scanner failed but this query succeeded, the active snapshot
-                // is still usable and must be displayed with the warning.
-                refreshPending = false
-                return@post
-            }
-            val page = result.optInt("offset")
-            val revision = result.optInt("generation")
-            val metadataRevision=result.optLong("intake_revision",-1L)
             snapshotRetry=false
-            if (page > 0 && (catalogueGeneration != revision||
-                    (metadataRevision>=0&&catalogueRevision>=0&&metadataRevision!=catalogueRevision))) {
-                catalogueChanged = false
-                next = 0
-                emptyPages = 0
-                request(0)
-                return@post
-            }
             if (page == 0) {
-                catalogueGeneration = revision
-                catalogueRevision=metadataRevision
+                catalogueGeneration=actual.generation
+                catalogueRevision=actual.revision
                 catalogueChanged = false
             }
             observedScope=account.scope
@@ -327,9 +355,12 @@ internal class ScopedFolderSearch(
             building = state
             observedCount = count
             unavailable=queryFailed||(problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry")))
-            if (changed && next > 96 && revision > 0 &&
-                (revision!=catalogueGeneration||mutableVisible)) catalogueChanged = true
-            if (changed && term.isNotBlank() && !queryFailed && next <= 96) {
+            val replaced=revision!=catalogueGeneration||mutableVisible&&metadataRevision!=catalogueRevision
+            if(revision>0&&replaced&&(next>96||queryFailed&&next>0)){
+                catalogueChanged=true
+                hasMore=false
+            }
+            if (changed && term.isNotBlank() && !catalogueChanged && !queryFailed && next <= 96) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 // Progress events must not supersede each in-flight search token.
                 // Coalesce updates while querying and refresh at build completion.
@@ -342,6 +373,7 @@ internal class ScopedFolderSearch(
 
     override fun close() {
         closed = true
+        pageFence.clear()
         index.close()
     }
 }
@@ -404,7 +436,7 @@ internal fun NexusFolderSearch(
         else if(searches.size==1)available else NexusFolderViewPolicy.ordered(available,order,globalOrderReady,
             {it.name},{it.modified},{it.size},{it.key},{it.directory})
     LaunchedEffect(order,searches.flatMap{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
-        if(order!="Relevance"&&searches.size>1)searches.filter{it.hasMore&&!it.loading&&it.observedScope==it.account.scope&&!it.catalogueChanged}.forEach(ScopedFolderSearch::more)
+        if(order!="Relevance"&&searches.size>1)searches.filter{it.canPage&&it.observedScope==it.account.scope}.forEach(ScopedFolderSearch::more)
     }
     val selectionTasks=key(query,searches){rememberCoroutineScope()}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -429,7 +461,7 @@ internal fun NexusFolderSearch(
         if(searches.size!=selectedAccounts.size)connectionRetry++
         else {
             val affected=searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
-            affected.ifEmpty{searches}.forEach(ScopedFolderSearch::refreshCatalogue)
+            affected.ifEmpty{searches}.forEach(ScopedFolderSearch::retryResults)
         }
     }
     var options by remember { mutableStateOf(false) }
@@ -479,7 +511,7 @@ internal fun NexusFolderSearch(
                         if(search in affected)Text(search.problem.ifBlank{"Catalogue changed; refresh results"},
                             color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(enabled=!search.loading,onClick={search.refreshCatalogue()}){
+                    TextButton(enabled=!search.loading,onClick={if(search in affected)search.retryResults() else search.refreshCatalogue()}){
                         Text(if(search in affected)"Retry" else "Refresh")
                     }
                 }
@@ -492,7 +524,7 @@ internal fun NexusFolderSearch(
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
-            if(searches.any{it.hasMore&&!it.loading})TextButton(onClick={searches.forEach(ScopedFolderSearch::more)}){
+            if(searches.any{it.canPage})TextButton(onClick={searches.forEach(ScopedFolderSearch::more)}){
                 Text("Load more results")
             }
             Spacer(Modifier.height(64.dp))
@@ -516,7 +548,7 @@ internal fun NexusFolderSearch(
             }
         }
         val onVisible:(Int)->Unit={position->
-            if(position>=0&&position>=results.size-6)searches.filter{it.hasMore&&!it.loading}.forEach(ScopedFolderSearch::more)
+            if(position>=0&&position>=results.size-6)searches.filter{it.canPage}.forEach(ScopedFolderSearch::more)
         }
         if(category=="Videos"&&results.none{it.directory}){
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->

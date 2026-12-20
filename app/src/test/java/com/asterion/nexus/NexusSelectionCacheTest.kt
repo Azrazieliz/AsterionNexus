@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusSelectionCacheTest {
+    @Test fun clearingBeforeTheCachedSelectionIsReadInvalidatesThatRestore(){
+        val observed=NexusSelectionRecord(slot="same folder",revision="pending read",pending=130)
+        assertTrue(observed.keys.isEmpty())
+        val cleared=observed.replaceKeys(emptyList())
+        assertNotSame(observed,cleared) // A late worker's identity comparison must fail.
+        assertNotEquals(observed.revision,cleared.revision)
+        assertEquals(observed.slot,cleared.slot)
+        assertEquals(0,cleared.pending)
+        assertTrue(cleared.keys.isEmpty())
+        assertSame(cleared,cleared.replaceKeys(emptyList()))
+        val next=observed.replaceKeys(listOf("later choice"))
+        assertEquals(listOf("later choice"),next.keys)
+        assertEquals(0,next.pending)
+        assertNotEquals(observed.revision,next.revision)
+    }
+
     @Test fun exactOrderedRevisionsSurviveWithoutEnteringBinder(){
         val keys=(5000 downTo 1).map{"account/folder/本📚:$it"}+"x".repeat(70000)
         val contents=ByteArrayOutputStream().also{NexusSelectionCache.encode(it,"v1","current",keys)}.toByteArray()

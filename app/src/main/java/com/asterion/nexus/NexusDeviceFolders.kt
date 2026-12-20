@@ -529,8 +529,8 @@ internal fun NexusDeviceFolders(
             // Select is also a visible single-tap entry. Before a first
             // choice, no default item is picked and no operation is possible.
             var picking by rememberSaveable(folderStateKey,query,viewFilter){mutableStateOf(false)}
-            val selecting=picking||selected.isNotEmpty()||selectionState.restoring
-            BackHandler(enabled=picking||selected.isNotEmpty()){picking=false;selected=emptyList()}
+            val selecting=picking||selectionState.active
+            BackHandler(enabled=selecting){picking=false;selected=emptyList()}
             val physicalPath=remember(names){names.joinToString("/",prefix="/")}
             val folderGrant=grants.getValue(tree)
             val spool=remember(tree,id,refresh,folderStateKey){
@@ -748,8 +748,12 @@ internal fun NexusDeviceFolders(
                     }
                 }
             }
-            if(selectionState.restoring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            else if(!selecting)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),
+            if(selectionState.restoring){
+                NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
+                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){
+                    picking=false;selected=emptyList()
+                }
+            }else if(!selecting)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 // Keep the folder controls in layout, never on top of the
                 // first tile or its menu. They do not follow viewer timeout.

@@ -407,10 +407,18 @@ class LibraryAutomationWorker(
             val beforeCatalog = StandaloneRuntime.automationCheckpoint()
             var catalogueContinuation=false
             var catalogueHold=""
+            suspend fun committedCatalogueDelta(): Boolean {
+                // A catalogue update is not recovered source access.
+                if (AutomationSourcePolicy.waitingReason(StandaloneRuntime.automationProgress()) != null)
+                    return false
+                return runInterruptible(Dispatchers.IO) {
+                    StandaloneRuntime.hasCommittedNexusArtworkDelta(generation)
+                }
+            }
             // Each bounded continuation can advance an incomplete source
             // catalogue while the already indexed image work keeps running.
             // Provider/page and Core delta cursors prevent repeated prefix work.
-            if (beforeCatalog["catalog_prepared"] != true) {
+            if (beforeCatalog["catalog_prepared"] != true || committedCatalogueDelta()) {
                 val current = StandaloneRuntime.automationProgress()
                 fun catalogStatus(message: String): Boolean = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation, status = "queued",
@@ -587,7 +595,7 @@ class LibraryAutomationWorker(
                 return Result.success()
             }
 
-            fun finishRun(): Result {
+            suspend fun finishRun(): Result {
                 if (outage.isNotEmpty()) return waitForSource(outage)
                 val cataloguePrepared = StandaloneRuntime.automationCheckpoint()["catalog_prepared"] == true
                 if(!cataloguePrepared&&catalogueContinuation){
@@ -604,6 +612,15 @@ class LibraryAutomationWorker(
                 // or failed-only run. Never allocate the remaining ID set.
                 val originalTotal = total
                 if (cataloguePrepared) {
+                    // Fusion's suffix alone cannot observe newly committed
+                    // host rows. Admit a bounded intake in this same scope
+                    // before calling it a completed pass.
+                    if (committedCatalogueDelta()) {
+                        if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
+                        if (continuePass(generation, forceAll))
+                            status("queued", "New Library metadata is ready. Continuing from saved progress.")
+                        return Result.success()
+                    }
                     // An empty batch and an equal tally are not a durable
                     // end: a commit may add an eligible row just after paging.
                     // Recount the exact suffix before retiring this run's scope.

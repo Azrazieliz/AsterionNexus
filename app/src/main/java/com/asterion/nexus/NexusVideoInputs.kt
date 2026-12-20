@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.net.Uri
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -96,6 +97,21 @@ object NexusVideoInputs{
         check(target.delete()){"Damaged temporary source could not be removed"}
         return null
     }
+    /** Confirm what was selected, not what now occupies an old path.
+     * This preflight does not contact TeraBox or allocate a working file. */
+    internal fun selectedCloudUri(uri:Uri,identity:String):Uri {
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        val version=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        if(version==null){
+            check(identity!=uri.toString()){
+                "Refresh the TeraBox folder and choose this video again. The selection has no exact revision."
+            }
+            return NexusPlaybackHistory.boundCloudUri(uri,NexusPlaybackHistory.Binding("cloud",identity))
+        }
+        NexusPlaybackHistory.selectedCloud(file.scope,file.path,file.size,version,uri.toString(),identity,null)
+        return uri
+    }
+
     /** Intake the selected cloud revision directly into the editor working
      * session. The former verify/discard/download/hash sequence read every
      * episode twice over the network and then again from storage. */
@@ -103,15 +119,10 @@ object NexusVideoInputs{
         stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item=locked{
         cancelled()
         check(!stop()&&mime.startsWith("video/")){"Video preparation cancelled"}
-        val remote=NexusCloudIdentity.selected(context,uri)
-        val selectedItem=NexusFileOpen.PlaybackItem(uri,mime,title,identity)
-        val selectedRevision=if(identity!=uri.toString()){
-            NexusPlaybackHistory.bind(context,selectedItem,identity)
-                ?:error("Selected episode revision cannot be established")
-        }else null
+        val selected=selectedCloudUri(uri,identity)
+        val remote=NexusCloudIdentity.selected(context,selected)
         fun checkSelection(){
-            check(!stop()&&NexusCloudIdentity.selected(context,uri)==remote){"Selected episode changed"}
-            if(selectedRevision!=null)NexusPlaybackHistory.bind(context,selectedItem,selectedRevision.identity())
+            check(!stop()&&NexusCloudIdentity.selected(context,selected)==remote){"Selected episode changed"}
         }
         val registry=NexusRegistry(context)
         val folder=folder(context)
@@ -130,7 +141,7 @@ object NexusVideoInputs{
         try{
             progress(0,remote.bytes)
             val item=FileOutputStream(part).use{output->
-                NexusCloudIdentity.verifySelectedTo(context,uri,title,mime,remote,output,stop,progress)
+                NexusCloudIdentity.verifySelectedTo(context,selected,title,mime,remote,output,stop,progress)
                     .also{output.fd.sync()}
             }
             cancelled();checkSelection()
