@@ -71,9 +71,12 @@ internal object NexusDownloadStaging {
         require(request.staged&&!request.uploadScope.isNullOrBlank()&&length>0L)
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         NexusBookOutputPolicy.requireInputName(request.folder,request.name)
-        var mime = if(extension=="avif")"image/avif"
-            else com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
-                ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+        var mime=when(extension){
+            "avif"->"image/avif"
+            "webp"->"image/webp"
+            else->com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
+                ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?:"application/octet-stream"
+        }
         // The downloaded file is already a private staging object. Verify
         // the pinned descriptor directly; never copy it to a second catalog.
         val file=java.io.File("/proc/self/fd/"+descriptor.fd)

@@ -817,8 +817,8 @@ object UnifiedDownloadsUi {
             if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
             val chooseDestination=cachedReceipt=="SELECT_DESTINATION"
             val checkRelease=cachedReceipt=="CLEANUP_RETRY"
-            val readRetry=item.status==DownloadManager.STATUS_SUCCESSFUL&&cachedReceipt=="READ_RETRY"
-            val storageRetry=item.status==DownloadManager.STATUS_SUCCESSFUL&&cachedReceipt=="STORAGE_RETRY"
+            val readRetry=cachedReceipt=="READ_RETRY"
+            val storageRetry=cachedReceipt=="STORAGE_RETRY"
             val awaitingPublication=item.job.requiresPublication && !checkRelease &&
                 item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt !in setOf("INVALID","STORAGE_RETRY","SELECT_DESTINATION","READ_RETRY")
             val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
@@ -845,9 +845,8 @@ object UnifiedDownloadsUi {
                 else->receipt?.valid==true
             }
             val state=when {
-                chooseDestination||checkRelease -> State.HELD
+                chooseDestination||checkRelease||storageRetry||readRetry -> State.HELD
                 item.status==DownloadManager.STATUS_FAILED -> State.FAILED
-                storageRetry||readRetry -> State.HELD
                 awaitingPublication -> State.QUEUED
                 item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     validReceipt -> State.DONE
@@ -903,7 +902,9 @@ object UnifiedDownloadsUi {
                         State.FAILED,State.HELD->{
                             if(chooseDestination)DirectDownloadRetry.chooseDestination(a,item.job.id)
                             else kotlin.concurrent.thread(name="nexus-review-android-retry"){
-                                val requested=runCatching{DirectDownloadRetry.retryNow(a.applicationContext,item.job.id)}.getOrDefault(false)
+                                val requested=runCatching{
+                                    DirectDownloadRetry.retryNow(a.applicationContext,item.job.id,localOnly=readRetry||storageRetry)
+                                }.getOrDefault(false)
                                 a.runOnUiThread{
                                     if(!a.isFinishing&&!a.isDestroyed){
                                         val message=when{
@@ -1336,12 +1337,12 @@ object UnifiedDownloadsUi {
                 val receipt=OriginalReceiptState.get(a,item.job.id)
                 when{
                     receipt in setOf("STAGED","DISMISSED")->null
-                    receipt in setOf("SELECT_DESTINATION","CLEANUP_RETRY")->"HELD"
+                    receipt in setOf("SELECT_DESTINATION","CLEANUP_RETRY")||
+                        DirectRetryPolicy.retainsReceivedOriginal(receipt)->"HELD"
                     item.status==DownloadManager.STATUS_FAILED->"FAILED"
                     item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
                     item.status==DownloadManager.STATUS_PAUSED->"HELD"
                     item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="INVALID"->"FAILED"
-                    item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="STORAGE_RETRY"->"HELD"
                     item.status==DownloadManager.STATUS_SUCCESSFUL&&item.job.requiresPublication->"QUEUED"
                     item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="VERIFIED"->{
                         if(!recheckStorage)"DONE" else{

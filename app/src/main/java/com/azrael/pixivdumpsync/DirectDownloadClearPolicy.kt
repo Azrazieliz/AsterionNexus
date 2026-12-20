@@ -6,6 +6,7 @@ import android.app.DownloadManager
  * queued, validly saved or paused original. Clearing is not file deletion. */
 internal object DirectDownloadClearPolicy {
     fun mayAcknowledge(status:Int,receipt:String):Boolean =
-        status==DownloadManager.STATUS_FAILED ||
-            (status==DownloadManager.STATUS_SUCCESSFUL && receipt=="INVALID")
+        !DirectRetryPolicy.retainsReceivedOriginal(receipt) &&
+            (status==DownloadManager.STATUS_FAILED ||
+                (status==DownloadManager.STATUS_SUCCESSFUL && receipt=="INVALID"))
 }

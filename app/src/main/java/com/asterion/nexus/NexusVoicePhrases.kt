@@ -146,42 +146,36 @@ internal object NexusVoicePhrases {
                     require(NexusPhoneBudget.spendable(dir)>=additional+(if(oneCopy)0L else next)+(16L shl 20)){
                         "Keep this phrase journal and free space for both WAVs and the recovery reserve."
                     }
-                    val pcm=if(prior!=null){
+                    fun separate(rendered:JSONObject):JSONArray {
+                        val samples=rendered.getJSONArray("pcm24")
+                        require(samples.length()==words)
+                        rendered.remove("pcm24")
+                        rendered.put("previous",chain).put("request",requestId).put("offset",offset).put("startFrame",firstFrame)
+                        return samples
+                    }
+                    val check=signal::throwIfCanceled
+                    if(prior!=null){
                         require(prior.getString("request")==requestId&&prior.getString("previous")==chain&&
                             prior.getLong("offset")==offset&&prior.getInt("startFrame")==firstFrame)
-                        null
-                    }else{
-                        val samples=record.getJSONArray("pcm24")
-                        require(samples.length()==words)
-                        record.remove("pcm24")
-                        record.put("previous",chain).put("request",requestId).put("offset",offset).put("startFrame",firstFrame)
-                        samples
-                    }
-                    // The hash covers the pause bytes as well as the actual
-                    // interleaved PCM. The byte order and checkpoint digests
-                    // are identical to the earlier whole-phrase encoding.
-                    val hash=MessageDigest.getInstance("SHA-256")
-                    out.seek(offset)
-                    var at=0L
-                    while(at<silence+words){
-                        signal.throwIfCanceled()
-                        val take=minOf((block.size/3).toLong(),silence+words-at).toInt()
-                        val bytes=3*take
-                        if(pcm==null)out.readFully(block,0,bytes) else{
-                            for(i in 0 until take){
-                                val source=at+i-silence
-                                val x=if(source<0)0 else pcm.getInt(source.toInt())
-                                require(x in -8388608..8388607)
-                                for(k in 0..2)block[3*i+k]=(x shr (8*k)).toByte()
+                        val expected=prior.getString("pcmDigest")
+                        require(p.sha.matches(expected))
+                        if(NexusVoicePhraseAudio.diskDigest(out,offset,next,block,check)!=expected){
+                            progress("Restoring phrase ${index+1} from its original native render")
+                            route?.check(c)
+                            NexusPhoneBudget.ready(c,signal)
+                            val restored=invoke(request)
+                            val samples=separate(restored)
+                            require(p.same(restored.put("pcmDigest",expected),prior)){
+                                "This phrase no longer matches its checkpoint. The original progress was kept."
                             }
-                            out.write(block,0,bytes)
+                            NexusVoicePhraseAudio.restore(out,offset,next,silence,samples,block,expected,check){
+                                route?.check(c)
+                            }
                         }
-                        hash.update(block,0,bytes)
-                        at+=take
+                    }else{
+                        val pcm=separate(record)
+                        record.put("pcmDigest",NexusVoicePhraseAudio.write(out,offset,next,silence,pcm,block,check))
                     }
-                    require(out.filePointer==next)
-                    val digest=p.hex(hash.digest())
-                    if(prior==null)record.put("pcmDigest",digest)else require(record.getString("pcmDigest")==digest){"A completed phrase changed on disk"}
                     val bytes=p.utf8(record.toString())
                     recordBytes+=bytes.size
                     require(bytes.size<=1024*1024&&recordBytes<=6L*1024*1024){"Split this work to fit the retained timeline allowance"}
@@ -194,6 +188,7 @@ internal object NexusVoicePhrases {
                     chain=p.digest(record);records.put(record)
                     offset=next;frames=lastFrame
                 }
+                signal.throwIfCanceled()
                 out.setLength(offset);out.seek(0)
                 out.write(NexusArrangement.header(frames,rate,channels));out.fd.sync()
             }

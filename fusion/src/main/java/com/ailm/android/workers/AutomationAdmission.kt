@@ -60,7 +60,15 @@ internal object AutomationAdmission {
         val state = previous["automation_status"].toString()
         if (pausedOnly && state != "paused") return@withAutomationAdmission Outcome.SUPERSEDED
         val saved = StandaloneRuntime.automationCheckpoint()
-        if (pausedOnly) check(saved["retained_worker_scope"] == true) {
+        val exact = AutomationStartPolicy.savedPageScope(saved)
+        if (automatic && AutomationStartPolicy.retainsExistingPage(state) && !exact) {
+            if (active) return@withAutomationAdmission Outcome.ACTIVE
+            // A legacy active worker may still carry proof for its initial
+            // page. Without it, automatic recovery must not guess a scope.
+            if (state != "paused") StandaloneRuntime.holdUnverifiedAutomationScope(expected)
+            return@withAutomationAdmission Outcome.DISABLED
+        }
+        if (pausedOnly) check(exact) {
             "The saved Core selection is incomplete. No new pass was started."
         }
         // A missing Android job is not a new Library pass. Recreating the
@@ -78,6 +86,9 @@ internal object AutomationAdmission {
             AutomationStartPolicy.BackgroundPlan(!plan.resume || plan.retryPending, plan.forceAll, plan.failedOnly)
         }
         if (pausedOnly) check(!policy.resetCheckpoint) { "The saved Core selection cannot be resumed." }
+        if (!policy.resetCheckpoint) check(exact) {
+            "The saved Core selection cannot be verified. Choose an explicit new pass instead."
+        }
         if (active) {
             if (automatic || state in setOf("queued", "running", "pausing")) {
                 return@withAutomationAdmission Outcome.ACTIVE
@@ -155,10 +166,7 @@ internal object AutomationAdmission {
         if (!AutomationStartPolicy.canRestoreWorker(generation, status, saved,
                 StandaloneRuntime.automationPauseRequested(), active = false))
             return Outcome.SUPERSEDED
-        check(saved["retained_worker_scope"] == true) {
-            "The saved Core selection is incomplete. No new pass was started."
-        }
-        // Also checks that the independent keyset does not precede the main cursor.
+        // The exact saved suffix must still be readable as a keyset.
         AutomationSourcePolicy.cursor(saved)
         val reason = AutomationSourcePolicy.waitingReason(status)
         val sourceDelay = if (reason == null) 0L else {

@@ -16,7 +16,7 @@ class AutomationStartPolicyTest {
     }
 
     private fun saved(cursor: Int = 0, forceAll: Boolean = false, failedOnly: Boolean = false) =
-        mapOf<String, Any>("checkpoint_present" to true, "cursor_id" to cursor,
+        mapOf<String, Any>("checkpoint_present" to true, "retained_worker_scope" to true, "cursor_id" to cursor,
             "force_all" to forceAll, "failed_only" to failedOnly)
 
     @Test fun missingWorkHasToBeConfirmedForTheExactPendingGeneration() {
@@ -34,6 +34,33 @@ class AutomationStartPolicyTest {
         assertEquals(false, allowed(checkpoint = saved(forceAll = true, failedOnly = true)))
         for (status in listOf("stopped", "pausing", "paused", "failed", "completed", "idle"))
             assertEquals(false, allowed(status))
+    }
+
+    @Test fun automaticRestartNeverInfersUnknownScopeFromDisplayDefaults() {
+        val damaged = saved(cursor = 17) + ("retained_worker_scope" to false)
+        val missing = saved() - "checkpoint_present"
+        val wrongType = saved() + ("cursor_id" to 0L)
+        for (status in listOf("queued", "running", "paused", "failed", "blocked", "interrupted")) {
+            for (checkpoint in listOf(damaged, missing, wrongType, saved() - "failed_only")) {
+                assertEquals(false, AutomationStartPolicy.savedPageScope(checkpoint))
+                assertEquals(null, AutomationStartPolicy.backgroundPlan(status, false, checkpoint))
+            }
+        }
+        assertEquals(AutomationStartPolicy.BackgroundPlan(false, false, true),
+            AutomationStartPolicy.backgroundPlan("interrupted", false, saved(cursor = 17, failedOnly = true)))
+        assertEquals(AutomationStartPolicy.BackgroundPlan(true, false, false),
+            AutomationStartPolicy.backgroundPlan("completed", false, damaged))
+    }
+
+    @Test fun legacyBootstrapRequiresPristineEvidenceAndTheMatchingPhysicalRequest() {
+        val savedFlags = mapOf<String, Any>("checkpoint_present" to false,
+            "legacy_initial_scope" to true, "force_all" to false, "failed_only" to true)
+        assertEquals(true, AutomationStartPolicy.legacyInitialPage(savedFlags, false))
+        for (hint in listOf(null, "false", true))
+            assertEquals(false, AutomationStartPolicy.legacyInitialPage(savedFlags, hint))
+        assertEquals(false, AutomationStartPolicy.legacyInitialPage(savedFlags - "failed_only", false))
+        assertEquals(false, AutomationStartPolicy.legacyInitialPage(savedFlags + ("legacy_initial_scope" to false), false))
+        assertEquals(false, AutomationStartPolicy.legacyInitialPage(savedFlags + ("checkpoint_present" to true), false))
     }
 
     @Test fun explicitResumeBeforeFirstItemPreservesForceAll() {

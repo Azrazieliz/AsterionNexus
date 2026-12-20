@@ -1533,10 +1533,23 @@ internal object NexusCreatorTraining {
 
     /** At most one authenticated native slice. No legacy in-memory fallback. */
     internal fun advanceLibraryComponent(c: Context, request: JSONObject, signal: CancellationSignal,
-                                         stillApproved: () -> Unit, progress: (String) -> Unit): JSONObject {
+                                         stillApproved: () -> Unit, beforeNewSlice:()->Unit,
+                                         progress: (String) -> Unit): JSONObject {
         check(availableLibraryComponent())
         require(request.getString("profile") in setOf("E01", "E02"))
-        return runComponent(c, request, signal, stillApproved, progress, oneStoredSlice = true)
+        return runComponent(c,request,signal,stillApproved,progress,oneStoredSlice=true,beforeNewSlice=beforeNewSlice)
+    }
+
+    /** Storage routing only. The caller still checks lineage, the exact
+     * request/owner/digests, evaluation exclusions and native proof before
+     * confirming a staged frame. Invalid retained work never starts fresh. */
+    internal fun <T> libraryPhase(staged:T?,checkRetained:()->Unit,reserveNew:()->Unit,compute:()->T):T{
+        if(staged!=null){
+            checkRetained()
+            return staged
+        }
+        reserveNew()
+        return compute()
     }
 
     private fun sameLibraryComponent(stored: JSONObject, incoming: JSONObject, signal: CancellationSignal) {
@@ -1563,12 +1576,20 @@ internal object NexusCreatorTraining {
         runComponent(c, request, signal, beforeSlice, progress, oneStoredSlice = false)
 
     private fun runComponent(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
-                             progress: (String) -> Unit, oneStoredSlice: Boolean): JSONObject {
+                             progress: (String) -> Unit, oneStoredSlice: Boolean,
+                             beforeNewSlice:(()->Unit)?=null): JSONObject {
         val id = request.getString("job")
         val canStore = storedAvailable()
-        require(!oneStoredSlice || canStore)
+        require(!oneStoredSlice||(canStore&&beforeNewSlice!=null))
         if (oneStoredSlice) beforeSlice()
-        if(canStore)NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,NexusCreatorSpans.approvedMaximum(request),signal)
+        val maximum=if(canStore)NexusCreatorSpans.approvedMaximum(request) else 0L
+        val base=c.noBackupFilesDir.canonicalFile
+        if(canStore&&!oneStoredSlice)NexusCreatorSpans.admit(base,id,maximum,signal)
+        fun checkRetained(){NexusCreatorSpans.verifyRetained(base,id,maximum,signal)}
+        fun reserveNew(){
+            checkNotNull(beforeNewSlice)()
+            beforeSlice() // Capacity accounting may have outlasted the exact live approval.
+        }
         val journal = Journal(c, id,signal=signal)
         signal.throwIfCanceled()
         if (journal.head() == null) {
@@ -1576,11 +1597,13 @@ internal object NexusCreatorTraining {
             if (orphan != null) {
                 require(sameSelection(orphan.json(), request))
                 if (oneStoredSlice) {
+                    checkRetained()
                     sameLibraryComponent(orphan.json(),request,signal)
                     beforeSlice()
                 }
                 journal.commit(0, orphan)
             } else {
+                if(oneStoredSlice)reserveNew()
                 val selected = if (canStore) NexusCreatorSpans(journal.spans).stage(request, signal::throwIfCanceled)
                     else request
                 val raw = p.utf8(p.canonical(selected))
@@ -1611,13 +1634,16 @@ internal object NexusCreatorTraining {
         while (step < until && android.os.SystemClock.elapsedRealtime() < deadline) {
             signal.throwIfCanceled()
             beforeSlice()
-            progress("Private component study · step " + step + "/" + STEPS)
             val next = step + SLICE
             val pending = journal.staged(next)
-            val bytes = pending?.raw ?: if (stored) {
-                method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key,
-                    journal.spans, NexusCreatorSpans.maximum(approved)) as ByteArray
-            } else method.invoke(null, raw, head.request.proof, previous?.raw, previous?.proof, key) as ByteArray
+            progress(if(oneStoredSlice&&pending!=null)"Private component study · step ${next}/${STEPS} · confirming saved checkpoint"
+                else "Private component study · step ${step}/${STEPS}")
+            fun runNative():ByteArray=if(stored)
+                method.invoke(null,raw,head.request.proof,previous?.raw,previous?.proof,key,
+                    journal.spans,NexusCreatorSpans.maximum(approved)) as ByteArray
+                else method.invoke(null,raw,head.request.proof,previous?.raw,previous?.proof,key) as ByteArray
+            val bytes=if(oneStoredSlice)libraryPhase(pending?.raw,::checkRetained,::reserveNew,::runNative)
+                else pending?.raw?:runNative()
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             beforeSlice()

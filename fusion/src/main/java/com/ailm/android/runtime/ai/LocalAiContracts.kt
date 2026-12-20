@@ -328,6 +328,14 @@ data class AiTaskRecord(
     }
 }
 
+/** A native timeout is a completed attempt only after the journal stamps it.
+ * A pending retry or an unknown status must not borrow a completion stamp. */
+internal fun isAiTaskSettled(status: String, finishedAtMs: Long): Boolean = when (status) {
+    "succeeded", "failed", "cancelled", "paused", "invalid", "unsupported", "resource_exhaustion" -> true
+    "timeout" -> finishedAtMs > 0L
+    else -> false
+}
+
 data class AiCacheEntry(
     val cacheKey: String,
     val modelId: String,

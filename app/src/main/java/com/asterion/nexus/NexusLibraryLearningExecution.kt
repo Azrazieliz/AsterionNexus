@@ -210,9 +210,9 @@ internal object NexusLibraryLearningExecution {
                             signal.throwIfCanceled()
                         }
                         stillApproved()
-                        NexusPhoneBudget.beforeSlice(c, signal, id, maximum)
                         NexusNativeHost.initialize(c)
-                        NexusCreatorTraining.advanceLibraryComponent(c, request, signal, ::stillApproved, progress)
+                        NexusCreatorTraining.advanceLibraryComponent(c,request,signal,::stillApproved,
+                            {NexusPhoneBudget.beforeSlice(c,signal,id,maximum)},progress)
                         val result = checkNotNull(checkpoint(c, approved, id, binding, signal))
                         require(result.step == (previous?.step ?: 0) + NexusCreatorCurriculum.CHECKPOINT &&
                             (previous == null || result.requestSha256 == previous.requestSha256))

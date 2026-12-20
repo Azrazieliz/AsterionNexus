@@ -91,8 +91,9 @@ import kotlinx.coroutines.*
             withContext(Dispatchers.Default){
                 val mixClock=movie?.let{
                     require(stop>begin){"Choose a longer section for sound playback"}
-                    val offset=checkNotNull(saved).record.getJSONObject("movie").getLong("audioOffset")
-                    NexusAnimationMixClock(it,offset+begin*4,rate,stop-begin)
+                    val track=checkNotNull(saved).record.getJSONObject("movie")
+                    val pcm=NexusAnimationPreviewPcm(begin,stop-begin,track.getLong("audioOffset"),track.getLong("audioFrames"))
+                    NexusAnimationMixClock(it,pcm,rate)
                 }
                 mixClock.use{mix->
                   coroutineScope{
@@ -103,39 +104,48 @@ import kotlinx.coroutines.*
                         signal.throwIfCanceled()
                         val rgba=reader.next()
                         if(n<start||n>=end)return@repeat
-                        if(n==start&&pass==0){
-                            origin=SystemClock.elapsedRealtime()
-                            if(mix!=null){
-                                check(!com.openlocal.office.core.FgApplicationAudio.muted(app)){
-                                    "Unmute Nexus before previewing this take with sound."
-                                }
-                                ensureActive();signal.throwIfCanceled()
-                                mix.play();launch{mix.stream()}
-                            }
-                        }
-                        val due=origin+(pass.toLong()*clock.count+n-start)*1000L/clock.fps
+                        val first=n==start&&pass==0
+                        val ordinal=pass.toLong()*(end-start)+n-start
+                        val due=origin+NexusAnimationPreviewPcm.milliseconds(ordinal,clock.fps)
                         val now=SystemClock.elapsedRealtime()
                         // Drop presentation frames only. Every stored frame
                         // is still decoded and verified, including the tail.
-                        if(mix!=null){
+                        if(mix!=null&&!first){
                             val position=mix.await(E04Cue.tick(n,clock.fps,rate)-begin)
                             if(n>start&&n+1<end&&position>=E04Cue.tick(n+1,clock.fps,rate)-begin)return@repeat
-                        }else if(n>start&&n+1<end&&now>due+1000L/clock.fps)return@repeat
+                        }else if(mix==null&&!first&&n>start&&n+1<end&&
+                            now>=origin+NexusAnimationPreviewPcm.milliseconds(ordinal+1L,clock.fps,true))return@repeat
                         val pixels=IntArray(rgba.size/4){i->
                             val j=i*4
                             ((rgba[j+3].toInt() and 255) shl 24) or ((rgba[j].toInt() and 255) shl 16) or
                                 ((rgba[j+1].toInt() and 255) shl 8) or (rgba[j+2].toInt() and 255)
                         }
                         val frame=Bitmap.createBitmap(pixels,clock.w,clock.h,Bitmap.Config.ARGB_8888)
-                        if(mix==null)delay((due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                        if(first)mix?.prepare(signal::throwIfCanceled)
+                        if(!first&&mix==null)delay((due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
                         withContext(Dispatchers.Main){
+                            if(first){
+                                signal.throwIfCanceled()
+                                if(mix!=null){
+                                    check(!com.openlocal.office.core.FgApplicationAudio.muted(app)){
+                                        "Unmute Nexus before previewing this take with sound."
+                                    }
+                                    mix.play()
+                                }
+                                origin=SystemClock.elapsedRealtime()
+                            }
                             picture=frame
                             message="Frame ${n+1} / ${clock.count} · ${clock.w} × ${clock.h} · ${clock.fps} fps"
                             shown++
                         }
+                        if(first&&mix!=null)launch{mix.stream(signal::throwIfCanceled)}
                     }
                     reader.finish()
-                    mix?.finish()
+                    }
+                    if(mix!=null)mix.finish() else{
+                        // The last frame owns its full authored interval.
+                        val endMillis=NexusAnimationPreviewPcm.milliseconds(passes.toLong()*(end-start),clock.fps,true)
+                        delay((origin+endMillis-SystemClock.elapsedRealtime()).coerceAtLeast(0L))
                     }
                   }
                 }

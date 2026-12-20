@@ -903,9 +903,15 @@ private fun NexusHome(
             .putString("downloading_context",downloadingContext).putString("astra_context",astraContext).apply()
     }
     val workspaceStates=rememberSaveableStateHolder()
-    var showMore by rememberSaveable { mutableStateOf(false) }
-     var showTools by remember{mutableStateOf(false)}
-    var toolGroup by remember{mutableStateOf("")}
+    // A window recreation is not a navigation. Keep an open popup and its
+    // submenu only in the same workspace and account presentation.
+    val (sectionsOpen,viewOptionsOpen,viewOptionsPage)=key(section,cloudAccountScope,category){
+        Triple(rememberSaveable{mutableStateOf(false)},
+            rememberSaveable{mutableStateOf(false)},rememberSaveable{mutableStateOf("")})
+    }
+    var showMore by sectionsOpen
+    var showTools by viewOptionsOpen
+    var toolGroup by viewOptionsPage
     var chromeVisible by remember{mutableStateOf(true)}
     var afterMovement by remember{mutableStateOf(false)}
     // Only the idle timer observes these. Starting a press must not force a
@@ -1081,7 +1087,7 @@ private fun NexusHome(
             }
         }
     }
-    LaunchedEffect(section){requestChrome();showMore=false;showTools=false;toolGroup=""}
+    LaunchedEffect(section){requestChrome()}
     LaunchedEffect(showSearch,section,searchSession){
         if(searchSession&&!librarySearch)onShowSearch(false)
         if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome()}

@@ -178,7 +178,7 @@ object DirectDownloadRetry {
                     // unrelated completions. Preserve this job for the next pass.
                     running=true
                 }
-            }else if(status==DownloadManager.STATUS_PENDING||status==DownloadManager.STATUS_RUNNING)
+            }else if(prior=="READ_RETRY"||status==DownloadManager.STATUS_PENDING||status==DownloadManager.STATUS_RUNNING)
                 running=true
         }
         if(legacySaved&&active())RounderDispatch.scan(ctx)
@@ -312,7 +312,7 @@ object DirectDownloadRetry {
         return NetworkRoute.siteKey(selected).takeIf{it.isNotBlank()}
     }
 
-    fun retryNow(ctx:Context,id:Long):Boolean{
+    fun retryNow(ctx:Context,id:Long,localOnly:Boolean=false):Boolean{
         val power=AppPower.ticket(ctx)
         if(!AppPower.current(ctx,power)||AndroidTransferAdmission.pending(ctx,id))return false
         val record=DirectRetryVault.find(ctx,id)?:return false
@@ -325,6 +325,7 @@ object DirectDownloadRetry {
         }
         val state=DirectDownloadTracker.state(ctx,id)?:return false
         val receipt=OriginalReceiptState.get(ctx,id)
+        val verifyOnly=localOnly||DirectRetryPolicy.retainsReceivedOriginal(receipt)
         if(state.status==DownloadManager.STATUS_PAUSED)return false
         if(receipt !in setOf("STORAGE_RETRY","CLEANUP_RETRY","READ_RETRY")&&!DirectRetryPolicy.manualRetryable(
                 state.status==DownloadManager.STATUS_FAILED,
@@ -336,7 +337,7 @@ object DirectDownloadRetry {
             // The click does not rewrite the retained attempt or its
             // automatic retry budget. Reset only a confirmed replacement.
             thread(name="asterion-manual-direct-retry"){
-                try{retrySelected(ctx.applicationContext,id,power,record)}
+                try{retrySelected(ctx.applicationContext,id,power,record,verifyOnly)}
                 finally{
                     manualScheduled.remove(id)
                     DownloadStateSignals.changed(ctx.applicationContext)
@@ -495,7 +496,7 @@ object DirectDownloadRetry {
         return retrySelected(ctx,null)
     }
     private fun retrySelected(ctx:Context,forceId:Long?,power:AppPower.Ticket=AppPower.ticket(ctx),
-                              expected:DirectRetryVault.Request?=null):Int{
+                              expected:DirectRetryVault.Request?=null,localOnly:Boolean=false):Int{
         fun active()=!Thread.currentThread().isInterrupted&&AppPower.current(ctx,power)
         if(!active())return 0
         val manager=ctx.getSystemService(DownloadManager::class.java)
@@ -531,6 +532,13 @@ object DirectDownloadRetry {
             }
             if(receipt?.valid==true){
                 if(active())finishVerified(ctx,manager,record,receipt.bytes)
+                continue
+            }
+            if(!DirectRetryPolicy.mayReplace(OriginalReceiptState.get(ctx,record.id),localOnly)){
+                // Broken bytes need a separate, visible invalid-receipt
+                // decision. A missing row or failed probe gives no verdict.
+                if(receipt!=null&&active()&&sameRequest())
+                    OriginalReceiptState.set(ctx,record.id,"INVALID")
                 continue
             }
             // Old builds queued isolated Cosplay photos through the OS,
@@ -624,7 +632,9 @@ object DirectDownloadRetry {
                 val accepted=AndroidTransferAdmission.submit(ctx,next,previous=record.id){
                     if(!active())throw NexusDownloadBlocked(NexusDownloadRequirement.POWER)
                     if(!NduSettings.stillAuthorized(ctx,account))throw NexusDownloadBlocked(NexusDownloadRequirement.ACCOUNT)
-                    check(sameRequest()){"Original request changed"}
+                    check(sameRequest()&&DirectRetryPolicy.mayReplace(OriginalReceiptState.get(ctx,record.id),localOnly)){
+                        "Original request changed"
+                    }
                     val latest=checkNotNull(DirectDownloadTracker.state(ctx,record.id))
                     check(latest.status==state.status&&latest.bytes==state.bytes){"Transfer changed"}
                 }

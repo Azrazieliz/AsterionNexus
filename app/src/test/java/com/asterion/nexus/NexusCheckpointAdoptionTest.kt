@@ -54,6 +54,23 @@ class NexusCheckpointAdoptionTest {
         assertTrue(runCatching{NexusPortableLearning.branchGrant(3,Long.MAX_VALUE)}.isFailure)
     }
 
+    @Test fun alreadyStagedResumeStillChecksItsExactRetainedStorageCeiling(){
+        val base=folder.newFolder("phone").canonicalFile
+        val job="fac98763-908e-435b-a6fe-f312c66b4bff"
+        val spans=File(base,"nexus-creator-components/$job/spans")
+        assertTrue(spans.mkdirs())
+        val first=File(spans,name).apply{writeBytes(byteArrayOf(4,8))}
+        val limit=NexusCreatorSpans.MIN_BYTES
+        NexusCreatorSpans.verifyRetained(base,job,limit)
+        val extra=File(spans,"acquisition-span-"+"b".repeat(64))
+        java.io.RandomAccessFile(extra,"rw").use{it.setLength(limit)}
+        assertThrows(NexusCreatorSpans.StorageUnavailable::class.java){
+            NexusCreatorSpans.verifyRetained(base,job,limit)
+        }
+        assertArrayEquals(byteArrayOf(4,8),first.readBytes())
+        assertEquals(limit,extra.length())
+    }
+
     @Test fun postRestoreAdmitsOnlyRealDestinationOccupancy(){
         val limit=61L shl 30;val free=11L shl 30
         assertEquals(50L shl 30,NexusCreatorSpans.shortfall(limit,0L,free))

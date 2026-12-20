@@ -201,6 +201,23 @@ class FederatedSqlTest(unittest.TestCase):
                     sql,*args=self.query(kind,phrase="07_")
                     self.assertEqual([],db.execute(sql,args).fetchall())
 
+    def test_targeted_cloud_refresh_can_settle_without_a_global_baseline(self):
+        cloud=(CORE / "FgTeraboxSearchIndex.java").read_text()
+        targeted=cloud.split("public boolean refreshRetainedDirectory(",1)[1]
+        targeted_sql=targeted.split('db.execSQL("UPDATE accounts SET building=0',1)[1].split('"',1)[0]
+        scanner=cloud.split("// A targeted directory check does not renew global freshness.",1)[1]
+        baseline_sql=scanner.split('db.execSQL("UPDATE accounts SET building=0',1)[1].split('"',1)[0]
+        prefix="UPDATE accounts SET building=0"
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE accounts(scope TEXT PRIMARY KEY,active INTEGER,building INTEGER,error TEXT,completed_at INTEGER,scan_retry_at INTEGER)")
+            db.execute("INSERT INTO accounts VALUES('one',7,7,'Retry pending',0,1),('another',7,7,'Retry pending',0,1)")
+            db.execute(prefix+targeted_sql,("one",7))
+            self.assertEqual((7,0,0),db.execute("SELECT active,building,completed_at FROM accounts WHERE scope='one'").fetchone())
+            self.assertEqual((7,7,0),db.execute("SELECT active,building,completed_at FROM accounts WHERE scope='another'").fetchone())
+            db.execute("UPDATE accounts SET building=7 WHERE scope='one'")
+            db.execute(prefix+baseline_sql,(1234,"one",7))
+            self.assertEqual((7,0,1234),db.execute("SELECT active,building,completed_at FROM accounts WHERE scope='one'").fetchone())
+
     def test_device_and_registered_filters_apply_before_offset_and_limit(self):
         for kind in ["device","registry"]:
             for order in ["Relevance","Name A–Z","Name Z–A","Largest first","Smallest first","Newest first","Oldest first"]:

@@ -35,6 +35,21 @@ internal data class BrowseCoverage(
         json.optLong("baseline_at_ms",baseline),json.optLong("root_checked_at_ms",root),
         json.optLong("retry_at_ms",retry),json.optLong("pending_pages",pending),
         json.optLong("blocked_pages",blocked))
+    enum class SearchGap(val explanation:String){
+        BLOCKED("Some folder checks are blocked. Showing saved matches."),
+        PENDING("Some folder checks are pending. Showing saved matches."),
+        NO_BASELINE("No verified account-wide index yet. Showing saved matches.")
+    }
+
+    /** A successful SQL query or a completed folder check is not proof
+     * that the selected account's retained index covers all folders. */
+    fun searchGap(now:Long=System.currentTimeMillis()):SearchGap?=when{
+        blocked>0L->SearchGap.BLOCKED
+        pending>0L->SearchGap.PENDING
+        baseline !in 1L..now->SearchGap.NO_BASELINE
+        else->null
+    }
+
     fun caption(now:Long=System.currentTimeMillis()):String{
         fun date(ms:Long)=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(ms))
         return buildList<String>{

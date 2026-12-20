@@ -3816,27 +3816,21 @@ object StandaloneRuntime {
     private fun retryingFailedImages(): Boolean =
         appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).getBoolean("failed_only", false)
 
-    fun resetAutomationCheckpoint(forceAll: Boolean, failedOnly: Boolean = false, expectedGeneration: Long): Boolean {
+    /** A pre-generation Android request may restore the initial cursor only
+     * from matching, pristine epoch-zero evidence. This does not reset
+     * saved flags, visual checkpoints, or previously recorded evidence. */
+    internal fun restoreLegacyAutomationCursor(requestForceAll: Any?): Boolean {
         ensureInitialized()
-        return automationRuns.mutate(expectedGeneration) {
-            if (forceAll) database.writableDatabase.delete("fusion_visual_checkpoints", null, null)
-            val saved = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-                .edit()
+        var restored = false
+        automationRuns.mutate(0L) {
+            if (!AutomationStartPolicy.legacyInitialPage(automationCheckpoint(), requestForceAll)) return@mutate
+            check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
                 .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
                 .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
-                .remove(AUTOMATION_INDEPENDENT_ORDER_KEY)
-                .remove(AUTOMATION_INDEPENDENT_ID_KEY)
-                .remove(AUTOMATION_SOURCE_WAIT_KEY)
-                .remove(AUTOMATION_MODEL_WAIT_KEY)
-                .putBoolean(AUTOMATION_PROBED_KEY, false)
-                .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
-                .putBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false)
-                .remove(AUTOMATION_CATALOG_MESSAGE_KEY)
-                .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
-                .putBoolean("failed_only", failedOnly)
-                .commit()
-            check(saved) { "Could not save new automation checkpoint." }
+                .commit()) { "Could not restore the initial automation cursor." }
+            restored = true
         }
+        return restored
     }
 
     /** Record both an actual intake attempt and its verified completion.
@@ -3875,28 +3869,51 @@ object StandaloneRuntime {
         }
     }
 
+    /** Hold an invalid page without changing either cursor, inferred
+     * scope, or prior image results. Never overwrite an owner control. */
+    internal fun holdUnverifiedAutomationScope(expectedGeneration: Long): Boolean {
+        ensureInitialized()
+        return automationRuns.publish(expectedGeneration, "blocked") { state ->
+            val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+            val message = "The saved artwork scope could not be verified. No originals were processed on this attempt."
+            if (prefs.all[AUTOMATION_STATUS_KEY] == state.status && prefs.all[AUTOMATION_MESSAGE_KEY] == message)
+                return@publish
+            check(prefs.edit().putString(AUTOMATION_STATUS_KEY, state.status)
+                .putString(AUTOMATION_MESSAGE_KEY, message).commit()) { "Could not retain the unverified automation scope." }
+        }
+    }
+
     fun automationCheckpoint(): Map<String, Any> {
         ensureInitialized()
         val snapshot = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
         val order = snapshot[AUTOMATION_CURSOR_ORDER_KEY] as? Long ?: -1L
         val id = snapshot[AUTOMATION_CURSOR_IMAGE_KEY] as? Int ?: 0
-        check((AUTOMATION_INDEPENDENT_ORDER_KEY in snapshot) == (AUTOMATION_INDEPENDENT_ID_KEY in snapshot)) {
-            "Saved independent artwork cursor is incomplete."
-        }
+        val independentOrder = snapshot[AUTOMATION_INDEPENDENT_ORDER_KEY] as? Long
+        val independentId = snapshot[AUTOMATION_INDEPENDENT_ID_KEY] as? Int
+        val noIndependent = AUTOMATION_INDEPENDENT_ORDER_KEY !in snapshot && AUTOMATION_INDEPENDENT_ID_KEY !in snapshot
+        val independentValid = noIndependent || (independentOrder != null && independentId != null &&
+            independentId >= 0 && AutomationSourcePolicy.Key(independentOrder, independentId) >= AutomationSourcePolicy.Key(order, id))
+        val flagsPresent = snapshot[AUTOMATION_FORCE_ALL_KEY] is Boolean && snapshot["failed_only"] is Boolean
+        val legacyInitial = flagsPresent && AUTOMATION_CURSOR_ORDER_KEY !in snapshot &&
+            AUTOMATION_CURSOR_IMAGE_KEY !in snapshot && noIndependent &&
+            listOf(AUTOMATION_PROBED_KEY, AUTOMATION_CATALOG_ATTEMPTED_KEY, AUTOMATION_CATALOG_PREPARED_KEY,
+                AUTOMATION_MODEL_WAIT_KEY).all { it !in snapshot || snapshot[it] == false } &&
+            (AUTOMATION_SOURCE_WAIT_KEY !in snapshot || snapshot[AUTOMATION_SOURCE_WAIT_KEY] == "") &&
+            listOf(AUTOMATION_TOTAL_KEY, AUTOMATION_PROCESSED_KEY, AUTOMATION_FAILED_KEY, AUTOMATION_SKIPPED_KEY,
+                AUTOMATION_REVIEW_KEY, AUTOMATION_CURRENT_IMAGE_KEY, AUTOMATION_LAST_TIMED_IMAGE).all {
+                it !in snapshot || snapshot[it] == 0
+            }
         return mapOf(
             "checkpoint_present" to (AUTOMATION_CURSOR_IMAGE_KEY in snapshot),
             // A missing scope must not be interpreted as a pending-only
             // selection just because the display values below have defaults.
             "retained_worker_scope" to (snapshot[AUTOMATION_CURSOR_ORDER_KEY] is Long &&
-                snapshot[AUTOMATION_CURSOR_IMAGE_KEY] is Int && id >= 0 &&
-                snapshot[AUTOMATION_FORCE_ALL_KEY] is Boolean && snapshot["failed_only"] is Boolean &&
-                (AUTOMATION_INDEPENDENT_ORDER_KEY !in snapshot ||
-                    (snapshot[AUTOMATION_INDEPENDENT_ORDER_KEY] is Long &&
-                        snapshot[AUTOMATION_INDEPENDENT_ID_KEY] is Int))),
+                snapshot[AUTOMATION_CURSOR_IMAGE_KEY] is Int && id >= 0 && flagsPresent && independentValid),
+            "legacy_initial_scope" to legacyInitial,
             "cursor_order" to order,
             "cursor_id" to id,
-            "independent_order" to (snapshot[AUTOMATION_INDEPENDENT_ORDER_KEY] as? Long ?: order),
-            "independent_id" to (snapshot[AUTOMATION_INDEPENDENT_ID_KEY] as? Int ?: id),
+            "independent_order" to (independentOrder ?: order),
+            "independent_id" to (independentId ?: id),
             "probed" to (snapshot[AUTOMATION_PROBED_KEY] == true),
             "catalog_prepared" to (snapshot[AUTOMATION_CATALOG_PREPARED_KEY] == true),
             "catalog_attempted" to (snapshot[AUTOMATION_CATALOG_ATTEMPTED_KEY] == true),
