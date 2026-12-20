@@ -35,7 +35,9 @@ object SiteControls {
         return java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
             .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
     }
-    private val nativePaths by lazy{AlohaSources.all.associate{key(it.url) to URI(it.url).rawPath.orEmpty().trimEnd('/')}}
+    private val nativePaths by lazy{
+        AlohaSources.all.associate{key(it.url) to URI(it.url).rawPath.orEmpty().trimEnd('/')}+RegistrationMedia.legacyGalleryPaths
+    }
     private fun nativeLanding(host:String,path:String):String?{
         val selected=path.trimEnd('/')
         if(host=="buondua.net"&&selected=="/albums")return "native:$host"

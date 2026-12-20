@@ -9,12 +9,15 @@ import org.junit.Test
 /** Only installed registry metadata and neutral in-memory rows. No network,
  * media, authentication, downloader or background worker is involved. */
 class RegistrationMediaTest {
-    private val photos=AlohaSources.all.filter{it.name in setOf("ErosBerry","GirlsTop","PornPics")}
+    private val photos=listOf(
+        AlohaSite("PornPics","https://www.pornpics.com/",AlohaArea.ARTWORK),
+        AlohaSite("GirlsTop","https://en.girlstop.info/",AlohaArea.ARTWORK),
+        AlohaSite("ErosBerry","https://erosberry.com/",AlohaArea.ARTWORK))
 
     @Test fun existingImageRegistrationsDoNotBecomeVideoDefaults(){
-        assertEquals(44,AlohaSources.all.size)
+        assertEquals(41,AlohaSources.all.size)
         assertEquals(3,photos.size)
-        assertEquals(photos,AlohaSources.all.filter{it.mediaKind==MediaKind.IMAGE})
+        assertTrue(AlohaSources.all.none{it.mediaKind==MediaKind.IMAGE})
         for(site in photos){
             assertEquals(AlohaArea.ARTWORK,site.area)
             assertFalse(AlohaSources.by(AlohaArea.ADULT,AlohaArea.VIDEOS,AlohaArea.HENTAI).contains(site))
@@ -49,7 +52,7 @@ class RegistrationMediaTest {
             site.url,site.area,site.adapter,site.moduleArea))
         val repaired=project(wrong)
         assertEquals(wrong.copy(moduleArea="ARTWORK"),repaired)
-        assertTrue(RegistrationMedia.nativeArtworkWebsite(repaired))
+        assertFalse(RegistrationMedia.nativeArtworkWebsite(repaired))
         assertFalse(RegistrationMedia.mayPlace(repaired,"VIDEOS"))
         assertEquals("PORTRAITS",RegistrationMedia.module(wrong.url,wrong.area,wrong.adapter,"PORTRAITS"))
 
@@ -83,12 +86,12 @@ class RegistrationMediaTest {
                 assertFalse(RegistrationMedia.mayPlace(saved,module))
                 assertFalse(RegistrationMedia.mayRegisterWebsite(url,module))
             }
-            assertTrue(RegistrationMedia.mayPlace(saved,"ARTWORK"))
-            assertTrue(RegistrationMedia.mayRegisterWebsite(url,"ARTWORK"))
+            assertFalse(RegistrationMedia.mayPlace(saved,"ARTWORK"))
+            assertFalse(RegistrationMedia.mayRegisterWebsite(url,"ARTWORK"))
             assertFalse(RegistrationMedia.videoRecipe(saved))
             assertFalse(RegistrationMedia.videoCatalogue(saved))
             assertFalse(RegistrationMedia.catalogueRecipe(saved))
-            assertTrue(RegistrationMedia.catalogueRecipe(saved.copy(adapter=AdultGalleryActions.INDEX_ADAPTER)))
+            assertFalse(RegistrationMedia.catalogueRecipe(saved.copy(adapter=AdultGalleryActions.INDEX_ADAPTER)))
             assertEquals("same cursor",saved.cursor)
         }
         for(url in listOf("https://erosberry.com.other.invalid/watch/post","https://notpornpics.com/album",

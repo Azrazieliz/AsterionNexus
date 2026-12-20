@@ -53,9 +53,6 @@ Jav Guru|https://jav.guru/|ADULT
 Roshy JAV|https://roshy.tv/category/decensored-6/|ADULT
 TaiAV|https://taiav.com/cn/|ADULT
 JAVIDEO|https://javideo.net/en/|ADULT
-PornPics|https://www.pornpics.com/|ARTWORK
-GirlsTop|https://en.girlstop.info/|ARTWORK
-ErosBerry|https://erosberry.com/|ARTWORK
 XXXClub|https://xxxclub.to/|TORRENTS
 OneJAV|https://onejav.com/|TORRENTS
 Hentai Bros|https://hentaibros.net/|HENTAI
@@ -78,7 +75,8 @@ BepisDB Koikatsu|https://db.bepis.moe/koikatsu|ASSETS""".trimIndent()
             require(parts.size==3){"Broken Aloha catalog row"}
             AlohaSite(parts[0],parts[1],AlohaArea.valueOf(parts[2]))
         }.also{sites->
-            require(sites.size==44 && sites.distinctBy{it.url}.size==44){"Incorrect approved Aloha source set"}
+            require(sites.size==41 && sites.distinctBy{it.url}.size==41 &&
+                sites.none{RegistrationMedia.removedGallerySource(it.url)}){"Incorrect approved Aloha source set"}
             require(sites.none{it.url.contains("slot-id=")}){"Do not publish personal calendar URL"}
         }
     }

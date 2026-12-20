@@ -28,6 +28,9 @@ internal object GalleryRequestScope {
     }
 
     fun resolve(context:android.content.Context,address:String):SourceEntity {
+        require(!com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(address)){
+            com.azrael.pixivdumpsync.RegistrationMedia.GALLERY_SOURCE_REMOVED
+        }
         require(GalleryListing.retainable(address) &&
             !ProviderRetirement.isRetired(address)){"Choose an exact supported HTTPS page"}
         val entity=AdapterRegistry.forUrl(address,context).resolveEntity(address)
@@ -74,9 +77,13 @@ internal object GalleryRequestScope {
 
     fun select(entities:List<EntityRecord>,id:String?,host:String?,source:String?,
                automatic:(EntityRecord)->Boolean):List<EntityRecord>{
-        if(id==null&&host==null&&source==null)return entities.filter{it.selected&&automatic(it)}
+        if(id==null&&host==null&&source==null)return entities.filter{it.selected&&
+            !com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(it.canonicalUrl)&&automatic(it)}
         val entity=exact(entities,id,host,source)
             ?:throw AdapterException("The selected gallery registration changed or is ambiguous. Choose its source again.")
+        require(!com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(entity.canonicalUrl)){
+            com.azrael.pixivdumpsync.RegistrationMedia.GALLERY_SOURCE_REMOVED
+        }
         return listOf(entity)
     }
 }

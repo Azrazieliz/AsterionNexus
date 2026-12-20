@@ -33,6 +33,9 @@ internal object NexusProviderDispatch {
     fun route(url:String,area:String,kind:String,filename:String?,queued:Boolean,
               recordedOrigin:String?=null,indexedPublisher:String?=null):Route {
         if(queued)return Route.ALREADY_TRACKED
+        require(!RegistrationMedia.removedGallerySource(url,recordedOrigin,indexedPublisher)){
+            RegistrationMedia.GALLERY_SOURCE_REMOVED
+        }
         if(url.startsWith("magnet:?",true))return Route.TORRENT
         val uri=URI(url)
         require(uri.scheme.equals("https",true)&&uri.userInfo==null&&uri.host!=null){"Invalid selected HTTPS source"}

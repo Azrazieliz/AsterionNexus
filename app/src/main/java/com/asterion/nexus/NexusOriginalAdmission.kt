@@ -87,6 +87,8 @@ internal class NexusOriginalAdmission:ViewModel(){
                 return Result(reason.guidance,cloud=reason==NexusDownloadRequirement.ACCOUNT)
             }
             val detail=when(problem.message){
+                com.azrael.pixivdumpsync.RegistrationMedia.GALLERY_SOURCE_REMOVED->
+                    com.azrael.pixivdumpsync.RegistrationMedia.GALLERY_SOURCE_REMOVED
                 "Publisher selection changed. Refresh the catalogue and choose the file again."->
                     "Publisher selection changed. Refresh the catalogue and choose the file again."
                 "This edition changed or is already being submitted. Check Downloads."->

@@ -129,7 +129,7 @@ class SyncForegroundService : Service() {
         // backfills. Do not discard those durable jobs; process them AFTER
         // the current explicit selection instead of appearing hung on source.
         val jobs=(listOfNotNull(requested)+GalleryRequestLedger.pending(this))
-            .filterNot{it.retired}
+            .filterNot{it.retired||it.suppressedListing}
             .distinctBy{it.signature()}
         synchronized(pending){
             if(currentRun!=null){

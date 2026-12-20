@@ -33,13 +33,21 @@ internal object RegistrationMedia {
     // a sibling registration, or a new acquisition through this predicate.
     // Include the misspelt legacy registration for exclusion only. Never
     // rewrite its URL to a different host or grant a native gallery recipe.
-    private val videoExcludedPhotoHosts = photoHosts + setOf("girlstop.top", "pirnpics.com", "pixiv.net", "pximg.net")
+    private val removedGalleryHosts = photoHosts + setOf("girlstop.top", "pirnpics.com")
+    private val videoExcludedPhotoHosts = removedGalleryHosts + setOf("pixiv.net", "pximg.net")
+    const val GALLERY_SOURCE_REMOVED="This website was removed. Saved originals and history are still available."
+    fun removedGallerySource(vararg addresses:String?):Boolean = addresses.any{address->
+        address?.let(::webUri)?.let{matchesHost(it,removedGalleryHosts)}==true
+    }
+    // Keep old registry keys and exact receipt identities after the active
+    // default seed disappears. These names do not offer a new registration.
+    val legacyGalleryPaths:Map<String,String> = photoHosts.associateWith{""}
     fun pictureOnlyPublisher(address:String?):Boolean =
         address?.let(::webUri)?.let{matchesHost(it,videoExcludedPhotoHosts)}==true
     fun mayUseModule(address:String,area:String):Boolean =
-        !videoArea(area)||!pictureOnlyPublisher(address)
+        !removedGallerySource(address)&&(!videoArea(area)||!pictureOnlyPublisher(address))
     fun mayRegisterWebsite(address:String,area:String):Boolean =
-        !videoArea(area)||videoWatchAddress(address)
+        !removedGallerySource(address)&&(!videoArea(area)||videoWatchAddress(address))
 
     private val cosplayHosts=setOf("buondua.net","buondua.com","everia.club","4khd.com",
         "4kgirl.com","kiutaku.com","cosplaytele.com")
@@ -92,9 +100,9 @@ internal object RegistrationMedia {
     /** Scoped shelves show their own media. A mixed all-content listing is
      * not a video shelf; this test cannot create a route or a registration. */
     fun catalogueResult(source:String,placement:String?,address:String,kind:String?,origin:String?,videoOnly:Boolean):Boolean =
-        if(videoOnly||placement!=null&&videoArea(placement))
-            videoWatchAddress(source)&&!pictureResult(address,kind,origin)
-        else true
+        !removedGallerySource(source,address,origin)&&
+            (!(videoOnly||placement!=null&&videoArea(placement))||
+                videoWatchAddress(source)&&!pictureResult(address,kind,origin))
 
 
     // Display placement is separate from route, receipts and scan grants.
@@ -111,11 +119,12 @@ internal object RegistrationMedia {
         }
     }
     fun mayPlace(site:IndexedSource,target:String):Boolean =
-        module(site.url,site.area,site.adapter,target)==target
+        !removedGallerySource(site.url)&&module(site.url,site.area,site.adapter,target)==target
     // An interrupted migration can still have a native album under
     // ADULT. No generic/video recipe inherits that album's authority.
     fun catalogueRecipe(site:IndexedSource):Boolean =
-        site.adapter==AdultGalleryActions.INDEX_ADAPTER||mayUseModule(site.url,site.area)
+        !removedGallerySource(site.url)&&
+            (site.adapter==AdultGalleryActions.INDEX_ADAPTER||mayUseModule(site.url,site.area))
     fun videoRecipe(site:IndexedSource):Boolean =
         site.area in monitorAreas&&site.adapter in setOf("native","generic")&&
             videoWatchAddress(site.url)
@@ -127,7 +136,7 @@ internal object RegistrationMedia {
     /** Keep source-backed photo catalogues reachable outside Video without
      * moving Pixiv account subscriptions to another workflow. */
     fun nativeArtworkWebsite(site:IndexedSource):Boolean =
-        site.moduleArea=="ARTWORK"&&!AdaptiveProviderActions.isRegistration(site.adapter)&&
+        !removedGallerySource(site.url)&&site.moduleArea=="ARTWORK"&&!AdaptiveProviderActions.isRegistration(site.adapter)&&
             webUri(site.url)?.let{!matchesHost(it,artworkHosts)}==true
 
     fun kind(url: String, area: String): MediaKind? = when {
