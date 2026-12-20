@@ -121,6 +121,9 @@ internal data class NexusSelectionRecord(
     val keys:List<String> = emptyList(),
     val pending:Int=0
 ){
+    val allowsRowControls get()=pending<=0&&keys.isEmpty()
+    fun matches(expected:List<String>)=pending<=0&&keys==expected
+
     /** Even an empty choice supersedes a pending disk read. Keep the
      * folder's cache slot but issue a fresh revision for the new choice. */
     fun replaceKeys(next:List<String>):NexusSelectionRecord =
@@ -129,8 +132,10 @@ internal data class NexusSelectionRecord(
 
 internal class NexusFolderSelectionState(private val state:MutableState<NexusSelectionRecord>){
     val restoring get()=state.value.pending>0
-    val active get()=restoring||state.value.keys.isNotEmpty()
+    val allowsRowControls get()=state.value.allowsRowControls
+    val active get()=!allowsRowControls
     val menuKey get()=state.value.revision
+    fun matches(expected:List<String>)=state.value.matches(expected)
     operator fun getValue(owner:Any?,property:KProperty<*>)=state.value.keys
     operator fun setValue(owner:Any?,property:KProperty<*>,keys:List<String>){
         state.value=state.value.replaceKeys(keys)

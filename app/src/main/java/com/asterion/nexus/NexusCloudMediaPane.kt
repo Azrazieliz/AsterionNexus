@@ -664,6 +664,14 @@ internal fun NexusCloudMediaPane(
     val requestChrome=LocalNexusRequestChrome.current
     val visibleVersions=rememberUpdatedState(loadedVersions)
     fun sameRow(item:CloudMedia)=visibleVersions.value[item.version]==item
+    val rowControls=selectionState.allowsRowControls
+    // A cached child callback must not win a tap after the first long-press,
+    // before Compose has replaced that row's browse-only controls.
+    fun canUseRowControls(item:CloudMedia)=selectionState.allowsRowControls&&sameRow(item)
+    fun guardedRetry(item:CloudMedia,preview:HomePreview)=
+        preview.copy(retry={if(canUseRowControls(item))preview.retry()})
+    fun currentSelection(items:List<CloudMedia>)=
+        selectionState.matches(items.map{it.version})&&items.all(::sameRow)
     fun toggle(item:CloudMedia){
         if(selectionState.restoring||!sameRow(item))return
         handoff.cancel()
@@ -730,7 +738,7 @@ internal fun NexusCloudMediaPane(
         handoff.cancel()
         val expected=listOf(item.version)
         NexusFileDetails.showCloud(activity,item.uri,item.mime,item.name){
-            if(selectedKeys==expected)selectedKeys=emptyList()
+            if(selectionState.matches(expected))selectedKeys=emptyList()
             refreshAfterAction=true
         }
     }
@@ -782,6 +790,7 @@ internal fun NexusCloudMediaPane(
                 val exact=selectedItems.size==selectedKeys.size
                 val organize=NexusSelectionAction("Organize",exact&&browse.available&&
                     selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true}){
+                    if(!currentSelection(selectedItems))return@NexusSelectionAction
                     val targets=selectedItems.map{
                         NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
                     }
@@ -790,7 +799,9 @@ internal fun NexusCloudMediaPane(
                 val primary=when{
                     !browse.available->NexusSelectionAction("Check account",run=onManageSources)
                     exact&&selectedFiles.size==1&&selectedKeys.size==1->
-                        NexusSelectionAction("File actions"){details(selectedFiles.single())}
+                        NexusSelectionAction("File actions"){
+                            if(currentSelection(selectedFiles))details(selectedFiles.single())
+                        }
                     !exact&&(failed||hasMore)->NexusSelectionAction(if(failed)"Retry" else "Load selection",!busy){
                         requestMore(refresh=failed)
                     }
@@ -813,7 +824,8 @@ internal fun NexusCloudMediaPane(
                             add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
                         if(exact&&selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&
                             selectedFiles.all{it.mime.startsWith("video/")})add(NexusSelectionAction("Assemble episodes",browse.available){
-                            NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
+                            if(currentSelection(selectedFiles))
+                                NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
                         })
                     },onClear={selectedKeys=emptyList()})
             }
@@ -894,7 +906,9 @@ internal fun NexusCloudMediaPane(
                             selected=item.version in selectedLookup,
                             onOpen={open(item)},
                             onSelect={toggle(item)},
-                            onDetails=if(item.folder||selectionState.restoring)null else ({details(item)}))
+                            onDetails=if(item.folder||!rowControls)null else ({
+                                if(canUseRowControls(item))details(item)
+                            }))
                     }
                     if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
                     if(hasMore&&!busy)item{TextButton(onClick=::more,modifier=Modifier.fillMaxWidth()){
@@ -994,7 +1008,7 @@ internal fun NexusCloudMediaPane(
                             .combinedClickable(onClick={open(item)},onLongClick={toggle(item)})){
                             Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.panel),contentAlignment=Alignment.Center){
                                 if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                                else if(item.version !in selectedLookup)NexusPreviewRecovery(item.name,state)
+                                else if(rowControls)NexusPreviewRecovery(item.name,guardedRetry(item,state))
                                 else NexusMediaGlyph("book",NexusVisual.muted,Modifier.size(34.dp))
                                 if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(6.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(6.dp),color=NexusVisual.silver,fontSize=11.sp)}
                             }
@@ -1012,7 +1026,8 @@ internal fun NexusCloudMediaPane(
                         Spacer(Modifier.height(64.dp))}){item,active->
                     NexusCloudVideoTile(item.name,item.uri,item.version,item.size,item.modified,
                         item.parent,item.listingPage,item.objectId,item.version in selectedLookup,
-                        {open(item)},{toggle(item)},autoplay=active,onOpenAt={position->open(item,position)})
+                        {open(item)},{toggle(item)},autoplay=active,onOpenAt={position->open(item,position)},
+                        canRetry=if(rowControls)({canUseRowControls(item)}) else null)
                 }
             } else if (!(videoShelf&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}
@@ -1045,8 +1060,8 @@ internal fun NexusCloudMediaPane(
                                 NexusAnimatedTile.Render(item.uri,item.name,Modifier.fillMaxSize(),onRatio)
                             }else if(bitmap!=null){
                                 Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                            }else if(state!=null&&!chosen){
-                                NexusPreviewRecovery(item.name,state)
+                            }else if(state!=null&&rowControls){
+                                NexusPreviewRecovery(item.name,guardedRetry(item,state))
                             }else{
                                 Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){
                                     if(visual)NexusMediaGlyph("image",NexusVisual.muted,Modifier.size(16.dp))
@@ -1074,9 +1089,11 @@ internal fun NexusCloudMediaPane(
                     val item = rows[index]
                     val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && !selectionState.active &&
                         !pager.isScrollInProgress && index == pager.settledPage
-                    NexusVideoPage(item.name,item.uri,cloudPreviewState(item,previewDispatcher,book=false),
+                    val state=cloudPreviewState(item,previewDispatcher,book=false)
+                    NexusVideoPage(item.name,item.uri,guardedRetry(item,state),
                         active,item.version in selectedLookup,onLong={toggle(item)},
-                        durationKey=remember(item.version){com.openlocal.office.core.FgVideoTiming.cloudKey(item.uri)}) { position ->
+                        durationKey=remember(item.version){com.openlocal.office.core.FgVideoTiming.cloudKey(item.uri)},
+                        previewControls=rowControls) { position ->
                         open(item,position)
                     }
                 }

@@ -132,7 +132,7 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
     }
 }
 internal enum class NexusPosterPhase { PREPARING, READY, UNAVAILABLE, FAILED }
-internal data class NexusPosterControls(val phase:NexusPosterPhase,val retry:()->Unit)
+internal data class NexusPosterControls(val phase:NexusPosterPhase,val retry:(()->Unit)?)
 internal object NexusVideoHandoff {
     fun time(milliseconds:Long):String?{
         if(milliseconds<=0L)return null
@@ -161,7 +161,7 @@ private data class NexusPosterResult(val image:Bitmap?,val finished:Boolean=fals
 internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,modified:Long,
                                  parent:String,page:Int,objectId:String,selected:Boolean,
                                  onOpen:()->Unit,onLong:()->Unit,autoplay:Boolean=false,
-                                 onOpenAt:((Long)->Unit)?=null){
+                                 onOpenAt:((Long)->Unit)?=null,canRetry:(()->Boolean)?={true}){
     val context=LocalContext.current.applicationContext
     var attempt by remember(uri,version){mutableIntStateOf(0)}
     val restored=NexusPreviewRestoration.version(uri)
@@ -175,7 +175,8 @@ internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,m
         }
         val phase=NexusVideoHandoff.phase(result.image!=null,result.finished,result.failed)
         NexusVideoTile(title,result.image,selected,onOpen,onLong,uri,autoplay,onOpenAt,
-            NexusPosterControls(phase){attempt++},remember(uri,version){FgVideoTiming.cloudKey(uri)})
+            NexusPosterControls(phase,canRetry?.let{allowed->{if(allowed())attempt++}}),
+            remember(uri,version){FgVideoTiming.cloudKey(uri)})
     }
 }
 
@@ -206,8 +207,9 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
                     failed||poster?.phase==NexusPosterPhase.FAILED->"Preview failed"
                     else->"No preview"
                 }
-                if(!waiting&&poster!=null&&!selected)
-                    androidx.compose.material3.TextButton(onClick=poster.retry){
+                val retry=poster?.retry
+                if(!waiting&&retry!=null&&!selected)
+                    androidx.compose.material3.TextButton(onClick=retry){
                         Text("$label · Retry",style=MaterialTheme.typography.labelSmall)
                     }
                 else Text(label,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall)
@@ -248,7 +250,7 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boolean,
-    selected:Boolean,onLong:()->Unit,durationKey:String?,onOpen:(Long)->Unit){
+    selected:Boolean,onLong:()->Unit,durationKey:String?,previewControls:Boolean=true,onOpen:(Long)->Unit){
     var timeline by remember(uri,durationKey){mutableLongStateOf(-1L)}
     val clock=NexusVideoHandoff.time(if(timeline>0)timeline else if(poster.image!=null)FgVideoTiming.read(durationKey) else -1L)
     key(uri,active,durationKey){
@@ -265,7 +267,7 @@ internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boole
             contentAlignment=Alignment.Center){
             if(!ready||failed){
                 if(poster.image!=null)Image(poster.image.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                else if(!selected)NexusPreviewRecovery(title,poster)
+                else if(!selected&&previewControls)NexusPreviewRecovery(title,poster)
             }
             if(active&&!failed){
                 AndroidView(factory={context->

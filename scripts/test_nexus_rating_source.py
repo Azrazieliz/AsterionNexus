@@ -166,6 +166,43 @@ class RatingSourceTest(unittest.TestCase):
         self.assertNotIn("writableDatabase", body)
         self.assertNotIn("ensureArtworkRatingProfile", body)
 
+    def test_core_metadata_admits_learned_evidence_only_for_the_exact_reviewed_original(self):
+        self.rating_revision()
+        self.db.executescript("""
+            UPDATE images SET modified_at_ms=41;
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER,
+                state TEXT,pipeline_complete INTEGER,needs_review INTEGER);
+            INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
+        """)
+        sql = runtime_query("artworkRating")
+        saved = '{"precision_overall_set":true,"aesthetic_score":7.8,"aesthetic_model_source":"asterion_art_technical_v1"}'
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?,?)", (saved,CANON))
+        def row(uri=CANON):
+            return self.db.execute(sql, ("7",uri)).fetchone()
+        self.assertEqual(row(), (99,saved,1))
+        self.assertIsNone(row(GALLERY))
+        for change in (
+                "UPDATE fusion_automation_state SET needs_review=1",
+                "UPDATE fusion_automation_state SET state='pending'",
+                "UPDATE fusion_automation_state SET pipeline_complete=0",
+                "UPDATE fusion_image_fingerprints SET source_modified_ms=40",
+                "UPDATE fusion_image_fingerprints SET sha256='"+"x"*64+"'",
+                "UPDATE images SET size_bytes=129"):
+            self.db.execute("SAVEPOINT proof")
+            self.db.execute(change)
+            self.assertEqual(row(), (99,saved,0))
+            self.db.execute("ROLLBACK TO proof")
+            self.db.execute("RELEASE proof")
+        for change in (
+                "UPDATE nexus_artwork_catalog_accounts SET authorized=0",
+                "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                "UPDATE fusion_image_profiles SET source_uri='content://provider/document/replaced'"):
+            self.db.execute("SAVEPOINT binding")
+            self.db.execute(change)
+            self.assertIsNone(row())
+            self.db.execute("ROLLBACK TO binding")
+            self.db.execute("RELEASE binding")
+
     def test_low_rating_review_proof_is_current_and_does_not_remove_manual_rows(self):
         self.rating_revision()
         self.db.executescript("""
@@ -332,7 +369,9 @@ class RatingSourceTest(unittest.TestCase):
         self.db.commit()
         self.assertEqual(other.execute(MANUAL,("7",)).fetchone(),(92,edit))
         self.assertIn("updateRatingMetadata(imageId,expected,previous,json,true)",body)
-        self.assertIn("updateRatingMetadata(imageId,pinned,current,json,false)",RUNTIME)
+        full_read=RUNTIME.split("fun artworkRating(",1)[1].split("fun lowRatingDeletionSuggestions(",1)[0]
+        self.assertIn("check(profile()==snapshot)",full_read)
+        self.assertIn("updateRatingMetadata(imageId,pinned,snapshot.metadata,json,false)",full_read)
         self.assertLess(body.index("db.beginTransaction()"),body.index("nexusRatingSource(imageId)!=expected"))
         self.assertLess(body.index("nexusRatingSource(imageId)!=expected"),body.index("db.update("))
 

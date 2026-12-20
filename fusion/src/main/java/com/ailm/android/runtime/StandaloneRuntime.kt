@@ -5713,7 +5713,8 @@ object StandaloneRuntime {
         }
         return ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
             "automatic_score" to predicted, "automatic_base_score" to basis.base,
-            "automatic_model" to basis.origin, "preference_matching_tags" to tags.matchingTags,
+            "automatic_model" to basis.origin, "automatic_reviewed_original" to true,
+            "preference_matching_tags" to tags.matchingTags,
             "visual_model_confidence" to pixels.confidence, "visual_training_examples" to pixels.examples,
             "visual_evidence_available" to visual.isNotEmpty(),
         ))
@@ -5727,72 +5728,59 @@ object StandaloneRuntime {
             "rating_scale" to 100, "manual_score" to -1,
             "automatic_score" to -1, "rating_source" to "source_unindexed",
             "dimension_scores" to emptyMap<String, Int>())
-        val snapshot = database.readableDatabase.rawQuery(
-            "SELECT rating,metadata_json FROM fusion_image_profiles WHERE image_id=?",
-            arrayOf(imageId.toString()),
-        ).use { c -> if (c.moveToFirst()) c.getInt(0) to c.getString(1).orEmpty() else null }
-            ?: return mapOf("rating_scale" to 100, "manual_score" to -1,
-                "automatic_score" to -1, "dimension_scores" to emptyMap<String, Int>())
-        var json = JSONObject(snapshot.second.ifBlank{"{}"})
-        var rawScore = json.optDouble("aesthetic_score", Double.NaN)
-        var source = json.optString("aesthetic_model_source", "")
-        var visualFeatures = artworkVisualFeatures(json)
-        if (!rawScore.isFinite() || visualFeatures.isEmpty()) {
-            val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-            val file = record?.let { item ->
+        data class Profile(val manual:Int,val metadata:String,val reviewedOriginal:Boolean)
+        fun profile():Profile?=database.readableDatabase.rawQuery(
+            """SELECT p.rating,p.metadata_json,${FusionArtworkOrder.reviewedOriginal}
+                FROM images i JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
+                LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
+                LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND ${FusionArtworkOrder.currentFingerprint}
+                WHERE i.image_id=? AND i.uri=? AND i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
+            arrayOf(imageId.toString(),pinned.uri),
+        ).use{row->if(row.moveToFirst())Profile(row.getInt(0),row.getString(1).orEmpty(),row.getInt(2)==1)else null}
+        var snapshot=profile() ?: return mapOf("rating_scale" to 100,"manual_score" to -1,
+            "automatic_score" to -1,"dimension_scores" to emptyMap<String,Int>())
+        val json=JSONObject(snapshot.metadata.ifBlank{"{}"})
+        if(!json.optDouble("aesthetic_score",Double.NaN).isFinite()){
+            val record=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull{it.uri==pinned.uri}
+            val file=record?.let{ item ->
                 repository.durableThumbnailUri(item.uri)?.let(::File)?.takeIf(File::isFile)
                     ?: Uri.parse(item.uri).takeIf { it.scheme == "file" }
                         ?.path?.let(::File)?.takeIf(File::isFile)
             }
-            val visual = file?.let(ArtworkTechnicalScorer::analyzeFile)
-            if (visual != null) {
-                synchronized(ratingEditLock) {
-                    val current = database.readableDatabase.rawQuery(
-                        "SELECT metadata_json FROM fusion_image_profiles WHERE image_id=?",
-                        arrayOf(imageId.toString()),
-                    ).use { if (it.moveToFirst()) it.getString(0).orEmpty() else null }
-                    if (current != null) {
-                        check(current==snapshot.second){"Rating profile changed. Retry."}
-                        json = JSONObject(current.ifBlank{"{}"})
-                        var updated = false
-                        if (!json.optDouble("aesthetic_score", Double.NaN).isFinite()) {
-                            json.put("aesthetic_score", (visual.score / 10.0).coerceIn(0.0, 10.0))
-                            json.put("aesthetic_model_source", "verified_cached_technical_preview")
-                            updated = true
-                        }
-                        if (artworkVisualFeatures(json).isEmpty()) {
-                            json.put("artwork_visual_features_v1",
-                                org.json.JSONArray(visual.visualFeatures))
-                            updated = true
-                        }
-                        if (updated) check(updateRatingMetadata(imageId,pinned,current,json,false)){
-                            "Artwork changed while preparing suggestion. Retry."
-                        }
-                    }
+            val preview=file?.let(ArtworkTechnicalScorer::analyzeFile)
+            if(preview!=null)synchronized(ratingEditLock){
+                check(profile()==snapshot){"Rating profile changed. Retry."}
+                // Thumbnail-derived quality is only a display estimate. Do
+                // not fill any missing original vector from preview pixels.
+                json.put("aesthetic_score",(preview.score/10.0).coerceIn(0.0,10.0))
+                json.put("aesthetic_model_source","verified_cached_technical_preview")
+                check(updateRatingMetadata(imageId,pinned,snapshot.metadata,json,false)){
+                    "Artwork changed while preparing suggestion. Retry."
                 }
-                rawScore = json.optDouble("aesthetic_score", Double.NaN)
-                source = json.optString("aesthetic_model_source", "")
-                visualFeatures = artworkVisualFeatures(json)
+                snapshot=snapshot.copy(metadata=json.toString())
             }
         }
-        val automaticBase=ArtworkPrecisionRatingPolicy.automaticScore(rawScore)
-            ?.takeIf{source.isNotBlank()&&!nexusArtworkCatalogStore().hasSourceConflict(imageId)}
-        val features = resolutionStore.preferenceTagIds(imageId)
-        val learned = ArtworkPreferenceLearning(appContext.getSharedPreferences(
-            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
-        val learnedEvidence = learned.evidence(features)
-        val visualEvidence = learned.visualEvidence(visualFeatures)
-        val automatic = automaticBase?.let {
-            ArtworkPrecisionRatingPolicy.personalizedScore(it, learnedEvidence, visualEvidence)
+        val basis=ArtworkPrecisionRatingPolicy.retainedBasis(json,snapshot.reviewedOriginal)
+            ?.takeIf{!nexusArtworkCatalogStore().hasSourceConflict(imageId)}
+        val reviewed=basis?.learnedInput==true
+        val features=if(reviewed)resolutionStore.preferenceTagIds(imageId)else emptyList()
+        val visualFeatures=if(reviewed)artworkVisualFeatures(json)else emptyList()
+        val learned=if(reviewed)ArtworkPreferenceLearning(appContext.getSharedPreferences(
+            "asterion_art_preference_precision_v2",Context.MODE_PRIVATE))else null
+        val evidence=learned?.predictionEvidence(features,visualFeatures)
+        val automaticBase=basis?.base
+        val automatic=automaticBase?.let{base->
+            evidence?.let{ArtworkPrecisionRatingPolicy.personalizedScore(base,it.first,it.second)}?:base
         }
-        val manual = snapshot.first.takeIf {
-            json.optBoolean("precision_overall_set", false)
-        }
+        val manual=snapshot.manual.takeIf{json.optBoolean("precision_overall_set",false)}
         val dims = json.optJSONObject("rating_dimensions_v2")
         val dimensions = ArtworkPrecisionRatingPolicy.dimensions.keys.mapNotNull { id ->
             dims?.optInt(id, -1)?.takeIf { it in 0..100 }?.let { id to it }
         }.toMap()
-        check(nexusRatingSource(imageId)==pinned){"Rating source changed. Reopen the original."}
+        check(nexusRatingSource(imageId)==pinned&&profile()==snapshot&&
+            (!reviewed||resolutionStore.preferenceTagIds(imageId)==features)){
+            "Rating evidence changed. Reopen the original."
+        }
         return mapOf(
             "rating_scale" to 100,
             "manual_score" to (manual ?: -1),
@@ -5802,18 +5790,19 @@ object StandaloneRuntime {
             "dimension_labels" to ArtworkPrecisionRatingPolicy.dimensions,
             "rating_source" to (if (manual != null) "manual"
                 else if (automatic != null) "automatic" else "unrated"),
-            "automatic_model" to source,
+            "automatic_model" to basis?.origin.orEmpty(),
             "automatic_base_score" to (automaticBase ?: -1),
-            "preference_adjustment_points" to learnedEvidence.points,
-            "visual_preference_points" to visualEvidence.points,
-            "visual_model_confidence" to visualEvidence.confidence,
-            "visual_training_examples" to visualEvidence.examples,
+            "automatic_reviewed_original" to reviewed,
+            "preference_adjustment_points" to (evidence?.first?.points ?: 0.0),
+            "visual_preference_points" to (evidence?.second?.points ?: 0.0),
+            "visual_model_confidence" to (evidence?.second?.confidence ?: 0.0),
+            "visual_training_examples" to (evidence?.second?.examples ?: 0),
             "visual_evidence_available" to visualFeatures.isNotEmpty(),
             "visual_feature_vector" to visualFeatures,
-            "personal_model_kind" to "local_supervised_ridge_v1",
-            "preference_matching_tags" to learnedEvidence.matchingTags,
-            "preference_established_tags" to learnedEvidence.establishedTags,
-            "preference_samples" to learned.examples(),
+            "personal_model_kind" to if(reviewed)"local_supervised_ridge_v1" else "",
+            "preference_matching_tags" to (evidence?.first?.matchingTags ?: 0),
+            "preference_established_tags" to (evidence?.first?.establishedTags ?: 0),
+            "preference_samples" to (learned?.examples() ?: 0),
         )
     }
 

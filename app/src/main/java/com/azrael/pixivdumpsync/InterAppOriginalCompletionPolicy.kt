@@ -7,10 +7,16 @@ import android.app.DownloadManager
  */
 internal object InterAppOriginalCompletionPolicy {
     fun resolve(systemStatus:Int, priorReceipt:String?,
-                originalVerified:Boolean?):String? = when(systemStatus){
-        DownloadManager.STATUS_SUCCESSFUL->
-            if(priorReceipt !in setOf("INVALID","DISMISSED","STALLED") &&
-                originalVerified==true)"COMPLETED" else "ERROR"
+                original:OriginalFileReceipt.Check?):String? = when(systemStatus){
+        DownloadManager.STATUS_SUCCESSFUL->when{
+            priorReceipt in setOf("INVALID","DISMISSED","STALLED")->"ERROR"
+            // This original still belongs to the same Android transfer.
+            // A temporary descriptor failure is neither invalid bytes nor
+            // permission for the sender to submit a second acquisition.
+            original?.retryRead==true->null
+            original?.valid==true->"COMPLETED"
+            else->"ERROR"
+        }
         DownloadManager.STATUS_FAILED->"ERROR"
         else->null
     }
