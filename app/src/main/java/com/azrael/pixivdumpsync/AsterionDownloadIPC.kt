@@ -133,6 +133,18 @@ class InterAppDownloadDb(context:Context):
         }
         return result
     }
+    internal fun finishTransfer(transfer:Transfer,state:String,message:String):Boolean{
+        require(state=="COMPLETED"||state=="ERROR")
+        val values=ContentValues().apply{
+            put("state",state);put("message",message)
+            put("last_update",System.currentTimeMillis());put("attempts",0)
+        }
+        // An Android replacement may have moved this request since the
+        // OS query. Only the exact still-queued ID can notify its sender.
+        return writableDatabase.update("requests",values,
+            "id=? AND sender=? AND state='QUEUED' AND download_id=?",
+            arrayOf(transfer.requestId,transfer.sender,transfer.downloadId.toString()))==1
+    }
     @Synchronized fun enqueue(url:String,category:String,name:String,sender:String,
                               approved:Boolean=true):String{
         require(AsterionDownloadIPC.categories.contains(category)){"Unknown content category"}
@@ -319,7 +331,7 @@ object AsterionDownloadWorker {
                                 selectedName,expectedBytes)
                         else null
                         val result=InterAppOriginalCompletionPolicy.resolve(
-                            systemStatus,oldReceipt,check?.valid)
+                            systemStatus,oldReceipt,check)
                         if(result==null)continue
                         if(systemStatus==DownloadManager.STATUS_SUCCESSFUL &&
                             result=="COMPLETED"){
@@ -331,13 +343,13 @@ object AsterionDownloadWorker {
                             OriginalReceiptState.set(context,transferId,"INVALID")
                         }
                         for(job in requests){
-                            db.status(job.requestId,result,
+                            if(db.finishTransfer(job,result,
                                 if(result=="COMPLETED")
                                     "Saved original verified on this device"
                                 else if(systemStatus==DownloadManager.STATUS_FAILED)
                                     "DownloadManager reported a failed transfer"
-                                else "Original failed format, size or receipt verification")
-                            report(context,job.requestId,job.sender,result)
+                                else "Original failed format, size or receipt verification"))
+                                report(context,job.requestId,job.sender,result)
                         }
                     }
                 }

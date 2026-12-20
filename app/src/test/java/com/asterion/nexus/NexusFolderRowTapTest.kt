@@ -5,6 +5,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NexusFolderRowTapTest {
+    @Test fun inlineRowControlsStayInactiveUntilRestorationOrSelectionEnds() {
+        val pending=NexusSelectionRecord(slot="folder",revision="selection",pending=130)
+        val restored=pending.copy(keys=listOf("account-a:/clips/one.mp4:1"),pending=0)
+        org.junit.Assert.assertFalse(pending.allowsRowControls)
+        org.junit.Assert.assertFalse(restored.allowsRowControls)
+        org.junit.Assert.assertTrue(pending.replaceKeys(emptyList()).allowsRowControls)
+        org.junit.Assert.assertTrue(restored.replaceKeys(emptyList()).allowsRowControls)
+    }
+
+    @Test fun toolbarDispatchKeepsTheExactOrderedSelection() {
+        val one="account-a:/clips/one.mp4:1"
+        val two="account-a:/clips/two.mp4:2"
+        val pending=NexusSelectionRecord(slot="folder",revision="selection",pending=2)
+        val active=pending.copy(keys=listOf(one,two),pending=0)
+        org.junit.Assert.assertFalse(pending.matches(emptyList()))
+        org.junit.Assert.assertTrue(active.matches(listOf(one,two)))
+        org.junit.Assert.assertFalse(active.matches(listOf(two,one)))
+        org.junit.Assert.assertFalse(active.replaceKeys(listOf(one)).matches(listOf(one,two)))
+        org.junit.Assert.assertFalse(active.matches(listOf(one,"account-b:/clips/two.mp4:2")))
+    }
+
     @Test fun diskRestoreWithNoKeysCannotOpenFoldersOrFiles() {
         val pending=NexusSelectionRecord(slot="folder",revision="selection",pending=130)
         for(folder in listOf(false,true)){

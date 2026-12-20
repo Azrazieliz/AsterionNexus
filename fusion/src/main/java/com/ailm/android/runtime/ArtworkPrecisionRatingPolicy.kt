@@ -60,10 +60,12 @@ internal object ArtworkPrecisionRatingPolicy {
         fun number(key: String) = (scores[key] as? Number)?.toInt() ?: -1
         val prediction = number("automatic_score")
         val base = number("automatic_base_score")
-        if (prediction !in 0..100 || base !in 0..100 ||
-            (scores["automatic_model"] as? String).isNullOrBlank()) {
+        val origin = scores["automatic_model"] as? String
+        if (prediction !in 0..100 || base !in 0..100 || origin.isNullOrBlank()) {
             return "Suggested rating unavailable · no current visual score. Open Artwork metadata to check the original."
         }
+        if(origin!=ORIGINAL_TECHNICAL||scores["automatic_reviewed_original"]!=true)
+            return RetainedBasis(base,origin,false).fallbackLabel()
         val tags = number("preference_matching_tags") > 0
         val pixels = ((scores["visual_model_confidence"] as? Number)?.toDouble() ?: 0.0) > 0.0
         val evidence = when {

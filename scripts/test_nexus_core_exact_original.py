@@ -234,7 +234,7 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIn("commitAutomationResult(generation)", opening)
         self.assertIn("if (!Thread.currentThread().isInterrupted) operation()", opening)
         force_all = SOURCE.split("fun prepareAutomationRun(", 1)[1].split("fun requestAutomationPause(", 1)[0]
-        self.assertLess(force_all.index("automationRuns.begin(expectedGeneration)"),
+        self.assertLess(force_all.index("automationRuns.begin(expectedGeneration, expectedStatus)"),
                         force_all.index('delete("fusion_visual_checkpoints"'))
         save = VISUAL.split("fun save(", 1)[1].split("fun finish(", 1)[0]
         self.assertLess(save.index("payload.toString()"), save.index("mutateOwned {"))

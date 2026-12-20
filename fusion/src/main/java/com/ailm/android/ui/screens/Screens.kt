@@ -2826,7 +2826,8 @@ private fun ImageViewerScreen(
                 val matchingTags = (state.artworkRating["preference_matching_tags"] as? Number)
                     ?.toInt() ?: 0
                 val modelSource = state.artworkRating["automatic_model"]?.toString().orEmpty()
-                if (automaticBase in 0..100 && suggestedScore in 0..100 && reading != "unavailable" && reading != "checking") {
+                if (state.artworkRating["automatic_reviewed_original"] == true &&
+                    automaticBase in 0..100 && suggestedScore in 0..100 && reading != "unavailable" && reading != "checking") {
                     val visualConfidence = (state.artworkRating["visual_model_confidence"] as? Number)?.toDouble() ?: 0.0
                     val pixelPoints = (state.artworkRating["visual_preference_points"] as? Number)?.toDouble() ?: 0.0
                     val visualExamples = (state.artworkRating["visual_training_examples"] as? Number)?.toInt() ?: 0
