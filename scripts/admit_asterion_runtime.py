@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "071395d879e6987fdb137bf76134a17a5adb683b"
-FILES_TREE = "b2125d746bc5a99f7eca62a5e4a123eee7a6ce97"
+FILES_COMMIT = "0fe6dc81afc52dd8ede71704195cbd089dbe0e72"
+FILES_TREE = "0d5035878c40add645cfb44de4b6660325214b86"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -87,6 +87,16 @@ def pin(repo):
             "Explicit Files revision differs from Nexus")
     return value
 
+def verify_source_bytes(native, revision, relative, expected):
+    # git() strips whitespace and is inappropriate for byte-sensitive blobs.
+    blob = subprocess.check_output(["git", "-C", str(native), "cat-file", "blob",
+                                    revision + ":" + relative])
+    require(hashlib.sha256(blob).hexdigest() == expected, "Pinned source digest differs: " + relative)
+    path = native / relative
+    require(path.is_file() and not path.is_symlink() and sha(path) == expected,
+            "Working-copy bytes differ: " + relative + "; check CRLF in the isolated release checkout")
+
+
 def source_lock(repo, revision, initialize=False):
     native = repo / "vendor/asterion-format"
     # Never reset or overwrite an existing developer checkout.
@@ -102,10 +112,8 @@ def source_lock(repo, revision, initialize=False):
             and git(native, "rev-parse", "HEAD^{tree}").decode("ascii") == FILES_TREE,
             "Native dependency checkout differs from the exact final commit and tree")
     require(not git(native, "status", "--porcelain", "--untracked-files=normal"), "Native dependency is not clean")
-    # The receipt binds repository bytes, not Windows checkout line endings.
-    raw_lock = subprocess.check_output(["git", "-C", str(native), "cat-file", "blob",
-                                        revision + ":native/Cargo.lock"])
-    require(hashlib.sha256(raw_lock).hexdigest() == LOCK_SHA, "Unexpected final Files Cargo lock")
+    verify_source_bytes(native, revision, "native/Cargo.lock", LOCK_SHA)
+    verify_source_bytes(native, revision, "native/android/AndroidManifest.xml", MANIFEST_SHA)
     return LOCK_SHA
 
 def platform(repo):
@@ -121,6 +129,9 @@ def platform(repo):
     require(root, "Set ANDROID_HOME to the actual local Android SDK")
     jar = Path(root) / "platforms/android-36/android.jar"
     require(jar.is_file(), "Local Android API 36 platform missing")
+    with zipfile.ZipFile(jar) as installed:
+        require(all(installed.getinfo(name).file_size > 0 for name in ("android/app/Activity.class", "android/os/Build.class")),
+                "Android API 36 platform class archive is incomplete")
     return sha(jar)
 
 def member_bytes(z, name, maximum=MAX_META):
@@ -166,10 +177,10 @@ RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
 RESOLVER_VERIFY = {b"verifyPairedStored": PAIR_INPUTS + b"[B[B[B[B)[B"}
 RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
-# This pin descends directly from the reviewed Creator implementation. Its only
-# code changes are cloud-original binding in NexusAcquisition/NexusCorpusClient;
-# Creator Java/JNI, projection and mapped export checks remain mandatory.
-CREATOR_PAIR = ("071395d879e6987fdb137bf76134a17a5adb683b", "b2125d746bc5a99f7eca62a5e4a123eee7a6ce97")
+# The reviewed changes after the Creator baseline are cloud-original Java
+# binding plus host build-profile/checkout rules; Creator Java/JNI source is
+# unchanged. Keep projection, mapped export and method-table checks mandatory.
+CREATOR_PAIR = ("0fe6dc81afc52dd8ede71704195cbd089dbe0e72", "0d5035878c40add645cfb44de4b6660325214b86")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",
@@ -429,8 +440,8 @@ def verify_member(z, name, size, digest, machine=None):
 
 def verify_aar(directory, receipt, profile):
     aar = directory / FILES[0]
-    expected_abis = {"arm64-v8a"} if profile == "phone" else {"arm64-v8a", "x86_64"}
-    require(profile in ("phone", "ndk") and receipt.get("sourceCheckpoint") == CHECKPOINT,
+    expected_abis = {"arm64-v8a"} if profile in {"phone", "ndk-arm64"} else {"arm64-v8a", "x86_64"}
+    require(profile in ("phone", "ndk", "ndk-arm64") and receipt.get("sourceCheckpoint") == CHECKPOINT,
             "Missing or different final Files source checkpoint")
     require(receipt.get("qualificationFixtures") is False,
             "Production Nexus requires an upstream fixture-free linked runtime")
@@ -514,14 +525,14 @@ def verify_record(repo, directory, profile, initialize=False):
     return actual
 
 def record(repo, directory, profile):
-    require(profile in {"phone", "ndk"}, "Unknown native build profile")
+    require(profile in {"phone", "ndk", "ndk-arm64"}, "Unknown native build profile")
     info = validate(repo, directory, profile)
     (directory / FILES[3]).write_text(json.dumps(info, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 def verify_prepared_record(repo, source, profile, initialize=False):
-    require(profile in {"phone", "ndk"}, "Unknown prepared native build profile")
-    if profile == "ndk":
-        require(os.environ.get("ASTERION_ANDROID_HOST") == "ndk",
+    require(profile in {"phone", "ndk", "ndk-arm64"}, "Unknown prepared native build profile")
+    if profile in {"ndk", "ndk-arm64"}:
+        require(os.environ.get("ASTERION_ANDROID_HOST") == profile,
                 "NDK reuse requires the explicit NDK packaging host")
         aar_pin = os.environ.get("ASTERION_PREPARED_RUNTIME_AAR_SHA256", "")
         receipt_pin = os.environ.get("ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256", "")
@@ -530,7 +541,7 @@ def verify_prepared_record(repo, source, profile, initialize=False):
         require(sha(source / FILES[0]) == aar_pin and sha(source / FILES[1]) == receipt_pin,
                 "Prepared NDK runtime does not match the retained artifact pins")
     actual = verify_record(repo, source, profile, initialize=initialize)
-    if profile == "ndk":
+    if profile in {"ndk", "ndk-arm64"}:
         require(actual["aarSha256"] == aar_pin and actual["receiptSha256"] == receipt_pin,
                 "Validated NDK runtime differs from the independent pins")
     return actual
@@ -570,6 +581,8 @@ if __name__ == "__main__":
                 require(os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0") == "0",
                         "Fixture builds cannot be packaged through Nexus")
             source_lock(repo, pin(repo), initialize=preparing)
+            if preparing:
+                platform(repo)  # Reject missing/incompatible SDK before any Rust/C++ build.
             sys.exit(0)
         mode, root, source, arg = sys.argv[1:]
         repo, directory = Path(root).resolve(), Path(source).resolve()

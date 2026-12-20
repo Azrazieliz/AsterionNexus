@@ -21,7 +21,7 @@ if [[ -z "$profile" ]]; then
 fi
 export ASTERION_ANDROID_HOST="$profile"
 case "$profile" in
-    phone|ndk) ;;
+    phone|ndk|ndk-arm64) ;;
     *) echo "Unsupported Asterion host profile: $profile" >&2; exit 2 ;;
 esac
 : "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:?Explicitly acknowledge the licensed local QAIRT packaging terms}"
@@ -68,11 +68,16 @@ else
         Darwin*) export ANDROID_NDK_HOST=darwin-x86_64 ;;
         MINGW*|MSYS*) export ANDROID_NDK_HOST=windows-x86_64 ;;
     esac
-    for target in aarch64-linux-android x86_64-linux-android; do
+    targets=(aarch64-linux-android)
+    abis=(arm64-v8a)
+    if [[ "$profile" == ndk ]]; then
+        targets+=(x86_64-linux-android)
+        abis+=(x86_64)
+    fi
+    for target in "${targets[@]}"; do
         target_dir=$(rustc --target "$target" --print target-libdir)
         test -d "$target_dir" || { echo "Install the local Rust target $target first" >&2; exit 2; }
     done
-    abis=(arm64-v8a x86_64)
 fi
 mkdir -p "$output"
 export CARGO_TARGET_DIR="$(cd "$output" && pwd)/cargo"

@@ -200,6 +200,51 @@ class NativeHandoffTests(unittest.TestCase):
                 z.writestr(extra, data)
         return receipt
 
+    def test_ndk_arm64_receipt_is_not_phone_or_dual_and_checks_full_aar(self):
+        def as_arm(receipt):
+            receipt["profile"] = "ndk-arm64"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            receipt = self.make(root, change=as_arm)
+            self.assertEqual(a.verify_aar(root, receipt, "ndk-arm64"), a.sha(root / a.FILES[0]))
+            for wrong in ("phone", "ndk"):
+                with self.assertRaises(ValueError):
+                    a.verify_aar(root, receipt, wrong)
+            for args in ({"x86_store": tiny_store(62)}, {"omit_class": "NexusAcquisition"},
+                         {"tamper": "jni/arm64-v8a/libasterion_store.so"}):
+                with self.subTest(**args), self.assertRaises(ValueError):
+                    a.verify_aar(root, self.make(root, change=as_arm, **args), "ndk-arm64")
+
+    def test_pinned_working_bytes_detect_crlf_without_git_status(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            rel = "native/Cargo.lock"
+            path = root / rel
+            path.parent.mkdir()
+            path.write_bytes(b"locked\n")
+            expected = a.sha(path)
+            run = lambda *args: subprocess.run(["git", "-C", str(root), *args], check=True,
+                                                stdout=subprocess.DEVNULL)
+            run("config", "core.autocrlf", "false")
+            run("add", rel)
+            run("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "exact fixture")
+            a.verify_source_bytes(root, "HEAD", rel, expected)
+            path.write_bytes(b"locked\r\n")
+            with self.assertRaisesRegex(ValueError, "Working-copy bytes differ: native/Cargo.lock"):
+                a.verify_source_bytes(root, "HEAD", rel, expected)
+            with self.assertRaisesRegex(ValueError, "Pinned source digest differs"):
+                a.verify_source_bytes(root, "HEAD", rel, "0" * 64)
+
+    def test_ndk_arm64_reuse_cannot_impersonate_phone_or_omit_pins(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for host in ("ndk", "phone", "ndk-arm64"):
+                with mock.patch.dict(a.os.environ, {"ASTERION_ANDROID_HOST": host}, clear=True), self.assertRaises(ValueError):
+                    a.verify_prepared_record(root, root, "ndk-arm64")
+
     def test_exact_recorded_components(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

@@ -139,9 +139,10 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
         runtime.require(first_files and first_files <= set(names), "Missing Nexus first-file construction adapter")
         required = set(sources) | native | set(expected_runtime) | first_files
         assert required <= set(names), sorted(required - set(names))
-        if profile == "phone":
-            assert not any(n.startswith("lib/") and n.endswith(".so") and
-                           not n.startswith("lib/arm64-v8a/") for n in names), "Unexpected ABI in phone APK"
+        if profile in {"phone", "ndk-arm64"}:
+            runtime.require(not any(n.startswith("lib/") and n.endswith(".so") and
+                                    not n.startswith("lib/arm64-v8a/") for n in names),
+                            "Unexpected ABI in arm64-only APK")
         else:
             assert {"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names)
         assert not any(n.startswith("assets/translation-models/zh/") for n in names)

@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 
 def main():
@@ -44,6 +45,15 @@ def main():
     except (OSError, subprocess.CalledProcessError):
         missing.append("The exact Files submodule pinned by this Nexus commit.")
 
+    try:
+        # Same committed+staged gitlink, tree, actual bytes and SDK as admission;
+        # never initialize or modify this checkout from a read-only preflight.
+        import admit_asterion_runtime as runtime
+        runtime.source_lock(root, runtime.pin(root))
+        runtime.platform(root)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+        missing.append("Runtime source/platform preflight: " + str(error))
+
     sdk = env_path("ANDROID_HOME") or env_path("ANDROID_SDK_ROOT")
     if not sdk:
         properties = root / "local.properties"
@@ -61,7 +71,7 @@ def main():
     prepared = env_path("ASTERION_PREPARED_RUNTIME_DIR")
     if prepared and args.stage == "release":
         need(Path(prepared).is_dir(), "The private prepared native runtime directory.")
-        if env_path("ASTERION_PREPARED_RUNTIME_PROFILE") == "ndk":
+        if env_path("ASTERION_PREPARED_RUNTIME_PROFILE") in ("ndk", "ndk-arm64"):
             need(bool(env_path("ASTERION_PREPARED_RUNTIME_AAR_SHA256") and
                       env_path("ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256")),
                  "The exact private NDK AAR and receipt hashes for reuse.")

@@ -35,7 +35,7 @@ val nativeRuntimeHost = providers.environmentVariable("ASTERION_ANDROID_HOST").o
     !System.getenv("PREFIX").isNullOrBlank() &&
     file("/system/bin").isDirectory
 ) "phone" else "ndk"
-require(nativeRuntimeHost in setOf("phone", "ndk")) { "Unsupported Asterion native runtime host" }
+require(nativeRuntimeHost in setOf("phone", "ndk", "ndk-arm64")) { "Unsupported Asterion native runtime host" }
 // A genuine prebuilt runtime may be moved privately between authorized
 // build directories. Preserve the existing phone profile by default; an
 // explicit NDK reuse also requires independent AAR and receipt digest pins.
@@ -44,9 +44,9 @@ val preparedNativeRuntime = providers.environmentVariable("ASTERION_PREPARED_RUN
     ?.takeIf { it.isNotBlank() }?.let { file(it) }
 val preparedRuntimeProfile = providers.environmentVariable("ASTERION_PREPARED_RUNTIME_PROFILE")
     .orNull?.takeIf { it.isNotBlank() } ?: "phone"
-require(preparedRuntimeProfile in setOf("phone", "ndk")) { "Unsupported prepared runtime profile" }
+require(preparedRuntimeProfile in setOf("phone", "ndk", "ndk-arm64")) { "Unsupported prepared runtime profile" }
 val nativeRuntimeProfile = if (preparedNativeRuntime != null) preparedRuntimeProfile else nativeRuntimeHost
-require(preparedNativeRuntime == null || preparedRuntimeProfile != "ndk" || nativeRuntimeHost == "ndk") {
+require(preparedNativeRuntime == null || preparedRuntimeProfile == "phone" || nativeRuntimeHost == preparedRuntimeProfile) {
     "An NDK handoff must be admitted by an NDK packaging host"
 }
 
@@ -77,7 +77,7 @@ android {
 
     defaultConfig {
         applicationId = "com.asterion.nexus"
-        if (nativeRuntimeProfile == "phone") ndk { abiFilters += "arm64-v8a" }
+        if (nativeRuntimeProfile in setOf("phone", "ndk-arm64")) ndk { abiFilters += "arm64-v8a" }
         if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_first_files", "nexus_sentencepiece").filter { it != "nexus_sentencepiece" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
