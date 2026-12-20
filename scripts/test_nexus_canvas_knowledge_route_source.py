@@ -25,13 +25,14 @@ assert "NexusImageEntry.MANUAL,NexusImageEntry.REVIEWED->CanvasForm(pin,permit)"
 assert "NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,profile,project)" in ordinary
 assert "OutlinedTextField" not in ordinary and "NexusProgressiveCanvas.run" not in ordinary
 signed = (source / "NexusSignedCanvas.kt").read_text()
+reader = (source / "NexusSignedTaskReader.kt").read_text()
 assert 'NexusSignedCanvas.run(applicationContext,pin,project,chosen,signal)' in ordinary
 assert 'NexusExecutableResultsActivity.focus(this@NexusCanvasActivity,NexusResultIndex.media(result))' in ordinary
-assert 'cap.get("authority")=="Authorized"' in signed and 'cap.get("preservedBaselineSha256")==pin.sha' in signed
-assert 'files.requireStudySelection(c,it)==pin' in signed and 'pr.isEmpty()||pr==project' in signed
-assert 'getJSONObject("asterion.profile").getString("object")' in signed and 'data.optJSONObject("knowledgeRun")' in signed
+assert 'cap.get("authority")=="Authorized"' in reader and 'cap.get("preservedBaselineSha256")==pin.sha' in reader
+assert 'files.requireStudySelection(c,it)==pin' in reader and 'pr.isEmpty()||pr==project' in reader
+assert 'getJSONObject("asterion.profile").getString("object")' in reader and 'data.optJSONObject("knowledgeRun")' in reader
 assert 'data.opt("schema")!="asterion.knowledge-run/1" || data.opt("tool")!=tool' in signed
-assert 'data.getJSONArray("originals").length()==0' in signed and 'meta.getJSONArray("dependencies").length()==0' in signed
+assert 'data.getJSONArray("originals").length()==0' in signed and 'meta.getJSONArray("dependencies").length()==0' in reader
 assert 'read(c,chosen.pin,producer.profile,project,s)==chosen' in signed
 assert 'NexusProgressiveCanvas.run(c,producer,chosen.direction,chosen.width,chosen.height' in signed
 assert 'signedSource=chosen.pin' in signed and 'record.put("signedTask"' in production
