@@ -12,7 +12,8 @@ import org.json.JSONObject;
  * by the playback activity's serial I/O executor, never its UI thread.
  * Unbound legacy URI-only offsets are retained but are not replayed. */
 public final class NexusPlaybackHistory {
-    public record Binding(String kind,String identity) {
+    public record Binding(String kind,String identity,String observedChecksum) {
+        public Binding(String kind,String identity){this(kind,identity,null);}
         boolean sessionOnly(){return "generated-audio".equals(kind);}
     }
     record Info(Uri uri,String mime,String title) {}
@@ -61,14 +62,9 @@ public final class NexusPlaybackHistory {
             JSONObject metadata=client.fileDetails(file.path);
             client.requireScope(file.scope);
             FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(uri);
-            if(revision!=null)revision.requireDetails(metadata);
-            if(!file.path.equals(metadata.optString("path"))||metadata.optInt("isdir",0)!=0||
-                metadata.optLong("size",-1L)!=file.size)
-                throw new IOException("The original changed. Open the current file from Library.");
-            String actual=cloudIdentity(file.scope,metadata.optString("fs_id"),file.size,metadata.optLong("server_mtime",0L));
-            if(!uri.toString().equals(selected)&&!sameCloudRevision(selected,actual))
+            binding=cloudObservation(file.scope,file.path,file.size,revision,metadata);
+            if(!uri.toString().equals(selected)&&!sameCloudRevision(selected,binding==null?null:binding.identity()))
                 throw new IOException("The selected cloud revision changed. Open the current file from Library.");
-            if(actual!=null)binding=new Binding("cloud",actual);
         }else{
             NexusDeviceRevision revision=NexusDeviceRevision.read(context,uri);
             if(selected.startsWith("device-revision:")&&(revision==null||!selected.equals(revision.identity())))
@@ -80,41 +76,64 @@ public final class NexusPlaybackHistory {
             throw new IOException("The original changed since this playback session.");
         return binding;
     }
+    static Binding cloudObservation(String scope,String path,long size,FgCloudRevision.Selection selected,
+                                    JSONObject metadata)throws IOException{
+        if(selected!=null)selected.requireDetails(metadata);
+        if(!path.equals(metadata.optString("path"))||FgCloudRevision.number(metadata,"isdir",0L)!=0L||
+            FgCloudRevision.number(metadata,"size",-1L)!=size)
+            throw new IOException("The original changed. Open the current file from Library.");
+        long id=FgCloudRevision.number(metadata,"fs_id",-1L);
+        String identity=cloudIdentity(scope,id>0?Long.toString(id):null,size,
+            FgCloudRevision.number(metadata,"server_mtime",0L));
+        if(identity==null)return null;
+        Object md5=metadata.opt("md5");
+        return new Binding("cloud",identity,FgCloudRevision.checksum(md5 instanceof String text?text:null));
+    }
+
     /** Selection from the qualified document, not a claim of live access.
      * FgTeraboxMediaDataSource checks the same suffix against fresh provider
      * metadata on each range open (including retries and seeks) before any byte.
      * Readers and editors keep their separate live bind() verification. */
     static Binding selectedCloud(String scope,String path,long size,FgCloudRevision.Selection revision,
                                  String uri,String selected,String restored) throws IOException {
-        if(revision==null||!revision.path.equals(path)||revision.size!=size||size<=0||
-           scope==null||scope.isBlank()||scope.indexOf(':')>=0)
-            throw new IOException("Invalid selected cloud original.");
-        String identity=scope+":"+revision.objectId+":"+size+":"+revision.modified;
+        String identity=selectedCloudIdentity(scope,path,size,revision);
         if((!uri.equals(selected)&&!sameCloudRevision(selected,identity))||
             (restored!=null&&!sameCloudRevision(restored,identity)))
             throw new IOException("The selected cloud revision changed. Open the current file from Library.");
         return new Binding("cloud",identity);
     }
+    private static String selectedCloudIdentity(String scope,String path,long size,FgCloudRevision.Selection revision)
+            throws IOException {
+        if(revision==null||!revision.path.equals(path)||revision.size!=size||size<=0||
+           scope==null||scope.isBlank()||scope.indexOf(':')>=0)
+            throw new IOException("Invalid selected cloud original.");
+        return scope+":"+revision.objectId+":"+size+":"+revision.modified;
+    }
+
     /** Keep the history key separate from the exact read capability. Old
-     * scoped URIs lacked a revision; promote them only after a live bind,
-     * then check the resulting descriptor against that same observation. */
-    static Uri boundCloudUri(Uri requested,Binding observed)throws IOException{
+     * scoped URIs lacked a revision; use only the already verified live
+     * observation, including its checksum when provided by the service. */
+    static FgCloudRevision.Selection cloudReadSelection(String scope,String path,long size,
+            FgCloudRevision.Selection revision,Binding observed)throws IOException{
         if(observed==null||!"cloud".equals(observed.kind())||observed.identity()==null)
             throw new IOException("This cloud original has no revision. Refresh its folder and reopen it.");
+        try{
+            if(revision==null){
+                String[] fields=observed.identity().split(":",-1);
+                if(fields.length!=4)throw new IOException("Could not verify the selected revision.");
+                revision=new FgCloudRevision.Selection(path,Long.parseLong(fields[1]),size,Long.parseLong(fields[3]));
+            }
+            if(!sameCloudRevision(observed.identity(),selectedCloudIdentity(scope,path,size,revision)))
+                throw new IOException("The selected cloud revision changed. Open the current file from Library.");
+            return revision.withObservedChecksum(observed.observedChecksum());
+        }catch(IllegalArgumentException invalid){throw new IOException("Invalid cloud revision.",invalid);}
+    }
+
+    static Uri boundCloudUri(Uri requested,Binding observed)throws IOException{
         var file=FgTeraboxDocumentsProvider.scopedFile(requested);
-        Uri bound=requested;
-        var revision=FgTeraboxDocumentsProvider.revisionForUri(requested);
-        if(revision==null){
-            String[] fields=observed.identity().split(":",-1);
-            if(fields.length!=4)throw new IOException("Could not verify the selected revision.");
-            try{
-                bound=FgTeraboxDocumentsProvider.uriForAccountVersion(file.scope,file.path,file.size,
-                    fields[1],Long.parseLong(fields[3]));
-            }catch(IllegalArgumentException invalid){throw new IOException("Invalid cloud revision.",invalid);}
-            revision=FgTeraboxDocumentsProvider.revisionForUri(bound);
-        }
-        selectedCloud(file.scope,file.path,file.size,revision,bound.toString(),observed.identity(),observed.identity());
-        return bound;
+        var prior=FgTeraboxDocumentsProvider.revisionForUri(requested);
+        var selected=cloudReadSelection(file.scope,file.path,file.size,prior,observed);
+        return prior==selected?requested:FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,selected);
     }
 
     static String deviceTracks(String selected,Binding binding,NexusDeviceRevision.Grant before,
@@ -150,7 +169,7 @@ public final class NexusPlaybackHistory {
                 // resolved, promote the actual stream (not the history key)
                 // to the verified revision so a seek cannot switch objects.
                 binding=bind(context,item,restoredRevision);
-                if(binding!=null)playbackUri=boundCloudUri(uri,binding);
+                playbackUri=boundCloudUri(uri,binding);
             }
         }else binding=bind(context,item,restoredRevision);
         NexusRegistry registry=new NexusRegistry(context);

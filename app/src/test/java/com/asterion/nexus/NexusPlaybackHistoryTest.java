@@ -25,6 +25,41 @@ public class NexusPlaybackHistoryTest {
         assertNull(NexusPlaybackHistory.deviceTracks(revision,new NexusPlaybackHistory.Binding("cloud",revision),first,first));
     }
 
+    private org.json.JSONObject observedCloud(String checksum)throws org.json.JSONException{
+        return new org.json.JSONObject().put("path","/episode").put("size",400L)
+            .put("fs_id","9007199254740993").put("server_mtime",1700000000L).put("isdir",0)
+            .put("md5",checksum);
+    }
+
+    @Test public void aLegacyCloudOpenCarriesTheChecksumFromItsExactMetadataRead()throws Exception{
+        String digest="ab".repeat(16);
+        var binding=NexusPlaybackHistory.cloudObservation("scope","/episode",400L,null,observedCloud(digest.toUpperCase()));
+        assertEquals("scope:9007199254740993:400:1700000000000",binding.identity());
+        var selected=NexusPlaybackHistory.cloudReadSelection("scope","/episode",400L,null,binding);
+        assertEquals("400~9007199254740993~1700000000000~"+digest,selected.suffix());
+        selected.requireDetails(observedCloud(digest));
+        assertThrows(java.io.IOException.class,()->selected.requireDetails(observedCloud("cd".repeat(16))));
+    }
+
+    @Test public void establishedSelectionsCannotBorrowAnotherAccountsChecksumOrReplaceTheirOwn()throws Exception{
+        String digest="ab".repeat(16);
+        var binding=NexusPlaybackHistory.cloudObservation("scope","/episode",400L,null,observedCloud(digest));
+        var selected=new com.openlocal.office.core.FgCloudRevision.Selection("/episode",9007199254740993L,400L,1700000000L,digest);
+        assertSame(selected,NexusPlaybackHistory.cloudReadSelection("scope","/episode",400L,selected,binding));
+        assertThrows(java.io.IOException.class,()->NexusPlaybackHistory.cloudReadSelection("other","/episode",400L,selected,binding));
+        var conflict=new NexusPlaybackHistory.Binding("cloud",binding.identity(),"cd".repeat(16));
+        assertThrows(java.io.IOException.class,()->NexusPlaybackHistory.cloudReadSelection("scope","/episode",400L,selected,conflict));
+    }
+
+    @Test public void incompleteIdentityCannotReopenAPathAndMissingChecksumIsNotInvented()throws Exception{
+        var missingClock=observedCloud("ab".repeat(16)).put("server_mtime",0L);
+        var unbound=NexusPlaybackHistory.cloudObservation("scope","/episode",400L,null,missingClock);
+        assertNull(unbound);
+        assertThrows(java.io.IOException.class,()->NexusPlaybackHistory.cloudReadSelection("scope","/episode",400L,null,unbound));
+        var older=NexusPlaybackHistory.cloudObservation("scope","/episode",400L,null,observedCloud("opaque-token"));
+        assertNull(NexusPlaybackHistory.cloudReadSelection("scope","/episode",400L,null,older).md5);
+    }
+
     @Test public void stableCloudIdentityRequiresExtentAndRevision() {
         assertEquals("scope:7:400:1700000000000",NexusPlaybackHistory.cloudIdentity("scope","7",400,1700000000L));
         assertNull(NexusPlaybackHistory.cloudIdentity("scope","",400,1700000000L));
