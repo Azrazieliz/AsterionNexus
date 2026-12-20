@@ -323,8 +323,14 @@ def check():
     recover=admit.split('LaunchedEffect(restoring,reread)',1)[1].split('val problem=',1)[0]
     assert 'onRetained(site)' in recover and 'prepareWebsite' not in recover and 'resumeWebsite' not in recover
     reopen=shell.split('internal fun openRegisteredWebsite(',1)[1].split('internal fun openAcceptedWebsite(',1)[0]
-    assert 'NexusWebsiteOpen.key(site.url)' in reopen and 'navigate(module.route)' in reopen
+    assert 'NexusWebsiteOpen.key(site.url)' in reopen and 'navigate(route)' in reopen
+    assert 'NexusWebsiteOpen.savedRoute(site)' in reopen
     assert 'prepareWebsite' not in reopen and 'resumeWebsite' not in reopen
+    saved_action=admit.split('else if(retainedSite!=null)TextButton',1)[1].split('else if(website!=null)TextButton',1)[0]
+    assert 'registeredChoices(app,address).singleOrNull()' in saved_action
+    assert 'NexusWebsiteOpen.sameTarget(retainedSite,current)' in saved_action and 'onRetained(current)' in saved_action
+    assert 'Open saved website' in saved_action
+    assert all(term not in saved_action for term in ('prepareWebsite','resumeWebsite','submitSelected','NexusDownloadStaging'))
     assert 'if(site.adapter!=AdaptiveProviderActions.PENDING)return' in shell
     assert '.putString("website_focus",websiteFocus.takeIf' in shell
     assert 'val focused=host?.websiteFocus' in modules

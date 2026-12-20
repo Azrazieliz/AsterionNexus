@@ -169,7 +169,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun frame()=NexusNavigationFrame(activeSection,category,query,cloudMedia,cloudAccountScope,showSearch,
         when{
             activeSection=="Transfers"->downloadFocus
-            AcquisitionModule.forRoute(activeSection)!=null->websiteFocus
+            NexusNavigationFrame.websiteSection(activeSection)->websiteFocus
             else->null
         },registeredView)
     private fun recordFrame(){
@@ -190,7 +190,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val view=if(target.section=="Library:DeviceFolders")target.registered else NexusRegisteredView()
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section||registeredView!=view
         val checked=NexusNavigationFrame.checkedFocus(target.section,target.focus)
-        websiteFocus=checked?.takeIf{AcquisitionModule.forRoute(target.section)!=null}
+        websiteFocus=checked?.takeIf{NexusNavigationFrame.websiteSection(target.section)}
         downloadFocus=if(target.section=="Transfers")checked?:"Board" else "Board"
         activeSection=target.section
         category=target.category
@@ -326,12 +326,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     internal fun openIndexedArtworkWebsites(){navigate("Indexed sources:ARTWORK")}
 
     internal fun openRegisteredWebsite(site:IndexedSource){
-        val module=AcquisitionModule.forAdaptiveArea(site.moduleArea)?:return
-        if(!AdaptiveProviderActions.isRegistration(site.adapter))return
+        val route=NexusWebsiteOpen.savedRoute(site)?:return
         closeLinkDraft()
         val key=NexusWebsiteOpen.key(site.url)
-        if(module.route==activeSection && websiteFocus!=key)recordFrame()
-        navigate(module.route)
+        if(route==activeSection && websiteFocus!=key)recordFrame()
+        navigate(route)
         websiteFocus=key
         websiteOpenVersion++
         persistNavigation()
@@ -421,7 +420,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
         // Capture the old destination before a notification changes it.
-        if(AcquisitionModule.forRoute(activeSection)!=null){
+        if(NexusNavigationFrame.websiteSection(activeSection)){
             websiteFocus=(if(savedInstanceState!=null)savedInstanceState.getString("nexus_website_focus")
                 else navigation.getString("website_focus",null))?.takeIf(NexusWebsiteOpen::validKey)
         }
@@ -643,7 +642,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             .putString("registered_view",registeredView.takeIf{it.active}?.encode())
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
             .putString("cloud_account_scope",cloudAccountScope).putBoolean("search",showSearch)
-            .putString("website_focus",websiteFocus.takeIf{AcquisitionModule.forRoute(activeSection)!=null})
+            .putString("website_focus",websiteFocus.takeIf{NexusNavigationFrame.websiteSection(activeSection)})
             .putString("download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
             .putString("route_history",trail).apply()
     }
@@ -1898,6 +1897,25 @@ internal object NexusWebsiteOpen {
     fun key(url:String):String=java.security.MessageDigest.getInstance("SHA-256")
         .digest(url.toByteArray(Charsets.UTF_8)).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
 
+    internal fun savedRoute(site:IndexedSource):String?{
+        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(site.url))return null
+        if(AdaptiveProviderActions.isRegistration(site.adapter))
+            return AcquisitionModule.forAdaptiveArea(site.moduleArea)?.route
+        if(site.adapter !in setOf("generic","native",com.azrael.pixivdumpsync.AdultGalleryActions.INDEX_ADAPTER))return null
+        if(site.moduleArea !in AdaptiveProviderRouting.areas&&site.moduleArea !in setOf("X","KOIKATSU","TORRENTS"))return null
+        return "Indexed sources:"+site.moduleArea
+    }
+    internal fun exactIndexed(rows:List<IndexedSource>,area:String,focus:String):IndexedSource?=
+        rows.singleOrNull{savedRoute(it)=="Indexed sources:"+area&&key(it.url)==focus}
+    internal fun sameTarget(previous:IndexedSource,current:IndexedSource):Boolean=
+        previous.url==current.url&&previous.area==current.area&&previous.moduleArea==current.moduleArea&&
+            previous.adapter==current.adapter&&savedRoute(current)!=null
+    internal fun retainedAddress(address:String,websiteMode:Boolean):String?{
+        if(!websiteMode||NexusDirectAcquisition.admissionProblem(address)==null||
+            com.azrael.pixivdumpsync.SelectedOriginalDestination.exactFilename(address)!=null)return null
+        return AdaptiveProviderActions.websiteAddress(address)?.toString()
+    }
+
     // A site may enter a persistent source registry, unlike a short-lived
     // signed file link. Never copy credentials, fragments or query arguments.
     fun website(address:String):String?{
@@ -1983,15 +2001,36 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     }
     var index by remember(selected){mutableStateOf(registerable!=null&&
         (route.route==NexusSelectedLink.Route.UNSUPPORTED||draft.selection(selected)?.website==true))}
-    val website=registerable?.takeIf{index}
+    val retainedAddress=remember(selected,index,route){
+        NexusWebsiteOpen.retainedAddress(selected,index||route.route==NexusSelectedLink.Route.UNSUPPORTED)
+    }
+    var retainedRead by remember(retainedAddress){mutableStateOf<Result<List<IndexedSource>>?>(null)}
+    var retainedRetry by remember(retainedAddress){mutableIntStateOf(0)}
+    LaunchedEffect(retainedAddress,retainedRetry){
+        val address=retainedAddress?:return@LaunchedEffect
+        retainedRead=try{
+            Result.success(runInterruptible(Dispatchers.IO){AdaptiveProviderActions.registeredChoices(app,address)})
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){Result.failure(e)}
+    }
+    val checkingRetained=retainedAddress!=null&&retainedRead==null
+    val known=retainedRead?.getOrNull()
+    val retainedSite=known?.singleOrNull()?.takeIf{NexusWebsiteOpen.savedRoute(it)!=null}
+    val retainedProblem=when{
+        retainedRead?.isFailure==true->"Saved websites could not be read. Check again."
+        known!=null&&known.size>1->AdaptiveProviderActions.AMBIGUOUS_REGISTRATION
+        !known.isNullOrEmpty()&&retainedSite==null->"This saved website is unavailable in its current module."
+        else->null
+    }
+    val website=registerable?.takeIf{index&&!checkingRetained&&retainedSite==null&&retainedProblem==null}
     // A donor may have accepted work before a rotation or process loss.
     // Store only its view selector in Android state. Never replay a native
     // submission, or serialize an arbitrary provider response or locator.
     var nativeAction by rememberSaveable{mutableStateOf<String?>(null)}
     var nativeResult by remember{mutableStateOf(draft.response)}
     val nativeReview=nativeAction?.takeUnless{submitting}
-    val needsModule=website!=null||route.area==null&&route.route in
-        setOf(NexusSelectedLink.Route.ONE_OFF,NexusSelectedLink.Route.NATIVE)
+    val needsModule=retainedSite==null&&!checkingRetained&&retainedProblem==null&&(website!=null||
+        route.area==null&&route.route in setOf(NexusSelectedLink.Route.ONE_OFF,NexusSelectedLink.Route.NATIVE))
     val moduleChoices=if(website!=null)AdaptiveProviderRouting.modules else
         NexusSelectedLink.modules(route)
     val selectedModule=module?.takeIf{it in moduleChoices}
@@ -2021,7 +2060,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
         else submitProblem="Website registration not confirmed. Check again or close and inspect the module."
     }
     val problem=if(refusedPaste)"Paste one complete address up to 4,096 characters. The previous address was not selected."
-        else if(attempted&&website==null)route.issue else null
+        else retainedProblem?:if(attempted&&website==null&&retainedSite==null)route.issue else null
     val showModules=choosing&&needsModule&&!submitting&&receipt==null&&nativeReview==null&&
         checkingKey==null&&moduleChoices.isNotEmpty()
     val linkFormScroll=rememberScrollState()
@@ -2034,6 +2073,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
         title={Text(when{
             showModules->"Choose a module"
             receipt!=null||nativeReview!=null->"Selected item"
+            retainedSite!=null->"Saved website"
             website!=null||checkingKey!=null->"Index a website"
             else->"Add a link"
         })},
@@ -2057,6 +2097,8 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
             Column(Modifier.fillMaxWidth().verticalScroll(linkFormScroll)){
                 if(receipt==null&&nativeReview==null)Text(when{
                     checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
+                    checkingRetained->"Checking for this saved website…"
+                    retainedSite!=null->"Open this website’s saved catalogue in "+(AdaptiveProviderRouting.modules[retainedSite.moduleArea]?:retainedSite.moduleArea)+". Nothing will be indexed or downloaded."
                     website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
                     route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires TeraBox and an authorized Android VPN."
                     route.route==NexusSelectedLink.Route.NATIVE->"Use this provider’s original download route. This does not enable automatic sync."
@@ -2169,6 +2211,26 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
             else if(checkingKey!=null)TextButton(enabled=restoring&&submitProblem!=null,onClick={
                 submitProblem=null;reread++
             }){Text(if(submitting)"Saving…" else "Check again")}
+            else if(checkingRetained)TextButton(enabled=false,onClick={}){Text("Checking website…")}
+            else if(retainedRead?.isFailure==true)TextButton(onClick={
+                retainedRead=null;retainedRetry++
+            }){Text("Retry website check")}
+            else if(retainedProblem!=null)Unit
+            else if(retainedSite!=null)TextButton(enabled=!submitting,onClick={
+                val address=retainedAddress?:return@TextButton
+                submitting=true;submitProblem=null
+                jobScope.launch{
+                    try{
+                        val current=runInterruptible(Dispatchers.IO){
+                            AdaptiveProviderActions.registeredChoices(app,address).singleOrNull()
+                        }
+                        if(current!=null&&NexusWebsiteOpen.sameTarget(retainedSite,current))onRetained(current)
+                        else submitProblem="This registration changed. Re-enter the exact website address."
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){submitProblem="Could not open this saved website. Retry or check Sources."}
+                    finally{submitting=false}
+                }
+            }){Text("Open saved website")}
             else if(website!=null)TextButton(enabled=!submitting&&selectedModule!=null,onClick={
                 val area=module?:return@TextButton
                 if(area !in moduleChoices)return@TextButton
