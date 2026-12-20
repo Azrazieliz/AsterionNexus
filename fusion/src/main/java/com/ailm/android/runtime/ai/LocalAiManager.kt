@@ -1905,6 +1905,7 @@ class LocalAiManager(
                     timeoutMs = timeoutMs,
                     dependencyTaskIds = if (dependencyTaskId.isBlank()) emptyList() else listOf(dependencyTaskId),
                     payload = stagePayload,
+                    inlineArtwork = true,
                 )
             } else {
                 executionScheduler.enqueue(
@@ -1926,7 +1927,7 @@ class LocalAiManager(
                 // The runtime gateway owns a per-request native deadline and
                 // real ONNX termination. It cannot cancel an unrelated image.
                 val directError = runCatching {
-                    runBlocking { taskDispatcher.dispatch(task) }
+                    runBlocking { taskDispatcher.dispatch(task, inlineArtwork = true) }
                 }.exceptionOrNull()
                 if (directError != null) {
                     executionScheduler.cancelTask(task.taskId)

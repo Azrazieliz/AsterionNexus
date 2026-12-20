@@ -1,0 +1,121 @@
+"""Host regression for the actual SQLite ownership and dispatch predicates."""
+import json
+import pathlib
+import re
+import sqlite3
+import unittest
+
+AI = pathlib.Path(__file__).resolve().parents[1] / "fusion/src/main/java/com/ailm/android/runtime/ai"
+REPO = (AI / "LocalAiRepository.kt").read_text()
+SCHEMA = (AI / "LocalAiSchema.kt").read_text()
+MODEL = (AI / "LocalAiContracts.kt").read_text()
+SCHEDULER = (AI / "LocalAiRuntimePipeline.kt").read_text()
+MANAGER = (AI / "LocalAiManager.kt").read_text()
+TABLE = "ai_task_queue"
+OWNER = {name: int(code) for name, code in re.findall(
+    r"const val (LEGACY|BACKGROUND|INLINE_ARTWORK) = (\d+)", MODEL)}
+
+
+def extract(text, pattern):
+    return re.search(pattern, text, re.S).group(1)
+
+
+def resolve(sql):
+    sql = sql.replace("${LocalAiSchema.TABLE_TASK_QUEUE}", TABLE)
+    for name, value in OWNER.items():
+        sql = sql.replace("${AiTaskDispatchOwner." + name + "}", str(value))
+    return (sql.replace("$legacy", str(OWNER["LEGACY"]))
+            .replace("$inlineOwner", str(OWNER["INLINE_ARTWORK"]))
+            .replace("$backgroundOwners", f'{OWNER["LEGACY"]},{OWNER["BACKGROUND"]}'))
+
+
+class InlineOwnershipTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute(extract(SCHEMA, r'(CREATE TABLE \$\{ifNotExistsSql\}\$TABLE_TASK_QUEUE \(.*?\n\s*\))')
+                        .replace("${ifNotExistsSql}$TABLE_TASK_QUEUE", TABLE))
+
+    def insert(self, key, status, owner, payload=None, paused=False):
+        self.db.execute(f"""INSERT INTO {TABLE}(task_id,task_type,status,dispatch_owner,
+                    payload_json,pause_requested,priority,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,1000,1,1)""",
+                        (key, "ocr", status, owner, json.dumps(payload or {}), paused))
+
+    def pending(self):
+        sql = extract(REPO.split("fun listRunnablePendingTasks(", 1)[1], r'"""(.*?)"""')
+        return [r[0] for r in self.db.execute(resolve(sql), (1000, 100))]
+
+    def recover(self):
+        migration = REPO.split("private fun retainLegacyInlineOwners(", 1)[1]
+        migration_sql = resolve(extract(migration, r'"""(SELECT task_id,payload_json.*?)"""'))
+        ownership_test = extract(MODEL, r'fun legacyInline.*?payload\["([^"]+)"\] == true')
+        cursor = ""
+        while page := self.db.execute(migration_sql, (cursor, ownership_test)).fetchall():
+            for task, payload in page:
+                if json.loads(payload).get(ownership_test) is True:
+                    self.db.execute(f"UPDATE {TABLE} SET dispatch_owner=? WHERE task_id=? AND dispatch_owner=?",
+                                    (OWNER["INLINE_ARTWORK"], task, OWNER["LEGACY"]))
+            cursor = page[-1][0]
+
+        repair = REPO.split("fun recoverInterruptedTasks(", 1)[1].split(
+            "private fun retainLegacyInlineOwners(", 1)[0]
+        for values, status in (("pausingValues", "paused"), ("retired", "cancelled"), ("runningValues", "pending")):
+            predicate = resolve(extract(repair, rf'db.update\(LocalAiSchema.TABLE_TASK_QUEUE, {values},\s*"([^"]+)"'))
+            self.db.execute(f"UPDATE {TABLE} SET status=? WHERE " + predicate, (status,))
+
+    def test_cold_restart_retires_only_old_inline_execution(self):
+        l, b, i = (OWNER[k] for k in ("LEGACY", "BACKGROUND", "INLINE_ARTWORK"))
+        for key, status, owner, payload, paused in [
+            ("legacy-core-pending", "pending", l, {"direct_automation_dispatch": True}, False),
+            ("legacy-core-running", "running", l, {"direct_automation_dispatch": True}, False),
+            ("current-inline-pending", "pending", i, {}, False),
+            ("current-inline-running", "running", i, {}, False),
+            ("current-inline-success", "succeeded", i, {}, False),
+            ("legacy-core-owner-paused", "paused", l, {"direct_automation_dispatch": True}, False),
+            ("inline-owner-paused", "running", i, {}, True),
+            ("legacy-ordinary", "running", l, {"other": {"direct_automation_dispatch": True}}, False),
+            ("legacy-not-inline", "pending", l, {"direct_automation_dispatch": "true"}, False),
+            ("ordinary-running", "running", b, {}, False),
+            ("ordinary-owner-paused", "running", b, {}, True),
+            ("ordinary-neighbor", "pending", b, {"direct_automation_dispatch": True}, False),
+            ("unknown", "running", 99, {}, False),
+        ]:
+            self.insert(key, status, owner, payload, paused)
+        self.recover()
+        states = dict(self.db.execute(f"SELECT task_id,status FROM {TABLE}"))
+        for key in ("legacy-core-pending", "legacy-core-running", "current-inline-pending", "current-inline-running"):
+            self.assertEqual(states[key], "cancelled", key)
+        for key in ("inline-owner-paused", "legacy-core-owner-paused", "ordinary-owner-paused"):
+            self.assertEqual(states[key], "paused", key)
+        self.assertEqual(states["current-inline-success"], "succeeded")
+        self.assertEqual(states["unknown"], "running")
+        self.assertCountEqual(self.pending(), ["legacy-ordinary", "legacy-not-inline",
+                                              "ordinary-running", "ordinary-neighbor"])
+        self.recover()
+        self.assertEqual(states, dict(self.db.execute(f"SELECT task_id,status FROM {TABLE}")))
+
+    def test_inline_stage_cannot_be_pulled_by_background_before_its_owner_runs(self):
+        self.insert("stage", "pending", OWNER["INLINE_ARTWORK"])
+        self.insert("normal", "pending", OWNER["BACKGROUND"])
+        self.insert("unknown", "pending", 99)
+        self.assertEqual(self.pending(), ["normal"])
+        claim = extract(REPO.split("fun markTaskRunning(", 1)[1], r'"(task_id = \? AND status = .*?dispatch_owner = \?)"')
+        update = f"UPDATE {TABLE} SET status='running' WHERE " + claim
+        self.assertEqual(self.db.execute(update, ("stage", OWNER["BACKGROUND"])).rowcount, 0)
+        self.assertEqual(self.db.execute(update, ("stage", OWNER["INLINE_ARTWORK"])).rowcount, 1)
+        self.assertEqual(self.db.execute(update, ("stage", OWNER["INLINE_ARTWORK"])).rowcount, 0)
+
+    def test_startup_and_owner_dispatch_wiring(self):
+        self.assertIn('addColumnIfMissing(db, TABLE_TASK_QUEUE, "dispatch_owner", "INTEGER NOT NULL DEFAULT 0")', SCHEMA)
+        start = SCHEDULER.split("class LocalAiExecutionScheduler(", 1)[1].split("fun pause()", 1)[0]
+        self.assertLess(start.index("queue.recoverInterruptedTasks()"), start.index("resume()"))
+        loop = SCHEDULER.split("private fun launchSchedulerLoop()", 1)[1]
+        self.assertNotIn("recoverInterruptedTasks()", loop)
+        self.assertIn("taskDispatcher.dispatch(task, inlineArtwork = true)", MANAGER)
+        self.assertIn("inlineArtwork = true", MANAGER.split("val task = if (inlineAutomation)", 1)[1].split("} else", 1)[0])
+        self.assertIn("if (!AiTaskDispatchOwner.isBackground(task)) return false",
+                      REPO.split("fun resumePausedTask(", 1)[1].split("fun retryTask(", 1)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

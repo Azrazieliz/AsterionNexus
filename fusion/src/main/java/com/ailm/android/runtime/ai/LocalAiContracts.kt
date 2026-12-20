@@ -274,6 +274,17 @@ data class AiInstallRunRecord(
     }
 }
 
+internal object AiTaskDispatchOwner {
+    const val LEGACY = 0
+    const val BACKGROUND = 1
+    const val INLINE_ARTWORK = 2
+
+    fun legacyInline(payload: Map<String, Any>): Boolean = payload["direct_automation_dispatch"] == true
+
+    fun isBackground(task: AiTaskRecord): Boolean =
+        task.dispatchOwner == BACKGROUND || (task.dispatchOwner == LEGACY && !legacyInline(task.payload))
+}
+
 data class AiTaskRecord(
     val taskId: String,
     val taskType: String,
@@ -298,6 +309,7 @@ data class AiTaskRecord(
     val finishedAtMs: Long,
     val errorMessage: String,
     val sessionId: String,
+    val dispatchOwner: Int = AiTaskDispatchOwner.LEGACY,
 ) {
     fun toMap(): Map<String, Any> {
         return linkedMapOf(
