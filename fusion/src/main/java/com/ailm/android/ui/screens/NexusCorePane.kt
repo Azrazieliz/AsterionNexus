@@ -187,7 +187,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val current=count("current_image_id")
     val reviews=(info["automation_pending_review_count"] as? Number)?.toInt()?.takeIf{it>=0}
     var menu by remember{mutableStateOf(false)}
-    var stopConfirm by remember{mutableStateOf(false)}
+    var stopConfirmGeneration by remember{mutableStateOf<Long?>(null)}
     val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun start(failedOnly:Boolean=false){
         // Submit the exact scope at tap time. Android can delay or discard a
@@ -233,7 +233,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 Box{
                     TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                        if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
+                        if(running&&generation!=null)DropdownMenuItem(text={Text("Stop processing")},onClick={
+                            menu=false;stopConfirmGeneration=generation
+                        })
                         if(!running&&!paused&&(failed>0||deferred>0))
                             DropdownMenuItem(text={Text("Retry failed or unavailable files")},onClick={menu=false;start(true)})
                         DropdownMenuItem(text={Text("Artwork folders")},onClick={menu=false;onRoute("Core:FolderBrowser")})
@@ -256,7 +258,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 style=MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
                 if(restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
-                else if(running)Button(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
+                else if(running)Button(onClick={generation?.let{vm.pauseLibraryAutomation(context,it)}},
+                    enabled=status!="pausing"&&generation!=null){Text("Pause")}
                 else if(status==null)TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
                 else Button(onClick={
                     if(paused)vm.resumeLibraryAutomation(context) else start()
@@ -310,10 +313,14 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
         }
         item{activityExtras()}
     }
-    if(stopConfirm)AlertDialog(onDismissRequest={stopConfirm=false},title={Text("Stop organisation?")},
-        text={Text("Completed work and saved checkpoints are retained.")},
-        confirmButton={TextButton(onClick={stopConfirm=false;vm.stopLibraryAutomation(context)}){Text("Stop")}},
-        dismissButton={TextButton(onClick={stopConfirm=false}){Text("Continue")}})
+    stopConfirmGeneration?.let{expected->
+        AlertDialog(onDismissRequest={stopConfirmGeneration=null},title={Text("Stop organisation?")},
+            text={Text("Completed work and saved checkpoints are retained.")},
+            confirmButton={TextButton(onClick={
+                stopConfirmGeneration=null;vm.stopLibraryAutomation(context,expected)
+            }){Text("Stop")}},
+            dismissButton={TextButton(onClick={stopConfirmGeneration=null}){Text("Continue")}})
+    }
 }
 
 @Composable

@@ -753,9 +753,9 @@ fun ScreenScaffold(
             onStartAutomation = { startAutomationWithPermission(false, false) },
             onRetryFailed = { startAutomationWithPermission(false, true) },
             onReprocessAll = { startAutomationWithPermission(true, false) },
-            onPauseAutomation = { appViewModel.pauseLibraryAutomation(context) },
+            onPauseAutomation = { expected -> appViewModel.pauseLibraryAutomation(context, expected) },
             onResumeAutomation = { appViewModel.resumeLibraryAutomation(context) },
-            onStopAutomation = { appViewModel.stopLibraryAutomation(context) },
+            onStopAutomation = { expected -> appViewModel.stopLibraryAutomation(context, expected) },
             onNavigate = onNavigate,
         )
 
@@ -4535,12 +4535,13 @@ private fun AiAutomationScreen(
     onStartAutomation: () -> Unit,
     onRetryFailed: () -> Unit,
     onReprocessAll: () -> Unit,
-    onPauseAutomation: () -> Unit,
+    onPauseAutomation: (Long) -> Unit,
     onResumeAutomation: () -> Unit,
-    onStopAutomation: () -> Unit,
+    onStopAutomation: (Long) -> Unit,
     onNavigate: (AppDestination) -> Unit,
 ) {
     val status = state.aiOverview["automation_status"]?.toString().orEmpty().ifBlank { "idle" }
+    val generation = state.aiOverview["automation_generation"] as? Long
     val total = (state.aiOverview["automation_total"] as? Number)?.toInt() ?: 0
     val processed = (state.aiOverview["automation_processed"] as? Number)?.toInt() ?: 0
     val failed = (state.aiOverview["automation_failed"] as? Number)?.toInt() ?: 0
@@ -4746,11 +4747,11 @@ private fun AiAutomationScreen(
                             else -> "Start analysis"
                         })
                     }
-                    if (status == "running") {
-                        TextButton(onClick = onPauseAutomation) { Text("Pause") }
+                    if (status == "running" && generation != null) {
+                        TextButton(onClick = { onPauseAutomation(generation) }) { Text("Pause") }
                     }
-                    if (active || paused) {
-                        TextButton(onClick = onStopAutomation) { Text("Stop") }
+                    if ((active || paused) && generation != null) {
+                        TextButton(onClick = { onStopAutomation(generation) }) { Text("Stop") }
                     }
                 }
                 if (!active && !paused && (failed > 0 || skipped > 0)) {
