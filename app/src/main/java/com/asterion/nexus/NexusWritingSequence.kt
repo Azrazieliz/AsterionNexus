@@ -232,13 +232,25 @@ internal object NexusWritingSequence {
             .put("revision",pin.revision).put("knowledge",closure)
         val id=p.digest(owner)
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
-        val previous=plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
-        remember(base,id,owner)
+        fun assemblyFile(digest:String)=AtomicFile(File(base,"$digest.assembly"))
+        fun savedMessage(result:JSONObject)="Saved "+result.getJSONArray("sections").length()+" sections in Writing results."+
+            if(result.getBoolean("complete"))" The wording still needs your review." else " This draft came from an incomplete search."
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
         route?.mark(receipt)
         plan.parent?.let{receipt.put("parentResult",it.sha)}
+        current()
+        val visible=NexusIntegratedResults.reopenWritingCapture(c,pin,receipt,signal){retained,extent->
+            val seal=NexusPhoneReview.load(assemblyFile(NexusWritingRetainedCapture.basis(retained)))
+            NexusWritingRetainedCapture.matchSeal(seal,retained,extent)
+        }
+        if(visible!=null){
+            current()
+            return@exclusive savedMessage(visible)
+        }
+        val previous=plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
+        remember(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
         fun admit(bytes:Long){
@@ -394,13 +406,12 @@ internal object NexusWritingSequence {
         val effective=effectiveSections(receipt)
         val complete=effective.all{it.getBoolean("complete")}
         receipt.put("complete",complete)
-        val message="Saved "+original.length()+" sections in Writing results."+
-            if(complete)" The wording still needs your review." else " This draft came from an incomplete search."
-        val assemblyKey=p.digest(receipt)
-        val assembly=AtomicFile(File(base,"$assemblyKey.assembly"))
+        val message=savedMessage(receipt)
+        val assemblyKey=NexusWritingRetainedCapture.basis(receipt)
+        val assembly=assemblyFile(assemblyKey)
         val prior=NexusPhoneReview.load(assembly)
         if(prior!=null){
-            require(prior.getString("schema")=="nexus.writing-assembly/1"&&prior.getString("basis")==assemblyKey&&
+            require(prior.getString("schema")==NexusWritingRetainedCapture.ASSEMBLY&&prior.getString("basis")==assemblyKey&&
                 p.sha.matches(prior.getString("sha256")))
             current()
             val verified=p.copy(receipt).put("literalSha256",prior.getString("sha256"))
@@ -447,7 +458,7 @@ internal object NexusWritingSequence {
             }
             receipt.put("literalSha256",outputSha)
             current()
-            if(prior==null)NexusPhoneReview.save(assembly,JSONObject().put("schema","nexus.writing-assembly/1")
+            if(prior==null)NexusPhoneReview.save(assembly,JSONObject().put("schema",NexusWritingRetainedCapture.ASSEMBLY)
                 .put("basis",assemblyKey).put("sha256",outputSha).put("bytes",extent))
             NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)
             message
