@@ -54,8 +54,8 @@ internal object NexusOnlineFederationPolicy{
     }
     fun accepts(mode:Int,area:String):Boolean=retainedModules(mode)?.contains(area)?:true
 
-    // A formerly missing earlier route may prove the latest page is a
-    // repeat. Books report global provider cursors and games a snapshot
+    // A formerly missing earlier route may prove that an opaque latest page
+    // repeated. Books report global provider cursors and games a snapshot
     // size; an older comic page alone cannot advance the newest page.
     fun hasMore(mode:Int,page:Int,last:Int,previous:Boolean,result:JSONObject,
                 pages:Map<Int,List<SearchRoutePage>>):Boolean=when{
@@ -323,7 +323,7 @@ internal class NexusPublicResults(private val mode:Int,private val query:String,
         }
     }
     fun view():View{
-        // Old retries can prove that the newest video/model page repeated.
+        // Old retries can explain repeated rows from an opaque route.
         // Compute that after folding, not once per earlier page.
         val continuation=if(last>=0&&(mode<=2||mode==AsterionSearchHub.MODELS))
             SearchPageCoverage.hasMore(pages,last) else more

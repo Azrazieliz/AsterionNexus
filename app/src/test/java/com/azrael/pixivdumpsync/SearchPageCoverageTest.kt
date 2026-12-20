@@ -32,6 +32,18 @@ class SearchPageCoverageTest{
         assertFalse(SearchPageCoverage.hasMore(mapOf(0 to listOf(first),1 to listOf(repeated)),1))
     }
 
+    @Test fun onlyAnActualNextOrdinalCanAdvanceAnIndexedRoute(){
+        val sample=observed("organic","https://publisher.example/watch/a")
+        val first=sample.copy(index=SearchIndexStep(1L,11L))
+        for(index in listOf(SearchIndexStep(11L,null), SearchIndexStep(11L,null,true))){
+            val latest=sample.copy(index=index)
+            assertFalse(SearchPageCoverage.hasMore(mapOf(0 to listOf(first),1 to listOf(latest)),1))
+        }
+        val empty=observed("organic").copy(index=SearchIndexStep(11L,21L))
+        assertTrue(SearchPageCoverage.hasMore(mapOf(1 to listOf(empty)),1))
+        assertFalse(SearchPageCoverage.hasMore(mapOf(1 to listOf(empty.copy(paged=false))),1))
+    }
+
     @Test fun lateRetryOfOldPageDoesNotChangeLatestRouteTermination(){
         val old=observed("route","https://example.org/watch/1")
         val end=observed("route")

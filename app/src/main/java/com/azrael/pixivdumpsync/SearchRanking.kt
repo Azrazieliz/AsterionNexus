@@ -30,16 +30,16 @@ data class SearchRoutePage(val id:String,val paged:Boolean,val count:Int,val fin
 }
 
 object SearchPageCoverage{
-    /** A route must have provided a new nonempty raw page. Other routes
-     * returning the same page cannot end an independently advancing route.
-     * Failed routes have no observation and remain separately retryable. */
+    /** An indexed route advances only at its next verified ordinal. A
+     * repeated set of links is not exhaustion at a different ordinal.
+     * Routes with opaque paging still need a new nonempty page; failures
+     * never gain a continuation merely by returning earlier rows. */
     fun hasMore(history:Map<Int,List<SearchRoutePage>>,page:Int):Boolean{
         val current=history[page].orEmpty()
         return current.any{route->
-            // A publisher may return an organic page containing only
-            // excluded links and still offer a verified advancing ordinal.
-            if(route.count==0)return@any route.paged&&route.index?.next!=null
-            route.paged && route.count>0 && history.entries.none{(number,older)->
+            if(!route.paged)return@any false
+            route.index?.let{return@any it.next!=null}
+            route.count>0 && history.entries.none{(number,older)->
                 number<page && older.any{it.id==route.id&&it.fingerprint==route.fingerprint}
             }
         }
