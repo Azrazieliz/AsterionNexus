@@ -38,6 +38,59 @@ class NexusLibraryLearningApprovalTest {
         initSign(owner.private); update(m.wire()); sign()
     }
 
+    private data class Candidate(val id:Long,val sha:String,val present:Boolean=true)
+    private fun scan(catalogue:List<Candidate>,maximum:Int,check:()->Unit={},sameRevision:()->Unit={},
+        calls:MutableList<Long?> = mutableListOf()):NexusLibraryLearningApproval.ReviewSelection<Candidate> =
+        NexusLibraryLearningApproval.selectReviewOriginals(maximum,check,sameRevision,{before,limit->
+            assertTrue(limit in 1..128)
+            calls.add(before)
+            catalogue.asSequence().filter{before==null||it.id<before}.take(limit).toList()
+        },{it.id},{it.sha},{it.present})
+
+    @Test fun unavailableNewerRowsDoNotHideOlderExactOriginals() {
+        val missing=(950L downTo 101L).map { Candidate(it,"missing-"+it,false) }
+        val exact=Candidate(100L,"original")
+        val cursors=mutableListOf<Long?>()
+        val picked=scan(missing+exact,1,calls=cursors)
+        assertEquals(listOf(exact),picked.originals)
+        assertFalse(picked.selectionLimited)
+        assertTrue(cursors.size>4)
+        assertEquals(null,cursors.first())
+        assertTrue(cursors.filterNotNull().zipWithNext().all { (left,right)->left>right })
+    }
+
+    @Test fun duplicateLocationsDoNotUseTheSignedGroupAllowanceOrImplyOtherEligibleOriginals() {
+        val newest=Candidate(900L,"same-bytes")
+        val exact=Candidate(20L,"another-original")
+        val repeated=(899L downTo 100L).map { newest.copy(id=it) }
+        val absent=Candidate(90L,"unavailable",false)
+        val rows=listOf(newest)+repeated+absent+exact
+        val both=scan(rows,2)
+        assertEquals(listOf(newest,exact),both.originals)
+        assertFalse(both.selectionLimited)
+        val one=scan(rows,1)
+        assertEquals(listOf(newest),one.originals)
+        assertTrue(one.selectionLimited)
+    }
+
+    @Test fun pageTraversalCannotPublishAnOvertakenOrCancelledReview() {
+        val catalogue=(900L downTo 1L).map { Candidate(it,"unavailable",false) }
+        var proofs=0
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java){
+            scan(catalogue,1,sameRevision={if(++proofs==4)throw NexusLibraryLearningApproval.Unavailable("changed")})
+        }
+        var checks=0
+        val calls=mutableListOf<Long?>()
+        assertThrows(java.io.InterruptedIOException::class.java){
+            scan(catalogue,1,check={if(++checks==132)throw java.io.InterruptedIOException("stopped")},calls=calls)
+        }
+        assertEquals(2,calls.size)
+        val reused=(900L downTo 773L).map{Candidate(it,"absent",false)}
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryLearningApproval.selectReviewOriginals(1,{},{},{_,_->reused},{it.id},{it.sha},{it.present})
+        }
+    }
+
     @Test fun codecPinsExactLocationOrderBoundAndTime() {
         val scope = manifest()
         val decoded = Manifest.read(scope.wire())
