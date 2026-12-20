@@ -87,7 +87,7 @@ internal object NexusDownloadStaging {
         val route=DirectPublicationHandoff.reserve(context,request)
         if(NexusBookOutputPolicy.pdfInput(category,mime)){
             val output=NexusPdfBookConversion.convert(context,file,request.name.substringBeforeLast('.'),
-                checkNotNull(NexusBookOutputPolicy.required(category))){
+                checkNotNull(NexusBookOutputPolicy.required(category)),length,null){
                     Thread.currentThread().isInterrupted||!AppPower.enabled(context)
                 }
             try{
