@@ -13,7 +13,7 @@ internal object NexusSignedTaskReader {
     data class Choices<T>(val tasks:List<T>,val unavailable:Int)
     fun <T:Any> read(c:Context,pin:NexusPrivateReviewSource.Binding,tool:String,project:String,s:CancellationSignal,
                      roles:Set<String>,parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):T?{
-        require(tool in setOf("E01","E02","E07") && pin.profile in roles)
+        require(tool in setOf("E01","E02","E03","E07") && pin.profile in roles)
         s.throwIfCanceled()
         val row=when(pin.kind){
             "knowledge"->files.metadata(c,pin).also{
