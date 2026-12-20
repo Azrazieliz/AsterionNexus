@@ -75,7 +75,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
             else if(listing!=null && listing.tasks.isEmpty())Text("No signed E07 writing instruction was found. A source passage by itself is not a request.")
             if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. No text source or instruction was substituted.")
             for(task in listing?.tasks.orEmpty()){
-                val title=task.title+" · "+task.pin.revision.take(10)
+                val title=task.title+(task.correction?.let{" · Revise section "+it.section}.orEmpty())+" · "+task.pin.revision.take(10)
                 OutlinedButton(enabled=active==null,onClick={chosen=task;saved=null;status=""}){
                     Text(if(chosen==task)"Selected: "+title else title)
                 }

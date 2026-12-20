@@ -20,3 +20,13 @@ assert 'if(task!=null)owner.put("signedTask",task)' in seq
 assert 'if(task!=null)receipt.put("signedTask",task)' in seq
 assert 'if(i==0)render("open",0,null,null,null,null)' in seq
 assert 'NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)' in seq
+assert 'NexusWritingSequence.signedRevision(c,producer,project,change.parent,change.section,selected.opening,s)' in task
+assert 'parent.keys().asSequence().toSet()==setOf("id","file","bytes","sha256")' in task
+assert 'require(!data.has("directions"))' in task
+assert 'ExactPassage(ref,before,section).revision(correction).copy(earlier=emptyList())' in seq
+assert 'saved.namespace==pin.namespace&&saved.project.orEmpty()==project' in seq
+assert 'NexusIntegratedResults.verify(file,saved,signal)' in seq
+assert seq.index("val exactSignedParent=") < seq.index("val visible=NexusIntegratedResults.reopenWritingCapture")
+assert 'if(previous!=null)previous.rows.forEach{original.put(it)}' in seq
+assert 'render("revise",section-1,plan.correction,null,null,literal(draft))' in seq
+assert 'plan.parent?.let{receipt.put("parentResult",it.sha)}' in seq
