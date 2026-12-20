@@ -31,6 +31,10 @@ import org.json.JSONObject
  * instance state or selected package can restore a write or evaluation grant. */
 class NexusFirstFilesActivity:ComponentActivity(){
     companion object {
+        private const val FIRST_CHARACTER = "nexus.first-file.independent-character"
+        /** Opens a review, not a grant. No key, plan or target path crosses this intent. */
+        internal fun firstCharacter(c:android.content.Context)=Intent(c,NexusFirstFilesActivity::class.java)
+            .putExtra(FIRST_CHARACTER,true)
         private const val ROLE = "nexus.first-edition.role"
         /** Selection only. Never transfer a source URI, key or authorization. */
         fun forExecutable(c: android.content.Context, profile: String): Intent {
@@ -60,7 +64,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
         var genesis by remember{mutableStateOf(intent.getStringExtra(ROLE)?.takeIf { it in NexusExecutableStream.roles })}
         var exact by remember{mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
         var selected by remember{mutableStateOf<String?>(null)}
-        var editing by remember{mutableStateOf(false)}
+        val firstCharacter=intent.getBooleanExtra(FIRST_CHARACTER,false)
+        var editing by remember{mutableStateOf(firstCharacter)}
         var busy by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var grant by remember{mutableStateOf<Uri?>(null)}
@@ -115,6 +120,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
             work{s->
                 val result=withContext(Dispatchers.IO){
                     val next=NexusFirstFiles.readPlan(applicationContext,g,l,s)
+                    require(!firstCharacter || next.profile=="K01"){"This first-use approval must be for Character (K01)."}
                     next to NexusFirstFiles.recovering(applicationContext,next)
                 }
                 plan=result.first;recovery=result.second
@@ -298,6 +304,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
             confirmButton={Button(onClick={
                 confirm=false
                 val next=checkNotNull(plan);val g=checkNotNull(grant);val l=checkNotNull(lowering)
+                require(!firstCharacter || next.profile=="K01")
                 val source=chunks;val capability=signer
                 work{s->
                     val row=withContext(Dispatchers.IO){NexusFirstFiles.create(applicationContext,next,g,l,source,capability,s)}

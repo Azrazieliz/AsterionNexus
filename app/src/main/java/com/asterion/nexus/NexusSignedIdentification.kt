@@ -21,20 +21,38 @@ internal object NexusSignedIdentification {
     data class Options(val tasks: List<Task>, val unavailable: Int)
     private const val RESOURCE = "@e08/signed-task-original"
 
+    private data class Source(val file:File,val grant:NexusNativeTaskOptions.Admission)
+    internal fun requireSelected(c:Context,pin:NexusPrivateReviewSource.Binding,project:String){
+        require(pin.profile=="K01")
+        when(pin.kind){
+            "knowledge"->{
+                val row=files.metadata(c,pin)
+                require(files.requireStudySelection(c,row)==pin && row.optString("project","").let{it.isEmpty() || it==project})
+            }
+            "first"->require(NexusFirstFiles.binding(NexusFirstFiles.receipt(c,pin.key))==pin)
+            else->error("Unsupported Knowledge source.")
+        }
+    }
+    private fun source(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):Source{
+        requireSelected(c,pin,project)
+        if(pin.kind=="knowledge")return Source(files.file(c,pin),files.admission(c,pin))
+        val row=NexusFirstFiles.receipt(c,pin.key)
+        require(row.get("published")==false && row.get("qualityAccepted")==false && NexusFirstFiles.binding(row)==pin)
+        val grant=row.optJSONObject("opening")?:error("The first Character has no retained opening approval.")
+        return Source(requireNotNull(NexusFirstFiles.baseline(c,"K01",pin.namespace,pin.revision,pin.sha,pin.bytes)),
+            NexusNativeTaskOptions.parse(grant.toString()))
+    }
+
     private fun <T> read(c:Context, pin:NexusPrivateReviewSource.Binding, project:String, s:CancellationSignal,
                          action:(NativePackage,Task)->T):T {
-        require(pin.kind=="knowledge" && pin.profile=="K01")
-        val row=files.metadata(c,pin)
-        require(files.requireStudySelection(c,row)==pin && row.optString("project","").let{ it.isEmpty() || it==project }) {
-            "The selected Knowledge revision or project changed."
-        }
-        val grant=files.admission(c,pin)
+        val source=source(c,pin,project)
+        val grant=source.grant
         val options=p.copy(grant.trust).put("compute",false).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,grant)
         NexusNativeHost.initialize(c)
         NexusResidentBudget.requireOpening(c,options)
-        return NativePackage(files.file(c,pin),options.toString()).use{ n->
+        return NativePackage(source.file,options.toString()).use{ n->
             s.setOnCancelListener(n::cancel)
             try {
                 s.throwIfCanceled()
@@ -57,11 +75,12 @@ internal object NexusSignedIdentification {
     fun options(c:Context, project:String, s:CancellationSignal):Options {
         var unavailable=0
         val rows=files.entries(c,s){unavailable++}
+        val pins=rows.filter{it.optString("profile")=="K01" && it.optString("project","").let{p->p.isEmpty() || p==project}}.map(files::binding)+
+            NexusFirstFiles.entries(c).filter{!it.optBoolean("incomplete") && it.optString("profile")=="K01"}.map(NexusFirstFiles::binding)
         val tasks=mutableListOf<Task>()
-        for(row in rows){
+        for(pin in pins){
             s.throwIfCanceled()
-            if(row.optString("profile")!="K01" || row.optString("project","").let{it.isNotEmpty() && it!=project})continue
-            try{tasks.add(read(c,files.binding(row),project,s){_,task->task})}
+            try{tasks.add(read(c,pin,project,s){_,task->task})}
             catch(stop:OperationCanceledException){throw stop}
             catch(stop:java.io.InterruptedIOException){throw stop}
             catch(e:Exception){
@@ -98,8 +117,7 @@ internal object NexusSignedIdentification {
                 require(temp.length()==current.size && p.hex(digest.digest())==current.sha){"The original differs from the signed K01."}
             }
             s.throwIfCanceled()
-            val row=files.metadata(c,selected.pin)
-            check(files.requireStudySelection(c,row)==selected.pin)
+            requireSelected(c,selected.pin,project)
             return NexusIdentificationEvidence.observe(c,producer,project,Uri.fromFile(temp),selected.brief,null,s,selected)
         }finally{temp.delete()}
     }

@@ -110,9 +110,14 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                                 OutlinedButton(onClick = { reload++ }) { Text("Check again") }
                             }
                             else -> {
-                                Text("This study needs a prepared File Creator edition.")
+                                if(simpleTask && type=="K01"){
+                                    Text("You can create your first Character without an existing Knowledge file. Nexus needs an independently approved K01 plan, its original material and the matching signing capability.")
+                                    Button(onClick={ startActivity(NexusFirstFilesActivity.firstCharacter(this@NexusKnowledgeCreationActivity)) }){
+                                        Text("Open first-file approval")
+                                    }
+                                }else Text("This study needs an approved File Creator edition.")
                                 Text(NexusCreatorStudyRoute.inputs(type), style = MaterialTheme.typography.bodyMedium)
-                                if (type != "K06") Text("This study does not need a Motion test.",
+                                Text(if(type=="K06") "Use digital frames and their timing. No physical motion test is needed." else "This study does not need a Motion test.",
                                     style = MaterialTheme.typography.bodySmall)
                                 if (simpleTask) TextButton(onClick = { prepare = !prepare }) {
                                     Text(if (prepare) "Hide preparation options" else "Preparation options")
