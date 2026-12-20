@@ -90,7 +90,7 @@ object NexusDirectAcquisition {
             val ext=URI(url).path.trimEnd('/').substringAfterLast('.').lowercase(java.util.Locale.ROOT)
             val part=File(stage,"native_original.$ext.part")
             val proof=File(stage,"selected-original.$ext.receipt")
-            if(part.isFile&&!NativeMediaReceipt.matches(part,proof))
+            if(part.isFile&&!NativeMediaReceipt.matchesRetained(part,proof))
                 DirectRangeJournal(part,DirectRangeJournal.digest(url)).discard()
         }
     }
@@ -147,7 +147,7 @@ object NexusDirectAcquisition {
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")
             val receipt = File(privateStage, media.name + ".receipt")
-            check(NativeMediaReceipt.matches(media, receipt,cancelled)) {
+            check(NativeMediaReceipt.matchesRetained(media,receipt,cancelled)) {
                 "Downloader transfer receipt does not match the original bytes"
             }
             val sha=receipt.readText(Charsets.US_ASCII).trim().substringAfter('|')

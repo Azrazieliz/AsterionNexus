@@ -50,6 +50,21 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.RUNNING,"opaque","opaque"))
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.SUCCEEDED,"opaque","opaque"))
     }
+    @Test fun unreadableKeystoreRetainsOnlyTheAlreadySavedAttempt(){
+        fun keep(problem:Exception,exact:Boolean=true)=
+            NexusDirectAcquisitionWorker.keepUnreadableSelection(problem,exact)
+        val locked=java.security.ProviderException("Android Keystore temporarily unavailable",
+            java.security.UnrecoverableKeyException("Locked"))
+        assertTrue(keep(locked))
+        assertTrue(keep(java.security.KeyStoreException("Retained key not yet available")))
+        assertFalse(keep(locked,exact=false))
+        assertFalse(keep(IllegalArgumentException("Invalid envelope")))
+        assertFalse(keep(javax.crypto.IllegalBlockSizeException("Invalid envelope extent")))
+        assertFalse(keep(java.security.ProviderException("rejected",javax.crypto.AEADBadTagException())))
+        val exact="existing sealed request"
+        assertTrue(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,exact,exact))
+        assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.FAILED,exact,"an unrelated attempt"))
+    }
     @Test fun powerOnCannotBorrowAnotherAttemptOrAlterTheSealedInput(){
         val job=UUID.randomUUID()
         val root=UUID.randomUUID()

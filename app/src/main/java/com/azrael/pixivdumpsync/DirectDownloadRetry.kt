@@ -39,9 +39,13 @@ internal object DirectRetryVault {
             return "managed:"+key+":"+com.asterion.nexus.NexusOriginalStore.sourceKey(url)
         }
     }
-    @Synchronized private fun key():SecretKey{
+    @Synchronized private fun key(create:Boolean):SecretKey{
         val keys=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
-        (keys.getKey(ALIAS,null) as? SecretKey)?.let{return it}
+        val existing=keys.getKey(ALIAS,null)
+        (existing as? SecretKey)?.let{return it}
+        // A read of an accepted request may run before Android has made its
+        // key available. Do not try to generate a replacement on that path.
+        if(!create||existing!=null)throw java.security.KeyStoreException("Retained download key unavailable")
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
             .apply{init(KeyGenParameterSpec.Builder(ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -51,7 +55,7 @@ internal object DirectRetryVault {
     }
     private fun encrypt(body:String):String{
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE,key())
+        cipher.init(Cipher.ENCRYPT_MODE,key(create=true))
         return Base64.encodeToString(cipher.iv,Base64.NO_WRAP)+":"+
             Base64.encodeToString(cipher.doFinal(body.toByteArray()),Base64.NO_WRAP)
     }
@@ -59,7 +63,7 @@ internal object DirectRetryVault {
         val parts=value.split(':',limit=2)
         require(parts.size==2)
         val c=Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE,key(),
+        c.init(Cipher.DECRYPT_MODE,key(create=false),
             GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)))
         return String(c.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)))
     }

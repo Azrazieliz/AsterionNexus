@@ -23,6 +23,11 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         private const val PRODUCTION="nexus.fixed-production"
         fun production(c:Context,profile:String)=intent(c,profile).putExtra(PRODUCTION,true)
         private const val PROFILE = "nexus.integrated.learning-profile"
+        private const val LIBRARY_STUDY = "nexus.integrated.library-study"
+        fun libraryStudy(c: Context, profile: String): Intent {
+            require(NexusLibraryLearningApproval.supports(profile))
+            return intent(c, profile).putExtra(LIBRARY_STUDY, true)
+        }
         fun intent(c: Context, profile: String): Intent {
             require(profile in NexusIntegratedExecutables.profiles)
             return Intent(c, NexusExecutableLearningActivity::class.java).putExtra(PROFILE, profile)
@@ -35,7 +40,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
         // Learn opens the real authoring form, not a second intermediary
         // screen. A continued Activity keeps its existing editor state.
-        if(savedInstanceState==null && !intent.getBooleanExtra(PRODUCTION,false))writing?.open?.value=true
+        val libraryStudy = intent.getBooleanExtra(LIBRARY_STUDY, false)
+        val fixedProduction = intent.getBooleanExtra(PRODUCTION, false)
+        if(savedInstanceState==null && !fixedProduction && !libraryStudy)writing?.open?.value=true
         val project = intent.getStringExtra("project")
         val libraryAvailable = NexusLibraryLearningPresentation.supports(profile, project)
         setContent {
@@ -45,7 +52,18 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 var libraryLearning by rememberSaveable(profile) { mutableStateOf(false) }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
-                if(intent.getBooleanExtra(PRODUCTION,false)){
+                if (libraryStudy) {
+                    if (libraryAvailable && !fixedProduction) {
+                        NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile) { finish() }
+                    } else Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Train from Library", style = MaterialTheme.typography.headlineSmall)
+                            Text("This tool’s Library training is unavailable on this installation.")
+                            TextButton(onClick = { finish() }) { Text("Back to Library") }
+                        }
+                    }
+                } else if(fixedProduction){
                     Surface(Modifier.fillMaxSize()){
                         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                             verticalArrangement=Arrangement.spacedBy(12.dp)){

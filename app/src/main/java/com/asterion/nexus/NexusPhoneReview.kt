@@ -904,6 +904,61 @@ internal object NexusPhoneReview {
             }
         }
 
+    private fun deliverOutcome(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
+                               key:String,file:AtomicFile,state:JSONObject,result:JSONObject,
+                               signal:CancellationSignal):String{
+        val q=state.getJSONObject("request")
+        require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
+            .getJSONObject("body").getString("allocation")==state.getString("allocation"))
+        require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+            p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
+        val review=NexusCompetenceQualification.accept(c,pin,result,signal)
+        val capability=checkNotNull(store.scopedCapability(pin.profile))
+        val status=if(review.qualification==null)"Diagnosis retained. "+(if(q.has("edition"))"The production edition" else capability)+" remains unqualified."
+            else if(q.has("edition"))"Signed review for these conditions retained. Activation still requires the approved workload comparison."
+            else "Qualified for "+capability+" only. No whole-edition change."
+        state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status)
+            .put("reviewDigest",result.getString("reviewDigest"))
+        saveGrant(file,state)
+        return activate(c,pin,state,signal)
+    }
+
+    private fun retainedCreatorDelivery(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
+                                        key:String,file:AtomicFile,state:JSONObject,signal:CancellationSignal):String?{
+        if(pin.profile!="E09"||pin==base||!NexusCreatorReviewRecovery.canRejoin(state))return null
+        val stored=store.retainedCreatorOutcome(c,pin)?:return null
+        val result=NexusCreatorReviewRecovery.retainedReply(state,stored,File(root(c),"ledger").path)?:return null
+        val q=state.getJSONObject("request")
+        val target=q.getJSONObject("target")
+        require(q.getString("evaluatorNamespace")==issuer(key)&&base.namespace==pin.namespace&&
+            target.getString("namespace")==pin.namespace&&target.getString("baseline")==base.revision&&
+            target.getString("baselineSha256")==base.sha&&target.getString("candidate")==pin.revision&&
+            target.getString("candidateSha256")==pin.sha)
+        signal.throwIfCanceled()
+        require(p.same(q.getJSONObject("edition"),NexusJointActivation.experiment(c,pin,base,signal))){
+            "The reviewed Creator workload or Knowledge changed."
+        }
+        // Reuse the same native verifier and atomic attachment path. The
+        // attachment is idempotent; only the signed delivery cursor advances.
+        return deliverOutcome(c,pin,base,key,file,state,result,signal)
+    }
+
+    /** Called before a campaign can promote an already delivered trial.
+     * This cannot run a review arm, start a reservation, or grant monitoring. */
+    internal fun rejoinRetainedCreatorDelivery(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal){
+        if(pin.profile!="E09")return
+        store.learningLease(c,pin.profile){
+            val file=job(c,pin.sha)
+            val signed=load(file)?:return@learningLease
+            if(!NexusCreatorReviewRecovery.canRejoin(signed))return@learningLease
+            NexusPhoneBudget.exclusive(c,signal){
+                val state=NexusReviewEnvelope.reopen(file,signed,signal)
+                val base=store.current(c,pin.profile,signal)?.binding?:return@exclusive
+                if(base!=pin)retainedCreatorDelivery(c,pin,base,enrolled(c,pin.profile),file,state,signal)
+            }
+        }
+    }
+
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,routeIfQualified:Boolean,
             progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,false,progress=progress)
     internal fun runWithReferences(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
@@ -943,6 +998,9 @@ internal object NexusPhoneReview {
             val key=enrolled(c,pin.profile)
             val current=checkNotNull(store.current(c,pin.profile,signal))
             val base=current.binding
+            if(previous!=null&&pin.profile=="E09"){
+                retainedCreatorDelivery(c,pin,base,key,file,previous,signal)?.let{return@exclusive it}
+            }
             if(previous==null&&!whole&&routeIfQualified)require(store.generalUse(c,current,signal).binding==base){
                 "Keep the active fixed operation and review the measured production conditions instead. A different unrestricted predecessor cannot be substituted."
             }
@@ -998,19 +1056,7 @@ internal object NexusPhoneReview {
             }
             val until=android.os.SystemClock.elapsedRealtime()+180000L
             NexusNativeHost.initialize(c)
-            fun deliver(result:JSONObject):String{
-                require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
-                    .getJSONObject("body").getString("allocation")==state.getString("allocation"))
-                require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
-                p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
-                val review=NexusCompetenceQualification.accept(c,pin,result,signal)
-                val status=if(review.qualification==null)"Diagnosis retained. "+(if(q.has("edition"))"The production edition" else capability)+" remains unqualified."
-                    else if(q.has("edition"))"Signed review for these conditions retained. Activation still requires the approved workload comparison."
-                    else "Qualified for "+capability+" only. No whole-edition change."
-                state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
-                saveGrant(file,state)
-                return activate(c,pin,state,signal)
-            }
+            fun deliver(result:JSONObject):String=deliverOutcome(c,pin,base,key,file,state,result,signal)
             // The final JNI reply can be lost after the evaluator signed
             // its release. Zero allowance still forbids another observation;
             // this protected host operation can only read that exact outcome.

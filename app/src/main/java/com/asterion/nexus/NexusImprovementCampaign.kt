@@ -800,6 +800,10 @@ internal object NexusImprovementCampaign {
             }
             if(phase=="monitoring"||phase=="comparing"&&store.editions(c,pin.profile).firstOrNull()?.sha==pin.sha)
                 return@transaction monitor(c,file,s,pin,signal)
+            // A verified Creator outcome may have reached the candidate
+            // before its signed local delivery step. Join that exact step
+            // before promotion can make the original baseline inaccessible.
+            if(pin.profile=="E09")NexusPhoneReview.rejoinRetainedCreatorDelivery(c,pin,signal)
             val qualification=store.qualification(c,pin)
             if(qualification==null){
                 require(phase!="comparing"){"The bound qualification was removed."}

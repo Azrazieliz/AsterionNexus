@@ -639,7 +639,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         if(counts!=null)Text(counts.keys().asSequence().map{it+": "+counts.optLong(it)}.joinToString(" · "))
                                         Text(if(result.optBoolean("approvedSubsetComplete"))"Approved subset independently verified"
                                             else "Approved subset not yet independently verified")
-                                        result.optJSONObject("entryPage")?.optJSONArray("entries")?.let{entries->
+                                        val reviewedPage=if(state=="blocked"&&result.has("entryPage"))
+                                            remember(job){runCatching{NexusNativeCollectionContinuation.reviewedPage(job)}.getOrNull()} else null
+                                        val reviewedGeneration=job.optLong("generation")
+                                        if(state=="blocked"&&result.has("entryPage")&&reviewedPage==null)
+                                            Text("The saved entries are unavailable. Resume to inspect the exact native journal again.")
+                                        reviewedPage?.raw?.optJSONArray("entries")?.let{entries->
                                             for(i in 0 until entries.length()){
                                                 val item=entries.optJSONObject(i)
                                                 val identity=item?.opt("identity") as? String
@@ -654,13 +659,26 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                                     if(state=="blocked"&&itemState in setOf("unavailable","conflict","paused"))
                                                         TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
                                                             run(allowDuringBackground=true){_->withContext(Dispatchers.IO){
-                                                                NexusNativeAcquisitionJobs.retryCollectionEntry(applicationContext,id,identity)
+                                                                NexusNativeAcquisitionJobs.retryCollectionEntry(applicationContext,id,
+                                                                    reviewedGeneration,reviewedPage.pin,identity)
                                                             }}
                                                         }){Text("Retry "+identity)}
                                                 }
                                             }
-                                            if(result.getJSONObject("entryPage").optBoolean("complete")==false)
-                                                Text("First 16 native entries shown; additional incomplete entries remain in the native journal.")
+                                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                                if(reviewedPage.start!=null)TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                                    run(allowDuringBackground=true){signal->withContext(Dispatchers.IO){
+                                                        NexusNativeAcquisitionJobs.collectionEntryPage(applicationContext,id,
+                                                            reviewedGeneration,reviewedPage.pin,true,signal)
+                                                    }}
+                                                }){Text("First entries")}
+                                                if(reviewedPage.next!=null)TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                                    run(allowDuringBackground=true){signal->withContext(Dispatchers.IO){
+                                                        NexusNativeAcquisitionJobs.collectionEntryPage(applicationContext,id,
+                                                            reviewedGeneration,reviewedPage.pin,false,signal)
+                                                    }}
+                                                }){Text("Next entries")}
+                                            }
                                         }
                                     }
                                     TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={

@@ -1191,6 +1191,10 @@ internal object NexusIntegratedExecutables {
         val f=File(dir,sha+".outcome.json")
         return if(f.exists()||File(f.path+".bak").exists())read(f)else null
     }
+    internal fun retainedCreatorOutcome(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?=locked(c,"E09"){dir->
+        require(pin.profile=="E09"&&pin.kind=="integrated"&&revision(dir,pin.sha,"E09").binding==pin)
+        outcome(dir,pin.sha)
+    }
     fun attachOutcome(c:Context,pin:NexusPrivateReviewSource.Binding,envelope:JSONObject,diagnosis:JSONObject,
                       certificate:JSONObject?,qualification:JSONObject?,signal:CancellationSignal)=locked(c,pin.profile){dir->
         val s=state(dir,pin.profile)

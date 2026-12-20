@@ -99,7 +99,8 @@ private class CloudDirectory(val physicalKey:String) {
         if(keyset!=null&&keyset.after.isNullOrBlank())return null
         return NexusCloudPlaybackCursor(item.scope,path,query,item.mime.substringBefore('/'),
             page,keyset?.generation?:0,keyset?.after.orEmpty(),boundary.orEmpty(),
-            if(keyset==null)"" else order,filter.name,filter.minimum,filter.maximum,folderId=folderId)
+            if(keyset==null)"" else order,filter.name,filter.minimum,filter.maximum,
+            folderId=folderId,foldedFilenameQuery=true)
     }
     val folders = mutableStateListOf<CloudMedia>()
     val files = mutableStateListOf<CloudMedia>()
@@ -570,12 +571,12 @@ internal fun NexusCloudMediaPane(
     // and completed thumbnail decodes must not re-sort the whole window.
     val folders by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){
         derivedStateOf{ordered(directory.folders.filter{
-            (query.isBlank()||it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,true)
+            cloudQuery.matches(it.name)&&metadataFilter.accepts(it.name,it.size,true)
         })}
     }
     val rows by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){
         derivedStateOf{ordered(directory.files.filter{
-            (query.isBlank()||it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,false)
+            cloudQuery.matches(it.name)&&metadataFilter.accepts(it.name,it.size,false)
         })}
     }
     // Query changes affect visibility, never the physical folder's type.

@@ -30,6 +30,7 @@ internal object SelectedPageTransfer {
     private const val PREFIX="nexus-selected-item:1\n"
     class FragmentUnavailable:Exception("Selected fragment could not be resolved")
     class SelectionChanged:Exception("Selected page changed")
+    class FrozenSelectionUnavailable:Exception("Saved selection plan unavailable")
     class SourcePaused:Exception("Creator source is paused")
     class SourceRetired:Exception("Creator source was removed")
     class Request(val address:String,val area:String,val account:String,val creator:CreatorAttachment?=null){
@@ -226,13 +227,16 @@ internal object SelectedPageTransfer {
         check(directory.isDirectory||directory.mkdirs()||directory.isDirectory)
         val saved=AtomicFile(File(directory,"$root.selection"))
         val originals=freeze(saved,binding){
-            // A missing encrypted selection with a recorded member plan
-            // is not permission to inspect today's different page.
-            if(history.hasMembers(root))throw SelectionChanged()
+            // A missing encrypted selection with a recorded plan is not
+            // permission to inspect today's different page. This includes
+            // single originals and many pages assembled into one comic.
+            if(history.hasFrozenSelection(root))throw FrozenSelectionUnavailable()
             com.asterion.videoflow.NetworkRoute.acquisitionVpn(app,address,address)
             inspect(app,request,watch){checkActive();true}.also{checkActive()}
         }
         checkActive()
+        val seal=digest("selected-members/1\n"+binding+"\n"+originals.toString())
+        if(job!=null)history.pinFrozenSelection(job,root,seal)
         val gallery=GalleryMeta(SourceId.ADAPTIVE,binding,binding,address,request.label(),
             emptyList(),null,emptyList())
         val media=(0 until originals.length()).map{index->
@@ -272,7 +276,6 @@ internal object SelectedPageTransfer {
             // The sealed input order and derived output order are separate:
             // an illustrated archive is a single saved original.
             checkActive()
-            val seal=digest("selected-members/1\n"+binding+"\n"+originals.toString())
             history.pinMembers(job,root,seal,outputs.map{com.asterion.nexus.NexusOriginalStore.sourceKey(files.sourceIdentity(it))})
             seal
         }else{

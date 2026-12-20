@@ -107,6 +107,7 @@ class LocalAiManager(
         runtimeHealthMonitor = runtimeHealthMonitor,
         settingsProvider = { settingsManager.getSettings() },
     )
+    private val queueOwnerControl = Any()
     private val executionScheduler = LocalAiExecutionScheduler(
         queue = executionQueue,
         dispatcher = taskDispatcher,
@@ -136,7 +137,8 @@ class LocalAiManager(
             providerPackageManager.discover()
             bootstrapAssetCapabilities()
             settingsManager.getSettings()
-            executionScheduler.start()
+            val savedQueuePause = queueOwnerPreferences().all[QUEUE_OWNER_PAUSE]
+            executionScheduler.start(initialOwnerPause = savedQueuePause != null && savedQueuePause != false)
             initialized = true
             runCatching { retireInstalledQwenModels() }.onFailure {
                 Log.w(TAG, "Could not retire one or more legacy Qwen model records", it)
@@ -1565,7 +1567,15 @@ class LocalAiManager(
 
     fun resumeQueue() {
         ensureInitialized()
-        executionScheduler.resume()
+        synchronized(queueOwnerControl) {
+            retainQueueOwnerPause(false)
+            executionScheduler.resume()
+        }
+    }
+
+    internal fun wakeQueue() {
+        ensureInitialized()
+        executionScheduler.wake()
     }
 
     fun pauseQueueForAutomation() {
@@ -1585,7 +1595,20 @@ class LocalAiManager(
 
     fun pauseQueue() {
         ensureInitialized()
-        executionScheduler.pause()
+        synchronized(queueOwnerControl) {
+            executionScheduler.pause()
+            retainQueueOwnerPause(true)
+        }
+    }
+
+    // Keep an owner control out of the model settings map: arbitrary
+    // model options are replaced from snapshots and cannot own this pause.
+    private fun queueOwnerPreferences() = appContext.getSharedPreferences(QUEUE_OWNER_CONTROL_PREFS, Context.MODE_PRIVATE)
+
+    private fun retainQueueOwnerPause(paused: Boolean) {
+        check(queueOwnerPreferences().edit().putBoolean(QUEUE_OWNER_PAUSE, paused).commit()) {
+            "Could not retain AI queue control."
+        }
     }
 
     fun listInstallRuns(limit: Int = 100): List<Map<String, Any>> {
@@ -2243,7 +2266,7 @@ class LocalAiManager(
             // Worker inference now waits on Dispatchers.IO rather than
             // monopolizing the Default dispatcher needed by this scheduler.
             if (System.currentTimeMillis() >= nextSchedulerHealthCheck) {
-                executionScheduler.resume()
+                executionScheduler.wake()
                 nextSchedulerHealthCheck = System.currentTimeMillis() + 3_000L
             }
             Thread.sleep(TASK_POLL_INTERVAL_MS)
@@ -2586,6 +2609,8 @@ class LocalAiManager(
         private const val BUNDLED_TAGGER_ASSET = "bundled_wd_vit_v3.zip"
         private const val BUNDLED_TAGGER_URI = "apk-assets://$BUNDLED_TAGGER_ASSET"
         private const val TAG = "AilmLocalAiManager"
+        private const val QUEUE_OWNER_CONTROL_PREFS = "asterion_native_queue_owner_control_v1"
+        private const val QUEUE_OWNER_PAUSE = "owner_paused"
         private const val DEFAULT_SEMANTIC_TIMEOUT_MS = 7_500L
         private const val DEFAULT_PIPELINE_STAGE_TIMEOUT_MS = 12_000L
         private const val DEFAULT_PIPELINE_PRIORITY = 12

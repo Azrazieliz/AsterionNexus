@@ -25,6 +25,44 @@ class NativeMediaReceiptTest {
         }finally{dir.deleteRecursively()}
     }
 
+    @Test fun temporaryReadFailureDoesNotInvalidateAnExistingExactReceipt(){
+        val dir=Files.createTempDirectory("asterion-native-retained-read").toFile()
+        try{
+            val part=File(dir,"original.mp4.part").apply{writeText("exact completed original")}
+            val target=File(dir,"original.mp4")
+            val receipt=File(dir,"original.mp4.receipt")
+            val origin=File(dir,"original.mp4.origin")
+            val identity="3".repeat(64)
+            origin.writeText(identity)
+            NativeMediaReceipt.write(part,receipt)
+            val proof=receipt.readBytes()
+            val oldBytes=part.readBytes()
+            // The directory entry exists, but opening the exact file after
+            // stat fails; the recovery must not turn this into corruption.
+            fun interruptedAfterStat(file:File)=object:File(file.path){
+                override fun toPath()=file.toPath()
+                override fun getPath()=File(dir,"not-currently-readable").path
+            }
+            assertThrows(java.io.IOException::class.java){
+                NativeMediaReceipt.promote(part,target,interruptedAfterStat(receipt))
+            }
+            assertThrows(java.io.IOException::class.java){
+                NativeMediaReceipt.matchesRetained(interruptedAfterStat(part),receipt)
+            }
+            assertThrows(java.io.IOException::class.java){
+                NativeMediaReceipt.matchesRetainedSource(interruptedAfterStat(origin),identity)
+            }
+            assertFalse(target.exists())
+            assertArrayEquals(proof,receipt.readBytes())
+            assertArrayEquals(oldBytes,part.readBytes())
+            assertTrue(NativeMediaReceipt.matchesRetainedSource(origin,identity))
+            assertFalse(NativeMediaReceipt.matchesRetainedSource(origin,"4".repeat(64)))
+            assertTrue(NativeMediaReceipt.promote(part,target,receipt))
+            assertArrayEquals(oldBytes,target.readBytes())
+            assertTrue(NativeMediaReceipt.matchesRetained(target,receipt))
+        }finally{dir.deleteRecursively()}
+    }
+
     @Test fun copiedMediaStoreBytesMustMatchPrivateSelectedOriginalHash(){
         val original=ByteArray(1_000_131){i->(i%251).toByte()}
         val output=java.io.ByteArrayOutputStream()

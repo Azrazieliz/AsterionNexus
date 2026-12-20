@@ -559,6 +559,61 @@ class LocalAiRepository(
         return count > 0
     }
 
+    internal data class FailedDispatch(
+        val status: String, val result: Map<String, Any>, val message: String,
+    )
+
+    /** Complete or back off only the session that actually failed. The
+     * explicit Retry button cannot and must not move a live running task. */
+    internal fun settleFailedDispatch(
+        expected: AiTaskRecord, sessionId: String, status: String, message: String,
+        details: Map<String, Any>, retry: AiRetryDecision,
+    ): FailedDispatch? {
+        if (sessionId.isBlank()) return null
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val current = getTask(expected.taskId)?.takeIf {
+                it.status == "running" && it.sessionId == sessionId &&
+                    it.retryCount == expected.retryCount && it.dispatchOwner == expected.dispatchOwner &&
+                    (it.dispatchOwner == AiTaskDispatchOwner.INLINE_ARTWORK || AiTaskDispatchOwner.isBackground(it))
+            } ?: return null
+            val outcome = failedDispatchOutcome(current, status, message, retry)
+            val willRetry = outcome.journalStatus == "retry_scheduled"
+            val now = System.currentTimeMillis()
+            val result = details + mapOf(
+                "status" to outcome.resultStatus, "message" to outcome.message, "session_id" to sessionId,
+            ) + if (willRetry) mapOf("retry" to retry.reason) else emptyMap()
+            val values = ContentValues().apply {
+                put("status", outcome.taskStatus)
+                put("updated_at_ms", now)
+                put("error_message", outcome.message)
+                put("cancellation_requested", if (outcome.taskStatus == "cancelled") 1 else 0)
+                put("pause_requested", 0)
+                if (outcome.taskStatus != "paused") {
+                    put("progress", 0.0)
+                    put("session_id", "")
+                }
+                put("finished_at_ms", if (willRetry || outcome.taskStatus == "paused") 0L else now)
+                put("result_json", LocalAiJson.encodeMap(
+                    if (willRetry) result + ("message" to "Retry scheduled: ${retry.reason}") else result))
+                if (willRetry) {
+                    put("retry_count", current.retryCount + 1)
+                    put("next_run_at_ms", maxOf(now, outcome.nextRunAtMs))
+                    put("started_at_ms", 0L)
+                }
+            }
+            val changed = db.update(LocalAiSchema.TABLE_TASK_QUEUE, values,
+                "task_id = ? AND status = 'running' AND session_id = ? AND retry_count = ? AND dispatch_owner = ?",
+                arrayOf(expected.taskId, sessionId, expected.retryCount.toString(), expected.dispatchOwner.toString()))
+            if (changed != 1) return null
+            db.setTransactionSuccessful()
+            return FailedDispatch(outcome.journalStatus, result, outcome.message)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun retryTask(taskId: String): Boolean {
         return scheduleTaskRetry(taskId, nextRunAtMs = 0L, errorMessage = "manual_retry")
     }

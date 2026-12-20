@@ -924,6 +924,10 @@ private fun NexusHome(
     }}
     val applicationAudio=rememberNexusPlaybackAudio()
     var customizeHome by rememberSaveable { mutableStateOf(false) }
+    var chooseLibraryStudy by key(section,cloudAccountScope) {
+        rememberSaveable { mutableStateOf(false) }
+    }
+    if(chooseLibraryStudy)NexusLibraryTrainChoice(activity){chooseLibraryStudy=false}
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=NexusFolderRequest.restore(requestedFolderState)
     val deviceRequest=rememberFolderSelection("device-browser-jump:1",
@@ -1196,6 +1200,7 @@ private fun NexusHome(
                     else->when(destination){
                         "Library"->{
                             if(!compact)DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
+                            if(!compact)DropdownMenuItem(text={Text("Train")},onClick={done{chooseLibraryStudy=true}})
                             // No query is copied from private Library search.
                             if(!compact)DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
                             if(section==NEXUS_HOME_SHELVES)DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})

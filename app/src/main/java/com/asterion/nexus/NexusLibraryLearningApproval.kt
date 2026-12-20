@@ -53,7 +53,7 @@ internal object NexusLibraryLearningApproval {
     const val BATCH_SIZE = MAX_ORIGINALS
     private const val HISTORICAL_BATCH_SIZE = 4
     private const val HISTORICAL_MAX_ORIGINALS = 64
-    private const val MAX_CANDIDATES = 512
+    private const val REVIEW_PAGE_SIZE = 128
     private val HEX = Regex("[0-9a-f]{64}")
     private val STAMP = Regex("[0-9a-f]{32}:[0-9]{1,19}")
     private fun pin(s: String) = s.also { require(HEX.matches(it) && it.any { digit -> digit != '0' }) }
@@ -278,6 +278,38 @@ internal object NexusLibraryLearningApproval {
     private fun item(row: android.database.Cursor) = NexusRegistry.Item(row.getLong(0), row.getString(1),
         row.getString(2), row.getString(3), row.getString(4), row.getString(5), row.getLong(6))
 
+    internal data class ReviewSelection<T>(val originals:List<T>,val selectionLimited:Boolean)
+
+    /** Scan metadata in exact descending location pages. Duplicates and
+     * unavailable originals cannot spend the selected-original budget. Stop
+     * only at the end of the coherent catalogue or one additional genuinely
+     * eligible original; the signed native lesson size is unchanged. */
+    internal fun <T> selectReviewOriginals(maximum:Int,check:()->Unit,sameRevision:()->Unit,
+        readPage:(Long?,Int)->List<T>,location:(T)->Long,hash:(T)->String,locallyPresent:(T)->Boolean):ReviewSelection<T>{
+        require(maximum in 1..MAX_ORIGINALS)
+        val chosen=ArrayList<T>(maximum)
+        val selectedHashes=HashSet<String>(maximum)
+        var before:Long?=null
+        while(true){
+            check();sameRevision()
+            val rows=readPage(before,REVIEW_PAGE_SIZE)
+            require(rows.size<=REVIEW_PAGE_SIZE)
+            sameRevision()
+            for(row in rows){
+                check()
+                val id=location(row)
+                require(id>0&&(before?.let{id<it}?:true)){"Library review cursor didn’t advance."}
+                before=id
+                val digest=hash(row)
+                if(digest in selectedHashes||!locallyPresent(row))continue
+                if(chosen.size==maximum){check();sameRevision();return ReviewSelection(chosen,true)}
+                selectedHashes.add(digest)
+                chosen.add(row)
+            }
+            if(rows.size<REVIEW_PAGE_SIZE){check();sameRevision();return ReviewSelection(chosen,false)}
+        }
+    }
+
     /** Preview does not take a permission, read teaching payloads, refresh an
      * account or resolve a mutable filename to an arbitrary cloud equivalent. */
     fun review(c: Context, profile: String, nameContains: String, maxOriginals: Int,
@@ -297,50 +329,39 @@ internal object NexusLibraryLearningApproval {
                 throw Unavailable("Open Library once to finish updating the local catalogue.")
             val formatArgs = mode.mime.sorted()
             val binds = formatArgs.joinToString(",") { "?" }
-            val clauses = """
-                SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length
-                FROM locations l JOIN originals o ON o.sha256=l.sha256
-                WHERE o.mime IN ($binds) AND o.byte_length BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER)
-                  AND instr(l.display_name,?)>0 AND $LOCAL_ONLY
-                ORDER BY l.id DESC LIMIT ?
-            """.trimIndent()
-            val args = (formatArgs + listOf(mode.minimumSourceBytes.toString(), mode.maximumSourceBytes.toString(), filter,
-                (MAX_CANDIDATES + 1).toString())).toTypedArray()
-            val chosen = ArrayList<Preview>(maxOriginals)
-            val added = HashSet<String>(maxOriginals)
-            var limited = false
-            db.rawQuery(clauses, args, signal).use { rows ->
-                var visited = 0
-                while (rows.moveToNext()) {
-                    signal.throwIfCanceled()
-                    if (++visited > MAX_CANDIDATES) {
-                        limited = true
-                        break
-                    }
-                    val item = item(rows)
-                    if (item.sha256 in added) continue
-                    // No content opened during review. The executing lane must
-                    // verify the exact source's full digest and byte length.
-                    try {
-                        registry.original(item)
-                    } catch (_: IOException) {
-                        continue
-                    }
-                    if (chosen.size == maxOriginals) {
-                        limited = true
-                        break
-                    }
-                    chosen.add(Preview(Pin.capture(item), item.displayName))
-                    added.add(item.sha256)
-                }
+            fun checkRevision(){
+                if(start!=NexusCorpusProofRevision.stamp(db))
+                    throw Unavailable("Library changed during review. Refresh the selection before approving.")
             }
-            if (start != NexusCorpusProofRevision.stamp(db))
-                throw Unavailable("Library changed during review. Refresh the selection before approving.")
+            fun page(before:Long?,limit:Int):List<NexusRegistry.Item>{
+                val prior=if(before==null)"" else "AND l.id<CAST(? AS INTEGER)"
+                val sql="""
+                    SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length
+                    FROM locations l JOIN originals o ON o.sha256=l.sha256
+                    WHERE o.mime IN ($binds) AND o.byte_length BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER)
+                      AND instr(l.display_name,?)>0 AND $LOCAL_ONLY $prior
+                    ORDER BY l.id DESC LIMIT ?
+                """.trimIndent()
+                val args=(formatArgs+listOf(mode.minimumSourceBytes.toString(),mode.maximumSourceBytes.toString(),filter)+
+                    listOfNotNull(before?.toString())+limit.toString()).toTypedArray()
+                return db.rawQuery(sql,args,signal).use{rows->buildList{
+                    while(rows.moveToNext()){
+                        signal.throwIfCanceled()
+                        add(item(rows))
+                    }
+                }}
+            }
+            val candidates=selectReviewOriginals(maxOriginals,signal::throwIfCanceled,::checkRevision,::page,{it.locationId},{it.sha256}){
+                // No content opened during review. Approval/execution still
+                // reopen and verify the exact selected extent and digest.
+                try {registry.original(it);true} catch(_:IOException){false}
+            }
+            val chosen=candidates.originals.map{Preview(Pin.capture(it),it.displayName)}
             if (chosen.isEmpty())
                 throw Unavailable("No eligible local ${mode.format} originals match this Library selection.")
             signal.throwIfCanceled()
             return Review(mode, filter, maxOriginals, approvedStorageBytes, start, System.currentTimeMillis(),
-                java.util.Collections.unmodifiableList(chosen), limited)
+                chosen, candidates.selectionLimited)
         }
     }
 
