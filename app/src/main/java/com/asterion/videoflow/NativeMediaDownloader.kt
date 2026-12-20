@@ -194,11 +194,12 @@ internal object NativeMediaDownloader {
         // A SHA/length receipt proves the staged file's integrity, not
         // which candidate supplied it. Bind final-file reuse to the exact
         // selected source URL as well, or another scene may be returned.
-        val matchesExistingSource=runCatching {
-            origin.isFile && origin.readText().trim()==originHash
-        }.getOrDefault(false)
-        if(destination.isFile && matchesExistingSource &&
-            NativeMediaReceipt.matches(destination,receipt,cancelled)){
+        val matchesExistingSource=if(durableDirect)
+            NativeMediaReceipt.matchesRetainedSource(origin,originHash)
+        else runCatching{origin.isFile&&origin.readText().trim()==originHash}.getOrDefault(false)
+        if(matchesExistingSource&&
+            (if(durableDirect)NativeMediaReceipt.matchesRetained(destination,receipt,cancelled)
+            else NativeMediaReceipt.matches(destination,receipt,cancelled))){
             measured?.invoke(destination.length(),destination.length())
             return destination
         }
@@ -214,7 +215,7 @@ internal object NativeMediaDownloader {
         // Native candidates of one video can share this staging directory.
         // Never resume another candidate's bytes (nor a pre-upgrade partial
         // without an origin binding) merely because the extension matches.
-        val matchesOrigin=runCatching {
+        val matchesOrigin=if(durableDirect)matchesExistingSource else runCatching {
             origin.isFile && origin.readText().trim()==originHash
         }.getOrDefault(false)
         if(partial.isFile && partial.length()>0L && !matchesOrigin){
