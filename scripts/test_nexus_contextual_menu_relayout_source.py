@@ -20,6 +20,13 @@ assert 'if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome
 assert 'NexusAnchoredMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}' in home
 assert 'title="Current view options",page=toolGroup' in home
 
+# Section choices mount in the same constrained popup, not the obsolete
+# Material dropdown. Back/outside dismissal or a choice closes that popup.
+sections = home.split("@Composable fun SectionMenu(target:String)", 1)[1].split("@Composable fun DestinationNavigation()", 1)[0]
+assert 'NexusAnchoredMenu(expanded=showMore,onDismissRequest={showMore=false},title="$target sections")' in sections
+assert "if(target==\"Library\")NexusLibraryNavigationMenu.choices else contexts.getValue(target)" in sections
+assert sections.index("onClick={showMore=false;select(target,choice") > sections.index("DropdownMenuItem(")
+
 start = menu.index("internal fun NexusAnchoredMenu(")
 popup = menu[start:]
 assert popup.index("if (!expanded) return") < popup.index("key(page) { rememberScrollState() }")
