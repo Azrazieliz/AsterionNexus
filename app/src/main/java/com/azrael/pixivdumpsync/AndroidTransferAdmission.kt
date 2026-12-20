@@ -21,6 +21,7 @@ import java.util.UUID
 internal object AndroidTransferAdmission {
     private data class Offer(val key:String,val token:String,val created:Long,val previous:Long?,
                              val request:DirectRetryVault.Request,val id:Long?)
+    private class AwaitingConfirmation:java.io.IOException("Waiting for Android transfer confirmation")
 
     fun create(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE android_admission(
@@ -63,9 +64,10 @@ internal object AndroidTransferAdmission {
     private fun reserve(dedup:CrossSourceDedup,offer:Offer):Boolean{
         val db=dedup.writableDatabase
         val request=offer.request
+        if(offered(db,offer.key))throw AwaitingConfirmation()
         val encrypted=DirectRetryVault.seal(request)
         return db.write{
-            check(!offered(db,offer.key)){"Waiting for Android transfer confirmation"}
+            if(offered(db,offer.key))throw AwaitingConfirmation()
             val prior=dedup.claim(request.url)
             if(offer.previous==null){
                 if(!dedup.reserve(request.url))return@write false
@@ -87,7 +89,9 @@ internal object AndroidTransferAdmission {
         require(id>0&&dedup.safeKey(offer.request.url)==offer.key)
         val db=dedup.writableDatabase
         db.write{
-            val row=select(db,offer.key).singleOrNull()?:return@write
+            // An unreadable sealed row must not be reported as a successful
+            // handoff merely because DownloadManager returned an ID.
+            val row=select(db,offer.key).singleOrNull()?:throw AwaitingConfirmation()
             check(row.token==offer.token&&row.request==offer.request)
             if(row.id!=null){
                 check(row.id==id)
@@ -105,7 +109,7 @@ internal object AndroidTransferAdmission {
     private fun publish(app:Context,dedup:CrossSourceDedup,offer:Offer,id:Long){
         bind(dedup,offer,id)
         val db=dedup.writableDatabase
-        val bound=select(db,offer.key).singleOrNull()?:return
+        val bound=select(db,offer.key).singleOrNull()?:throw AwaitingConfirmation()
         check(bound.id==id&&bound.token==offer.token)
         val request=bound.request.copy(id=id)
         val old=DirectRetryVault.find(app,id)
@@ -155,7 +159,6 @@ internal object AndroidTransferAdmission {
     }
 
     @Synchronized fun recover(app:Context):Boolean=CrossSourceDedup(app).use{dedup->
-        var pending=false
         for(offer in select(dedup.readableDatabase)){
             if(!AppPower.enabled(app)||Thread.currentThread().isInterrupted)return@use true
             try{
@@ -165,10 +168,15 @@ internal object AndroidTransferAdmission {
                     // No provider row and no bytes. Release this unaccepted
                     // intent only. Never replay a possibly credentialed URL.
                     abandon(dedup,offer)
-                }else pending=true
-            }catch(_:Exception){pending=true}
+                }
+            }catch(_:Exception){
+                // Failed observations keep the exact row for local recovery.
+            }
         }
-        pending
+        // Unreadable sealed offers were not projected above. Count the
+        // persisted ledger, not the set the Keystore could read this pass.
+        dedup.readableDatabase.rawQuery("SELECT 1 FROM android_admission LIMIT 1",null)
+            .use{it.moveToFirst()}
     }
 
     @Synchronized fun pending(app:Context,id:Long):Boolean=CrossSourceDedup(app).use{dedup->
@@ -182,12 +190,17 @@ internal object AndroidTransferAdmission {
         require(request.staged&&!request.uploadScope.isNullOrBlank()&&request.selection!=null)
         val offer=Offer(dedup.safeKey(request.url),UUID.randomUUID().toString(),
             System.currentTimeMillis(),previous,request.copy(id=0L),null)
-        val destination=target(app,offer.token)
-        val manager=app.getSystemService(DownloadManager::class.java)
-        if(!reserve(dedup,offer))return@use null
+        try{
+            if(!reserve(dedup,offer))return@use null
+        }catch(waiting:AwaitingConfirmation){
+            DirectDownloadRetry.wakeRetained(app)
+            throw NexusDownloadBlocked(NexusDownloadRequirement.ANDROID,waiting)
+        }
         var attempted=false
         try{
             current()
+            val destination=target(app,offer.token)
+            val manager=app.getSystemService(DownloadManager::class.java)
             val parent=checkNotNull(destination.parentFile)
             check((parent.isDirectory||parent.mkdirs())&&!destination.exists())
             val transfer=NexusDownloadStaging.request(app,request.url,request.name,request.referer,
