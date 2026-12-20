@@ -3815,6 +3815,14 @@ object StandaloneRuntime {
         }
         return mapOf(
             "checkpoint_present" to (AUTOMATION_CURSOR_IMAGE_KEY in snapshot),
+            // A missing scope must not be interpreted as a pending-only
+            // selection just because the display values below have defaults.
+            "retained_worker_scope" to (snapshot[AUTOMATION_CURSOR_ORDER_KEY] is Long &&
+                snapshot[AUTOMATION_CURSOR_IMAGE_KEY] is Int && id >= 0 &&
+                snapshot[AUTOMATION_FORCE_ALL_KEY] is Boolean && snapshot["failed_only"] is Boolean &&
+                (AUTOMATION_INDEPENDENT_ORDER_KEY !in snapshot ||
+                    (snapshot[AUTOMATION_INDEPENDENT_ORDER_KEY] is Long &&
+                        snapshot[AUTOMATION_INDEPENDENT_ID_KEY] is Int))),
             "cursor_order" to order,
             "cursor_id" to id,
             "independent_order" to (snapshot[AUTOMATION_INDEPENDENT_ORDER_KEY] as? Long ?: order),

@@ -1060,10 +1060,17 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     val modes=listOf(8 to "Public web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Porn",2 to "Adult animation",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.flatMap{it.sources}.distinct().sorted()
-    val creators=hits.flatMap{it.creators}.distinct().sorted()
-    val shown=hits.filter{
-        (providerFilter.isBlank()||providerFilter in it.sources) &&
-            (creatorFilter.isBlank()||creatorFilter in it.creators)
+    val creators=remember(hits){
+        hits.asSequence().flatMap{NexusOnlineFederationPolicy.displayCredits(it).asSequence()}
+            .distinctBy(NexusOnlineFederationPolicy::creditLabelKey)
+            .sortedBy(NexusOnlineFederationPolicy::creditLabelKey).toList()
+    }
+    val shown=remember(hits,providerFilter,creatorFilter){
+        hits.filter{row->
+            (providerFilter.isBlank()||providerFilter in row.sources) &&
+                (creatorFilter.isEmpty()||NexusOnlineFederationPolicy.displayCredits(row)
+                    .any{NexusOnlineFederationPolicy.creditLabelKey(it)==creatorFilter})
+        }
     }
     val requestGeneration=generation.get()
     val visibleWebAction=webAction?.takeIf{it.matches(term,onlineMode,requestGeneration)}
@@ -1087,7 +1094,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                             modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
                                 if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
                             })}
-                            if(providers.isNotEmpty()){
+                            if(providers.isNotEmpty()||creators.isNotEmpty()){
                                 HorizontalDivider()
                                 DropdownMenuItem(text={Text("Filter results")},onClick={modesOpen=false;sourcesOpen=true})
                             }
@@ -1097,7 +1104,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                                 providerFilter="";creatorFilter="";sourcesOpen=false
                             })
                             providers.forEach{provider->DropdownMenuItem(text={Text(provider)},onClick={providerFilter=provider;sourcesOpen=false})}
-                            creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={creatorFilter=creator;sourcesOpen=false})}
+                            creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={creatorFilter=NexusOnlineFederationPolicy.creditLabelKey(creator);sourcesOpen=false})}
                         }
                     }
                     NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search once"){

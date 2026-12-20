@@ -1214,8 +1214,7 @@ public final class FgTeraboxClient {
     }
     public JSONArray listPage(String path,int page) throws Exception{
         final String requestScope=metadataScope();
-        if(!requestScope.isEmpty())requireScope(requestScope);
-        JSONArray rows=directoryRows(path,page,cookie());
+        JSONArray rows=requestScope.isEmpty()?directoryRows(path,page,cookie()):currentDirectoryRows(requestScope,path,page);
         if(!requestScope.isEmpty()){
             requireScope(requestScope);
             rememberThumbnails(requestScope,rows);
@@ -1223,6 +1222,35 @@ public final class FgTeraboxClient {
             requireScope(requestScope);
         }
         return rows;
+    }
+
+    // A folder denial is not an account denial. Check the same saved slot
+    // without enrolling it, refreshing identity, recording thumbnails or
+    // writing catalogue state just to decide which recovery control to show.
+    public void checkSavedBrowseRoot(String scope)throws Exception{
+        if(!scope.equals(fixedScope))throw new IOException("Saved browsing account changed");
+        currentDirectoryRows(scope,"/",1);
+    }
+
+    private JSONArray currentDirectoryRows(String scope,String folder,int page)throws Exception{
+        requireScope(scope);
+        String session=cookie();
+        JSONArray rows;
+        try{rows=directoryRows(folder,page,session);}
+        catch(MetadataFailure rejected){
+            // A late rejection of a superseded credential is not evidence
+            // against its replacement, even when the scope is unchanged.
+            requireSameBrowseSession(scope,session);
+            throw rejected;
+        }
+        requireSameBrowseSession(scope,session);
+        return rows;
+    }
+    private void requireSameBrowseSession(String scope,String session)throws Exception{
+        synchronized(SLOT_CHANGES){
+            requireScope(scope);
+            if(!cookie().equals(session))throw new IOException("Saved browsing session changed; retry the folder");
+        }
     }
 
     private JSONArray directoryRows(String path,int page,String authorizedSession)throws Exception {

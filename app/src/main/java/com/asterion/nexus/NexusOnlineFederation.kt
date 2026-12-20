@@ -138,6 +138,16 @@ internal object NexusOnlineFederationPolicy{
     private fun host(value:String?)=runCatching{java.net.URI(value.orEmpty()).host}.getOrNull()
         ?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.")?.takeIf{it.isNotBlank()}
 
+    // A credit filter selects a full display label, not a creator account.
+    // Keep the first published spelling for the menu. Don't use these keys
+    // for subscriptions, URLs, source identity, or merging result rows.
+    fun creditLabelKey(label:String):String=java.text.Normalizer.normalize(
+        label.trim(),java.text.Normalizer.Form.NFC).lowercase(java.util.Locale.ROOT)
+
+    fun displayCredits(row:NexusUnifiedEntry):List<String> = row.creators
+        .mapNotNull{row.plain(it)?.takeIf(AsterionSearchHub::publicText)}
+        .distinctBy(::creditLabelKey)
+
     fun videoIdentity(row:NexusUnifiedEntry):Pair<String,String>{
         val title=row.plain(row.title)?:row.plain(row.filename)?:"Untitled video"
         return title to (host(row.web)?:row.plain(row.source)?:"External")
@@ -155,7 +165,7 @@ internal object NexusOnlineFederationPolicy{
             origin?.let{add(it)}
             val sources=row.sources.mapNotNull{row.plain(it)?:host(it)}.distinct().filterNot{it==origin}
             if(sources.isNotEmpty())add("Found through: "+sources.joinToString(", "))
-            val creators=row.creators.mapNotNull{row.plain(it)}.distinct()
+            val creators=displayCredits(row)
             if(creators.isNotEmpty())add(creators.joinToString(", "))
             row.plain(row.filename)?.takeUnless{it==title}?.let{add(it)}
             row.plain(row.detail)?.takeUnless{it==title}?.let{add(it)}

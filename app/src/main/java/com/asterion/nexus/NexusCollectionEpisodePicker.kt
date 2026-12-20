@@ -7,6 +7,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +43,9 @@ internal class NexusEpisodeSubset {
 internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
                                          view:FusionCollectionOrder.View,onDismiss:()->Unit){
     val ctx=LocalContext.current
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val needsOutputTitle=remember(title){!NexusEpisodeOrder.validTitle(title.trim())}
+    var outputTitle by remember(title){mutableStateOf(title.trim())}
     val registry=remember(ctx){NexusRegistry(ctx.applicationContext)}
     val scope=rememberCoroutineScope()
     val pageSize=40
@@ -82,7 +87,8 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
         finally{loading=false}
     }
     fun launchEditor(export:Boolean){
-        if(loading||admitting||count !in 2..100||error.isNotBlank())return
+        val exactTitle=outputTitle.trim()
+        if(loading||admitting||count !in 2..100||error.isNotBlank()||(export&&!NexusEpisodeOrder.validTitle(exactTitle)))return
         admitting=true
         val order=selectedOrder()
         scope.launch{
@@ -98,10 +104,13 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
                     check(revision()==stamp){"Collection changed while checking the selection."}
                     NexusTimelineDrafts.saved(ctx,ids)
                 }
-                // The worker rechecks drafts after staging, including a draft saved
-                // between this decision and admission. No reviewed edits are discarded.
-                val automatic=export||modes.isEmpty()||modes.contains(true)
-                NexusVideoEditActivity.openSelection(ctx,ids,title,order.map{it.second},automatic=automatic,autoExport=export)
+                if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@launch
+                // An existing edit must open for review. Do not start a worker
+                // just to have it reject the same known draft. The worker's
+                // independent check still covers drafts saved after this read.
+                val automatic=modes.isEmpty()||true in modes
+                NexusVideoEditActivity.openSelection(ctx,ids,exactTitle,order.map{it.second},
+                    automatic=automatic,autoExport=export&&modes.isEmpty())
                 onDismiss()
             }catch(e:CancellationException){throw e}
             catch(e:Exception){error=e.message?:"Could not prepare the selected episodes."}
@@ -111,6 +120,12 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
     val ready=!loading&&!admitting&&error.isBlank()
     AlertDialog(onDismissRequest={if(!admitting)onDismiss()},title={Text("Assemble videos")},text={
         Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+            if(needsOutputTitle)OutlinedTextField(value=outputTitle,
+                onValueChange={if(it.length<=150)outputTitle=it},
+                label={Text("MP4 title")},singleLine=true,enabled=!admitting,
+                isError=!NexusEpisodeOrder.validTitle(outputTitle.trim()),
+                supportingText={Text("Choose a filename without slashes. The collection name stays unchanged.")},
+                modifier=Modifier.fillMaxWidth())
             Text("$count of 100 selected · "+if(numbered)"Episode number order" else view.order,style=MaterialTheme.typography.titleSmall)
             Text("Select registered videos across pages. Your current filters and sort order apply.",
                 style=MaterialTheme.typography.bodySmall)
@@ -157,7 +172,7 @@ internal fun NexusCollectionEpisodePicker(title:String,rule:Pair<String,String>,
     },confirmButton={
         Column(horizontalAlignment=Alignment.End){
             TextButton(enabled=ready&&count>=2,onClick={launchEditor(false)}){Text("Review timeline")}
-            Button(enabled=ready&&count>=2,onClick={launchEditor(true)}){Text("Assemble MP4")}
+            Button(enabled=ready&&count>=2&&NexusEpisodeOrder.validTitle(outputTitle.trim()),onClick={launchEditor(true)}){Text("Assemble MP4")}
         }
     },dismissButton={TextButton(enabled=!admitting,onClick=onDismiss){Text("Cancel")}})
     if(showOrder && plan!=null)AlertDialog(onDismissRequest={showOrder=false},

@@ -47,6 +47,13 @@ internal object AutomationAdmission {
         if (previous["automation_generation"] != expected) return@withAutomationAdmission Outcome.SUPERSEDED
         val state = previous["automation_status"].toString()
         val saved = StandaloneRuntime.automationCheckpoint()
+        // A missing Android job is not a new Library pass. Recreating the
+        // run used to advance its epoch and erase its typed source-wait.
+        // Leave the durable selection, both cursors and its evidence alone.
+        if (automatic && state in setOf("queued", "running")) {
+            if (active) return@withAutomationAdmission Outcome.ACTIVE
+            return@withAutomationAdmission restoreLostWorker(app, expected, previous, saved)
+        }
         val policy = if (automatic) {
             AutomationStartPolicy.backgroundPlan(state, StandaloneRuntime.automationPauseRequested(), saved)
                 ?: return@withAutomationAdmission Outcome.DISABLED
@@ -86,12 +93,78 @@ internal object AutomationAdmission {
                 else -> "Discovering pending originals in the connected Library."
             },
         ) ?: return@withAutomationAdmission Outcome.SUPERSEDED
-        val work = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-            .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to policy.forceAll,
-                LibraryAutomationWorker.GENERATION_KEY to generation)).build()
-        if (StandaloneRuntime.registerAutomationWork(generation) {
-                manager.enqueueUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME,
-                    ExistingWorkPolicy.KEEP, work).result.get()
-            }) Outcome.QUEUED else Outcome.SUPERSEDED
+        enqueueConfirmed(app, generation, policy.forceAll)
+    }
+
+    /** Caller owns the admission mutex and positively observed no live
+     * work. Never use a missing flag, an inferred scope or a new generation
+     * to reconstruct the absent job. */
+    internal fun restoreLostWorker(app: Context, generation: Long, status: Map<String, Any>,
+                                   saved: Map<String, Any>, ensureWatchdog: Boolean = false): Outcome {
+        if (!AutomationStartPolicy.canRestoreWorker(generation, status, saved,
+                StandaloneRuntime.automationPauseRequested(), active = false))
+            return Outcome.SUPERSEDED
+        check(saved["retained_worker_scope"] == true) {
+            "The saved Core selection is incomplete. No new pass was started."
+        }
+        // Also checks that the independent keyset does not precede the main cursor.
+        AutomationSourcePolicy.cursor(saved)
+        val reason = AutomationSourcePolicy.waitingReason(status)
+        val delayMillis = if (reason == null) 0L else {
+            // The lost request had a bounded delayed continuation. Without
+            // its Android timing record use the existing upper bound, not an
+            // immediate provider retry. The explicit Retry action is separate.
+            val ceiling = TimeUnit.SECONDS.toMillis(AutomationSourcePolicy.retryDelaySeconds(
+                if (AutomationSourcePolicy.holdCloud(reason)) 3 else 0))
+            val savedAt = status["automation_updated_at_ms"] as? Long
+            val now = System.currentTimeMillis()
+            if (savedAt == null || savedAt !in 1L..now) ceiling
+            else (ceiling - (now - savedAt)).coerceAtLeast(0L)
+        }
+        if (ensureWatchdog && !StandaloneRuntime.registerAutomationWork(generation) {
+                LibraryAutomationWorker.ensureRecoveryScheduled(app)
+            }) return Outcome.SUPERSEDED
+        return enqueueConfirmed(app, generation, saved["force_all"] == true, delayMillis)
+    }
+
+    private fun enqueueConfirmed(app: Context, generation: Long, forceAll: Boolean,
+                                 delayMillis: Long = 0L): Outcome {
+        val manager = WorkManager.getInstance(app.applicationContext)
+        val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
+            .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to forceAll,
+                LibraryAutomationWorker.GENERATION_KEY to generation))
+            .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS).build()
+        // KEEP can acknowledge another job without persisting ours. An
+        // uncertain acknowledgment never causes an automatic second enqueue.
+        fun propagateCancellation(failure: Exception) {
+            val cause = (failure as? java.util.concurrent.ExecutionException)?.cause ?: failure
+            if (cause is java.util.concurrent.CancellationException) throw cause
+            if (cause is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.util.concurrent.CancellationException("Core scheduling interrupted")
+                    .apply { initCause(cause) }
+            }
+        }
+        var ackFailure: Exception? = null
+        try {
+            if (!StandaloneRuntime.registerAutomationWork(generation) {
+                    manager.enqueueUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME,
+                        ExistingWorkPolicy.KEEP, request).result.get(5L, TimeUnit.SECONDS)
+                }) return Outcome.SUPERSEDED
+        } catch (failure: Exception) {
+            propagateCancellation(failure)
+            ackFailure = failure
+        }
+        if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Outcome.SUPERSEDED
+        val persisted = try { manager.getWorkInfoById(request.id).get(1500L, TimeUnit.MILLISECONDS) }
+        catch (failure: Exception) {
+            propagateCancellation(failure)
+            throw IllegalStateException("Android could not confirm Core’s job. Your saved pass was preserved.", failure)
+        }
+        if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Outcome.SUPERSEDED
+        if (persisted == null || persisted.id != request.id || persisted.state !in setOf(
+                WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED, WorkInfo.State.SUCCEEDED))
+            throw IllegalStateException("Android did not confirm Core’s job. Your saved pass was preserved.", ackFailure)
+        return Outcome.QUEUED
     }
 }

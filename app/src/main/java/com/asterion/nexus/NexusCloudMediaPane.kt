@@ -514,25 +514,29 @@ internal fun NexusCloudMediaPane(
                             val rejected=rejection?.sessionExpired==true
                             // A subfolder may have moved or been denied independently.
                             // Verify the exact account root before asking for a new session.
-                            val rootWorks=rejected&&path!="/"&&runInterruptible(listingDispatcher){
+                            val checkingFolder=rejected&&path!="/"
+                            val rootProblem:Exception?=if(checkingFolder)runInterruptible(listingDispatcher){
                                 try{
-                                    val live=FgTeraboxClient.forScope(context,id)
-                                    live.listPage("/",1)
-                                    live.requireScope(id)
-                                    true
+                                    FgTeraboxClient.forScope(context,id).checkSavedBrowseRoot(id)
+                                    null
                                 }catch(cancelled:CancellationException){throw cancelled}
-                                catch(_:Exception){false}
-                            }
-                            directory.needsAccess[id]=rejected&&!rootWorks
+                                catch(failure:Exception){failure}
+                            }else null
+                            val failure=rootProblem?:problem
+                            val rootRejection=failure as? FgTeraboxClient.MetadataFailure
+                            val needsSession=rejected&&(!checkingFolder||rootProblem!=null)&&
+                                rootRejection?.let{it.operation=="directory listing"&&it.sessionExpired}==true
+                            directory.needsAccess[id]=needsSession
                             directory.failures[id]=when{
-                                rootWorks->"Account connected. Reopen this folder from its parent."
-                                rejected->"TeraBox rejected this session. Reconnect this account."
-                                problem is com.openlocal.office.core.FgProviderRateGate.RateLimitedException->
-                                    "TeraBox is limiting requests. Retry after "+java.text.DateFormat.getTimeInstance().format(java.util.Date(problem.retryAtMs))
+                                checkingFolder&&rootProblem==null->"Account connected. Reopen this folder from its parent."
+                                needsSession->"TeraBox rejected this session. Reconnect this account."
+                                failure is com.openlocal.office.core.FgProviderRateGate.RateLimitedException->
+                                    "TeraBox is limiting requests. Retry after "+java.text.DateFormat.getTimeInstance().format(java.util.Date(failure.retryAtMs))
+                                failure is java.net.UnknownHostException||failure is java.net.SocketTimeoutException->
+                                    "TeraBox is unreachable. Check your connection."
+                                checkingFolder->"Couldn’t confirm account access. Your saved session is unchanged. Retry this folder."
                                 rejection!=null->"TeraBox couldn’t list this folder (code ${rejection.providerCode})."
                                 problem is FgTeraboxClient.DirectoryChanged->"This folder changed. Refresh its contents."
-                                problem is java.net.UnknownHostException||problem is java.net.SocketTimeoutException->
-                                    "TeraBox is unreachable. Check your connection."
                                 else->"This folder couldn’t be read. Retry or reopen it from its parent."
                             }
                             // Failed refresh is separate from failed paging.

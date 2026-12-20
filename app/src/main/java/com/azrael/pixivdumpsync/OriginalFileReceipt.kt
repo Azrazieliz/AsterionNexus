@@ -115,17 +115,21 @@ internal object OriginalFileReceipt {
         // must pass the same structural checks as GalleryFlow before the
         // durable cloud outbox sees them. The file is already privately
         // staged; never make a second huge temporary copy.
-        return runCatching{
-            context.contentResolver.openFileDescriptor(uri,"r")?.use{descriptor->
-                val file=java.io.File("/proc/self/fd/"+descriptor.fd)
-                check(descriptor.statSize==receipt.bytes&&file.length()==receipt.bytes){
-                    "Staged original length changed"
-                }
-                format.verifyFile(file)
-                receipt
-            }?:unavailable("Staged specialist original unavailable")
-        }.getOrElse{failed("Invalid specialist original: "+
-            (it.message?:it.javaClass.simpleName).take(160),receipt.bytes)}
+        val descriptor=try{context.contentResolver.openFileDescriptor(uri,"r")}
+            catch(_:java.io.IOException){null}
+            catch(_:SecurityException){null}
+            ?:return unavailable("Staged specialist original unavailable")
+        return descriptor.use{
+            val file=java.io.File("/proc/self/fd/"+it.fd)
+            val extent=it.statSize
+            if(extent<0L)return@use unavailable("Staged specialist extent unavailable")
+            if(extent!=receipt.bytes || file.length()!=receipt.bytes)
+                return@use failed("Staged original length changed",receipt.bytes)
+            runCatching{format.verifyFile(file);receipt}.getOrElse{failure->
+                failed("Invalid specialist original: "+
+                    (failure.message?:failure.javaClass.simpleName).take(160),receipt.bytes)
+            }
+        }
     }
     /** Also validate already-persisted MediaStore originals before passing
      * them to Rounder. No queued request or cloud-upload receipt is implied.

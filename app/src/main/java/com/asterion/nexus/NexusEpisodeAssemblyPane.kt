@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
@@ -37,6 +39,7 @@ private fun EpisodeSource(entry:NexusRegistry.Item){
 fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     val activity = LocalContext.current as Activity
     val app = activity.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val manager = remember(app) { WorkManager.getInstance(app) }
     val info by remember(manager) {
         manager.getWorkInfosForUniqueWorkFlow(NexusEpisodeAssemblyWorker.WORK)
@@ -88,6 +91,19 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         scope.launch {
             try {
                 val selection = request()
+                // For a registered selection the ordered hashes and the exact
+                // Library copies are already known. Existing edits require a
+                // foreground review, not a background job that can only fail.
+                if (selection.cloud.isEmpty() && NexusAssemblyAdmission.sourceSelection(selection)) {
+                    val modes = runInterruptible(Dispatchers.IO) { NexusTimelineDrafts.saved(app, selection.ids) }
+                    if (modes.isNotEmpty()) {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            NexusVideoEditActivity.openSelection(activity, selection.ids, selection.title,
+                                selection.locations, automatic = true in modes)
+                        } else operationProblem = "Return to assembly to review your saved timeline."
+                        return@launch
+                    }
+                }
                 submitted = runInterruptible(Dispatchers.IO) {
                     NexusEpisodeAssemblyWorker.submit(app, selection, UUID.randomUUID(), true)
                 }.toString()

@@ -7,13 +7,9 @@ import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.ailm.android.workers.LibraryAutomationWorker
 import com.ailm.android.workers.AutomationAdmission
-import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.ai.LocalAiJson
 import com.ailm.android.runtime.ai.LocalModelEligibility
@@ -1215,18 +1211,11 @@ class AppViewModel : ViewModel() {
                 StandaloneRuntime.withAutomationAdmission {
                     val active = automationWorkActive(app)
                     check(active != null) { "Android’s queue is unavailable. Try Resume again." }
+                    if (active) return@withAutomationAdmission
+                    val snapshot = StandaloneRuntime.automationProgress()
                     val saved = StandaloneRuntime.automationCheckpoint()
-                    if (!AutomationStartPolicy.canRestoreWorker(expected, StandaloneRuntime.automationProgress(),
-                            saved, StandaloneRuntime.automationPauseRequested(), active)) return@withAutomationAdmission
-                    val work = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                        .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to (saved["force_all"] == true),
-                            LibraryAutomationWorker.GENERATION_KEY to expected)).build()
-                    if (!StandaloneRuntime.registerAutomationWork(expected) {
-                        LibraryAutomationWorker.ensureRecoveryScheduled(app)
-                        WorkManager.getInstance(app).enqueueUniqueWork(
-                            LibraryAutomationWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, work
-                        ).result.get()
-                    }) return@withAutomationAdmission
+                    if (AutomationAdmission.restoreLostWorker(app, expected, snapshot, saved, ensureWatchdog = true) !=
+                        AutomationAdmission.Outcome.QUEUED) return@withAutomationAdmission
                     _uiState.update { it.copy(errorMessage = null) }
                 }
             } finally {

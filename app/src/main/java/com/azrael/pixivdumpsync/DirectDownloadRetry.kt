@@ -168,6 +168,10 @@ object DirectDownloadRetry {
             if(prior in setOf("STAGED","CLEANUP_RETRY")||status==DownloadManager.STATUS_SUCCESSFUL){
                 try{
                     if(validateCompleted(ctx,request.id))legacySaved=true
+                    // A temporarily unreadable, completed OS descriptor is not
+                    // a failed transfer. Keep the offline receipt job scheduled
+                    // even if this was the last running request.
+                    if(OriginalReceiptState.get(ctx,request.id)=="READ_RETRY")running=true
                 }catch(_:Exception){
                     // One temporarily inaccessible descriptor must not strand
                     // unrelated completions. Preserve this job for the next pass.
@@ -670,9 +674,12 @@ class DirectRetryJob:JobService(){
                             break
                         }
                         val id=work.intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
-                        if(id>0&&AppPower.enabled(applicationContext) &&
-                            DirectDownloadRetry.validateCompleted(applicationContext,id))
-                            RounderDispatch.scan(applicationContext)
+                        if(id>0&&AppPower.enabled(applicationContext)){
+                            if(DirectDownloadRetry.validateCompleted(applicationContext,id))
+                                RounderDispatch.scan(applicationContext)
+                            if(OriginalReceiptState.get(applicationContext,id)=="READ_RETRY")
+                                DirectDownloadRetry.wakeRetained(applicationContext)
+                        }
                         params.completeWork(work)
                         DownloadStateSignals.changed(applicationContext)
                     }
