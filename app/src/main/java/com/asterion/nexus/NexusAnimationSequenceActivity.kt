@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
@@ -17,8 +18,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.asterion.nexus.NexusAnimationTakes.State as TakeState
 import kotlinx.coroutines.*
 
@@ -61,8 +64,58 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}
             .getOrNull()?.takeIf{it.kind=="integrated"&&it.profile=="E04"}?:run{finish();return}
         val project=intent.getStringExtra("project").orEmpty()
-        setContent{NexusSkin{Director(pin,project)}}
+        val entry=NexusAnimationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),
+            intent.getStringExtra(NexusMeasuredProduction.EXTRA)!=null)
+        setContent{NexusSkin{
+            when(entry){
+                NexusAnimationEntry.SIGNED_TASK_UNAVAILABLE->SignedTaskUnavailable(pin,project)
+                NexusAnimationEntry.ADVANCED,NexusAnimationEntry.REVIEWED->Director(pin,project)
+            }
+        }}
     }
+
+    /** This surface cannot author a shot or consume a reference as intent. */
+    @Composable private fun SignedTaskUnavailable(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        val lifecycle=LocalLifecycleOwner.current.lifecycle
+        var opening by remember(pin,project){mutableStateOf(false)}
+        var problem by remember(pin,project){mutableStateOf("")}
+        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Animation")}
+            Text("Animation from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
+            Text(NexusAnimationEntry.SIGNED_TASK_NOTICE)
+            TextButton(onClick={
+                startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))
+            }){Text("Saved animations")}
+            OutlinedButton(enabled=!opening,onClick={
+                if(opening||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@OutlinedButton
+                opening=true;problem=""
+                scope.launch{
+                    try{
+                        withContext(Dispatchers.IO){
+                            val retained=NexusIntegratedExecutables.retained(applicationContext,pin)
+                            require(!retained.candidate)
+                            NexusMeasuredProduction.current(applicationContext,pin,null)
+                        }
+                        if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+                            // A new explicit manual entry, not a bypass by
+                            // copying ordinary intent, plan or review extras.
+                            startActivity(Intent(this@NexusAnimationSequenceActivity,NexusAnimationSequenceActivity::class.java)
+                                .setData(NexusPrivateReviewSource.uri(this@NexusAnimationSequenceActivity,pin))
+                                .putExtra("project",project))
+                        }
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(_:Exception){problem="This exact general Animation edition could not be reopened."}
+                    catch(_:LinkageError){problem="The Advanced Director needs the matching native runtime."}
+                    finally{opening=false}
+                }
+            }){Text(if(opening)"Checking the saved edition…" else "Open Advanced Director")}
+            Text("The Advanced Director is for manually authored cuts.",style=MaterialTheme.typography.bodySmall)
+            if(problem.isNotBlank())Text(problem,color=MaterialTheme.colorScheme.error)
+        }}
+    }
+
     @Composable private fun Director(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
         val account=applicationContext

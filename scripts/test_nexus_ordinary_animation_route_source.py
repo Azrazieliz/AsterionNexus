@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""The mounted ordinary E04 route is distinct from authored/reviewed Director."""
+from pathlib import Path
+
+source = Path(__file__).resolve().parents[1] / "app/src/main/java/com/asterion/nexus"
+launcher = (source / "NexusFirstUse.kt").read_text()
+activity = (source / "NexusAnimationSequenceActivity.kt").read_text()
+surface = (source / "NexusNativeSurface.kt").read_text()
+motion = (source / "NexusVisualKnowledge.kt").read_text()
+brief = (source / "NexusControlCreativeBrief.kt").read_text()
+playback = (source / "NexusAnimationPlayback.kt").read_text()
+
+assert '"E04"->NexusAnimationSequenceActivity::class.java' in launcher
+assert "verify(directTarget, simpleTask = true)" in launcher
+assert "putExtra(NexusFirstUse.SIMPLE_TASK, simpleTask)" in launcher
+assert "NexusAnimationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)" in activity
+assert "NexusAnimationEntry.SIGNED_TASK_UNAVAILABLE->SignedTaskUnavailable(pin,project)" in activity
+assert "NexusAnimationEntry.ADVANCED,NexusAnimationEntry.REVIEWED->Director(pin,project)" in activity
+ordinary, director = activity.split("private fun SignedTaskUnavailable", 1)[1].split("private fun Director", 1)
+assert "NexusExecutableResultsActivity.intent" in ordinary and 'Text("Saved animations")' in ordinary
+assert '"Open Advanced Director"' in ordinary
+assert "NexusIntegratedExecutables.retained(applicationContext,pin)" in ordinary
+assert "NexusMeasuredProduction.current(applicationContext,pin,null)" in ordinary
+assert "NexusPrivateReviewSource.uri(this@NexusAnimationSequenceActivity,pin)" in ordinary
+assert '.putExtra("project",project)' in ordinary
+for forbidden in ("OutlinedTextField", "NexusAnimationSequence.run(", "motion.condition",
+                  "NexusControlCreativeBrief", "putExtra(NexusFirstUse.SIMPLE_TASK",
+                  "putExtra(NexusMeasuredProduction.EXTRA", "putExtras(", 'putExtra("plan"'):
+    assert forbidden not in ordinary
+assert 'putExtra(NexusMeasuredProduction.EXTRA,route.certificate)' in surface
+assert 'text="Direct or revise a sequence"' in surface
+assert 'OutlinedTextField(shot.instruction' in director
+assert 'NexusAnimationSequence.run(account,pin,edit,signal,decision,permit,preview' in director
+assert 'AnimationPlayback(pin,takeDigest,selected,idle,soundExpected=take.cues.isNotEmpty())' in director
+assert 'NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),result,signal)' in playback
+assert '"K06"->"motion.condition"' in motion
+assert 'body.get("authorization")=="prepare-private-plan-only"' in brief
+print("Ordinary E04 does not promote reference Knowledge or a Control brief to a runnable shot")
