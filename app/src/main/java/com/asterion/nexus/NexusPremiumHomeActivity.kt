@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.util.LruCache
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -117,6 +118,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var coldLaunch by mutableStateOf(false)
     internal var navigationKey by mutableIntStateOf(0)
         private set
+    override fun dispatchTouchEvent(event:MotionEvent):Boolean{
+        // Dismiss launch artwork without claiming the Home button's tap.
+        // Forward this very DOWN and the rest of the gesture to the view.
+        if(coldLaunch&&event.actionMasked==MotionEvent.ACTION_DOWN)coldLaunch=false
+        return super.dispatchTouchEvent(event)
+    }
     override fun onKeyDown(keyCode:Int,event:android.view.KeyEvent):Boolean{
         if((keyCode==android.view.KeyEvent.KEYCODE_F10||keyCode==android.view.KeyEvent.KEYCODE_MENU)&&event.hasNoModifiers()){
             if(event.repeatCount==0)navigationKey++

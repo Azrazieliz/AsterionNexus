@@ -10,7 +10,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
@@ -66,7 +65,8 @@ private fun DrawScope.reveal(source: ImageBitmap, width: Float, y: Float, opacit
 
 /** Draw over the already composing Home, never before it. Completion of the
  * local shelf read disposes this effect, including a pending decode or frame.
- * No cloud responses, delayed navigation or blocking startup work. */
+ * No cloud responses, delayed navigation or blocking startup work. The
+ * artwork draws only; Home's controls own the first touch. */
 @Composable
 internal fun NexusColdOpen(onDismiss: () -> Unit) {
     val resources = LocalContext.current.resources
@@ -96,8 +96,7 @@ internal fun NexusColdOpen(onDismiss: () -> Unit) {
         done()
     }
     Canvas(
-        Modifier.fillMaxSize().background(colorResource(R.color.nexus_obsidian))
-            .clickable(onClickLabel = "Open Library") { done() }.safeDrawingPadding()
+        Modifier.fillMaxSize().background(colorResource(R.color.nexus_obsidian)).safeDrawingPadding()
     ) {
         val images = art ?: return@Canvas
         val width = min(size.width, size.height * 9f / 16f)
