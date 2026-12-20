@@ -6,10 +6,10 @@ import org.junit.Test
 import com.azrael.galleryflow.GenericSiteAdapter
 import com.azrael.galleryflow.HttpClient
 
-/** First-party album admission across all three owner-approved photo sites.
+/** Keep exact historical album recognition separate from new source enrollment.
  * No media is transferred by these parser fixtures. */
 class AdultGalleryProviderIntegrationTest {
-    @Test fun onlyExplicitAlbumPagesPassSelection() {
+    @Test fun historicalAlbumsRemainExactWithoutReenrollingTheirProviders() {
         val valid=listOf(
             "https://www.pornpics.com/" to "https://www.pornpics.com/galleries/sample-album-123/",
             "https://en.girlstop.info/" to "https://en.girlstop.info/psto.php?id=258008",
@@ -19,7 +19,7 @@ class AdultGalleryProviderIntegrationTest {
             assertTrue(album,AdultGalleryActions.isAlbum(site,album))
             assertFalse(AdultGalleryActions.isAlbum(site,site))
             assertFalse(AdultGalleryActions.isAlbum(site,"https://ads.example/galleries/other/"))
-            assertTrue(AlohaSources.by(AlohaArea.ADULT).any{
+            assertFalse(AlohaSources.by(AlohaArea.ADULT).any{
                 SiteControls.key(it.url)==SiteControls.key(site)
             })
         }
