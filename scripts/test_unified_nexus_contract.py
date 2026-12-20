@@ -34,15 +34,12 @@ def check():
 
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
-    # Inspect the actual contextual destination function rather than a
-    # historical comment or a presentation-only glyph list.
+    # Inspect mounted primary navigation and the separate contextual menu.
     nav=shell.split("@Composable fun DestinationNavigation(){",1)[1].split("CompositionLocalProvider(LocalNexusChromeVisible",1)[0]
-    destinations=re.search(r'listOf\(([^\n]+)\)\.forEach\{\(target,mark\)->',nav)
-    assert destinations and re.findall(r'"([^"]+)"\s+to\s+"[^"]+"',destinations.group(1))==["Library","Organising","Downloading","Astra"], "Exactly four contextual destinations"
-    assert 'select(target,when(target)' in nav and 'contexts.getValue(target).forEach{choice->' in nav
-    assert 'if(target==destination)DropdownMenu(expanded=showMore' in nav
-    assert 'AnimatedVisibility(visible=!showSearch&&chromeVisible' in shell
-    assert 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
+    assert 'select("Library","Home")' in nav and 'select("Library","Folders",resume=true)' in nav
+    assert 'SectionMenu(destination)' in nav and 'listOf("Library" to "Folder","Organising"' not in nav
+    assert 'AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible' in shell
+    assert 'if(released&&hideAfterContact&&!showMore&&!showTools)' in shell
     assert 'LaunchedEffect(scrollEpoch)' not in shell
     assert '.then(if(!mediaWorkspace)Modifier.padding(bottom=52.dp)' not in shell
     assert 'NexusFloatingAction("Menu","Switch workspace")' not in shell

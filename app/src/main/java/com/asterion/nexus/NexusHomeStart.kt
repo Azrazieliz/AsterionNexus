@@ -17,9 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -185,29 +183,13 @@ private fun HomeStartFileRow(name: String, kind: String, detail: String?, enable
 /** Fixed bottom navigation for Home. Viewer chrome stays immersive. Labels
  * remain available with TalkBack, large text and no discovery gesture. */
 @Composable
-internal fun NexusHomeDock(library: () -> Unit, organising: () -> Unit,
-                           downloads: () -> Unit, astra: () -> Unit,
-                           libraryMenu: @Composable () -> Unit) {
+internal fun NexusHomeDock(home: () -> Unit, library: () -> Unit) {
     Surface(color = NexusVisual.panel, contentColor = NexusVisual.text) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val wrapped = maxWidth < 300.dp * LocalDensity.current.fontScale
-            Column(Modifier.selectableGroup()) {
-                HorizontalDivider(color = NexusVisual.border)
-                @Composable fun RowScope.Library() {
-                    Box(Modifier.weight(1f)) {
-                        HomeDestination("Library", "Folder", true, Modifier.fillMaxWidth(), library)
-                        libraryMenu()
-                    }
-                }
-                @Composable fun RowScope.Organising() = HomeDestination("Organising", "Organise", false, Modifier.weight(1f), organising)
-                @Composable fun RowScope.Downloads() = HomeDestination("Downloads", "Download", false, Modifier.weight(1f), downloads)
-                @Composable fun RowScope.Astra() = HomeDestination("Astra", "Astra", false, Modifier.weight(1f), astra)
-                if (wrapped) {
-                    Row(Modifier.fillMaxWidth()) { Library(); Organising() }
-                    Row(Modifier.fillMaxWidth()) { Downloads(); Astra() }
-                } else {
-                    Row(Modifier.fillMaxWidth()) { Library(); Organising(); Downloads(); Astra() }
-                }
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            HorizontalDivider(color = NexusVisual.border)
+            Row(Modifier.fillMaxWidth()) {
+                HomeDestination("Home", "Home", true, Modifier.weight(1f), home)
+                HomeDestination("Library", "Folder", false, Modifier.weight(1f), library)
             }
         }
     }
@@ -217,13 +199,7 @@ internal fun NexusHomeDock(library: () -> Unit, organising: () -> Unit,
 private fun HomeDestination(label: String, icon: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val tint = if (active) NexusVisual.accent else NexusVisual.silver
     Column(modifier.heightIn(min = 50.dp).semantics {
-        if (active) {
-            stateDescription = "Selected"
-            customActions = listOf(CustomAccessibilityAction("Open Library sections") {
-                onClick()
-                true
-            })
-        }
+        if (active) stateDescription = "Selected"
     }.selectable(selected = active, onClick = onClick, role = Role.Tab)
         .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

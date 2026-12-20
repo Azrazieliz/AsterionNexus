@@ -34,19 +34,19 @@ class NexusNavigationFrameTest {
             NexusNavigationFrame.explicitRoute(review,"Library",review.copy(section="Search",account="other")))
     }
 
-    @Test fun primaryLibraryResumesAnExactBrowserButNotHomeOrSpecialistViews(){
+    @Test fun primaryLibraryResumesOnlyAnExactTeraboxBrowser(){
         val home=NexusNavigationFrame("Home","All","",true,"",false)
-        val browser=NexusNavigationFrame("Library:DeviceFolders","Books","retained title",true,"account-two",true,
-            registered=NexusRegisteredView("Largest first",NexusFolderMetadataFilter("leaf",2L,12L)))
+        val browser=NexusNavigationFrame("Library","Books","retained title",true,"account-two",true)
         val saved=NexusNavigationFrame.decode(browser.encode())
-        for(section in listOf("Home","Home:Shelves","Collections","EpisodeAssembly","Core:AdvancedSearch","Astra:Executables","Transfers")){
-            val other=home.copy(section=section)
+        for(section in listOf("Home","Home:Shelves","Collections","EpisodeAssembly","Core:AdvancedSearch",
+            "Astra:Executables","Transfers","Library:DeviceFolders","Library:Search","Library:RetainedSearch")){
+            val other=home.copy(section=section,query="private contextual name",account="unrelated",search=true)
             assertFalse(NexusNavigationFrame.isLibraryBrowser(other))
             assertEquals(browser,NexusNavigationFrame.primaryLibrary(other,saved,other))
             assertEquals(browser,NexusNavigationFrame.primaryLibrary(other,other,saved))
             assertEquals(home.copy(section="Library"),NexusNavigationFrame.primaryLibrary(other,other,null))
         }
-        val fresh=browser.copy(query="new exact text",account="account-three")
+        val fresh=browser.copy(section="CoreGallery",query="new exact text",account="account-three")
         assertEquals(fresh,NexusNavigationFrame.primaryLibrary(fresh,saved,null))
         assertEquals(home.copy(section="Library"),NexusNavigationFrame.primaryLibrary(home,browser.copy(cloud=false),null))
     }

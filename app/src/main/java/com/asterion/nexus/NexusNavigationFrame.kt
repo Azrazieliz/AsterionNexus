@@ -111,9 +111,9 @@ internal data class NexusNavigationFrame(
             return target.copy(query="",search=false,focus=null)
         }
 
-        // Primary Library resumes file browsing, not the last arbitrary
-        // screen classified in the larger Library workspace.
-        private val libraryBrowsers=setOf("Library","CoreGallery","Library:DeviceFolders","Library:RetainedSearch","Library:Search")
+        // Primary Library resumes the existing TeraBox browser, never a
+        // contextual device/files search, collection or specialist screen.
+        private val libraryBrowsers=setOf("Library","CoreGallery")
         fun isLibraryBrowser(frame:NexusNavigationFrame):Boolean=frame.cloud&&frame.section in libraryBrowsers
 
         fun primaryLibrary(current:NexusNavigationFrame,saved:NexusNavigationFrame?,legacy:NexusNavigationFrame?):NexusNavigationFrame=
