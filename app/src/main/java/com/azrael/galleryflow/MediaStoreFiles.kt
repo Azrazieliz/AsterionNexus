@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.asterion.nexus.NexusCloudPublication
 import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusPublicationSelection
 import com.asterion.nexus.NexusRegistry
+import com.asterion.nexus.NexusSavedOriginal
 import com.asterion.nexus.GalleryDestinationDeferred
 import com.github.junrar.Archive
 import net.lingala.zip4j.ZipFile
@@ -97,7 +99,12 @@ class MediaStoreFiles @JvmOverloads constructor(
             original.displayName,original.mime,original.length,original.sha256,file.averageHash)
     }
 
-    private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
+    private data class RetainedFile(val result:DownloadResult,val item:NexusRegistry.Item,val verifiedLocal:File?)
+
+    private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?=
+        retainedFile(media,route)?.result
+
+    private fun retainedFile(media:MediaRef,route:NexusRegistry.GalleryRoute?):RetainedFile?{
         val retained=NexusCloudPublication.retainedGalleryEvidence(context,category(media),sourceIdentity(media),route)
             ?:return null
         val item=retained.item
@@ -111,15 +118,45 @@ class MediaStoreFiles @JvmOverloads constructor(
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.verify(category(media),item.displayName,local)
         else if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))
             AdaptiveProviderTransport.verifyFile(local,media)
-        return DownloadResult(NexusLibraryProvider.uriFor(context,item.sha256).toString(),
+        val result=DownloadResult(NexusLibraryProvider.uriFor(context,item.sha256).toString(),
             item.displayName,item.mime,item.length,item.sha256,
             if(local!=null&&item.mime.startsWith("image/"))averageHash64(local)else null)
+        return RetainedFile(result,item,local)
     }
 
-    private fun restoreMembers(archive:MediaRef,primary:DownloadResult,
-                               parent:NexusRegistry.GalleryRoute?):List<ExtractedDownload>{
-        val open={ context.contentResolver.openInputStream(Uri.parse(primary.contentUri))
-            ?:throw java.io.IOException("Verified archive temporarily unavailable") }
+    private fun openRetainedArchive(retained:RetainedFile,parent:NexusRegistry.GalleryRoute?):java.io.InputStream{
+        fun active(){if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()}
+        active()
+        return GalleryReceiptRecovery.openRetainedArchive(retained.verifiedLocal,parent!=null,File::inputStream){
+            val expected=checkNotNull(parent)
+            val registry=NexusRegistry(context)
+            fun current():NexusSavedOriginal.Evidence{
+                active()
+                val item=registry.findLocation(retained.item.locationId,retained.item.sha256)
+                    ?:throw NexusSavedOriginal.Changed()
+                val exact=registry.galleryRouteForLocation(item.locationId)
+                if(exact==null||exact.originKey!=expected.originKey||exact.accountScope!=expected.accountScope||
+                    exact.category!=expected.category||exact.destination!=expected.destination||
+                    item.sourceKind!="downloader/"+expected.category||item.accountKey!=expected.accountScope||
+                    item.length!=retained.result.bytes||item.displayName!=retained.result.filename||
+                    item.mime!=retained.result.mimeType)throw NexusSavedOriginal.Changed()
+                return NexusSavedOriginal.registered(context,registry,item,item.sha256,retained.result.bytes,
+                    NexusSavedOriginal.Reservation(expected.accountScope,expected.category,expected.destination),
+                    preferLocal=false)
+            }
+            val saved=current()
+            if(saved.state!=NexusSavedOriginal.State.CLOUD_RECEIPT)
+                throw java.io.IOException("The exact retained TeraBox archive is unavailable")
+            val uri=NexusPublicationSelection.resolve(context,checkNotNull(saved.publication),
+                checkNotNull(saved.binding).browser)
+            if(current()!=saved)throw NexusSavedOriginal.Changed()
+            context.contentResolver.openInputStream(uri)
+                ?:throw java.io.IOException("Verified archive temporarily unavailable")
+        }
+    }
+
+    private fun restoreMembers(archive:MediaRef,primary:DownloadResult,parent:NexusRegistry.GalleryRoute?,
+                               open:()->java.io.InputStream):List<ExtractedDownload>{
         val members=when{
             isZip(primary.filename,primary.mimeType)->extractZip(archive,open,primary.sha256)
             isSevenZip(primary.filename,primary.mimeType)->extractSevenZip(archive,open,primary.sha256)
@@ -383,11 +420,13 @@ class MediaStoreFiles @JvmOverloads constructor(
         // Retry never opens a provider connection for an intact checkpoint.
         val destination=route(media)
         GalleryTransferJournal.open(context,media).use{journal->
-            retained(media,destination)?.let{primary->
+            retainedFile(media,destination)?.let{primary->
                 report("Recovering verified original receipt · "+gallery.title.take(70))
-                val members=if(!originalOnly&&media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
+                val members=if(!originalOnly&&media.kind==MediaKind.ARCHIVE)
+                    restoreMembers(media,primary.result,destination){openRetainedArchive(primary,destination)}
+                else emptyList()
                 journal.complete()
-                return DownloadOutcome(primary,members)
+                return DownloadOutcome(primary.result,members)
             }
             if(!checkpoint())throw SyncCancelledException()
             val lease=NexusCloudPublication.requireGalleryAccount(context,destination)
@@ -715,7 +754,10 @@ class MediaStoreFiles @JvmOverloads constructor(
         }
         val uri=com.asterion.nexus.NexusSavedOriginal.checkedUri(context,read(),android.os.CancellationSignal(),read)
         val parent=NexusRegistry(context).galleryRoute(sourceIdentity(archive))
-        return restoreMembers(archive,DownloadResult(uri.toString(),saved.name,saved.mime,saved.bytes,hash,null),parent)
+        return restoreMembers(archive,DownloadResult(uri.toString(),saved.name,saved.mime,saved.bytes,hash,null),parent){
+            context.contentResolver.openInputStream(uri)
+                ?:throw java.io.IOException("Verified archive temporarily unavailable")
+        }
     }
 
     private fun copyArchiveToTemp(open:()->java.io.InputStream,temp:File,expectedHash:String?){

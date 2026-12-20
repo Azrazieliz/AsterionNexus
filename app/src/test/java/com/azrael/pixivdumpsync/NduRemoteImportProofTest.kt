@@ -41,6 +41,26 @@ class NduRemoteImportProofTest {
         assertNull(NduRemoteImportProof.retained("browser-A","browser-A",path,4097,id,seconds,"bad"))
     }
 
+    @Test fun postReadChecksumIsRetainedOnlyForTheSamePinnedObject(){
+        val partial=receipt().copy(remoteMd5=null)
+        val before=NduRemoteImportProof.pin(partial,observed().apply{remove("md5")})
+        assertNull(before.md5)
+        val confirmed=NduRemoteImportProof.confirm(before,observed().put("md5",md5.uppercase()))
+        assertEquals(md5,confirmed.md5)
+        val restored=NduRemoteImportProof.retained("browser-A","browser-A",path,4097,id,
+            confirmed.modified/1000L,confirmed.md5)
+        assertEquals(confirmed.suffix(),restored!!.suffix())
+        assertNull(NduRemoteImportProof.confirm(before,observed().put("md5","opaque")).md5)
+        for(candidate in listOf(observed().put("fs_id",(id-1).toString()),
+            observed().put("server_mtime",seconds+1),observed().put("size",4096),
+            observed().put("path","/Picked/different.mp4"))){
+            assertThrows(IOException::class.java){NduRemoteImportProof.confirm(before,candidate)}
+        }
+        assertThrows(IOException::class.java){
+            NduRemoteImportProof.confirm(confirmed,observed().put("md5","cd".repeat(16)))
+        }
+    }
+
     @Test fun missingPublisherTimeCanOnlyBeFilledFromTheExactObject(){
         val partial=receipt().copy(remoteModifiedSeconds=0,remoteMd5=null)
         val pinned=NduRemoteImportProof.pin(partial,observed())

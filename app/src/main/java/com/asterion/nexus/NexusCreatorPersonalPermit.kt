@@ -222,7 +222,8 @@ internal object NexusCreatorPersonalPermit {
             require(measured.job==job && measured.binding==record.binding && measured.derivative=="K06")
             NexusCreatorSpans.review(c,"E09",job,record.recipe.maximum,signal)
             preflight(c,record.recipe,signal)
-            require(witness?.address==NexusCreatorResume.available(c))
+            val current=if(witness==null)NexusCreatorResume.available(c) else NexusCreatorResume.availableWhileLeased(c)
+            require(witness?.address==current)
             if(witness==null)require(vault.latest(c,record.recipe.origin,signal)==record)
             recovery.retain(c,documents,signal)
         }

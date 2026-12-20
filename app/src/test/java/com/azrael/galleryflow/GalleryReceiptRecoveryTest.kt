@@ -42,6 +42,28 @@ class GalleryReceiptRecoveryTest {
         assertSame(revoked, error)
     }
 
+    @Test fun recoveredArchiveOpensOnlyVerifiedLocalBytesOrTheExactCloudCopy(){
+        val selected=java.io.File("verified-archive.zip")
+        val verifiedCloud=Any()
+        val calls=mutableListOf<String>()
+        val opened=GalleryReceiptRecovery.openRetainedArchive(null,true,
+            openLocal={error("Damaged staging cannot shadow cloud proof")},
+            openCloud={calls+="exact cloud";verifiedCloud})
+        assertSame(verifiedCloud,opened)
+        assertSame(selected,GalleryReceiptRecovery.openRetainedArchive(selected,true,
+            openLocal={it},openCloud={error("Provider opened for verified local bytes")}))
+        assertThrows(IOException::class.java){
+            GalleryReceiptRecovery.openRetainedArchive(null,false,
+                openLocal={error("No verified staging")},openCloud={error("Unscoped cloud lookup")})
+        }
+        val failure=IOException("Selected TeraBox copy changed")
+        assertSame(failure,assertThrows(IOException::class.java){
+            GalleryReceiptRecovery.openRetainedArchive<Any>(null,true,
+                openLocal={error("Selected cloud failure fell back")},openCloud={throw failure})
+        })
+        assertEquals(listOf("exact cloud"),calls)
+    }
+
     @Test fun matchingIllustratedArchiveMustRehashBeforeLocalHandoff() {
         val plan = GalleryReceiptRecovery.IllustratedArchive("selected", "current", 2, 128L, "a".repeat(64))
         assertEquals(plan.sha256, GalleryReceiptRecovery.reopenIllustrated(

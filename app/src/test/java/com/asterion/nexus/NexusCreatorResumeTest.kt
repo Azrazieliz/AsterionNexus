@@ -4,8 +4,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.locks.ReentrantLock
 
 class NexusCreatorResumeTest {
+    @get:Rule val folder=TemporaryFolder()
+
     private val p = NexusCorpusProtocol
     private val id = "46bf01fa-3fe8-41af-a1e6-77a1fdb35451"
     private val job = "597cf288-cf7e-4771-abb3-541812c23a0d"
@@ -90,6 +98,38 @@ class NexusCreatorResumeTest {
         for(switched in listOf(p.copy(record).put("schema",external.getString("schema")),
                 p.copy(external).put("schema",record.getString("schema"))))
             assertTrue(runCatching { NexusCreatorResume.verify(switched,address,request,refinement,source.binding) }.isFailure)
+    }
+
+    @Test fun aColdScreenCanRecoverTheExactRunningMarkerOnlyOnceTheExistingExecutionLockIsIdle(){
+        val state=JSONObject().put("profile","E09").put("identity",id)
+            .put("revisions",JSONArray().put(address.producer))
+            .put("learning",JSONObject().put("job",job).put("state","running"))
+        val local=ReentrantLock()
+        val path=File(folder.newFolder("slot").canonicalFile,"learning.lock")
+        fun discover()=NexusExistingLearningLease.tryIdle(path,local){
+            NexusCreatorResume.recoveryAddress(state,ownsIdleLease=true)
+        }
+        assertNull(NexusCreatorResume.recoveryAddress(state,ownsIdleLease=false))
+        assertNull(discover())
+        assertFalse(path.exists())
+        assertTrue(path.createNewFile())
+        local.lock()
+        try { assertNull(discover()) } finally { local.unlock() }
+        FileChannel.open(path.toPath(),StandardOpenOption.WRITE).use{channel->
+            channel.lock().use{
+                assertNull(discover())
+                assertEquals("running",state.getJSONObject("learning").getString("state"))
+            }
+        }
+        val reopened=checkNotNull(discover())
+        assertEquals(job,reopened.job)
+        assertEquals(id,reopened.identity)
+        assertEquals(address.producer,reopened.producer)
+        assertEquals("running",state.getJSONObject("learning").getString("state")) // discovery writes nothing
+        state.getJSONObject("learning").put("state","interrupted")
+        assertEquals(reopened,NexusCreatorResume.recoveryAddress(state,ownsIdleLease=false))
+        state.put("candidates",JSONArray().put("awaiting-independent-review"))
+        assertNull(discover())
     }
 
     @Test fun onlyAnInterruptedForegroundJobCanBeOffered() {
