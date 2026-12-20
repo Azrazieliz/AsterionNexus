@@ -1323,6 +1323,43 @@ internal object NexusCreatorTraining {
                 }
     }
 
+    /** Only an already reverified audio selection can ask for its witnessed
+     * progress. No fresh enrollment, repair, slice or release happens here. */
+    internal fun reviewedAudioStep(c:Context,saved:NexusAudioStudySelection.Saved,signal:CancellationSignal):Int {
+        val route=requireNotNull(NexusFullAcquisition.route(saved.profile))
+        require(saved.profile in setOf("E05","E06")&&route.steps==STEPS&&route.slice==SLICE)
+        check(fullAvailable(saved.profile))
+        return NexusIntegratedExecutables.learningLease(c,saved.profile) {
+            val keys by lazy { store() }
+            val id=saved.job
+            if(!libraryJournalPresent(c.noBackupFilesDir.canonicalFile,id,signal::throwIfCanceled){
+                    keys.containsAlias(KEY+"."+id+"."+it)
+                })return@learningLease 0
+            NexusCreatorDrafts(c,id).exclusive{
+                val journal=Journal(c,id,full=route,signal=signal)
+                fun exact(request:JSONObject){
+                    NexusFullAcquisition.admit(request,route,id,true,saved.binding)
+                    require(NexusCreatorSpans.maximum(request)==saved.maximum){"The saved audio storage approval changed."}
+                }
+                val step=journal.head()
+                if(step==null){
+                    journal.staged(0)?.let{staged->
+                        val request=staged.json()
+                        exact(request)
+                        NexusCreatorSpans(journal.spans,create=false).recheck(request,signal::throwIfCanceled)
+                    }
+                    return@exclusive 0
+                }
+                exact(journal.read(0).json())
+                if(step>0)NexusNativeHost.initialize(c)
+                val head=fullHead(journal,route,id,signal)
+                require(head.step==step)
+                signal.throwIfCanceled()
+                head.step
+            }
+        }
+    }
+
     internal fun campaignReceipt(c:Context,profile:String,id:String,parent:String,signal:CancellationSignal):JSONObject?{
         if(profile=="E07")return campaignWritingReceipt(c,id,parent,signal)
         val route=requireNotNull(NexusFullAcquisition.route(profile))

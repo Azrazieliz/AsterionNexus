@@ -2001,9 +2001,9 @@ object StandaloneRuntime {
         localAiManager.pauseQueueForAutomation()
     }
 
-    fun awaitAutomationAiQueueIdle(timeoutMs: Long): Boolean {
+    internal suspend fun awaitAutomationAiQueueIdle(timeoutMs: Long, keepWaiting: () -> Boolean): Boolean {
         ensureInitialized()
-        return localAiManager.awaitAutomationQueueIdle(timeoutMs)
+        return localAiManager.awaitAutomationQueueIdle(timeoutMs, keepWaiting)
     }
 
     fun resumeAiQueueAfterAutomation() {

@@ -623,6 +623,13 @@ internal fun NexusDeviceFolders(
             var reading by remember(spool,spec,requested,selected){mutableStateOf<DeviceSelectionRead?>(null)}
             val opening=reading!=null
             var preparingQueue by remember(spool,spec){mutableStateOf<Any?>(null)}
+            fun cancelPlaylist(){
+                val ticket=preparingQueue?:return
+                preparingQueue=null
+                if(handoff.accepts(ticket))handoff.cancel()
+            }
+            // Cancel the selected action before changing the device folder.
+            BackHandler(enabled=preparingQueue!=null,onBack=::cancelPlaylist)
             DisposableEffect(spool,spec){onDispose{handoff.cancel()}}
             fun stillHere()=currentSpec==spec&&currentSpool===spool&&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
@@ -732,7 +739,7 @@ internal fun NexusDeviceFolders(
             if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
-                TextButton(onClick={handoff.cancel()}){Text("Cancel")}
+                TextButton(onClick=::cancelPlaylist){Text("Cancel")}
             }
             if(problem.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)

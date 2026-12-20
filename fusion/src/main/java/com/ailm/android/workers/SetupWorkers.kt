@@ -681,8 +681,12 @@ class LibraryAutomationWorker(
             }
             status("running", "Waiting for existing AI tasks to release memory before validation.")
             val backgroundIdle = withContext(Dispatchers.IO) {
-                StandaloneRuntime.awaitAutomationAiQueueIdle(180_000L)
+                StandaloneRuntime.awaitAutomationAiQueueIdle(180_000L) {
+                    !isStopped && StandaloneRuntime.automationRunIsCurrent(generation)
+                }
             }
+            if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
+            if (isStopped) return Result.retry()
             if (!backgroundIdle) {
                 // This is transient model contention, not an artwork defect.
                 // WorkManager backs off and re-runs the same durable cursor;

@@ -64,6 +64,45 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         }
     }
 
+    fun reopenSaved(){
+        if(active!=null||draft.picking!=null||review!=null||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        val signal=CancellationSignal()
+        active=signal
+        message="Rechecking the saved Voice sheet and both exact recordings…"
+        scope.launch{
+            try{
+                val restored=withContext(Dispatchers.IO){
+                    val saved=NexusAudioStudySelection.load(app,"E06",signal)?:return@withContext null
+                    val opened=NexusVoiceForeground.reopenReview(app,saved,signal)
+                    val progress=NexusCreatorTraining.reviewedAudioStep(app,saved,signal)
+                    require(opened.approval.current(System.currentTimeMillis()))
+                    opened to progress
+                }
+                signal.throwIfCanceled()
+                if(active===signal){
+                    if(restored==null)message="No reviewed Voice studies have been retained yet."
+                    else{
+                        val (opened,progress)=restored
+                        draft.set(0,opened.sheet)
+                        draft.set(1,opened.speech)
+                        draft.set(2,opened.singing)
+                        draft.owner=opened.owner
+                        review=opened
+                        step=progress
+                        message=if(progress>0)"Saved Voice step $progress of 16 verified. No learning started."
+                            else "Exact Voice recordings reopened. No learning started."
+                    }
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(error:Exception){
+                message=if(signal.isCanceled)"Reopen stopped. Current selection unchanged."
+                    else NexusAudioReadiness.advice(error)?:"Could not reopen the exact Voice originals and run. Check access and whether the same signed sheet is still current."
+            }catch(_:LinkageError){
+                message="The native Voice runtime is unavailable. Saved studies are unchanged."
+            }finally{signal.cancel();if(active===signal)active=null}
+        }
+    }
+
     fun run(approved: NexusVoiceForeground.Review?, sheetOnly: Boolean = false) {
         if (sheetOnly && (approved != null || !integrated)) return
         val sheet = selected[0] ?: return
@@ -92,13 +131,20 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                     preview = read
                     message = ""
                 } else if (approved == null) {
-                    val checked = withContext(Dispatchers.IO) {
-                        NexusVoiceForeground.inspect(app, sheet, fingerprint, requireNotNull(speech),
-                            requireNotNull(singing), signal, previewed)
+                    val (checked,progress,kept)=withContext(Dispatchers.IO){
+                        val opened=NexusVoiceForeground.inspect(app,sheet,fingerprint,requireNotNull(speech),
+                            requireNotNull(singing),signal,previewed)
+                        val saved=NexusAudioStudySelection.voice(opened)
+                        val kept=!integrated||NexusAudioStudySelection.keep(app,saved,signal)
+                        val latest=if(integrated)NexusCreatorTraining.reviewedAudioStep(app,saved,signal) else 0
+                        require(opened.approval.current(System.currentTimeMillis()))
+                        Triple(opened,latest,kept)
                     }
                     signal.throwIfCanceled()
-                    review = checked
-                    message = ""
+                    review=checked
+                    step=progress
+                    message=if(!kept)"Review available now, but the reopen shortcut could not be saved."
+                        else if(progress>0)"Saved Voice step $progress of 16 verified. No learning started." else ""
                 } else {
                     val result = withContext(Dispatchers.IO) {
                         require(approved.owner == fingerprint && approved.sheet == sheet &&
@@ -185,6 +231,7 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                 OutlinedButton(onClick = { active?.cancel() }) { Text("Stop at checkpoint") }
             } else if (current == null) {
                 Text("Choose the signed Voice study sheet, one speech recording and one sung recording.")
+                if(integrated)TextButton(enabled=free,onClick=::reopenSaved){Text("Reopen reviewed Voice studies")}
                 OutlinedButton(enabled = free, onClick = { pick(0) }) {
                     Text(if (selected[0] == null) "Choose signed study sheet" else "Replace study sheet")
                 }

@@ -464,13 +464,14 @@ object KeywordSources {
                 resolveLiteral(base,literal)?.let{organicPublisherDestination(it,label)}
             }?:continue
             val title=caption.trim().take(220)
-            if(title.length<3||title.any{it.isISOControl()})continue
+            if(title.isBlank()||title.any{it.isISOControl()})continue
             val snippet=organicSnippet(card)
             val video=card.select("[itemtype],video[src],video[poster]").firstOrNull{node->
                 ownCardPart(card,node)&&(node.tagName()=="video"||node.attr("itemtype").split(Regex("\\s+")).any{
                     it.equals("https://schema.org/VideoObject",true)||it.equals("http://schema.org/VideoObject",true)
                 })
             }
+            if(title.length<3&&!IndexedMediaQuality.visibleVideoTitle(title,url,video!=null))continue
             val poster=video?.let{node->
                 sequenceOf(node.attr("poster"),node.select("[itemprop=thumbnailUrl]").firstOrNull{ownCardPart(card,it)}
                     ?.attr("content").orEmpty(),card.select("img[src]").firstOrNull{ownCardPart(card,it)}?.attr("src").orEmpty())
@@ -493,9 +494,10 @@ object KeywordSources {
         val found=LinkedHashMap<String,RankedHit>()
         for(item in doc.select("rss > channel > item").take(60)){
             val title=item.selectFirst("title")?.text()?.trim()?.take(220)
-                ?.takeIf{it.length>=3}?:continue
+                ?.takeIf{it.isNotBlank()&&it.none(Char::isISOControl)}?:continue
             val link=item.selectFirst("link")?.text()?.trim().orEmpty()
             val url=organicPublisherDestination(link,"Bing Web")?:continue
+            if(title.length<3&&!IndexedMediaQuality.visibleVideoTitle(title,url,false))continue
             val description=item.selectFirst("description")?.text().orEmpty()
                 .take(400)
             found.putIfAbsent(SearchRanking.discoveryKey(url),

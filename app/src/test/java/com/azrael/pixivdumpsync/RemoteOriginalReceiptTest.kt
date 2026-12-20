@@ -37,6 +37,26 @@ class RemoteOriginalReceiptTest {
         assertEquals(Long.MAX_VALUE,TeraBoxRemoteOriginals.retryDeadline(Long.MAX_VALUE-1,0L,true,false,null))
     }
 
+    @Test fun olderAcceptedImportIsNotLostBehindTheFirstRecordsPage(){
+        val rows=JSONArray()
+        repeat(TeraBoxRemoteOriginals.TASK_PAGE_SIZE){i->
+            rows.put(JSONObject().put("task_id","new-$i").put("url","https://example.com/new-$i.png")
+                .put("upload_to",folder))
+        }
+        val newer=JSONObject().put("data",JSONObject().put("records",rows))
+        assertFalse(TeraBoxRemoteOriginals.matchingTask(newer,"1",url,folder))
+        val next=TeraBoxRemoteOriginals.nextTaskPage(1,newer)
+        assertEquals(2,next)
+        assertTrue(TeraBoxRemoteOriginals.matchingTask(records(),"1",url,folder))
+        assertTrue(TeraBoxRemoteOriginals.matchingTask(records(),null,url,folder))
+        assertFalse(TeraBoxRemoteOriginals.matchingTask(records(destination="/Other"),"1",url,folder))
+        assertEquals(1,TeraBoxRemoteOriginals.nextTaskPage(next,records()))
+        assertEquals(next,TeraBoxRemoteOriginals.nextTaskPage(next,JSONObject()))
+        assertEquals(1,TeraBoxRemoteOriginals.nextTaskPage(TeraBoxRemoteOriginals.LAST_TASK_PAGE,newer))
+        rows.put(JSONObject().put("task_id","oversized"))
+        assertEquals(next,TeraBoxRemoteOriginals.nextTaskPage(next,newer))
+    }
+
     @Test fun missingTaskIdRequiresExactUrlAndFolder(){
         assertTrue(TeraBoxRemoteOriginals.matchingTask(records(),null,url,folder))
         assertFalse(TeraBoxRemoteOriginals.matchingTask(records(destination="/Other"),null,url,folder))

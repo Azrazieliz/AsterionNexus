@@ -280,7 +280,7 @@ object AsterionSearchHub {
         val unique=linkedMapOf<String,Found>()
         all.filter{
             videoCandidate(it) && SearchExactness.mediaMatches(term,it.title) &&
-                !IndexedMediaQuality.navigationTitle(it.title)
+                IndexedMediaQuality.visibleVideoTitle(it.title,it.url,it.videoEvidence)
         }.forEach{hit->
             val key=SearchRanking.discoveryKey(hit.url)
             val previous=unique[key]
@@ -525,7 +525,8 @@ object AsterionSearchHub {
             }
             val matching=found.filter{
                 (chosen=="ALL" || it.source==chosen) &&
-                    !IndexedMediaQuality.navigationTitle(it.title)
+                    (if(selected<=2)IndexedMediaQuality.visibleVideoTitle(it.title,it.url,it.videoEvidence)
+                     else !IndexedMediaQuality.navigationTitle(it.title))
             }
             // Mixed discovery is not a single website's gallery.
             // Round-robin actual independent publishers and keep original

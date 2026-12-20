@@ -113,6 +113,40 @@ class InternetWideBingSearchTest {
         assertFalse(SearchRanking.videoDiscoveryCandidate(page.hits[1]))
     }
 
+    @Test fun shortExactFilmTitlesReachVisibleDiscoveryWithTheirOwnEvidence(){
+        val watch="https://movie.example/watch/first-love"
+        val exact="https://publisher.example/edition/1990"
+        val picture="https://cdn.pximg.net/archive/sample.mp4"
+        val generic="https://other.example/edition/other"
+        val ad="https://other.example/watch/advert"
+        fun card(title:String,url:String,metadata:String="")=
+            "<li class=b_algo><h2><a href='$url'>$title</a></h2>$metadata</li>"
+        val video="<div itemtype='https://schema.org/VideoObject'></div>"
+        val html=card("初恋",watch)+card("It",exact,video)+card("It",generic)+
+            card("Ad",ad,video)+card("初恋",picture,video)+
+            "<aside class=b_sponsored>"+card("It","https://sponsor.example/watch/ad",video)+"</aside>"
+        val page=KeywordSources.videoIndexPage(html,"初恋",VideoSearchArea.GENERAL,1L)
+        assertEquals(listOf(watch,exact),page.hits.map{it.url})
+        assertEquals(listOf("初恋","It"),page.hits.map{it.title})
+        assertEquals(listOf(watch),SearchRanking.deduplicateDiscovery("初恋",page.hits).map{it.url})
+        assertEquals(listOf(exact),SearchRanking.deduplicateDiscovery("It",page.hits).map{it.url})
+        assertTrue(page.hits.all{SearchRanking.videoDiscoveryCandidate(it)&&
+            IndexedMediaQuality.visibleVideoTitle(it.title,it.url,it.videoEvidence)})
+        assertTrue(IndexedMediaQuality.navigationTitle("It")) // unchanged generic admission
+        assertFalse(IndexedMediaQuality.visibleVideoTitle("It",generic,false))
+        assertFalse(IndexedMediaQuality.visibleVideoTitle("Home",watch,true))
+    }
+
+    @Test fun shortRssTitleStillNeedsAnExactVideoRoute(){
+        val watch="https://movie.example/episodes/first-love"
+        val opaque="https://movie.example/catalogue/other"
+        val rss="""<rss version="2.0"><channel><title>Results</title>
+            <item><title>初恋</title><link>$watch</link></item>
+            <item><title>初恋</title><link>$opaque</link><description>Watch the full movie</description></item>
+            </channel></rss>"""
+        assertEquals(listOf(watch),KeywordSources.parseBingRss(rss).map{it.url})
+    }
+
     @Test fun videoResultsKeepOpaqueWrapperReplaysAndAccessWallsOutOfDiscovery(){
         val target="https://independent.example/story/rare-title"
         val token=java.util.Base64.getUrlEncoder().encodeToString(target.toByteArray()).replace("=","%3D")

@@ -76,12 +76,27 @@ internal object TeraBoxRemoteOriginals {
         return maxOf(local,provider?:0L)
     }
 
+    internal const val TASK_PAGE_SIZE=30
+    internal const val LAST_TASK_PAGE=1000
+
+    private fun taskRows(records:org.json.JSONObject):org.json.JSONArray?{
+        val data=records.optJSONObject("data")?:return null
+        return data.optJSONArray("list")?:data.optJSONArray("records")
+    }
+
+    /** Walk only full pages. A short page ends this pass, while a response
+     * without the known record shape is not proof of an exhausted history. */
+    internal fun nextTaskPage(page:Int,records:org.json.JSONObject):Int{
+        require(page in 1..LAST_TASK_PAGE)
+        val count=taskRows(records)?.length()?:return page
+        if(count>TASK_PAGE_SIZE)return page
+        return if(count==TASK_PAGE_SIZE&&page<LAST_TASK_PAGE)page+1 else 1
+    }
+
     /** A file is not cloud-verified by an HTTP 200 task submission alone. */
     fun matchingTask(records:org.json.JSONObject,
                      expectedId:String?,expectedUrl:String,expectedDestination:String?=null):Boolean {
-        val data=records.optJSONObject("data")?:return false
-        val list=data.optJSONArray("list")?:data.optJSONArray("records")
-            ?:return false
+        val list=taskRows(records)?:return false
         for(i in 0 until list.length()){
             val row=list.optJSONObject(i)?:continue
             val ids=listOf(row.optString("task_id"),
@@ -103,7 +118,7 @@ internal object TeraBoxRemoteOriginals {
 
 internal class TeraBoxRemoteQueue(ctx:Context):
     SQLiteOpenHelper(ctx.applicationContext,
-        "asterion_terabox_remote_originals.sqlite",null,4) {
+        "asterion_terabox_remote_originals.sqlite",null,5) {
     private val app=ctx.applicationContext
     private fun scope()=NduSettings.currentAccountScope(app)
 
@@ -111,7 +126,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                       val category:String,val filename:String,
                       val destination:String,val state:String,
                       val taskId:String?,val attempts:Int,
-                      val retryAfter:Long,val updatedAt:Long)
+                      val retryAfter:Long,val updatedAt:Long,val taskPage:Int)
     /** Conservative TeraBox server-side transfer admission; URL imports are
      * truly remote, not simultaneously buffered on the Android device. */
     data class Summary(val pending:Int,val active:Int,
@@ -282,17 +297,21 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
             login_recovery INTEGER NOT NULL DEFAULT 0,
+            task_page INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY(account_scope,id)
         )""")
         db.execSQL("CREATE INDEX remote_original_state ON remote_originals(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-        check(new==4&&old in 1..3){"Unknown cloud queue migration $old -> $new"}
+        check(new==5&&old in 1..4){"Unknown cloud queue migration $old -> $new"}
         if(old>=2){
             if(old==2)db.execSQL("ALTER TABLE remote_originals ADD COLUMN login_recovery INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_modified INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_md5 TEXT")
-            db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_browser_scope TEXT")
+            if(old<=3){
+                db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_modified INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_md5 TEXT")
+                db.execSQL("ALTER TABLE remote_originals ADD COLUMN remote_browser_scope TEXT")
+            }
+            db.execSQL("ALTER TABLE remote_originals ADD COLUMN task_page INTEGER NOT NULL DEFAULT 1")
             return
         }
         db.execSQL("ALTER TABLE remote_originals RENAME TO remote_originals_legacy")
@@ -358,7 +377,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     private fun pending(limit:Int,account:String):List<Record>{
         val out=ArrayList<Record>()
         val query="""SELECT id,url_cipher,category,filename,destination,state,
-            task_id,attempts,retry_after,updated_at
+            task_id,attempts,retry_after,updated_at,task_page
             FROM remote_originals
             WHERE account_scope=? AND account_scope<>'' AND state IN ('QUEUED','SUBMITTED') AND login_recovery=0 AND retry_after<=?
             ORDER BY CASE WHEN state='SUBMITTED' THEN 0 ELSE 1 END,
@@ -368,7 +387,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         )).use{c->
             while(c.moveToNext())out.add(Record(c.getString(0),c.getString(1),
                 c.getString(2),c.getString(3),c.getString(4),c.getString(5),
-                c.getString(6),c.getInt(7),c.getLong(8),c.getLong(9)))
+                c.getString(6),c.getInt(7),c.getLong(8),c.getLong(9),
+                c.getInt(10).takeIf{it in 1..TeraBoxRemoteOriginals.LAST_TASK_PAGE}?:1))
         }
         return out
     }
@@ -382,11 +402,12 @@ internal class TeraBoxRemoteQueue(ctx:Context):
 
     private fun update(account:String,job:Record,state:String,taskId:String?=null,
                        receipt:NduRemoteReceipt?=null,error:String?=null,attempt:Int=0,
-                       retryAfter:Long=0L,receiptBrowser:String?=null):Boolean =
+                       retryAfter:Long=0L,receiptBrowser:String?=null,taskPage:Int?=null):Boolean =
         advanceWorker(account,job,ContentValues().apply{
             put("state",state);put("retry_after",retryAfter)
             put("attempts",attempt)
             if(taskId!=null)put("task_id",taskId)
+            if(taskPage!=null)put("task_page",taskPage)
             if(error!=null)put("last_error",error.take(150))
             else putNull("last_error")
             if(receipt!=null){
@@ -440,7 +461,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     DownloadStateSignals.changed(ctx)
                 continue
             }catch(_:Exception){continue}
-            val records=runCatching{client.remoteImportRecords()}.getOrNull()
+            // Read only pages requested by a due, already submitted job.
+            // Jobs on the same page share one read for this account/pass.
+            val taskPages=HashMap<Int,org.json.JSONObject>()
             var submitted=readableDatabase.rawQuery(
                 "SELECT COUNT(*) FROM remote_originals WHERE state='SUBMITTED' AND account_scope=?",
                 arrayOf(account)).use{c->if(c.moveToFirst())c.getInt(0)else 0}
@@ -501,13 +524,17 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     // Full cloud receipt needs a matching server-side task
                     // AND actual metadata read-after-write at the unique
                     // per-original cloud folder. No task acceptance shortcuts.
-                    val current=records?:client.remoteImportRecords()
+                    val current=taskPages.getOrPut(job.taskPage){
+                        client.remoteImportRecords(page=job.taskPage,limit=TeraBoxRemoteOriginals.TASK_PAGE_SIZE)
+                    }
+                    if(cancelled())break
                     val linked=TeraBoxRemoteOriginals.matchingTask(
                         current,job.taskId,address,destination)
                     if(!linked){
                         update(account,job,"SUBMITTED",job.taskId,
                             attempt=job.attempts,
-                            retryAfter=System.currentTimeMillis()+60_000L)
+                            retryAfter=System.currentTimeMillis()+60_000L,
+                            taskPage=TeraBoxRemoteOriginals.nextTaskPage(job.taskPage,current))
                         continue
                     }
                     val receipt=client.remoteOriginalReceipt(remotePath)

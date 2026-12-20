@@ -667,6 +667,11 @@ internal fun NexusCloudMediaPane(
     val visibleVersions=rememberUpdatedState(loadedVersions)
     var preparingQueue by remember(directoryKey,query){mutableStateOf<Any?>(null)}
     var failedQueue by remember(directoryKey,query,selectedKeys){mutableStateOf<Pair<CloudMedia,Long>?>(null)}
+    fun cancelPlaylist(){
+        val ticket=preparingQueue?:return
+        preparingQueue=null
+        if(handoff.accepts(ticket))handoff.cancel()
+    }
     DisposableEffect(directoryKey,query){onDispose{handoff.cancel()}}
     fun open(item: CloudMedia,position:Long=-1L) {
         if(selectionState.restoring)return
@@ -722,7 +727,11 @@ internal fun NexusCloudMediaPane(
         }
     }
 
-    BackHandler(enabled=selectionState.active){selectedKeys=emptyList()}
+    // Back first cancels this preparation, even at the Library root
+    // where it would otherwise only open the Sections popup.
+    BackHandler(enabled=preparingQueue!=null||selectionState.active){
+        if(preparingQueue!=null)cancelPlaylist() else selectedKeys=emptyList()
+    }
 
     // Keep the directory/grid composed beneath the viewer, including scroll
     // position, original account scopes and the live metadata page cursor.
@@ -816,7 +825,7 @@ internal fun NexusCloudMediaPane(
             if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
-                TextButton(onClick={handoff.cancel()}){Text("Cancel")}
+                TextButton(onClick=::cancelPlaylist){Text("Cancel")}
             }
             if(selected.isNotEmpty() && (path=="/" || failed)){
                 val affected=selected.filter{it.scope in directory.errors || it.scope in directory.refreshErrors}

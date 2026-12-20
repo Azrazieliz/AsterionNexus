@@ -97,6 +97,49 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         }
     }
 
+    fun reopenSaved() {
+        if(active!=null||draft.picking!=null||review!=null||confirm||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        val signal=CancellationSignal()
+        active=signal
+        failure=""
+        status="Rechecking the saved Sound sheet and six exact recordings…"
+        scope.launch{
+            try{
+                val restored=withContext(Dispatchers.IO){
+                    val saved=NexusAudioStudySelection.load(app,"E05",signal)?:return@withContext null
+                    val opened=NexusSoundForeground.reopenReview(app,saved,signal)
+                    val progress=NexusCreatorTraining.reviewedAudioStep(app,saved,signal)
+                    require(opened.permission.current(System.currentTimeMillis()))
+                    opened to progress
+                }
+                signal.throwIfCanceled()
+                if(active===signal){
+                    if(restored==null){
+                        status=""
+                        failure="No reviewed Sound studies have been retained yet."
+                    }else{
+                        val (opened,progress)=restored
+                        draft.set(0,opened.sheet)
+                        draft.group=opened.recordings
+                        draft.owner=opened.owner
+                        review=opened
+                        step=progress
+                        status=if(progress>0)"Saved Sound step $progress of ${NexusSoundIntake.STEPS} verified. No learning started."
+                            else "Exact Sound originals reopened. No learning started."
+                    }
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(error:Exception){
+                status=""
+                failure=if(signal.isCanceled)"Reopen stopped. Current selection unchanged."
+                    else NexusAudioReadiness.advice(error)?:"Could not reopen the exact Sound originals and run. Check access and whether the same signed sheet is still current."
+            }catch(_:LinkageError){
+                status="";failure="The native Sound runtime is unavailable. Saved studies are unchanged."
+            }finally{signal.cancel();if(active===signal)active=null}
+        }
+    }
+
     fun run(training: Boolean, sheetOnly: Boolean = false) {
         if (sheetOnly && (training || !integrated)) return
         val source = sheet ?: return
@@ -125,12 +168,19 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                     preview = read
                     status = ""
                 } else if (checked == null) {
-                    val opened = withContext(Dispatchers.IO) {
-                        NexusSoundForeground.inspect(app, source, fingerprint, documents, signal, previewed)
+                    val (opened,progress,kept) = withContext(Dispatchers.IO) {
+                        val inspected=NexusSoundForeground.inspect(app,source,fingerprint,documents,signal,previewed)
+                        val saved=NexusAudioStudySelection.sound(inspected)
+                        val kept=!integrated||NexusAudioStudySelection.keep(app,saved,signal)
+                        val latest=if(integrated)NexusCreatorTraining.reviewedAudioStep(app,saved,signal) else 0
+                        require(inspected.permission.current(System.currentTimeMillis()))
+                        Triple(inspected,latest,kept)
                     }
                     signal.throwIfCanceled()
-                    review = opened
-                    status = ""
+                    review=opened
+                    step=progress
+                    status=if(!kept)"Review available now, but the reopen shortcut could not be saved."
+                        else if(progress>0)"Saved Sound step $progress of ${NexusSoundIntake.STEPS} verified. No learning started." else ""
                 } else {
                     val run = checked.start()
                     intake = run
@@ -196,6 +246,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
             } else {
                 if (checked == null) {
                     Text("Start with a signed Sound study sheet and its six matching recordings.", style = type.bodyMedium)
+                    if(integrated) TextButton(enabled=idle,onClick=::reopenSaved){Text("Reopen reviewed Sound studies")}
                     OutlinedButton(enabled = idle, onClick = {
                         draft.picking = 0
                         try { permitPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
