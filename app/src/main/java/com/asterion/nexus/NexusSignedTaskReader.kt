@@ -62,7 +62,7 @@ internal object NexusSignedTaskReader {
         }
     }
     fun <T:Any> choices(c:Context,tool:String,project:String,s:CancellationSignal,roles:Set<String>,
-                        parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):Choices<T>=
+                        parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):Choices<T> =
         choicesNative(c,tool,project,s,roles){data,t,binding,_->parse(data,t,binding)}
 
     fun <T:Any> choicesNative(c:Context,tool:String,project:String,s:CancellationSignal,roles:Set<String>,
