@@ -45,7 +45,59 @@ internal object NexusIdentificationStudy {
         return Plane(width,height,w,h,index,n,colors)
     }
 
+    private fun observationExtent(values:JSONArray?):List<Int>? {
+        if(values?.length()!=4)return null
+        return (0 until 4).map { i ->
+            val n=values.opt(i) as? Number ?: return null
+            val v=n.toInt()
+            if(v<1||v.toDouble()!=n.toDouble())return null
+            v
+        }.takeIf{it.first()==1}
+    }
+
+    /** Explain only evidence this specific retained native schema produces.
+     * Raw response grids and spatial links are not identities, tags or ratings. */
+    private fun recognitionInitial(body:JSONObject):List<String>? {
+        val identity=body.optJSONObject("identification")?:return null
+        if(body.opt("canonical_write")!=false||body.opt("empiricalAcceptance")!="pending"||
+            identity.opt("status")!="deferred-review"||identity.opt("identity")!=JSONObject.NULL||
+            identity.opt("probability")!=JSONObject.NULL)return null
+        return buildList{
+            add("Identity undecided · independent calibration and canonical comparison still required")
+            val source=body.optJSONObject("source")
+            val hash=source?.opt("sha256") as? String
+            val pixels=body.optJSONObject("pixels")
+            val exact=hash!=null&&NexusCorpusProtocol.sha.matches(hash)&&pixels!=null&&pixels.opt("sourceSha256")==hash
+            if(exact&&pixels?.opt("originalResourcePreserved")==true) {
+                val shape=observationExtent(pixels.optJSONArray("shape"))
+                if(shape!=null&&shape[1]==4)add("Exact original · "+shape[3]+" × "+shape[2])
+            }
+            val mask=body.optJSONObject("observations")?.optJSONObject("mask_logits")
+            val shape=observationExtent(mask?.optJSONArray("shape"))
+            val values=mask?.optJSONArray("values")
+            if(shape!=null&&values!=null&&exact){
+                val area=shape[2].toLong()*shape[3]
+                if(values.length().toLong()%area==0L&&values.length().toLong()/area==shape[1].toLong()){
+                    val state=if(body.optJSONObject("calibrations")?.opt("mask_calibration")==JSONObject.NULL)
+                        "uncalibrated" else "not a verified identity"
+                    add("${shape[1]} mask responses · ${shape[3]} × ${shape[2]} grid · $state")
+                }
+            }
+            if(exact&&body.optJSONObject("measurements")?.optJSONObject("relational")!=null)
+                add("Relational evidence retained · not a canonical scene label")
+            add("No canonical tags or rating were issued")
+        }
+    }
+
     fun summary(body:JSONObject):List<String> = buildList{
+        if(body.opt("schema")=="asterion.initial-recognition-observation/1"){
+            val observed=recognitionInitial(body)
+            if(observed==null){
+                add("This E08 evidence record could not be shown safely.")
+                return@buildList
+            }
+            addAll(observed)
+        }
         when(body.opt("interpretationState")){
             "grounded-interpretation"->add("One grounded reading · not independently confirmed")
             "ambiguous-interpretation"->add("Multiple possible readings · unresolved")

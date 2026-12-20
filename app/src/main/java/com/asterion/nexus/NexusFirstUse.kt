@@ -346,9 +346,12 @@ internal fun NexusFirstUsePanel(
             Text("Couldn’t open this tool. Check its saved work before trying again.",
                 color = MaterialTheme.colorScheme.error)
         }
-        if(profile=="E09")TextButton(onClick={
-            activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
-        },enabled=free){Text("Saved File Creator work")}
+        if(profile=="E09"){
+            TextButton(onClick={
+                activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
+            },enabled=free){Text("Saved File Creator work")}
+            NexusCreatorPreflightPanel(project,free)
+        }
         // Whole-Library training is not a synonym for the old small image
         // study or signed expert intake. Keep those existing flows explicitly
         // available below; do not show a Start action without a real runner.

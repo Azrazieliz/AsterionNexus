@@ -47,4 +47,47 @@ class NexusIdentificationStudyTest {
         evidence.put("canonicalWrite",true)
         assertTrue(runCatching{api.details(body,0)}.isFailure)
     }
+
+    private fun nativeObservation():JSONObject {
+        val hash="a".repeat(64)
+        return JSONObject().put("schema","asterion.initial-recognition-observation/1")
+            .put("canonical_write",false).put("empiricalAcceptance","pending")
+            .put("identification",JSONObject().put("status","deferred-review")
+                .put("identity",JSONObject.NULL).put("probability",JSONObject.NULL))
+            .put("source",JSONObject().put("sha256",hash))
+            .put("pixels",JSONObject().put("shape",JSONArray(listOf(1,4,12,24)))
+                .put("sourceSha256",hash).put("originalResourcePreserved",true))
+            .put("observations",JSONObject().put("mask_logits",JSONObject()
+                .put("shape",JSONArray(listOf(1,2,1,3)))
+                .put("values",JSONArray(listOf(0,0,0,0,0,0)))))
+            .put("measurements",JSONObject().put("relational",JSONObject().put("kind","observed")))
+            .put("calibrations",JSONObject().put("mask_calibration",JSONObject.NULL))
+    }
+
+    @Test fun exactInitialObservationNamesRealEvidenceWithoutInventingIdentity(){
+        val summary=api.summary(nativeObservation()).joinToString(" ")
+        assertTrue(summary.contains("Identity undecided"))
+        assertTrue(summary.contains("24 × 12"))
+        assertTrue(summary.contains("2 mask responses")&&summary.contains("uncalibrated"))
+        assertTrue(summary.contains("Relational evidence"))
+        assertTrue(summary.contains("No canonical tags or rating"))
+        assertFalse(summary.contains("No interpretation summary"))
+    }
+
+    @Test fun changedOriginalOrShortMaskCannotClaimThatEvidence(){
+        val bad=nativeObservation()
+        bad.getJSONObject("pixels").put("sourceSha256","b".repeat(64))
+        bad.getJSONObject("observations").getJSONObject("mask_logits").put("values",JSONArray(listOf(0)))
+        val summary=api.summary(bad).joinToString(" ")
+        assertFalse(summary.contains("24 × 12")||summary.contains("mask responses"))
+        assertTrue(summary.contains("Identity undecided"))
+    }
+
+    @Test fun unsupportedAuthorityClaimsInInitialObservationFailClosed(){
+        val bad=nativeObservation().put("canonical_write",true)
+        bad.getJSONObject("identification").put("identity","Unverified person")
+        val summary=api.summary(bad).joinToString(" ")
+        assertTrue(summary.contains("could not be shown safely"))
+        assertFalse(summary.contains("Unverified person")||summary.contains("mask responses"))
+    }
 }

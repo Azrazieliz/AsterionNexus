@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -56,30 +57,37 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 var status by remember{mutableStateOf("")}
                 var analysing by remember{mutableStateOf(false)}
                 val scope=rememberCoroutineScope()
-                var identifying by remember{mutableStateOf(false)}
+                var identification by remember { mutableStateOf<android.os.CancellationSignal?>(null) }
+                var savedIdentification by rememberSaveable(uri.toString()) { mutableStateOf<String?>(null) }
+                DisposableEffect(Unit) { onDispose { identification?.cancel() } }
                 fun identify(){
-                    if(identifying)return
-                    identifying=true
-                    scope.launch{
-                        val signal=android.os.CancellationSignal()
-                        try{
-                            val intelligence=withContext(Dispatchers.IO){
-                                NexusIntegratedExecutables.reconcile(applicationContext,"E08",signal)
+                    val opened = selection ?: return
+                    if(identification != null) return
+                    val signal = android.os.CancellationSignal()
+                    identification = signal
+                    savedIdentification = null
+                    status = "Reading the exact original for Identification…"
+                    scope.launch {
+                        try {
+                            val observed = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                NexusCoreSignedIdentification.observe(applicationContext, opened, signal)
                             }
-                            if(intelligence==null){status="Identification is initialized; a usable learned state is required."}
-                            else{
-                                val open=Intent(this@NexusArtworkMetadataActivity,NexusNativeAsterionActivity::class.java)
-                                    .setData(NexusPrivateReviewSource.uri(applicationContext,intelligence.binding))
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra("title","Identification")
-                                    .putExtra("selectedArtwork",uri.toString()).putExtra("selectedArtworkMime",mime)
-                                    .putExtra("selectedArtworkName",title)
-                                open.clipData=android.content.ClipData.newRawUri("Selected artwork",uri)
-                                startActivity(open)
+                            signal.throwIfCanceled()
+                            if (identification === signal) {
+                                savedIdentification = NexusResultReference.save(applicationContext, observed.output)
+                                status = observed.message
                             }
-                        }catch(cancel:CancellationException){signal.cancel();throw cancel}
-                        catch(_:LinkageError){status="The native Identification runtime is unavailable."}
-                        catch(problem:Exception){status=problem.message?:"Identification is unavailable"}
-                        finally{identifying=false}
+                        } catch (cancel: CancellationException) {
+                            signal.cancel()
+                            throw cancel
+                        } catch (_: LinkageError) {
+                            status = "The native Identification runtime is unavailable."
+                        } catch (problem: Exception) {
+                            status = if (signal.isCanceled) "Identification stopped. The original is unchanged."
+                                else problem.message?.take(250) ?: "Identification is unavailable."
+                        } finally {
+                            if (identification === signal) identification = null
+                        }
                     }
                 }
                 val cloud=uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY
@@ -149,8 +157,9 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        TextButton(enabled=!analysing&&!identifying,onClick={identify()}){Text("Identify")}
-                        TextButton(enabled=selection!=null&&!analysing,onClick=analyse@{
+                        if(identification!=null)TextButton(onClick={identification?.cancel()}){Text("Stop")}
+                        else TextButton(enabled=selection!=null&&!analysing,onClick={identify()}){Text("Identify")}
+                        TextButton(enabled=selection!=null&&!analysing&&identification==null,onClick=analyse@{
                             val opened=selection?:return@analyse
                             analysing=true;status="Analysing original"
                             scope.launch{
@@ -162,9 +171,21 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                                 catch(_:OutOfMemoryError){status="Analysis stopped: insufficient memory. Original retained."}
                                 finally{analysing=false}
                             }
-                        }){Text("Legacy analysis")}
+                        }){Text("Asterion Analysis")}
                     }
-                    if(analysing)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                    if(analysing||identification!=null)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                    savedIdentification?.let{token->
+                        TextButton(onClick={
+                            scope.launch {
+                                try {
+                                    val exact=readResultWindow{NexusResultReference.reopen(applicationContext,"E08",token)}
+                                    startActivity(NexusExecutableResultsActivity.focus(this@NexusArtworkMetadataActivity,
+                                        NexusResultIndex.media(exact)))
+                                }catch(cancel:CancellationException){throw cancel}
+                                catch(_:Exception){status="The exact saved Identification result is unavailable."}
+                            }
+                        }){Text("Open saved Identification")}
+                    }
                     if(status.isNotBlank())Text(status,Modifier.padding(horizontal=12.dp,vertical=5.dp),
                         style=MaterialTheme.typography.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis)
                     val details:@Composable (Modifier)->Unit={extent->

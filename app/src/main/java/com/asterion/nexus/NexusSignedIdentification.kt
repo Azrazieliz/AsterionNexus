@@ -92,6 +92,39 @@ internal object NexusSignedIdentification {
         return Options(tasks,unavailable)
     }
 
+    /** Automation must neither choose a conflicting instruction nor invent
+     * an observation prompt when no owner-admitted task matches. */
+    internal fun exactTask(options:Options,sourceSha:String,bytes:Long):Task?{
+        require(p.sha.matches(sourceSha)&&bytes>0L)
+        if(options.unavailable!=0)return null
+        return options.tasks.singleOrNull{it.sha==sourceSha&&it.size==bytes}
+    }
+
+    private fun readOriginal(c:Context,project:String,selected:Task,s:CancellationSignal,
+                             checkCurrent:()->Unit={},consume:(ByteArray)->Unit){
+        read(c,selected.pin,project,s){n,current->
+            require(current==selected){"The signed task changed. Select it again."}
+            val digest=MessageDigest.getInstance("SHA-256")
+            var at=0L
+            while(at<current.size){
+                s.throwIfCanceled()
+                if(at%(4L shl 20)==0L)checkCurrent()
+                val count=minOf(current.size-at,64L*1024)
+                val chunk=n.range(RESOURCE,at,at+count)
+                require(chunk.size.toLong()==count){"Incomplete signed original."}
+                consume(chunk);digest.update(chunk);at+=count
+            }
+            s.throwIfCanceled();checkCurrent()
+            require(at==current.size && p.hex(digest.digest())==current.sha){"The original differs from the signed K01."}
+        }
+        requireSelected(c,selected.pin,project)
+    }
+
+    /** Validate the entire independently signed original without using it
+     * as a substitute for Core's already authorized exact account original. */
+    internal fun verifyOriginal(c:Context,project:String,selected:Task,s:CancellationSignal,current:()->Unit)=
+        readOriginal(c,project,selected,s,current){}
+
     fun run(c:Context, producer:NexusPrivateReviewSource.Binding, project:String, selected:Task,
             s:CancellationSignal):NexusIdentificationEvidence.SavedObservation {
         val maximum=NexusIdentificationEvidence.maximum(c,producer,s)
@@ -99,25 +132,15 @@ internal object NexusSignedIdentification {
         val dir=c.cacheDir.canonicalFile
         val temp=File.createTempFile("signed-e08-",".pending",dir)
         try{
-            read(c,selected.pin,project,s){n,current->
-                require(current==selected){"The signed task changed. Select it again."}
-                val digest=MessageDigest.getInstance("SHA-256")
-                FileOutputStream(temp).use{out->
-                    var at=0L
-                    while(at<current.size){
-                        s.throwIfCanceled()
-                        val count=minOf(current.size-at,64L*1024)
-                        require(NexusPhoneBudget.spendable(dir)>=count){"Not enough room for the exact original."}
-                        val chunk=n.range(RESOURCE,at,at+count)
-                        require(chunk.size.toLong()==count){"Incomplete signed original."}
-                        out.write(chunk);digest.update(chunk);at+=count
-                    }
-                    out.fd.sync()
+            FileOutputStream(temp).use{out->
+                readOriginal(c,project,selected,s){chunk->
+                    require(NexusPhoneBudget.spendable(dir)>=chunk.size){"Not enough room for the exact original."}
+                    out.write(chunk)
                 }
-                require(temp.length()==current.size && p.hex(digest.digest())==current.sha){"The original differs from the signed K01."}
+                out.fd.sync()
             }
+            require(temp.length()==selected.size)
             s.throwIfCanceled()
-            requireSelected(c,selected.pin,project)
             return NexusIdentificationEvidence.observe(c,producer,project,Uri.fromFile(temp),selected.brief,null,s,selected)
         }finally{temp.delete()}
     }

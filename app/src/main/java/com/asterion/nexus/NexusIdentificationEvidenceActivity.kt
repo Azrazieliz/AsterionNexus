@@ -56,7 +56,8 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Identification")}
-            Text("Identification",style=MaterialTheme.typography.headlineSmall)
+            Text("E08 · Analyze an original",style=MaterialTheme.typography.headlineSmall)
+            Text("Inspect visible regions, scene relationships, and possible matches to approved references. Evidence can leave identity undecided.")
             val choices=options
             if(choices==null && status.isEmpty())LinearProgressIndicator()
             if(choices!=null){

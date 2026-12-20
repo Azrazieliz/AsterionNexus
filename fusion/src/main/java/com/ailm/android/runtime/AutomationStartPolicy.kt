@@ -31,7 +31,7 @@ internal object AutomationStartPolicy {
     fun needsModel(decision: Decision, readiness: Map<String, Any>): Boolean =
         decision == Decision.WAIT_FOR_MODEL ||
             (decision == Decision.BLOCKED && (readiness["missing_stages"] as? List<*>)?.any {
-                it == "native_visual_tagger" || it == "content_rating_classifier"
+                it == "native_visual_tagger" || it == "content_rating_classifier" || it == "e08_core_qualified_route"
             } == true)
 
     private fun knownFlags(checkpoint: Map<String, Any>): Boolean =

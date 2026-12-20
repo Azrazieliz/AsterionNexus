@@ -11,6 +11,9 @@ internal object CoreArtworkFallbackPolicy {
     const val TASK_AUTHORITY = "_core_approved_wd_pin"
     const val AUTHORITY_CHANGED = "Core’s WD ViT fallback choice changed. No new analysis was saved."
     const val HOLD = "core_analysis_model_hold"
+    // Keep historical approvals/receipts readable and revocable. The
+    // owner's E08 replacement decision is not a new WD execution grant.
+    const val RETIRED_FROM_CORE = true
     private val digest = Regex("[0-9a-f]{64}")
 
     data class Pin(val packageHash: String, val artifactHash: String) {
