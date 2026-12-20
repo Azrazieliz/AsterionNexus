@@ -6085,6 +6085,25 @@ object StandaloneRuntime {
         return stored.takeIf { port.selected() == choice && readNexusRatingSource(db,imageId) == original }
     }
 
+    private fun currentOwnerChoice() =
+        ownerArtworkAnalysis?.selected() ?: CoreOwnerArtworkAnalysis.Selection.Unselected
+
+    private data class OwnerRatingRead(
+        val choice:CoreOwnerArtworkAnalysis.Selection,
+        val proof:CoreOwnerArtworkEvidence.Saved?,
+        val projection:CoreOwnerRatingProjection,
+    )
+
+    private fun retainedOwnerRating(db:SQLiteDatabase, imageId:Int, uri:String):OwnerRatingRead {
+        val choice=currentOwnerChoice()
+        val picked=choice is CoreOwnerArtworkAnalysis.Selection.Selected
+        val proof=if(picked) retainedOwnerArtworkEvidence(db,imageId,uri) else null
+        check(currentOwnerChoice()==choice) { "Analysis edition changed. Reopen the original." }
+        return OwnerRatingRead(choice,proof,CoreOwnerRatingProjection.observe(
+            selected=picked,held=choice is CoreOwnerArtworkAnalysis.Selection.Held,
+            observed=proof!=null,abstained=proof?.abstained==true,rawScore=proof?.score))
+    }
+
     /** A different URI is acceptable only for a verified content lookup.
      * A stale fingerprint is not evidence that a replacement is the original. */
     fun nexusLocalRatingSource(imageId:Int,uri:String,sha256:String?):NexusRatingSource? =
@@ -6134,9 +6153,8 @@ object StandaloneRuntime {
         require(imageId > 0 && sourceUri.isNotBlank())
         val library = libraryDatabase(context)
         val db = library.readableDatabase
-        val score = retainedOwnerArtworkEvidence(db,imageId,sourceUri)?.score
-        if (score != null)
-            return "Asterion Analysis suggestion: " + kotlin.math.round(score).toInt() + "/100"
+        val owner = retainedOwnerRating(db,imageId,sourceUri)
+        owner.projection.label?.let { return it }
         data class Retained(val metadata:String,val source:NexusRatingSource,val reviewedOriginal:Boolean)
         fun retained(): Retained? = db.rawQuery(
             """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
@@ -6167,7 +6185,7 @@ object StandaloneRuntime {
         val basis=ArtworkPrecisionRatingPolicy.retainedBasis(data,record.reviewedOriginal)
             ?:return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
         if(!basis.learnedInput){
-            check(retained()==record){"Selected artwork evidence changed. Retry from the original."}
+            check(currentOwnerChoice() == owner.choice && retained()==record){"Selected artwork evidence changed. Retry from the original."}
             return basis.fallbackLabel()
         }
         val observations = FusionResolutionStore(library)
@@ -6179,7 +6197,7 @@ object StandaloneRuntime {
         val predicted = ArtworkPrecisionRatingPolicy.personalizedScore(basis.base,tags,pixels)
         // An identical score payload is not proof that the original or its
         // visual observations remained the same while computing the rating.
-        check(observations.preferenceTagIds(imageId)==features && retained()==record) {
+        check(currentOwnerChoice() == owner.choice && observations.preferenceTagIds(imageId)==features && retained()==record) {
             "Selected artwork evidence changed. Retry from the original."
         }
         return ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
@@ -6211,9 +6229,9 @@ object StandaloneRuntime {
         var snapshot=profile() ?: return mapOf("rating_scale" to 100,"manual_score" to -1,
             "automatic_score" to -1,"dimension_scores" to emptyMap<String,Int>())
         val json=JSONObject(snapshot.metadata.ifBlank{"{}"})
-        val ownerEvidence = retainedOwnerArtworkEvidence(database.readableDatabase,imageId,pinned.uri)
-        val ownerScore = ownerEvidence?.score?.let { kotlin.math.round(it).toInt() }
-        if(ownerScore == null && !json.optDouble("aesthetic_score",Double.NaN).isFinite()){
+        val owner = retainedOwnerRating(database.readableDatabase,imageId,pinned.uri)
+        val ownerScore = owner.projection.score
+        if(owner.projection.permitsLegacy && !json.optDouble("aesthetic_score",Double.NaN).isFinite()){
             val record=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull{it.uri==pinned.uri}
             val file=record?.let{ item ->
                 repository.durableThumbnailUri(item.uri)?.let(::File)?.takeIf(File::isFile)
@@ -6222,7 +6240,7 @@ object StandaloneRuntime {
             }
             val preview=file?.let(ArtworkTechnicalScorer::analyzeFile)
             if(preview!=null)synchronized(ratingEditLock){
-                check(profile()==snapshot){"Rating profile changed. Retry."}
+                check(currentOwnerChoice()==owner.choice && profile()==snapshot){"Rating profile changed. Retry."}
                 // Thumbnail-derived quality is only a display estimate. Do
                 // not fill any missing original vector from preview pixels.
                 json.put("aesthetic_score",(preview.score/10.0).coerceIn(0.0,10.0))
@@ -6234,7 +6252,7 @@ object StandaloneRuntime {
             }
         }
         val basis=ArtworkPrecisionRatingPolicy.retainedBasis(json,snapshot.reviewedOriginal)
-            ?.takeIf{ownerScore == null && !nexusArtworkCatalogStore().hasSourceConflict(imageId)}
+            ?.takeIf{owner.projection.permitsLegacy && !nexusArtworkCatalogStore().hasSourceConflict(imageId)}
         val reviewed=basis?.learnedInput==true
         val features=if(reviewed)resolutionStore.preferenceTagIds(imageId)else emptyList()
         val visualFeatures=if(reviewed)artworkVisualFeatures(json)else emptyList()
@@ -6251,7 +6269,7 @@ object StandaloneRuntime {
             dims?.optInt(id, -1)?.takeIf { it in 0..100 }?.let { id to it }
         }.toMap()
         check(nexusRatingSource(imageId)==pinned&&profile()==snapshot&&
-            retainedOwnerArtworkEvidence(database.readableDatabase,imageId,pinned.uri)==ownerEvidence&&
+            retainedOwnerRating(database.readableDatabase,imageId,pinned.uri)==owner&&
             (!reviewed||resolutionStore.preferenceTagIds(imageId)==features)){
             "Rating evidence changed. Reopen the original."
         }
@@ -6264,7 +6282,8 @@ object StandaloneRuntime {
             "dimension_labels" to ArtworkPrecisionRatingPolicy.dimensions,
             "rating_source" to (if (manual != null) "manual"
                 else if (automatic != null) "automatic" else "unrated"),
-            "automatic_model" to if (ownerScore != null) "Asterion Analysis" else basis?.origin.orEmpty(),
+            "automatic_model" to if (!owner.projection.permitsLegacy) "Asterion Analysis" else basis?.origin.orEmpty(),
+            "owner_analysis_rating_label" to owner.projection.label.orEmpty(),
             "automatic_base_score" to (automaticBase ?: -1),
             "automatic_reviewed_original" to reviewed,
             "preference_adjustment_points" to (evidence?.first?.points ?: 0.0),
