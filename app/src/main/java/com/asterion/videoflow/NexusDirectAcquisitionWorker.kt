@@ -260,7 +260,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 }
             return when {
                 e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
-                e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
+                e is SelectedPageTransfer.SelectionChanged->"The page no longer matches the saved selection. Check the original address."
+                e is SelectedPageTransfer.FrozenSelectionUnavailable->
+                    "The saved selection could not be opened. Retry it; Nexus will not choose a different original."
                 e is com.azrael.galleryflow.AdaptiveInspectionLimit||message.contains("inspection budget",true)||
                     message.contains("inspection size limit",true)->"This selection exceeds the inspection budget. Choose a narrower item."
                 message.contains("redirected away from the selected item",true)->"The publisher opened another item. Check the original link."

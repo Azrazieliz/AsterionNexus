@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * The only replay input stays in DirectTransferControl's sealed receipt.
  */
 internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.applicationContext,
-    "nexus-direct-history.sqlite",null,4){
+    "nexus-direct-history.sqlite",null,5){
     private val app=context.applicationContext
     private val worker=NexusDirectAcquisitionWorker
     init{setWriteAheadLoggingEnabled(true)}
@@ -41,6 +41,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         db.execSQL("CREATE INDEX direct_dirty ON attempts(seq) WHERE finished=0")
         db.execSQL("CREATE TABLE imported(version INTEGER PRIMARY KEY)")
         createMembers(db)
+        createFrozenSelections(db)
     }
 
     // Frozen order is owned by the logical selection, not an individual
@@ -56,6 +57,16 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             WHEN NOT EXISTS (SELECT 1 FROM attempts WHERE root=OLD.root)
             BEGIN DELETE FROM selected_members WHERE root=OLD.root; END""")
     }
+    // A one-output selection (including a derived comic ZIP) needs the
+    // same durable proof that its encrypted plan may not be rediscovered.
+    // These are view-independent, opaque witnesses, not original URLs.
+    private fun createFrozenSelections(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE selected_frozen(
+            root TEXT PRIMARY KEY NOT NULL,witness TEXT NOT NULL)""")
+        db.execSQL("""CREATE TRIGGER forget_selected_frozen AFTER DELETE ON attempts
+            WHEN NOT EXISTS (SELECT 1 FROM attempts WHERE root=OLD.root)
+            BEGIN DELETE FROM selected_frozen WHERE root=OLD.root; END""")
+    }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
             // Unknown pre-upgrade destinations are never reconstructed
@@ -69,6 +80,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             db.execSQL("ALTER TABLE attempts ADD COLUMN seen_unit TEXT")
         }
         if(oldVersion<4)createMembers(db)
+        if(oldVersion<5)createFrozenSelections(db)
     }
 
     /** A last observation, never a resumable extent, live rate or receipt.
@@ -172,6 +184,30 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             WHERE job=? AND root=? AND finished=0 AND NOT EXISTS
             (SELECT 1 FROM attempts WHERE root=? AND listed=0 AND job<>?)""",
             arrayOf(job.toString(),root.toString(),root.toString(),job.toString()))==1L)
+    }
+
+    internal fun hasFrozenSelection(root:UUID):Boolean=DatabaseUtils.longForQuery(readableDatabase,
+        "SELECT EXISTS(SELECT 1 FROM selected_frozen WHERE root=? UNION ALL SELECT 1 FROM selected_members WHERE root=?)",
+        arrayOf(root.toString(),root.toString()))!=0L
+
+    internal fun pinFrozenSelection(job:UUID,root:UUID,witness:String){
+        require(witness.matches(DIGEST))
+        write<Unit>{db->
+            requireWriter(db,job,root)
+            val key=root.toString()
+            // Older multi-output jobs already have an authoritative plan.
+            // Compare before adding the new witness, never displace it.
+            val conflict=db.rawQuery("SELECT 1 FROM selected_members WHERE root=? AND witness<>? LIMIT 1",
+                arrayOf(key,witness)).use{it.moveToFirst()}
+            val retained=db.rawQuery("SELECT witness FROM selected_frozen WHERE root=?",arrayOf(key)).use{
+                if(it.moveToFirst())it.getString(0)else null
+            }
+            if(conflict||retained!=null&&retained!=witness)
+                throw com.azrael.galleryflow.SelectedPageTransfer.SelectionChanged()
+            if(retained==null)db.insertOrThrow("selected_frozen",null,ContentValues().apply{
+                put("root",key);put("witness",witness)
+            })
+        }
     }
 
     /** A rediscovered page cannot displace a partial selection. On retry
