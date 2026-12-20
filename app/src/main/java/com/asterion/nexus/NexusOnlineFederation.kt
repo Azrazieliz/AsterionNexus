@@ -186,6 +186,23 @@ internal object NexusOnlineFederationPolicy{
                 creators=(prior.creators+row.creators).distinct(),sources=(prior.sources+row.sources).distinct())?:row
         }
     }
+    /** SQLite's retained keyset is newest first, followed by BINARY URL.
+     * A null end means exhaustion, not a cursor at the first page. */
+    fun refreshCovered(old:SourceIndex.NexusCatalogueCursor?,next:SourceIndex.NexusCatalogueCursor?):Boolean{
+        if(next==null)return true
+        if(old==null)return false
+        if(next.discoveredAt!=old.discoveredAt)return next.discoveredAt<old.discoveredAt
+        // Kotlin compares UTF-16 code units; SQLite compares UTF-8 bytes.
+        // Match it even for a supplementary character in a publisher URL.
+        var left=0;var right=0
+        while(left<next.url.length&&right<old.url.length){
+            val a=next.url.codePointAt(left);val b=old.url.codePointAt(right)
+            if(a!=b)return a>b
+            left+=Character.charCount(a);right+=Character.charCount(b)
+        }
+        return right==old.url.length
+    }
+
     /** Collapse only exact canonical URLs. The indexed selection retains
      * its original resolver, module, queue state and exact publisher URL.
      * Live-only matches stay visible even for partially indexed hosts. */
@@ -414,16 +431,22 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
     var more by mutableStateOf(true);private set
     var problem by mutableStateOf("");private set
     var stopped by mutableStateOf(false);private set
-    private var resetPending=false
+    var refreshing by mutableStateOf(false);private set
+    var refreshScanned by mutableLongStateOf(0L);private set
     private var refreshCursor:SourceIndex.NexusCatalogueCursor?=null
-    private var refreshScanned=0L
+    private var refreshRows=emptyList<NexusUnifiedEntry>()
     private var cursor:SourceIndex.NexusCatalogueCursor?=null
     private var job:Job?=null
     private var epoch=0L
     fun load(reset:Boolean=false){
-        if(busy||!more&&!reset&&!resetPending)return
-        if(reset){refreshCursor=null;refreshScanned=0L;resetPending=true}
-        val replacing=resetPending
+        if(busy||!more&&!reset&&!refreshing)return
+        if(reset){
+            refreshCursor=null;refreshScanned=0L;refreshRows=emptyList()
+            refreshing=rows.isNotEmpty()
+            if(!refreshing){cursor=null;scanned=0L}
+            more=true
+        }
+        val replacing=refreshing
         var old=if(replacing)refreshCursor else cursor
         busy=true;problem="";stopped=false
         val token=++epoch
@@ -447,7 +470,7 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
                 incomplete=partial?:0
                 // A short scan is not evidence that a source is exhausted.
                 // Continue from the exact last inspected row on the next tap.
-                var prior=if(replacing)emptyList()else rows
+                var prior=if(replacing)refreshRows else rows
                 var inspected=if(replacing)refreshScanned else scanned
                 var windows=0
                 do{
@@ -457,7 +480,10 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
                     val answer=NexusRetainedRead.await(remaining(),cancel::cancel){
                         val page=SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,modules,edge,64,
                             videoOnly=videoOnly,signal=cancel)
-                        check(page.next==null||page.next!=edge&&page.scanned>0){"Website catalogue cursor did not advance"}
+                        check(page.next==null||page.next!=edge&&page.scanned>0&&
+                            (edge==null||NexusOnlineFederationPolicy.refreshCovered(edge,page.next))){
+                            "Website catalogue cursor did not advance"
+                        }
                         page to if(page.entries.isEmpty())prior else NexusOnlineFederationPolicy.merge(
                             prior,page.entries.map{it.nexusEntry()})
                     }
@@ -467,16 +493,17 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
                     inspected+=slice.scanned
                     old=slice.next
                     val found=merged.size>prior.size
-                    if(!replacing||rows.isEmpty()||found||old==null){
+                    if(!replacing||rows.isEmpty()||NexusOnlineFederationPolicy.refreshCovered(cursor,old)){
                         rows=merged;scanned=inspected
                         cursor=old;more=cursor!=null
-                        resetPending=false;refreshCursor=null;refreshScanned=0L
+                        refreshing=false;refreshCursor=null;refreshScanned=0L;refreshRows=emptyList()
+                        if(replacing||found)break
                     }else{
-                        // Retain a previous good refresh without restarting
-                        // its replacement at page one after a sparse window.
-                        refreshCursor=old;refreshScanned=inspected;scanned=inspected;more=true
+                        // Do not discard any published page after merely
+                        // finding a new first match. Keep the candidate and
+                        // retry the exact unread keyset if a later read fails.
+                        refreshRows=merged;refreshCursor=old;refreshScanned=inspected
                     }
-                    if(found)break
                     prior=merged
                     windows++
                 }while(old!=null&&windows<4&&System.nanoTime()<deadline)
@@ -498,7 +525,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val refresh by rememberUpdatedState(onLibraryRefresh)
     val consumeLaunch by rememberUpdatedState(onLaunchConsumed)
     val lanes=remember{Semaphore(2)}
-    val websites=remember(query,mode){RetainedWebsitePages(activity,query,mode,scope)}
+    val websites=remember(query,mode,session){RetainedWebsitePages(activity,query,mode,scope)}
     val public=remember(query,mode,session){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes,session)}}
     var filter by rememberSaveable(query,mode,session){mutableStateOf("All sources")}
     val admission=rememberOriginalAdmission(activity)
@@ -667,6 +694,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     TextButton(onClick={websites.load()},enabled=!websites.busy){Text(when{
                         websites.problem.isNotBlank()->"Retry this catalogue page"
                         websites.stopped->"Resume local search"
+                        websites.refreshing->"Continue local refresh"
                         else->"More connected website results"
                     })}
                 }
@@ -704,6 +732,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     Text("Connected websites · local",fontWeight=FontWeight.Medium)
                     Text("${websites.scanned} saved entries checked · ${websites.rows.size} matches",
                         fontSize=12.sp,color=NexusVisual.muted)
+                    if(websites.refreshing)Text("Refreshing saved matches · ${websites.refreshScanned} entries checked. Previous matches are retained.",
+                        fontSize=12.sp,color=NexusVisual.muted)
                     if(websites.incomplete>0)Text(
                         "History is incomplete for ${websites.incomplete} sites. This searches the saved index, not those sites live.",
                         fontSize=12.sp,color=NexusVisual.muted)
@@ -721,10 +751,11 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                             Text(when{
                                 websites.problem.isNotBlank()->"Retry local search"
                                 websites.stopped->"Resume local search"
+                                websites.refreshing->"Continue local refresh"
                                 else->"More local matches"
                             })
                         }
-                        if(!retainedInterrupted)TextButton(onClick={websites.load(true);showSources=false}){
+                        if(!retainedInterrupted&&!websites.refreshing)TextButton(onClick={websites.load(true);showSources=false}){
                             Text("Refresh local search")
                         }
                     }

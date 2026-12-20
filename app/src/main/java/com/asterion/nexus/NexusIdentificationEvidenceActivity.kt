@@ -21,11 +21,30 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}.getOrNull()
         if(pin==null||pin.profile!="E08"||pin.kind!="integrated"){finish();return}
-        setContent{NexusSkin{Evidence(pin,intent.getStringExtra("project").orEmpty())}}
-    }
-    @Composable private fun Evidence(pin:NexusPrivateReviewSource.Binding,project:String){
-        val scope=rememberCoroutineScope()
+        val project=intent.getStringExtra("project").orEmpty()
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val route=NexusIdentificationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),permit!=null)
+        setContent{NexusSkin{
+            when(route){
+                NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE->SignedInputsUnavailable(project)
+                NexusIdentificationEntry.ADVANCED->Evidence(pin,project,null)
+                NexusIdentificationEntry.REVIEWED->Evidence(pin,project,permit)
+            }
+        }}
+    }
+    @Composable private fun SignedInputsUnavailable(project:String){
+        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+            TextButton(onClick={finish()}){Text("‹  Identification")}
+            Text("Identification from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
+            Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE)
+            TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusIdentificationEvidenceActivity,"E08",project))}){
+                Text("Saved evidence")
+            }
+        }}
+    }
+    @Composable private fun Evidence(pin:NexusPrivateReviewSource.Binding,project:String,permit:String?){
+        val scope=rememberCoroutineScope()
         var brief by remember{mutableStateOf("")}
         var image by remember{mutableStateOf<Uri?>(null)}
         var status by remember{mutableStateOf("")}
@@ -37,7 +56,8 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Identification")}
-            Text("Inspect an original",style=MaterialTheme.typography.headlineSmall)
+            Text(if(permit==null)"Inspect an original · Advanced" else "Inspect an original",
+                style=MaterialTheme.typography.headlineSmall)
             Text(pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",style=MaterialTheme.typography.labelMedium)
             if(permit!=null)Text("Reviewed route · visible regions and spatial relations. Whole-image comparisons require a separately reviewed Character roster.")
             Text("Choose a PNG, JPEG or WebP. The original stays intact. Compare only with already approved references. Neither a visual match nor a missing match establishes identity.")

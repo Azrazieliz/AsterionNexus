@@ -101,7 +101,7 @@ internal object AuthorizedEndpointInspector {
                 when(val code=conn.responseCode){
                     301,302,303,307,308->{
                         val location=conn.getHeaderField("Location")?:return null
-                        val next=URI(address).resolve(location).toString()
+                        val next=AuthorizedOriginalResolver.resolveReference(address,location)?:return null
                         if(!SourceIndexParser.safe(next)||!SourceIndexParser.sameSite(url,next))
                             return null
                         address=next
