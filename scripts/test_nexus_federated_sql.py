@@ -168,6 +168,18 @@ class FederatedSqlTest(unittest.TestCase):
             rows=db.execute(sql,args).fetchall()
             self.assertEqual([(9007199254740993,f"{1:032x}")],[(r[10],r[11]) for r in rows])
 
+    def test_one_character_cloud_query_finds_an_exact_original_outside_the_open_folder(self):
+        with self.population() as db:
+            db.execute("UPDATE objects SET path='/album/雪景.jpeg', parent='/album', name='雪景.jpeg',fs_id=9007199254740993 WHERE path='/1'")
+            db.execute("UPDATE objects SET path='/album/𠮷田.jpeg', parent='/album', name='𠮷田.jpeg',fs_id=9007199254740994 WHERE path='/2'")
+            # These catalogue rows must not be used by the selected account/generation.
+            db.execute("UPDATE objects SET scope='unselected', name='雪' WHERE path='/3'")
+            db.execute("UPDATE objects SET generation=2, name='雪' WHERE path='/4'")
+            for term,path,identity in (("雪","/album/雪景.jpeg",9007199254740993),("𠮷","/album/𠮷田.jpeg",9007199254740994)):
+                sql,*args=self.query("cloud",phrase=term)
+                rows=db.execute(sql,args).fetchall()
+                self.assertEqual([(path,identity)],[(r[0],r[10]) for r in rows])
+
     def test_unicode_literal_and_partitioned_words_match_old_indexes_without_reindex(self):
         # lookup / needle columns deliberately retain their old values.
         with self.population() as db:
