@@ -168,8 +168,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
      * deferred reader. The private document ID never contains a CDN link. */
     public static Uri uriForAccountSelection(String scope,FgCloudRevision.Selection revision){
         String unversioned=scopedId(scope,revision.path,revision.size);
-        return DocumentsContract.buildDocumentUri(AUTHORITY,
-            unversioned.substring(0,unversioned.lastIndexOf('.')+1)+revision.suffix());
+        return DocumentsContract.buildDocumentUri(AUTHORITY,withExtent(unversioned,revision.suffix()));
+    }
+    private static String withExtent(String documentId,String extent){
+        return documentId.substring(0,documentId.lastIndexOf('.')+1)+extent;
     }
     public static FgCloudRevision.Selection revisionForUri(Uri uri)throws IOException{
         if(uri==null||!AUTHORITY.equals(uri.getAuthority()))throw new IOException("Not a TeraBox document");
@@ -179,7 +181,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     }
     private static FgCloudRevision.Selection revisionForDocument(String id,String path)throws IOException{
         if(!id.startsWith("tb3:"))return null;
-        try{return FgCloudRevision.parseSelection(path,id.substring(id.lastIndexOf('.')+1));}
+        try{return FgSafPackageSelection.openRevision(path,id.substring(id.lastIndexOf('.')+1));}
         catch(IllegalArgumentException ex){throw new IOException("Invalid cloud revision",ex);}
     }
     public static Uri folderUriForAccount(String scope,String path){
@@ -288,7 +290,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     java.nio.charset.StandardCharsets.UTF_8);
                 String extent=docId.substring(split+1);
                 if(docId.startsWith("tb2:")&&extent.indexOf('~')>=0)throw new IOException("Unscoped revision");
-                long size=FgCloudRevision.parseLength(extent);
+                long size=FgSafPackageSelection.length(extent,docId.startsWith("tb3:"));
                 if(size<0&&!(docId.startsWith("tb3:")&&size==-1))throw new IOException("Invalid cloud size");
             }catch(IllegalArgumentException ex){
                 throw new IOException("Malformed cloud document ID",ex);
@@ -316,7 +318,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             try{return FgIndexedDocument.parse(docId).size;}catch(IOException malformed){return -1;}
         }
         if(docId==null||!(docId.startsWith("tb2:")||docId.startsWith("tb3:")))return -1;
-        try{return FgCloudRevision.parseLength(docId.substring(docId.lastIndexOf('.')+1));}
+        try{return FgSafPackageSelection.length(docId.substring(docId.lastIndexOf('.')+1),docId.startsWith("tb3:"));}
         catch(Exception ignored){return -1;}
     }
     /** Standard Android SAF thumbnail API. AsterionCore can request a
@@ -400,7 +402,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         boolean dir = item.optInt("isdir", 0) != 0 || "/".equals(cloudPath);
         String name = item.optString("server_filename", "");
         if (name.isEmpty()) name = "/".equals(cloudPath) ? "TeraBox" : cloudPath.substring(cloudPath.lastIndexOf('/') + 1);
-        long fileSize=item.optLong("size",-1L);
+        long fileSize=FgCloudRevision.number(item,"size",-1L);
         String docId="tb:"+cloudPath;
         if(!dir&&fileSize>=0L){
             String encoded=android.util.Base64.encodeToString(
@@ -409,12 +411,15 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 android.util.Base64.NO_PADDING);
             docId="tb2:"+encoded+"."+fileSize;
         }
-        if(scope!=null)docId=scopedId(scope,cloudPath,dir?-1:Math.max(0,fileSize));
+        if(scope!=null){
+            docId=scopedId(scope,cloudPath,dir?-1:Math.max(0,fileSize));
+            if(!dir)docId=withExtent(docId,FgSafPackageSelection.listedExtent(cloudPath,name,fileSize,item));
+        }
         add(row, rows, DocumentsContract.Document.COLUMN_DOCUMENT_ID, docId);
         add(row, rows, DocumentsContract.Document.COLUMN_DISPLAY_NAME, name);
         add(row, rows, DocumentsContract.Document.COLUMN_MIME_TYPE,
             dir ? DocumentsContract.Document.MIME_TYPE_DIR : FgTeraboxClient.mime(name));
-        if (!dir) add(row, rows, DocumentsContract.Document.COLUMN_SIZE, item.optLong("size", -1));
+        if (!dir) add(row, rows, DocumentsContract.Document.COLUMN_SIZE, fileSize);
         if(!dir&&rows.getColumnIndex("md5")>=0&&cloudPath.startsWith(FgIndexedDocument.ROOT+"/")){
             String digest=item.optString("md5","").toLowerCase(Locale.ROOT);
             if(digest.matches("[0-9a-f]{32}"))add(row,rows,"md5",digest);
@@ -791,6 +796,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             notifyPicker(uri);
         }
     }
+    static boolean sameDocumentAccount(String parentDocumentId,String documentId)throws IOException{
+        return java.util.Objects.equals(scopeOf(parentDocumentId),scopeOf(documentId));
+    }
     @Override public boolean isChildDocument(String parentDocumentId, String documentId) {
         try {
             if(FgIndexedDocument.isExact(parentDocumentId))return false;
@@ -799,7 +807,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 clientForDocument(documentId);
                 return true; // Android still enforces the caller's existing tree grant.
             }
-            if(!java.util.Objects.equals(scopeOf(parentDocumentId),scopeOf(documentId)))return false;
+            if(!sameDocumentAccount(parentDocumentId,documentId))return false;
             String parent = path(parentDocumentId), child = path(documentId);
             boolean descendant=isContinuation(documentId)?
                 parent.equals(child)&&firstPage(documentId)>firstPage(parentDocumentId):
@@ -828,6 +836,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         try {
             if(isContinuation(documentId))throw new IOException("Cannot open a pagination folder as a file");
             String cloudPath = path(documentId);
+            // Fail closed on a newly selected package without an observed
+            // revision, before obtaining any byte route or provider client.
+            final FgCloudRevision.Selection revision=revisionForDocument(documentId,cloudPath);
             final FgTeraboxClient selected=clientForDocument(documentId);
             final String openedScope=scopeOf(documentId)!=null?scopeOf(documentId):selected.metadataScope();
             selected.requireScope(openedScope);
@@ -840,7 +851,12 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             }
             if(size<0)throw new IOException("TeraBox did not supply a valid file length");
             final long fileSize=size;
-            final FgCloudRevision.Selection revision=revisionForDocument(documentId,cloudPath);
+            if(revision!=null&&FgSafPackageSelection.packageName(cloudPath)){
+                // The client is shared per account: do not inherit an older
+                // cached link on a fresh package open at the same path.
+                selected.preparePackageDocument(revision,signal);
+                selected.requireScope(openedScope);
+            }
             final FgTeraboxClient.IndexedRange indexed=FgIndexedDocument.isExact(documentId)?
                 selected.new IndexedRange(FgIndexedDocument.parse(documentId),openedScope,indexedWindows,signal):null;
             final int stride=cloudPath.toLowerCase(Locale.ROOT).matches(".*\\.(zip|cbz|epub)$")?

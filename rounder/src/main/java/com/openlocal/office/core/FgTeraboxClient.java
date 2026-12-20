@@ -1763,6 +1763,12 @@ public final class FgTeraboxClient {
     public byte[] readRange(String path,long offset,int requested,long expectedLength,FgCloudRevision.Selection revision) throws Exception{
         return readRange(path,offset,requested,expectedLength,revision,null);
     }
+    void preparePackageDocument(FgCloudRevision.Selection revision,android.os.CancellationSignal signal)throws Exception{
+        requireRangeAccess(signal);
+        liveLink(revision.path,revision,true);
+        requireRangeAccess(signal);
+    }
+
     byte[] readDocumentRange(String path,long offset,int requested,long expectedLength,
                              FgCloudRevision.Selection revision,android.os.CancellationSignal signal)throws Exception{
         return readRange(path,offset,requested,expectedLength,revision,null,false,signal);
