@@ -385,8 +385,17 @@ internal fun NexusFolderSearch(
         searches.forEach { it.search(query.trim()) }
     }
     val readableScopes=searches.filterNot{it.accessLost}.map{it.account.scope}.toSet()
-    val available=((if(order=="Relevance")knownMatches else emptyList())+searches.flatMap { it.rows }).distinctBy{it.key}
-        .filter{it.account.scope in readableScopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0&&filter.accepts(it.name,it.size,it.directory)}
+    fun visible(match:FolderMatch)=match.account.scope in readableScopes&&(match.directory||match.size>=0)&&
+        com.openlocal.office.core.FgFilenameSearch.rank(match.name,query)>=0&&filter.accepts(match.name,match.size,match.directory)
+    val merged=NexusCloudSearchMerge.reconcile(
+        knownMatches.filter{order=="Relevance"&&it.account.scope in readableScopes},
+        searches.flatMap{it.rows}.filter{it.account.scope in readableScopes},
+        {NexusCloudSearchMerge.Key(it.account.scope,it.path)},
+        {NexusCloudSearchMerge.Revision(it.objectId,FgCloudRevision.canonicalMillis(it.modified),
+            it.size,it.checksum,it.directory)})
+    // Apply display filters to the chosen whole observation, not to an
+    // older hint for one of the returned rows.
+    val available=merged.rows.filter(::visible)
     val globalOrderReady=searches.size==1||searches.all{
         !it.loading&&(!it.building||it.unavailable)&&(!it.hasMore||it.observedScope==null||it.catalogueChanged)
     }
@@ -434,10 +443,11 @@ internal fun NexusFolderSearch(
         }
         val affected=searches.filter{it.problem.isNotBlank()||it.catalogueChanged||it.blockedPages>0}
         val single=affected.singleOrNull()
-        val incomplete=failed||blocked>0||affected.isNotEmpty()
+        val incomplete=failed||blocked>0||affected.isNotEmpty()||merged.conflicts.isNotEmpty()
         val detail=when{
             selectedAccounts.isEmpty()->"No connected account in this scope"
             single?.needsSession==true->single.account.label+" · verify access"
+            merged.conflicts.isNotEmpty()->"Some results changed · refresh their folder"
             incomplete->if(blocked>0)"Partial catalogue · $blocked pages blocked" else "Some accounts are unavailable"
             order!="Relevance"&&!globalOrderReady->"Ordering available matches"
             indexing->if(pending>0)"Indexing · $pending folder pages pending" else "Indexing available folders"
@@ -446,7 +456,8 @@ internal fun NexusFolderSearch(
             else->selectedAccounts.size.toString()+" connected accounts"
         }
         NexusSearchReadout(results.size,detail,incomplete,searching||indexing,showCoverage,{showCoverage=!showCoverage}){
-            if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
+            if(!showCoverage&&merged.conflicts.isNotEmpty())TextButton(onClick=onBackToFolder){Text("Back to folder")}
+            else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
         }
         // Retry only refreshes a catalogue. Make sign-in independently reachable
         // for prior persisted errors, failed account readers and partial matches.
@@ -455,6 +466,11 @@ internal fun NexusFolderSearch(
             else searches.firstOrNull{it.account.scope==previous}?.refreshCatalogue()?:run{connectionRetry++}
         }
         if(showCoverage)Column(Modifier.fillMaxWidth().heightIn(max=180.dp).verticalScroll(rememberScrollState())){
+            if(merged.conflicts.isNotEmpty()){
+                Text("${merged.conflicts.size} conflicting paths not shown. Return to the folder and refresh its listing.",
+                    color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick=onBackToFolder){Text("Back to folder")}
+            }
             searches.forEach{search->
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){

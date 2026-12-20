@@ -168,21 +168,19 @@ object NexusCloudIdentity{
         try{
             registry.job(key,"RECEIVING",0,null)
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-            val fingerprint=NexusCloudReadback.retryFresh(
-                allowed=destination==null&&remote.bytes<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES,
-                stop=stop,confirm={current()}){complete->
-                if(complete){count=0L;progress(0L,remote.bytes)}
-                val stream=if(complete)client.openCompleteVerificationStream(remote.path,revision)
+            val fingerprint=NexusCloudReadback.withExactStream(
+                replayAfterRead=destination==null,stop=stop,confirm={current()},open={complete->
+                    if(complete)client.openCompleteVerificationStream(remote.path,revision)
                     else client.openVerificationStream(remote.path,remote.bytes,revision)
-                stream.use{input->
-                    var last=0L
-                    NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
-                        count=received
-                        if(count-last>=4L*1024*1024){
-                            client.requireScope(remote.account)
-                            progress(count,remote.bytes)
-                            last=count
-                        }
+                }){input,complete->
+                if(complete){count=0L;progress(0L,remote.bytes)}
+                var last=0L
+                NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
+                    count=received
+                    if(count-last>=4L*1024*1024){
+                        client.requireScope(remote.account)
+                        progress(count,remote.bytes)
+                        last=count
                     }
                 }
             }

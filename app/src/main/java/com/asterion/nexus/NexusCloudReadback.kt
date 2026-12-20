@@ -32,6 +32,24 @@ internal object NexusCloudReadback {
         }
     }
 
+    /** Bound transport recovery by what has actually been exposed to the
+     * caller, not by a decoder's temporary preview size. With a one-pass
+     * destination only opening may retry: once consume is called its bytes
+     * must never be appended to, rewound, or replayed by this helper. */
+    fun <T> withExactStream(replayAfterRead:Boolean,stop:()->Boolean,confirm:()->Unit,
+                            open:(complete:Boolean)->InputStream,
+                            consume:(InputStream,complete:Boolean)->T):T {
+        if(replayAfterRead)return retryFresh(true,stop,confirm){complete->
+            open(complete).use{consume(it,complete)}
+        }
+        var whole=false
+        val stream=retryFresh(true,stop,confirm){complete->
+            whole=complete
+            open(complete)
+        }
+        return stream.use{consume(it,whole)}
+    }
+
     fun read(
         input: InputStream,
         extent: Long,

@@ -1,0 +1,137 @@
+"""Offline regression for the real Core page SQL and worker revision fence."""
+import pathlib
+import re
+import sqlite3
+import unittest
+
+RUNTIME = pathlib.Path(__file__).resolve().parents[1] / "fusion/src/main/java/com/ailm/android"
+RESOLUTION = (RUNTIME / "runtime/FusionResolutionStore.kt").read_text()
+SOURCE = (RUNTIME / "runtime/StandaloneRuntime.kt").read_text()
+STORE = (RUNTIME / "runtime/NexusArtworkCatalogStore.kt").read_text()
+ORDER = (RUNTIME / "runtime/FusionArtworkOrder.kt").read_text()
+POLICY = (RUNTIME / "runtime/AutomationSourcePolicy.kt").read_text()
+WORKER = (RUNTIME / "workers/SetupWorkers.kt").read_text()
+
+
+def capture(pattern, text):
+    return re.search(pattern, text, re.S).group(1)
+
+
+SCOPE = capture(r'val ELIGIBLE_SCOPE = """(.*?)"""', STORE)
+CURRENT = capture(r'val currentFingerprint="""(.*?)"""', ORDER).replace(
+    "$observed", capture(r'val observed="([^"]+)"', ORDER))
+JOIN = capture(r'val joins = if \(forceAll && !failedOnly\) "" else """(.*?)"""', RESOLUTION)
+JOIN = JOIN.replace("${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS}", "fusion_image_fingerprints")
+AFTER = capture(r'return "(\(i.imported_order>=\? AND.*?)"', POLICY)
+PREFIXES = re.findall(r'"([^"]+)"', capture(r'val CLOUD_PREFIXES = listOf\((.*?)\n    \)', POLICY))
+PREFIX_SQL = capture(r'"(SUBSTR\(COALESCE\(i.uri,.*?)"', POLICY)
+CLOUD = "(" + " OR ".join(PREFIX_SQL.replace("${prefix.length}", str(len(prefix))).replace("$prefix", prefix)
+                           for prefix in PREFIXES) + ")"
+PAGE = capture(r'val sql = """(.*?)"""', RESOLUTION.split("fun automationImageBatch(", 1)[1])
+PIN = capture(r'"""(SELECT i\.uri,.*?)"""', SOURCE.split("fun nexusRatingSource(", 1)[1])
+PIN = PIN.replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE).replace(
+    "${FusionArtworkOrder.currentFingerprint}", CURRENT)
+COUNT = capture(r'"(SELECT COUNT\(\*\) FROM images i \$joins.*?)"', RESOLUTION)
+PREDICATES = {
+    "pending": capture(r'else -> """(.*?)"""', RESOLUTION.split("fun eligibleAutomationRows(", 1)[1]),
+    "all": capture(r'forceAll -> "([^"]+)"', RESOLUTION),
+    "failed": capture(r'failedOnly -> "([^"]+)"', RESOLUTION),
+}
+
+
+class CoreExactOriginalTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE images(image_id INTEGER PRIMARY KEY,imported_order INTEGER,uri TEXT,size_bytes INTEGER,
+                modified_at_ms INTEGER,last_modified_ms INTEGER,scanned_at_ms INTEGER,active INTEGER,folder_uri TEXT);
+            CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY,sha256 TEXT,source_size_bytes INTEGER,
+                source_modified_ms INTEGER,updated_at_ms INTEGER);
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY,state TEXT,updated_at_ms INTEGER,
+                source_modified_at_ms INTEGER);
+            CREATE TABLE library_folders(folder_uri TEXT PRIMARY KEY,enabled INTEGER);
+        """)
+        for schema in re.findall(r'db.execSQL\("""(CREATE TABLE .*?)"""\)', STORE, re.S):
+            self.db.execute(schema)
+        self.db.execute("INSERT INTO nexus_artwork_catalog_accounts(account,authorized) VALUES('a',1)")
+        self.db.executemany("INSERT INTO images VALUES (?,15,?,4096,25,25,27,1,?)", [
+            (8, "content://com.asterion.nexus.terabox.documents/document/saved", "cloud"),
+            (9, "file:///already-checked.jpg", "local"),
+            (10, "content://com.asterion.nexus.terabox.documents/document/complete", "cloud"),
+            (11, "file:///pending.jpg", "local"),
+            (12, "content://com.openlocal.office.terabox.documents/document/donor", "cloud"),
+            (14, "file:///disabled.jpg", "disabled"),
+        ])
+        self.db.executemany(
+            "INSERT INTO nexus_artwork_catalog_bindings(image_id,account,path,remote_id,checksum) VALUES(?,'a',?,?,?)",
+            [(8, "/saved", 900, "ab" * 16), (10, "/complete", 901, "cd" * 16)])
+        self.db.executemany("INSERT INTO fusion_automation_state VALUES (?,?,27,25)",
+                            [(8, "retry_required"), (9, "retry_required"), (10, "complete")])
+        self.db.execute("INSERT INTO fusion_image_fingerprints VALUES(10,?,4096,25,27)", ("e1" * 32,))
+        self.db.execute("INSERT INTO library_folders VALUES('disabled',0)")
+        self.db.commit()
+
+    def exact(self, image_id):
+        return self.db.execute(PIN, (image_id,)).fetchone()
+
+    def deliverable(self, mode, independent=None, outage=False):
+        if outage:
+            where, args = AFTER + " AND NOT " + CLOUD, (15, 15, 15, independent)
+        else:
+            where, args = AFTER, (15, 15, 15, 7)
+            if independent is not None:
+                where, args = where + " AND (" + CLOUD + " OR " + AFTER + ")", args + (15, 15, 15, independent)
+        predicate = "(" + PREDICATES[mode] + ") AND (" + SCOPE + ")"
+        sql = PAGE.replace("$joins", "" if mode == "all" else JOIN).replace("$predicate", predicate)
+        sql = sql.replace("${selection.where}", where).replace("${FusionArtworkOrder.currentFingerprint}", CURRENT)
+        rows = self.db.execute(sql, args + (64,)).fetchall()
+        if not outage:
+            count = COUNT.replace("$joins", "" if mode == "all" else JOIN)
+            count = count.replace("$predicate", predicate).replace("$cursor", " AND " + where)
+            self.assertEqual(self.db.execute(count, args).fetchone()[0], len(rows))
+        return rows
+
+    def test_exact_page_detects_same_uri_replacement_before_native_admission(self):
+        before = self.deliverable("failed")[0]
+        self.assertEqual(before[2:], self.exact(8))
+        # Commit a new binding between the completed page read and worker pin.
+        self.db.execute("UPDATE nexus_artwork_catalog_bindings SET checksum=? WHERE image_id=8", ("ef" * 16,))
+        self.db.commit()
+        current = self.exact(8)
+        self.assertEqual(before[2:5], current[:3])  # old URI/size/time comparison would still accept
+        self.assertNotEqual(before[2:], current)
+        after = self.deliverable("failed")[0]       # the same retained cursor finds the new row
+        self.assertEqual(before[:3], after[:3])
+        self.assertEqual(after[2:], current)
+
+    def test_raced_revocation_leaves_independent_suffix_and_respects_saved_modes(self):
+        expectations = {"pending": [8, 11, 12], "all": [8, 10, 11, 12], "failed": [8]}
+        for mode, expected in expectations.items():
+            with self.subTest(mode=mode):
+                rows = self.deliverable(mode, independent=9)
+                self.assertEqual([row[0] for row in rows], expected)
+                self.assertEqual([row[0] for row in self.deliverable(mode, 9, outage=True)],
+                                 [] if mode == "failed" else [11])
+        self.db.execute("UPDATE nexus_artwork_catalog_accounts SET authorized=0 WHERE account='a'")
+        self.db.commit()
+        self.assertIsNone(self.exact(8))
+        for mode in expectations:
+            self.assertEqual([row[0] for row in self.deliverable(mode, independent=9)],
+                             [] if mode == "failed" else [11, 12])
+
+    def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
+        body = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]
+        self.assertLess(body.index("!candidate.original.matchesRevision(selected)"),
+                        body.index("runAutomationOriginal("))
+        self.assertIn('outcome["status"] == "source_identity_conflict"', body)
+        self.assertIn("!selected.matchesRevision(StandaloneRuntime.nexusRatingSource(imageId))", body)
+        retry = body.split('if (result["status"] == "catalogue_row_displaced")', 1)[1].split("val cloud", 1)[0]
+        self.assertIn("return waitForSource(outage)", retry)
+        self.assertIn("return Result.retry()", retry)
+        self.assertNotIn("saveCursor", retry)
+        self.assertNotIn("pass.advance", retry)
+
+
+if __name__ == "__main__":
+    unittest.main()
