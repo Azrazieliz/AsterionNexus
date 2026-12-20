@@ -9,7 +9,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "app/src/main/java/com/asterion/n
 def connection_guard(workspace, dialog):
     assert "val saved=access.snapshot?:return" in workspace
     assert "val firstAvailable=saved.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST" in workspace
-    assert "val canAdd=accounts.isNotEmpty()||firstAvailable" in workspace
+    assert "val canAdd=uploadSettingsAvailable&&(accounts.isNotEmpty()||firstAvailable)" in workspace
     assert "saved.firstConnection(connectOnOpen,access.retries)" in workspace
     connect, submit = workspace.split("if(addingAccount&&canAdd)ConnectNexusAccount(", 1)
     assert "if(canAdd)UnifiedButton(" in connect and "addingAccount=true" in connect
@@ -33,6 +33,24 @@ class CloudContextConnectionsTest(unittest.TestCase):
 
     def test_explicit_and_eligible_connection_owns_ephemeral_input(self):
         connection_guard(self.workspace, self.dialog)
+
+    def test_upload_metadata_loss_never_erases_browsing_or_offers_a_write(self):
+        access = (SOURCE / "NexusCloudAccess.kt").read_text()
+        strict = access.split('internal fun read():Snapshot', 1)[1].split('private fun readUploadSettings', 1)[0]
+        assert 'if(controls)readUploadSettings(entries,before)' in strict and 'optionalUpload' not in strict
+        assert 'suspend fun checked():Snapshot=NexusMetadataRead.read{read()}' in access
+        display = access.split('private suspend fun checkedForDisplay()', 1)[1]
+        assert 'FgTeraboxClient.checkedAccounts(app)' in display and 'managedSnapshot(' in display
+        assert 'val result=try{checkedForDisplay()}' in display
+        contents = self.workspace
+        assert 'access.snapshot?.accounts===directory.accounts' in contents
+        assert 'directory.accounts.filter{directory.canBrowse(it.scope,requestedScope)}' in contents
+        assert 'access.snapshot?.canBrowse(entry.account,accountScope)!=true' in contents
+        assert 'if(!uploadSettingsAvailable){addingAccount=false;openingReconnect=false}' in contents
+        assert 'if(openingReconnect&&uploadSettingsAvailable)accounts.singleOrNull{it.scope==initialReconnect}' in contents
+        assert 'confirmStop?.takeIf{uploadSettingsAvailable&&it.first==saved.publicationScope&&it.second==saved.epoch}' in contents
+        assert 'else if(accounts.isNotEmpty()){\n                        Text("Automatic saving"' in contents
+        assert 'Upload settings unavailable. You can still browse TeraBox.' in contents
 
     def test_guard_detects_unconditional_form_and_unverified_submission(self):
         for marker in ("if(addingAccount&&canAdd)ConnectNexusAccount(", "check(saved.sameDownloadSettings(before))"):

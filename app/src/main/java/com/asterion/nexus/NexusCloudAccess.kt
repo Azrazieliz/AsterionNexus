@@ -17,15 +17,16 @@ import com.ailm.android.runtime.NexusMetadataRead
 
 /** Reading the account directory is not account enrollment. Never map a
  * failed lookup to zero accounts, a default account, or an off switch.
- * The browser needs no upload preferences. Sources reads a single policy
- * snapshot; the actual operation still verifies its own live authority. */
+ * The browser needs no upload preferences. Manage may retain a separately
+ * checked browser directory, never a partial or old upload policy. */
 internal class NexusCloudAccess(private val app:Context,private val controls:Boolean){
     enum class UploadChoice { CONNECT_FIRST, CHOOSE_FOLDER, REVIEW_SOURCES }
     data class Snapshot(val accounts:List<FgTeraboxClient.Account>,
                         val publicationScope:String="",val automatic:Boolean=false,
                         val available:Set<String> = emptySet(),val epoch:Long=0L,val previousUpload:Boolean=false,
                         val uploadScopes:Map<String,String> = emptyMap()){
-        fun firstConnection(requested:Boolean,retries:Int)=epoch>0L&&requested&&retries==0&&accounts.isEmpty()&&
+        val uploadSettingsAvailable get()=epoch>0L
+        fun firstConnection(requested:Boolean,retries:Int)=uploadSettingsAvailable&&requested&&retries==0&&accounts.isEmpty()&&
             !automatic&&!previousUpload&&publicationScope.isBlank()&&available.isEmpty()&&uploadScopes.isEmpty()
         /** Only an explicit upload action on a complete, empty settings
          * snapshot can offer setup. A browser-only read has no policy. */
@@ -35,8 +36,10 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
             accounts.any{it.scope in available}->UploadChoice.CHOOSE_FOLDER
             else->UploadChoice.REVIEW_SOURCES
         }
-        fun activeFor(scope:String)=scope.isNotBlank()&&scope==publicationScope&&automatic&&
+        fun activeFor(scope:String)=uploadSettingsAvailable&&scope.isNotBlank()&&scope==publicationScope&&automatic&&
             scope in available&&accounts.any{it.scope==scope}
+        fun canBrowse(rowScope:String,selectedScope:String)=rowScope.isNotBlank()&&
+            (selectedScope.isEmpty()||rowScope==selectedScope)&&accounts.count{it.scope==rowScope}==1
         fun sameDirectory(other:Snapshot)=accounts.size==other.accounts.size&&accounts.indices.all{index->
             val old=accounts[index];val fresh=other.accounts[index]
             old.scope==fresh.scope&&old.primary==fresh.primary&&old.label==fresh.label
@@ -49,7 +52,7 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
             previousUpload==other.previousUpload&&available==other.available&&
             uploadScopes==other.uploadScopes&&sameDirectory(other)
         val attention get()=accounts.isNotEmpty()&&
-            (if(automatic)!activeFor(publicationScope)else available.isEmpty())
+            (!uploadSettingsAvailable||(if(automatic)!activeFor(publicationScope)else available.isEmpty()))
     }
 
     var snapshot by mutableStateOf<Snapshot?>(null)
@@ -60,11 +63,42 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         private set
     private var request=Any()
 
+    companion object {
+        /** A saving-settings refresh must not restart the exact folder page
+         * when the independently checked account directory is unchanged. */
+        internal fun keepDirectory(previous:Snapshot?,observed:Snapshot):Snapshot =
+            if(previous!=null&&previous.sameDirectory(observed))observed.copy(accounts=previous.accounts) else observed
+
+        private suspend fun <T> optionalUpload(read:suspend ()->T):T?=try{read()}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){null}
+
+        /** Only the management display may keep browser facts when settings
+         * fail. A different independently proved directory loses policy too. */
+        internal suspend fun managedSnapshot(epoch:suspend ()->Long,
+            browser:suspend ()->List<FgTeraboxClient.Account>,
+            upload:suspend (Snapshot,Long)->Snapshot):Snapshot {
+            val before=optionalUpload(epoch)
+            val directory=Snapshot(browser())
+            if(before==null||before<=0L)return directory
+            val checked=optionalUpload{upload(directory,before)}?:return directory
+            return when {
+                !directory.sameDirectory(checked)->Snapshot(checked.accounts)
+                checked.epoch!=before->directory
+                else->checked
+            }
+        }
+    }
+
     @androidx.annotation.WorkerThread
     internal fun read():Snapshot{
         val before=if(controls)NduSettings.policyEpoch(app)else 0L
         val entries=FgTeraboxClient.checkedAccounts(app)
-        if(!controls)return Snapshot(entries)
+        return if(controls)readUploadSettings(entries,before) else Snapshot(entries)
+    }
+
+    @androidx.annotation.WorkerThread
+    private fun readUploadSettings(entries:List<FgTeraboxClient.Account>,before:Long):Snapshot{
         val publication=NexusCloudPublication.publicationScope(app)
         val automatic=NduSettings.enabled(app)
         val saved=NduSettings.checkedUploadDirectory(app,entries.map{it.scope})
@@ -77,10 +111,23 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
     // occupy all IO workers. Only pure reads belong on the bounded pool.
     suspend fun checked():Snapshot=NexusMetadataRead.read{read()}
 
+    private suspend fun checkedForDisplay():Snapshot = if(!controls)checked() else managedSnapshot(
+        epoch={NexusMetadataRead.read{NduSettings.policyEpoch(app)}},
+        browser={NexusMetadataRead.read{FgTeraboxClient.checkedAccounts(app)}},
+        upload={directory,before->NexusMetadataRead.read{
+            val settings=readUploadSettings(directory.accounts,before)
+            val current=Snapshot(FgTeraboxClient.checkedAccounts(app))
+            if(!directory.sameDirectory(current))current else {
+                check(settings.epoch==NduSettings.policyEpoch(app))
+                settings
+            }
+        }}
+    )
+
     suspend fun refresh():Snapshot?{
         val ticket=Any()
         request=ticket
-        val result=try{checked()}
+        val result=try{checkedForDisplay()}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){
             if(request===ticket){failed=true;snapshot=null}
@@ -89,8 +136,7 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         if(request!==ticket)return null
         // Rechecking settings must not turn an unchanged directory into a
         // fresh listing request or silently disturb the current folder.
-        val prior=snapshot
-        val next=if(prior!=null&&prior.sameDirectory(result))result.copy(accounts=prior.accounts)else result
+        val next=keepDirectory(snapshot,result)
         failed=false;snapshot=next
         return next
     }

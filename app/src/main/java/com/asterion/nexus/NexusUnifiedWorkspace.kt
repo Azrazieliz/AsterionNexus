@@ -3069,7 +3069,8 @@ private fun NexusUnifiedCloud(
     val registry=remember(ctx){NexusSourceRegistry(ctx)}
     val accounts=saved.accounts
     val firstAvailable=saved.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST
-    val canAdd=accounts.isNotEmpty()||firstAvailable
+    val uploadSettingsAvailable=saved.uploadSettingsAvailable
+    val canAdd=uploadSettingsAvailable&&(accounts.isNotEmpty()||firstAvailable)
     // With one connected account, browse its actual isolated scope directly.
     // Multiple-account filtering remains available if ever configured.
     var accountScope by remember{mutableStateOf(accounts.singleOrNull()?.scope.orEmpty())}
@@ -3077,10 +3078,20 @@ private fun NexusUnifiedCloud(
     val publicationScope=saved.publicationScope
     // A settings retry is a read, not another request to enroll or connect.
     var addingAccount by remember{mutableStateOf(saved.firstConnection(connectOnOpen,access.retries))}
-    var openingReconnect by remember{mutableStateOf(connectOnOpen&&access.retries==0&&accounts.size==1)}
+    val initialReconnect=remember{accounts.singleOrNull()?.scope?.takeIf{
+        connectOnOpen&&access.retries==0&&uploadSettingsAvailable
+    }}
+    var openingReconnect by remember{mutableStateOf(initialReconnect!=null)}
     var connecting by remember{mutableStateOf(false)}
     var publicationProblem by remember{mutableStateOf(saved.attention)}
     var confirmStop by remember{mutableStateOf<Pair<String,Long>?>(null)}
+    LaunchedEffect(accounts,uploadSettingsAvailable,saved.epoch,saved.publicationScope){
+        if(!uploadSettingsAvailable){addingAccount=false;openingReconnect=false}
+        if(accounts.none{it.scope==initialReconnect})openingReconnect=false
+        confirmStop?.let{(browser,policy)->
+            if(!uploadSettingsAvailable||browser!=saved.publicationScope||policy!=saved.epoch)confirmStop=null
+        }
+    }
     suspend fun readSavingMode()=access.refresh()?.also{publicationProblem=it.attention}
     fun reread(after:(NexusCloudAccess.Snapshot)->Unit){
         if(connecting)return
@@ -3135,13 +3146,15 @@ private fun NexusUnifiedCloud(
     }
     fun refresh(explicit:Boolean=false){
         val path=folder;val current=page;val requestedScope=accountScope
-        val chosen=accounts.filter{requestedScope.isEmpty()||it.scope==requestedScope}
+        val directory=access.snapshot?:return
+        val chosen=directory.accounts.filter{directory.canBrowse(it.scope,requestedScope)}
         val token=Any()
         cloudToken=token
         listingJob?.cancel()
         rows=emptyList();selected=null;hasNextCloudPage=false
         if(chosen.isEmpty()||sourcePage!=null)return
-        fun stillSelected()=cloudToken===token&&sourcePage==null&&folder==path&&page==current&&requestedScope==accountScope
+        fun stillSelected()=cloudToken===token&&sourcePage==null&&folder==path&&page==current&&requestedScope==accountScope&&
+            access.snapshot?.accounts===directory.accounts
         listingJob=scope.launch{
             status="Reading "+NexusCloudTreeActions.literal(path)
             try{
@@ -3186,7 +3199,7 @@ private fun NexusUnifiedCloud(
         val uri=entry.uri
         if(uri==null||entry !in rows||entry.listingPage!=page||entry.folder||
             entry.path?.substringBeforeLast('/')?.ifEmpty{"/"}!=folder||
-            (accountScope.isNotEmpty()&&entry.account!=accountScope)||!FgTeraboxClient.scopeActive(ctx,entry.account)){
+            access.snapshot?.canBrowse(entry.account,accountScope)!=true||!FgTeraboxClient.scopeActive(ctx,entry.account)){
             status="This selection changed. Refresh the folder."
             return null
         }
@@ -3275,7 +3288,7 @@ private fun NexusUnifiedCloud(
                 fontSize=16.sp,modifier=Modifier.weight(1f))
             TextButton(enabled=!connecting,onClick={reread{showSources=true}}){Text("Sources")}
         }
-        if(openingReconnect)accounts.singleOrNull()?.let{current->
+        if(openingReconnect&&uploadSettingsAvailable)accounts.singleOrNull{it.scope==initialReconnect}?.let{current->
             BrowseReconnect(current,{openingReconnect=false;onReturn()}){
                 openingReconnect=false
                 reread{fresh->
@@ -3283,7 +3296,7 @@ private fun NexusUnifiedCloud(
                 }
             }
         }
-        if(selectedTree==null&&!addingAccount&&accounts.isNotEmpty()){
+        if(selectedTree==null&&!addingAccount&&uploadSettingsAvailable&&accounts.isNotEmpty()){
             val eligible=accounts.filter{accountScope.isEmpty()||it.scope==accountScope}
             BrowseReconnectAction(eligible,enabled=!connecting){previous,verified->
                 reread{fresh->
@@ -3297,7 +3310,7 @@ private fun NexusUnifiedCloud(
                 }
             }
         }
-        confirmStop?.let{(browser,policy)->
+        confirmStop?.takeIf{uploadSettingsAvailable&&it.first==saved.publicationScope&&it.second==saved.epoch}?.let{(browser,policy)->
             AlertDialog(onDismissRequest={confirmStop=null},
                 title={Text("Turn off automatic saving?")},
                 text={Text("This stops automatic saving for all accounts. Downloads may wait. One-time uploads in progress will also need fresh approval in Upload history. Completed copies and local files won’t be deleted.")},
@@ -3307,8 +3320,11 @@ private fun NexusUnifiedCloud(
                         try{
                             withContext(Dispatchers.IO){NexusCloudPublication.stopAutomatic(ctx,browser,policy)}
                             val fresh=readSavingMode()?:return@launch
-                            status=if(!fresh.automatic)"Automatic saving off. You can still upload files individually."
-                                else "Automatic saving changed again. Check Sources."
+                            status=when{
+                                !fresh.uploadSettingsAvailable->"Couldn’t confirm automatic saving. Check Sources."
+                                !fresh.automatic->"Automatic saving off. You can still upload files individually."
+                                else->"Automatic saving changed again. Check Sources."
+                            }
                         }catch(stop:CancellationException){throw stop}
                         catch(_:Exception){
                             readSavingMode()
@@ -3325,8 +3341,11 @@ private fun NexusUnifiedCloud(
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     if(canAdd)UnifiedButton(if(firstAvailable)"Connect TeraBox" else "Add TeraBox account",!connecting){
                         showSources=false;accountLabel=if(firstAvailable)"Primary" else "";addingAccount=true
-                    }else Text("Saved TeraBox access is unavailable. Refresh the account list before making changes.")
-                    if(accounts.isNotEmpty()){
+                    }else if(uploadSettingsAvailable)Text("Saved TeraBox access is unavailable. Refresh the account list before making changes.")
+                    if(!uploadSettingsAvailable){
+                        Text("Upload settings couldn’t be confirmed. No saving settings were changed.")
+                        TextButton(enabled=!connecting,onClick={reread{}}){Text("Retry upload settings")}
+                    }else if(accounts.isNotEmpty()){
                         Text("Automatic saving",fontWeight=FontWeight.Medium)
                         Text("Choosing an account turns on automatic saving and resumes eligible requests. Existing destinations stay unchanged.")
                         accounts.forEach{account->
@@ -3440,7 +3459,8 @@ private fun NexusUnifiedCloud(
                         Spacer(Modifier.height(12.dp))
                         Button(enabled=!connecting,onClick={accountLabel="Primary";addingAccount=true;status=""}){Text("Connect TeraBox")}
                     }else{
-                        Text("Saved TeraBox access unavailable",color=C_TEXT,style=MaterialTheme.typography.titleMedium)
+                        Text(if(uploadSettingsAvailable)"Saved TeraBox access unavailable" else "No saved browsing accounts",
+                            color=C_TEXT,style=MaterialTheme.typography.titleMedium)
                         Text("Your settings and pending transfers haven’t changed.",color=C_MUTED)
                         TextButton(enabled=!connecting,onClick={reread{status=""}}){Text("Refresh accounts")}
                     }
@@ -3463,8 +3483,10 @@ private fun NexusUnifiedCloud(
                 }
             }
         }
-        if(publicationProblem&&!addingAccount)Row(verticalAlignment=Alignment.CenterVertically){
-            Text("Upload setup needs attention. Browsing remains available.",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
+        if((!uploadSettingsAvailable||publicationProblem)&&!(addingAccount&&canAdd))Row(verticalAlignment=Alignment.CenterVertically){
+            Text(if(uploadSettingsAvailable)"Upload setup needs attention. Browsing remains available."
+                else if(accounts.isNotEmpty())"Upload settings unavailable. You can still browse TeraBox."
+                else "Upload settings unavailable.",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
             TextButton(enabled=!connecting,onClick={reread{showSources=true}}){Text("Retry")}
         }
         else if(!addingAccount&&selectedTree==null&&accounts.isNotEmpty()&&!saved.automatic){
@@ -3509,7 +3531,8 @@ private fun NexusUnifiedCloud(
                         if(currentCloudFile(entry)!=null)selected=entry
                     },onOpen={
                         if(entry.folder&&entry.path!=null){
-                            if(entry in rows&&entry.listingPage==page&&entryClient!=null&&FgTeraboxClient.scopeActive(ctx,entry.account)){
+                            if(entry in rows&&entry.listingPage==page&&entryClient!=null&&
+                                access.snapshot?.canBrowse(entry.account,accountScope)==true&&FgTeraboxClient.scopeActive(ctx,entry.account)){
                                 cloudHistory.add(Triple(accountScope,folder,page))
                                 accountScope=entry.account;folder=entry.path;page=1;rows=emptyList();hasNextCloudPage=false
                             }else status="This folder changed. Refresh its parent."

@@ -60,7 +60,7 @@ def check():
     assert cloud_body.count(account_form) == 1, "Connection credentials must be contextual and eligible"
     assert 'val saved=access.snapshot?:return' in cloud_body
     assert 'val firstAvailable=saved.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST' in cloud_body
-    assert 'val canAdd=accounts.isNotEmpty()||firstAvailable' in cloud_body
+    assert 'val canAdd=uploadSettingsAvailable&&(accounts.isNotEmpty()||firstAvailable)' in cloud_body
     assert 'saved.firstConnection(connectOnOpen,access.retries)' in cloud_body
     assert 'TeraBox session (ndus)' not in cloud_body
     session=(APP/"java/com/asterion/nexus/NexusBrowseSession.kt").read_text(encoding="utf-8")
@@ -123,7 +123,7 @@ def check():
     assert 'TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}' not in cloud_media
     assert 'BrowseReconnectAction(eligible,enabled=!connecting)' in cloud_body
     # Manage, reconnect and add-account are distinct owner actions.
-    reconnect=cloud_body.split('BrowseReconnectAction(eligible,enabled=!connecting)',1)[1].split('confirmStop?.let{',1)[0]
+    reconnect=cloud_body.split('BrowseReconnectAction(eligible,enabled=!connecting)',1)[1].split('confirmStop?.takeIf{',1)[0]
     assert 'NexusCloudPublication' not in reconnect and 'accountScope=verified.scope' in reconnect
     # Enrollment alone is neither destination selection nor send permission.
     enrollment=cloud_body.split(account_form,1)[1].split('if(selectedTree==null&&accounts.isNotEmpty())Row(',1)[0]
