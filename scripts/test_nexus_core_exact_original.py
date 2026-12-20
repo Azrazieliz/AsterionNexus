@@ -200,6 +200,16 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIn('if (stored == -1L) throw SQLiteException("Could not persist artwork processing outcome.")',
                       RESOLUTION)
 
+    def test_watchdog_receipt_does_not_hold_owner_control(self):
+        watchdog = WORKER.split("private suspend fun scheduleDeferredRecovery(", 1)[1].split(
+            "private suspend fun safeForeground", 1)[0]
+        self.assertIn("watchdog = enqueueRecovery(applicationContext)", watchdog)
+        self.assertLess(watchdog.index("}) return false"), watchdog.index("runInterruptible(Dispatchers.IO)"))
+        self.assertLess(watchdog.index("accepted.result.get("),
+                        watchdog.index("return StandaloneRuntime.automationRunIsCurrent(generation)"))
+        self.assertNotIn("ensureRecoveryScheduled(applicationContext)", watchdog)
+        self.assertEqual(WORKER.count("if (!scheduleDeferredRecovery(generation)) return Result.success()"), 2)
+
     def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
         body = WORKER.split("for (candidate in batch)", 1)[1].split("processed++", 1)[0]
         self.assertLess(body.index("!candidate.original.matchesRevision(selected)"),

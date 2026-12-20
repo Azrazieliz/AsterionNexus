@@ -498,7 +498,7 @@ class LibraryAutomationWorker(
             // Watchdog is independent of the active WorkManager chain. If
             // Android stops the last job and never dispatches its successor,
             // a future recovery can requeue from the durable cursor.
-            scheduleDeferredRecovery(generation)
+            if (!scheduleDeferredRecovery(generation)) return Result.success()
 
             val initial = StandaloneRuntime.automationProgress()
             val checkpoint = StandaloneRuntime.automationCheckpoint()
@@ -608,7 +608,7 @@ class LibraryAutomationWorker(
                         "Retained catalogue and image checkpoints saved; continuing incremental discovery.")
                 }
                 // Discovery must survive even a fully successful pass.
-                scheduleDeferredRecovery(generation)
+                if (!scheduleDeferredRecovery(generation)) return Result.success()
                 // A keyset cursor can miss a new or changed row behind
                 // it. Inspect ordinary eligibility independently of a forced
                 // or failed-only run. Never allocate the remaining ID set.
@@ -970,8 +970,18 @@ class LibraryAutomationWorker(
         false
     }
 
-    private fun scheduleDeferredRecovery(generation: Long) {
-        StandaloneRuntime.registerAutomationWork(generation) { ensureRecoveryScheduled(applicationContext) }
+    private suspend fun scheduleDeferredRecovery(generation: Long): Boolean {
+        var watchdog: androidx.work.Operation? = null
+        // Submit while fenced so a stale worker cannot recreate the unique
+        // recovery job after Stop. Android's receipt must not hold that fence.
+        if (!StandaloneRuntime.registerAutomationWork(generation) {
+                watchdog = enqueueRecovery(applicationContext)
+            }) return false
+        val accepted = checkNotNull(watchdog)
+        runInterruptible(Dispatchers.IO) {
+            accepted.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        return StandaloneRuntime.automationRunIsCurrent(generation)
     }
 
     /**
