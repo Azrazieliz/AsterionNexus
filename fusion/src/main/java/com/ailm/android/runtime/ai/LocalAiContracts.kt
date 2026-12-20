@@ -340,6 +340,13 @@ data class AiTaskRecord(
     }
 }
 
+/** Order of one bounded background scan; it never claims or changes a task. */
+internal data class NativeQueuePosition(
+    val priority: Int, val nextRunAtMs: Long, val createdAtMs: Long, val taskId: String,
+) {
+    constructor(task: AiTaskRecord) : this(task.priority, task.nextRunAtMs, task.createdAtMs, task.taskId)
+}
+
 /** A native timeout is a completed attempt only after the journal stamps it.
  * A pending retry or an unknown status must not borrow a completion stamp. */
 internal fun isAiTaskSettled(status: String, finishedAtMs: Long): Boolean = when (status) {

@@ -566,6 +566,9 @@ class LocalAiExecutionQueue(
         return repository.listRunnablePendingTasks(nowMs, limit)
     }
 
+    internal fun listRunnableTasks(nowMs: Long, limit: Int, after: NativeQueuePosition?): List<AiTaskRecord> =
+        repository.listRunnablePendingTasks(nowMs, limit, after)
+
     fun listDependencyStatuses(task: AiTaskRecord): Map<String, String> {
         return repository.listTaskStatuses(task.dependencyTaskIds)
     }
@@ -2363,8 +2366,10 @@ class LocalAiExecutionScheduler(
     private fun launchSchedulerLoop(): Job {
         return scope.launch {
             try {
+                var frontier: NativeQueuePosition? = null
                 while (isActive) {
                     if (ownerPaused || automationExclusive) {
+                        frontier = null
                         delay(settingsProvider().schedulerPollIntervalMs)
                         continue
                     }
@@ -2377,9 +2382,11 @@ class LocalAiExecutionScheduler(
                     }
 
                     val launchSlots = (maxConcurrentTasks - activeJobs.size).coerceAtLeast(1)
+                    val pageSize = launchSlots.coerceAtMost(32) * 4
                     val candidates = queue.listRunnableTasks(
                         nowMs = System.currentTimeMillis(),
-                        limit = launchSlots * 4,
+                        limit = pageSize,
+                        after = frontier,
                     )
 
                     var launched = 0
@@ -2430,7 +2437,12 @@ class LocalAiExecutionScheduler(
                         launched += 1
                     }
 
-                    if (launched > 0) {
+                    // A full head page can consist entirely of waiting
+                    // dependencies. Continue behind it on the next bounded
+                    // poll, then recheck priority after a start or a full scan.
+                    frontier = if (launched == 0 && candidates.size == pageSize &&
+                        !ownerPaused && !automationExclusive) NativeQueuePosition(candidates.last()) else null
+                    if (launched > 0 || frontier != null) {
                         delay(settingsProvider().schedulerPollIntervalMs)
                     } else {
                         delay(settingsProvider().schedulerIdleDelayMs)

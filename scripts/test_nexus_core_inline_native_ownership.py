@@ -41,9 +41,39 @@ class InlineOwnershipTest(unittest.TestCase):
                     payload_json,pause_requested,priority,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,1000,1,1)""",
                         (key, "ocr", status, owner, json.dumps(payload or {}), paused))
 
+    def runnable_rows(self, limit=100, after=None):
+        frame = REPO.split("internal fun listRunnablePendingTasks(", 1)[1].split("fun getTask(", 1)[0]
+        sql = extract(frame, r'val sql = """(.*?)"""')
+        page = extract(frame, r'val continuation = if .*?else """(.*?)"""') if after else ""
+        args = [1000]
+        if after:
+            priority, next_run, created, task_id = after
+            args.extend((priority, priority, next_run, next_run, created, created, task_id))
+        return self.db.execute(resolve(sql).replace("$continuation", page), (*args, limit)).fetchall()
+
     def pending(self):
-        sql = extract(REPO.split("fun listRunnablePendingTasks(", 1)[1], r'"""(.*?)"""')
-        return [r[0] for r in self.db.execute(resolve(sql), (1000, 100))]
+        return [r[0] for r in self.runnable_rows()]
+
+    def test_exact_keyset_reaches_the_ready_suffix_without_reopening_inline_tasks(self):
+        owner = OWNER["BACKGROUND"]
+        for n in range(13):
+            self.insert(f"page-{n:02}", "pending", owner)
+        self.insert("never-inline", "pending", OWNER["INLINE_ARTWORK"])
+        self.insert("later", "pending", owner)
+        self.db.execute(f"UPDATE {TABLE} SET next_run_at_ms=2000 WHERE task_id='later'")
+        self.db.execute(f"UPDATE {TABLE} SET priority=900 WHERE task_id > 'page-07'")
+        self.db.execute(f"UPDATE {TABLE} SET next_run_at_ms=100, created_at_ms=2 WHERE task_id='page-06'")
+        expected = [r[0] for r in self.runnable_rows()]
+        self.assertEqual(len(expected), 13)
+        frontier, seen = None, []
+        while rows := self.runnable_rows(4, frontier):
+            self.assertLessEqual(len(rows), 4)
+            seen.extend(r[0] for r in rows)
+            cols = {item[1]: item[0] for item in self.db.execute(f"PRAGMA table_info({TABLE})")}
+            last = rows[-1]
+            frontier = tuple(last[cols[k]] for k in ("priority", "next_run_at_ms", "created_at_ms", "task_id"))
+            self.assertLessEqual(len(seen), 13)
+        self.assertEqual(seen, expected)
 
     def recover(self):
         migration = REPO.split("private fun retainLegacyInlineOwners(", 1)[1]

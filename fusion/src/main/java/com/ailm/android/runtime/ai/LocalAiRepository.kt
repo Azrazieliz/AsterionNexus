@@ -264,17 +264,43 @@ class LocalAiRepository(
         return rows
     }
 
-    fun listRunnablePendingTasks(nowMs: Long, limit: Int = 200): List<AiTaskRecord> {
+    fun listRunnablePendingTasks(nowMs: Long, limit: Int = 200): List<AiTaskRecord> =
+        listRunnablePendingTasks(nowMs, limit, after = null)
+
+    internal fun listRunnablePendingTasks(
+        nowMs: Long, limit: Int, after: NativeQueuePosition?,
+    ): List<AiTaskRecord> {
         val rows = mutableListOf<AiTaskRecord>()
+        val continuation = if (after == null) "" else """
+            AND (priority < ? OR (priority = ? AND (
+                next_run_at_ms > ? OR (next_run_at_ms = ? AND (
+                    created_at_ms > ? OR (created_at_ms = ? AND task_id > ?)
+                ))
+            )))
+        """.trimIndent()
+        val args = buildList {
+            add(nowMs.toString())
+            if (after != null) {
+                add(after.priority.toString())
+                add(after.priority.toString())
+                add(after.nextRunAtMs.toString())
+                add(after.nextRunAtMs.toString())
+                add(after.createdAtMs.toString())
+                add(after.createdAtMs.toString())
+                add(after.taskId)
+            }
+            add(limit.toString())
+        }.toTypedArray()
         val sql = """
             SELECT *
             FROM ${LocalAiSchema.TABLE_TASK_QUEUE}
             WHERE status = 'pending' AND next_run_at_ms <= ?
               AND dispatch_owner IN (${AiTaskDispatchOwner.LEGACY},${AiTaskDispatchOwner.BACKGROUND})
-            ORDER BY priority DESC, next_run_at_ms ASC, created_at_ms ASC
+              $continuation
+            ORDER BY priority DESC, next_run_at_ms ASC, created_at_ms ASC, task_id ASC
             LIMIT ?
         """.trimIndent()
-        database.readableDatabase.rawQuery(sql, arrayOf(nowMs.toString(), limit.toString())).use { cursor ->
+        database.readableDatabase.rawQuery(sql, args).use { cursor ->
             while (cursor.moveToNext()) {
                 rows += cursorToTask(cursor)
             }
