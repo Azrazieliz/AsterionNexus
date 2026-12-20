@@ -47,14 +47,28 @@ internal object NexusCreatorResume {
         return Address(state.getString("identity"), job, producer, earlier?.let { p.digest(it) }.orEmpty())
     }
 
-    /** Navigation hint only. Do not initialize a key, read document bytes
-     * or trust a file until the owner explicitly reopens the selection. */
-    fun available(c: Context): Address? {
-        val paused = NexusIntegratedExecutables.creatorSelection(c, false) ?: return null
-        val file = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components/${paused.job}/$FILE")
+    internal fun recoveryAddress(state:JSONObject,ownsIdleLease:Boolean):Address? =
+        address(state,false) ?: if(ownsIdleLease)address(state,true) else null
+
+    private fun withSelector(c:Context,selected:Address?):Address? {
+        selected?:return null
+        val file = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components/${selected.job}/$FILE")
         val backup = File(file.path + ".bak")
-        return paused.takeIf { file.canonicalFile == file && backup.canonicalFile == backup && (file.isFile || backup.isFile) }
+        return selected.takeIf { file.canonicalFile == file && backup.canonicalFile == backup && (file.isFile || backup.isFile) }
     }
+
+    /** Navigation hint only. Do not initialize a key, read document bytes
+     * or trust a file until the owner explicitly reopens the selection. A
+     * cold screen need not wait for the background startup repair to label
+     * an idle previous execution interrupted. */
+    fun available(c: Context): Address? =
+        withSelector(c,NexusIntegratedExecutables.creatorSelection(c,false))
+            ?: NexusIntegratedExecutables.tryExistingLearningLease(c,"E09"){availableWhileLeased(c)}
+
+    /** Only for a caller already inside the genuine E09 learning lease.
+     * Reacquiring that file lock would look like another active owner. */
+    internal fun availableWhileLeased(c:Context):Address? =
+        withSelector(c,NexusIntegratedExecutables.creatorRecoverySelection(c))
 
     fun record(address: Address, request: String, refinement: String, source: Source): JSONObject {
         require(p.uuid.matches(address.identity) && p.uuid.matches(address.job))

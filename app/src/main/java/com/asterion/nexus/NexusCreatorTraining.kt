@@ -1044,7 +1044,7 @@ internal object NexusCreatorTraining {
                                     recovery: NexusCreatorResume.Recovery? = null): NexusCreatorForeground.Review =
         NexusIntegratedExecutables.learningLease(c, "E09") {
             signal.throwIfCanceled()
-            require(address == NexusCreatorResume.available(c))
+            require(address == NexusCreatorResume.availableWhileLeased(c))
             NexusCreatorDrafts(c, address.job).exclusive {
                 val route = checkNotNull(NexusFullAcquisition.route("E09"))
                 val journal = Journal(c, address.job, full = route, signal = signal)
@@ -1057,7 +1057,7 @@ internal object NexusCreatorTraining {
                     (head.previous?.let { sha(it.raw) } ?: "") == witness.checkpoint)
                 val review = existing ?: NexusCreatorForeground.resume(c, source, witness, signal, checkNotNull(recovery))
                 signal.throwIfCanceled()
-                require(address == NexusCreatorResume.available(c))
+                require(address == NexusCreatorResume.availableWhileLeased(c))
                 review
             }
         }
@@ -1078,7 +1078,7 @@ internal object NexusCreatorTraining {
             }
             if (intake is NexusCreatorForeground) intake.resuming?.let { witness ->
                 signal.throwIfCanceled()
-                require(backgroundCampaign == null && witness.address == NexusCreatorResume.available(c))
+                require(backgroundCampaign == null && witness.address == NexusCreatorResume.availableWhileLeased(c))
                 NexusCreatorDrafts(c, intake.job).exclusive {
                     val journal = Journal(c, intake.job, full = NexusFullAcquisition.route("E09"), signal = signal)
                     val (now, source) = journal.creatorSelection(witness.address)

@@ -113,6 +113,11 @@ internal object NexusIntegratedExecutables {
             }
         }finally{guard.unlock()}
     }
+    internal fun <T> tryExistingLearningLease(c:Context,profile:String,inspect:()->T):T? {
+        require(profile in profiles)
+        val file=File(c.noBackupFilesDir.canonicalFile,"nexus-integrated-executables/$profile/learning.lock")
+        return NexusExistingLearningLease.tryIdle(file,trainingLocks.getValue(profile),inspect)
+    }
     fun identity(c: Context, profile: String): String = locked(c, profile) { state(it, profile).getString("identity") }
     // AtomicFile snapshots are also readable inside an existing state lease.
     // These keys are never copied into producer package admission roots.
@@ -175,6 +180,11 @@ internal object NexusIntegratedExecutables {
     }
     internal fun creatorSelection(c: Context, running: Boolean): NexusCreatorResume.Address? =
         locked(c, "E09") { NexusCreatorResume.address(state(it, "E09"), running) }
+
+    /** Caller holds the learning lease: any remaining running marker belongs
+     * to a previous, no longer active execution of this exact identity. */
+    internal fun creatorRecoverySelection(c:Context):NexusCreatorResume.Address? =
+        locked(c,"E09"){NexusCreatorResume.recoveryAddress(state(it,"E09"),ownsIdleLease=true)}
 
     /** A navigation hint only. Unlike current(), this cannot select a revision,
      * repair its journal, or open a measured route for general production. */
@@ -1706,11 +1716,15 @@ internal object NexusIntegratedExecutables {
     }
     fun recover(c: Context) {
         initialize(c)
-        for (profile in profiles) locked(c, profile) { directory ->
-            val identity = state(directory, profile)
-            identity.optJSONObject("learning")?.takeIf { it.optString("state") == "running" }?.let {
-                it.put("state", "interrupted").put("detail", "Learning interrupted. Resume the approved originals from the last checkpoint.")
-                write(File(directory, "identity.json"), identity)
+        for (profile in profiles) tryExistingLearningLease(c,profile) {
+            // Foreground and charging runs can hold this lease while boot
+            // checks execute. An active owner must keep its running marker.
+            locked(c, profile) { directory ->
+                val identity = state(directory, profile)
+                identity.optJSONObject("learning")?.takeIf { it.optString("state") == "running" }?.let {
+                    it.put("state", "interrupted").put("detail", "Learning interrupted. Resume the approved originals from the last checkpoint.")
+                    write(File(directory, "identity.json"), identity)
+                }
             }
         }
     }
