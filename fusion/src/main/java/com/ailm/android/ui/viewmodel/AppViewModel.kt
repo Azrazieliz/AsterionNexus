@@ -1245,6 +1245,7 @@ class AppViewModel : ViewModel() {
         resumeRequested: Boolean = false,
         restartFromBeginning: Boolean = false,
         failedOnly: Boolean = false,
+        pausedOnly: Boolean = false,
     ) {
         val app = context.applicationContext
         if (!automationStartActive.compareAndSet(false, true)) return
@@ -1252,10 +1253,12 @@ class AppViewModel : ViewModel() {
         runIoAction {
             try {
                 StandaloneRuntime.initialize(app)
-                val result = AutomationAdmission.admit(
-                    app, forceAll = forceAll, failedOnly = failedOnly, restart = restartFromBeginning,
-                    resume = resumeRequested, expected = expected ?: StandaloneRuntime.automationGeneration(),
-                )
+                val generation = expected ?: StandaloneRuntime.automationGeneration()
+                val result = if (pausedOnly) AutomationAdmission.resumePaused(app, generation)
+                    else AutomationAdmission.admit(
+                        app, forceAll = forceAll, failedOnly = failedOnly, restart = restartFromBeginning,
+                        resume = resumeRequested, expected = generation,
+                    )
                 _uiState.update { it.copy(
                     errorMessage = null,
                     lastActionMessage = when (result) {
@@ -1284,12 +1287,12 @@ class AppViewModel : ViewModel() {
             val generation = StandaloneRuntime.requestAutomationPause()
             val manager = WorkManager.getInstance(appContext)
             if (!StandaloneRuntime.finishAutomationControl(generation) {
-            manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-            manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
-            val current = StandaloneRuntime.automationProgress()
-            com.ailm.android.workers.AutomationNotificationReceiver.showPausedNotification(appContext,
-                (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                (current["automation_total"] as? Number)?.toInt() ?: 0)
+                val current = StandaloneRuntime.automationProgress()
+                com.ailm.android.workers.AutomationNotificationReceiver.showPausedNotification(appContext,
+                    (current["automation_processed"] as? Number)?.toInt() ?: 0,
+                    (current["automation_total"] as? Number)?.toInt() ?: 0, generation)
+                manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
+                manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
             }) return@runIoAction
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(lastActionMessage = "Automation paused; checkpoint retained.")
@@ -1299,12 +1302,7 @@ class AppViewModel : ViewModel() {
     }
 
     fun resumeLibraryAutomation(context: Context) {
-        val appContext = context.applicationContext
-        runCatching {
-            (appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
-                .cancel(com.ailm.android.workers.AutomationNotificationReceiver.PAUSED_NOTIFICATION_ID)
-        }
-        startLibraryAutomation(context, forceAll = false, resumeRequested = true)
+        startLibraryAutomation(context, pausedOnly = true)
     }
 
     fun stopLibraryAutomation(context: Context) {
@@ -1316,12 +1314,9 @@ class AppViewModel : ViewModel() {
             val generation = StandaloneRuntime.stopAutomationRun()
             val manager = WorkManager.getInstance(appContext)
             if (!StandaloneRuntime.finishAutomationControl(generation) {
-            manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-            manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
-            runCatching {
-                (appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
-                    .cancel(com.ailm.android.workers.AutomationNotificationReceiver.PAUSED_NOTIFICATION_ID)
-            }
+                com.ailm.android.workers.AutomationNotificationReceiver.dismissPausedNotification(appContext)
+                manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
+                manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
             }) return@runIoAction
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(lastActionMessage = "Automation stopped; checkpoint retained.", errorMessage = null)

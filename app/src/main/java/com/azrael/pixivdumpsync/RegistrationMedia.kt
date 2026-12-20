@@ -39,7 +39,7 @@ internal object RegistrationMedia {
     fun mayUseModule(address:String,area:String):Boolean =
         !videoArea(area)||!pictureOnlyPublisher(address)
     fun mayRegisterWebsite(address:String,area:String):Boolean =
-        mayUseModule(address,area)&&(area!="VIDEOS"||videoWatchAddress(address))
+        !videoArea(area)||videoWatchAddress(address)
 
     private val cosplayHosts=setOf("buondua.net","buondua.com","everia.club","4khd.com",
         "4kgirl.com","kiutaku.com","cosplaytele.com")
@@ -79,31 +79,36 @@ internal object RegistrationMedia {
         val path=uri?.path.orEmpty()
         if(imageFiles.containsMatchIn(path))return true
         if(videoFiles.containsMatchIn(path))return false
-        return kind in pictureKinds||uri?.let(::pictureWebsiteModule)!=null
+        return kind in pictureKinds||uri?.let(::pictureWebsiteModule)!=null||origin?.let(::pictureWebsiteModule)!=null
     }
 
     private val pictureAreas=setOf("ARTWORK","COSPLAY","COMICS","X")
     private val videoAreas=setOf("ADULT","HENTAI","VIDEOS")
     fun videoArea(area:String):Boolean=area in videoAreas
     private val monitorAreas=videoAreas+"CREATORS"
-    fun cataloguePlacements(modules:Set<String>):Set<String> = when {
-        "ARTWORK" in modules -> modules+videoAreas
-        modules.any{it in pictureAreas} -> modules+"VIDEOS"
-        else -> modules
-    }
+    fun cataloguePlacements(modules:Set<String>):Set<String> =
+        if(modules.any{it in pictureAreas})modules+videoAreas else modules
+
+    /** Scoped shelves show their own media. A mixed all-content listing is
+     * not a video shelf; this test cannot create a route or a registration. */
+    fun catalogueResult(source:String,placement:String?,address:String,kind:String?,origin:String?,videoOnly:Boolean):Boolean =
+        if(videoOnly||placement!=null&&videoArea(placement))
+            videoWatchAddress(source)&&!pictureResult(address,kind,origin)
+        else true
+
 
     // Display placement is separate from route, receipts and scan grants.
-    // Correct only the inappropriate Video shelf; keep all other deliberate
-    // assignments. Registered picture routes also catch custom publishers
-    // without requiring their domain to be in the built-in list.
-    fun module(address:String,recipeArea:String,adapter:String,placement:String):String=when{
-        !mayUseModule(address,placement)->"ARTWORK"
-        placement!="VIDEOS"->placement
-        adapter==AdultGalleryActions.INDEX_ADAPTER->"ARTWORK"
-        recipeArea in pictureAreas&&adapter!=AdaptiveProviderActions.PENDING->recipeArea
-        else->webUri(address)?.let{uri->
-            pictureWebsiteModule(uri)?:if(imageFiles.containsMatchIn(uri.path.orEmpty()))"ARTWORK" else null
-        }?:placement
+    // Porn and Animation are video shelves too. Preserve non-video choices
+    // and existing recipes, including explicit movie attachments to mixed sites.
+    fun module(address:String,recipeArea:String,adapter:String,placement:String):String {
+        if(!videoArea(placement))return placement
+        pictureWebsiteModule(address)?.let{return it}
+        return when{
+            adapter==AdultGalleryActions.INDEX_ADAPTER->"ARTWORK"
+            recipeArea in pictureAreas&&adapter!=AdaptiveProviderActions.PENDING->recipeArea
+            webUri(address)?.let{imageFiles.containsMatchIn(it.path.orEmpty())}==true->"ARTWORK"
+            else->placement
+        }
     }
     fun mayPlace(site:IndexedSource,target:String):Boolean =
         module(site.url,site.area,site.adapter,target)==target
@@ -126,8 +131,8 @@ internal object RegistrationMedia {
             webUri(site.url)?.let{!matchesHost(it,artworkHosts)}==true
 
     fun kind(url: String, area: String): MediaKind? = when {
-        pictureOnlyPublisher(url) -> MediaKind.IMAGE
-        area in videoAreas -> MediaKind.VIDEO
+        pictureOnlyPublisher(url)||videoArea(area)&&pictureResult(url) -> MediaKind.IMAGE
+        videoArea(area) -> MediaKind.VIDEO
         else -> null // A mixed/artwork module alone is not evidence of media kind.
     }
 

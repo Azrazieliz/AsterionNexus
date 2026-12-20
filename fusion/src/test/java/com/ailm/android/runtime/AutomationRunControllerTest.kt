@@ -14,6 +14,21 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 
 class AutomationRunControllerTest {
+    @Test fun displayedControlsCannotInterruptAReplacementRun() {
+        val stored = AtomicReference(AutomationRunController.State(10L, "running", false))
+        val controller = AutomationRunController(stored::get, stored::set)
+        val paused = controller.interruptDisplayed(10L, paused = true)!!
+        val resumed = controller.begin(paused.generation)!!
+        assertNull(controller.interruptDisplayed(10L, paused = true))
+        assertNull(controller.interruptDisplayed(paused.generation, paused = false))
+        assertEquals(resumed, controller.snapshot().generation)
+        assertTrue(controller.isCurrent(resumed))
+        val stopped = controller.interruptDisplayed(resumed, paused = false)!!
+        assertEquals("stopped", stopped.status)
+        assertNull(controller.interruptDisplayed(stopped.generation, paused = true))
+        assertNull(controller.interruptDisplayed(stopped.generation, paused = false))
+    }
+
     @Test(timeout = 5_000) fun recoveryWaitsForStartAdmissionAndRechecksRegisteredWork() = runBlocking {
         val stored = AtomicReference(AutomationRunController.State(0L, "idle", false))
         val controller = AutomationRunController(stored::get, stored::set)

@@ -107,11 +107,10 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     private final Set<String> folderHasNext=new HashSet<>();
     private final Set<String> listingInProgress=new HashSet<>();
     private final Set<String> listed=new HashSet<>();
-    private final Map<String,Long> retryAfter=new HashMap<>();
+    private final Map<String,FgSafFolderGroup.Retry> retryAfter=new HashMap<>();
     // Android Files uses non-paged cursors; expose bounded continuation folders
-    // instead of silently truncating after 450 entries.
+    // instead of silently truncating after one group.
     private static final int SAF_PAGES_PER_GROUP=4;
-    private static final int SAF_MAX_VISIBLE=SAF_PAGES_PER_GROUP*100;
     // Custom queryArgs understood by AsterionCore, not by the system picker.
     public static final String PAGE_OFFSET="asterion.page.offset";
     public static final String PAGE_LIMIT="asterion.page.limit";
@@ -688,16 +687,19 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             String group=scope+"|"+folder+"#"+page;
             ArrayList<JSONObject> snapshot;
             boolean loading;
+            boolean failed;
             boolean hasNext;
             synchronized(foldersLock){
-                ArrayList<JSONObject> existing=folderRows.get(group);
-                snapshot=existing==null?new ArrayList<>():new ArrayList<>(existing);
-                loading=!listed.contains(group);
+                ArrayList<JSONObject> existing=folderRows.computeIfAbsent(group,k->new ArrayList<>());
+                snapshot=new ArrayList<>(existing);
+                boolean incomplete=!listed.contains(group);
                 hasNext=folderHasNext.contains(group);
-                long retry=retryAfter.getOrDefault(group,0L);
-                if(loading && android.os.SystemClock.elapsedRealtime()>=retry &&
-                   listingInProgress.add(group))
+                FgSafFolderGroup.Retry retry=retryAfter.get(group);
+                if(incomplete&&(retry==null||android.os.SystemClock.elapsedRealtime()>=retry.notBefore)&&
+                    listingInProgress.add(group))
                     listingWorker.execute(()->fetchChildren(selected,scope,folder,page,parentDocumentId,group));
+                loading=incomplete&&(listingInProgress.contains(group)||retry==null||retry.automatic);
+                failed=incomplete&&!loading&&retry!=null;
             }
             for(JSONObject item:snapshot){
                 String p=item.optString("path","");
@@ -708,56 +710,85 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(hasNext)addContinuation(rows,folder,page+SAF_PAGES_PER_GROUP,scopeOf(parentDocumentId));
             Bundle extras=new Bundle();
             extras.putBoolean(DocumentsContract.EXTRA_LOADING,loading);
+            if(failed)extras.putString(DocumentsContract.EXTRA_ERROR,"TeraBox folder incomplete. Reopen this folder to retry.");
             rows.setExtras(extras);
             rows.setNotificationUri(getContext().getContentResolver(),
                 DocumentsContract.buildChildDocumentsUri(AUTHORITY,parentDocumentId));
             return rows;
         }catch(Exception ex){throw unavailable(ex);}
     }
+    private void notifyPicker(Uri uri){
+        try{getContext().getContentResolver().notifyChange(uri,null);}
+        catch(RuntimeException ignored){}
+    }
+
+    // Only the same active account may notify a delayed picker observer.
+    // The observer re-queries its existing URI and grant; the timer never
+    // fetches provider data or enrolls a new account by itself.
+    private void pickerRetryWake(String group,String scope,Uri uri,FgSafFolderGroup.Retry retry){
+        if(retry==null||!retry.automatic)return;
+        long delay=Math.max(0L,retry.notBefore-android.os.SystemClock.elapsedRealtime());
+        if(!rangeWorkers[0].postDelayed(()->{
+            synchronized(foldersLock){if(retryAfter.get(group)!=retry)return;}
+            if(FgTeraboxClient.scopeActive(getContext(),scope))notifyPicker(uri);
+        },delay)){
+            synchronized(foldersLock){
+                if(retryAfter.get(group)==retry)retryAfter.put(group,
+                    new FgSafFolderGroup.Retry(retry.notBefore,retry.attempts,false));
+            }
+        }
+    }
+
+    /** Only replace with a coherent window from this one attempt. */
+    private boolean publishPickerGroup(String group,String scope,FgSafFolderGroup attempt,boolean complete){
+        ArrayList<JSONObject> existing=folderRows.get(group);
+        if(existing==null)return false; // Evicted while loading.
+        ArrayList<JSONObject> rows=attempt.visible(existing.size(),complete);
+        if(rows==null)return false;
+        folderRows.put(group,rows);
+        for(JSONObject row:rows)knownItems.put(scope+"|"+row.optString("path"),row);
+        return true;
+    }
+
     private void fetchChildren(FgTeraboxClient selected,String scope,String folder,int firstPage,String documentId,String group){
         final Uri uri=DocumentsContract.buildChildDocumentsUri(AUTHORITY,documentId);
-        boolean success=false;
+        final FgSafFolderGroup attempt=new FgSafFolderGroup(folder,FgTeraboxClient.pageSize());
         boolean continuation=false;
+        FgSafFolderGroup.Retry retry=null;
         try{
-            // Four 100-item metadata pages per group, asynchronously
-            // notifying the Android picker after every successful page.
             for(int page=firstPage;page<firstPage+SAF_PAGES_PER_GROUP;page++){
                 selected.requireScope(scope);
                 JSONArray batch=selected.listPageCached(folder,page);
+                attempt.append(batch);
                 selected.requireScope(scope);
-                synchronized(foldersLock){
-                    ArrayList<JSONObject> rows=folderRows.computeIfAbsent(group,k->new ArrayList<>());
-                    for(int i=0;i<batch.length() && rows.size()<SAF_MAX_VISIBLE;i++){
-                        JSONObject item=batch.optJSONObject(i);
-                        if(item==null)continue;
-                        String p=item.optString("path","");
-                        if(!p.startsWith("/"))continue;
-                        rows.add(item);
-                        knownItems.put(scope+"|"+p,item);
-                    }
-                }
-                getContext().getContentResolver().notifyChange(uri,null);
+                boolean published;
+                synchronized(foldersLock){published=publishPickerGroup(group,scope,attempt,false);}
+                if(published)notifyPicker(uri);
                 if(batch.length()<FgTeraboxClient.pageSize())break;
                 if(page==firstPage+SAF_PAGES_PER_GROUP-1)continuation=true;
             }
-            success=true;
-        }catch(Exception ex){
-            android.util.Log.w("FG_TERA_PROVIDER","Cloud listing deferred: "+ex.getClass().getSimpleName());
-        }finally{
+            selected.requireScope(scope);
             synchronized(foldersLock){
-                listingInProgress.remove(group);
-                if(success){
+                if(publishPickerGroup(group,scope,attempt,true)){
                     listed.add(group);
                     if(continuation)folderHasNext.add(group);
                     else folderHasNext.remove(group);
                     retryAfter.remove(group);
-                }else{
-                    listed.remove(group);
-                    retryAfter.put(group,
-                        android.os.SystemClock.elapsedRealtime()+5000L);
                 }
             }
-            getContext().getContentResolver().notifyChange(uri,null);
+        }catch(Exception ex){
+            synchronized(foldersLock){
+                if(folderRows.containsKey(group)){
+                    retry=FgSafFolderGroup.after(ex,retryAfter.get(group),
+                        android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis());
+                    retryAfter.put(group,retry);
+                }
+            }
+            android.util.Log.w("FG_TERA_PROVIDER","Cloud listing deferred: "+ex.getClass().getSimpleName());
+        }finally{
+            synchronized(foldersLock){listingInProgress.remove(group);}
+            pickerRetryWake(group,scope,uri,retry);
+            notifyPicker(uri);
         }
     }
     @Override public boolean isChildDocument(String parentDocumentId, String documentId) {

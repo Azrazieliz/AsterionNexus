@@ -48,15 +48,17 @@ internal object TeraBoxRemoteOriginals {
         hasKnownFileExtension(value.path.orEmpty()) && value.path.orEmpty().substringAfterLast('/')
             .length in 5..200
     }.getOrDefault(false)
-    fun safeName(url:String,explicit:String?=null):String {
+    fun safeName(url:String):String {
         require(verifiedPublicFileLink(url)){"Not a public original HTTPS file URL"}
-        val path=URI(url).path.orEmpty()
-        val suggested=explicit?.takeIf{value->
-            value.substringAfterLast('.').lowercase(Locale.ROOT) in extensions
-        }?:path.substringAfterLast('/')
-        val normalized=suggested.replace(Regex("""[^A-Za-z0-9._-]"""),"_")
-            .take(160)
-        return NduTeraboxClient.safeFileName(normalized)
+        // TeraBox takes the source URL and destination folder, not a local
+        // rename. The expected leaf must be the exact publisher filename.
+        val rawLeaf=URI(url).rawPath.orEmpty().substringAfterLast('/')
+        val name=URI("/"+rawLeaf).path.orEmpty().removePrefix("/")
+        require(hasKnownFileExtension(name)&&name.none{it.isISOControl()||it=='�'}&&
+            runCatching{NduTeraboxClient.safeFileName(name)==name}.getOrDefault(false)){
+            "This cloud original does not have an exact safe filename"
+        }
+        return name
     }
     fun identity(url:String):String {
         require(verifiedPublicFileLink(url)){"Remote cloud URL not eligible"}
@@ -441,6 +443,15 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     require(TeraBoxRemoteOriginals.verifiedPublicFileLink(address) &&
                         TeraBoxRemoteOriginals.identity(address)==job.id){
                         "Encrypted cloud original identity no longer matches"
+                    }
+                    // Never reinterpret the identity of an accepted or
+                    // uncertain import. Correct only a still-unsubmitted row.
+                    if(job.state=="QUEUED"){
+                        val name=TeraBoxRemoteOriginals.safeName(address)
+                        if(name!=job.filename){
+                            val revision=advanceWorker(account,job,ContentValues().apply{put("filename",name)})?:continue
+                            job=job.copy(filename=name,updatedAt=revision)
+                        }
                     }
                     var destination=job.destination
                     if(job.state=="QUEUED"&&lease!=null){

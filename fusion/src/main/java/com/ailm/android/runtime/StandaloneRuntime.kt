@@ -4049,11 +4049,6 @@ object StandaloneRuntime {
         return automationRuns.isCurrent(generation)
     }
 
-    fun beginAutomationRun(expectedGeneration: Long): Long? {
-        ensureInitialized()
-        return automationRuns.begin(expectedGeneration)
-    }
-
     suspend fun <T> withAutomationAdmission(action: suspend () -> T): T {
         ensureInitialized()
         return automationRuns.admit(action)
@@ -4124,6 +4119,13 @@ object StandaloneRuntime {
     fun stopAutomationRun(): Long {
         ensureInitialized()
         val generation = automationRuns.interrupt(paused = false).generation
+        cancelActiveAutomationInference(generation)
+        return generation
+    }
+
+    internal fun interruptDisplayedAutomation(expected: Long, paused: Boolean): Long? {
+        ensureInitialized()
+        val generation = automationRuns.interruptDisplayed(expected, paused)?.generation ?: return null
         cancelActiveAutomationInference(generation)
         return generation
     }
