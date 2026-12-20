@@ -9,6 +9,12 @@ internal object NexusCreatorRetained {
     const val PROPOSAL="owned:E09-result"
     const val CONSTRUCTION="owned:E09-construction"
     private const val METHOD="produce/knowledge-proposal"
+    const val OPEN_REVIEW="result.openCreatorProposal"
+
+    /** The focus has already resolved and matched the exact immutable
+     * receipt, project and revision. This decides presentation only. */
+    fun openReview(requested:Boolean,focused:String?,locator:String,profile:String,mime:String):Boolean =
+        requested && profile=="E09" && mime=="application/json" && focused=="m:"+locator
 
     data class Proof(val page:Int,val proposal:String,val construction:String,val namespace:String,val revision:String,
                      val operation:String,val kind:String,val resolver:String,val confirmation:String,

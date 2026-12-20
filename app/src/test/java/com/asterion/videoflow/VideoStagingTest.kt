@@ -55,6 +55,47 @@ class VideoStagingTest {
         }finally{root.deleteRecursively()}
     }
 
+    @Test fun longerLegacyPartialCannotReplaceCurrentBytesOrGraftItsSidecar(){
+        val root=Files.createTempDirectory("asterion-stage-revision-").toFile()
+        try{
+            val legacy=File(root,"cache").apply{mkdirs()}
+            val durable=File(root,"files").apply{mkdirs()}
+            val old=ByteArray(8192){1}
+            val current=ByteArray(4096){2}
+            val part="scene.mp4.part"
+            val oldTag="scene.mp4.ytdl"
+            File(legacy,part).writeBytes(old)
+            File(legacy,oldTag).writeText("earlier transport metadata")
+            File(durable,part).writeBytes(current)
+            repeat(2){
+                assertEquals(durable,VideoStaging.prepare(legacy,durable))
+                assertArrayEquals(current,File(durable,part).readBytes())
+                assertFalse(File(durable,oldTag).exists())
+                assertArrayEquals(old,File(legacy,part).readBytes())
+                assertEquals("earlier transport metadata",File(legacy,oldTag).readText())
+            }
+        }finally{root.deleteRecursively()}
+    }
+
+    @Test fun aVerifiedDuplicateStillAllowsInterruptedMigrationToFinish(){
+        val root=Files.createTempDirectory("asterion-stage-continue-").toFile()
+        try{
+            val legacy=File(root,"cache").apply{mkdirs()}
+            val durable=File(root,"files").apply{mkdirs()}
+            val bytes=ByteArray(4096){(it*19).toByte()}
+            val part="scene.webm.part"
+            val tag="scene.webm.ytdl"
+            File(legacy,part).writeBytes(bytes)
+            File(durable,part).writeBytes(bytes)
+            File(legacy,tag).writeText("verified matching metadata")
+            VideoStaging.prepare(legacy,durable)
+            assertArrayEquals(bytes,File(durable,part).readBytes())
+            assertEquals("verified matching metadata",File(durable,tag).readText())
+            assertFalse(File(legacy,part).exists())
+            assertFalse(File(legacy,tag).exists())
+        }finally{root.deleteRecursively()}
+    }
+
     @Test fun cancelDeletesOnlyExactJobStageNeverPausedOrSavedOrSibling(){
         val root=Files.createTempDirectory("asterion-cancel-stage-").toFile()
         try{

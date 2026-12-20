@@ -841,11 +841,9 @@ internal object NexusIntegratedResults {
             verify(resolve(c,uri(c,artifact)).second,artifact,signal)
             return true
         }
-        val staged=NexusWritingRetainedCapture.fullPayload(stage,extent){
-            require(Os.stat(it.path).st_nlink.toLong()==1L)
+        val staged=NexusWritingRetainedCapture.fullPayload(stage,extent,sha,signal::throwIfCanceled){
+            require(Os.lstat(it.path).st_nlink.toLong()==1L)
         }?:return false
-        val artifact=Saved(id,"E07",title,"text/plain",staged.name,extent,sha,0)
-        verify(staged,artifact,signal)
         signal.throwIfCanceled()
         publishStreamReceipt(c,pin,stage,id,staged,record,title,"text/plain",sha,record.getString("project"))
         return true

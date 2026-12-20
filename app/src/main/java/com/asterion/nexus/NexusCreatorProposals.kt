@@ -160,7 +160,8 @@ internal fun NexusCreatorProposalsUi(route:NexusMeasuredProduction.Route,project
     if(note.isNotEmpty())Text(note)
     saved?.let{ref->
         TextButton(enabled=active==null,onClick={
-            context.startActivity(NexusExecutableResultsActivity.focus(context,NexusResultIndex.media(ref)))
+            context.startActivity(NexusExecutableResultsActivity.focus(context,NexusResultIndex.media(ref))
+                .putExtra(NexusCreatorRetained.OPEN_REVIEW,true))
         }){Text("Open the saved proposal")}
     }
     if(active==null)TextButton(onClick=back){Text("Back to the original or independently routed operation")}

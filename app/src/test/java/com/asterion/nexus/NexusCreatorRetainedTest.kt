@@ -39,6 +39,18 @@ class NexusCreatorRetainedTest{
     }
     private fun proof(o:JSONObject)=checkNotNull(native.primary(o,ns,rev))
 
+    @Test fun directReviewOpensOnlyTheExactFocusedCreatorProposal() {
+        val locator="prepared-output/output-0.json"
+        fun opens(flag:Boolean,focus:String?,profile:String="E09",mime:String="application/json")=
+            native.openReview(flag,focus,locator,profile,mime)
+        assertTrue(opens(true,"m:"+locator))
+        assertFalse(opens(false,"m:"+locator))
+        assertFalse(opens(true,null))
+        assertFalse(opens(true,"m:"+locator+"-another"))
+        assertFalse(opens(true,"m:"+locator,"E08"))
+        assertFalse(opens(true,"m:"+locator,mime="application/octet-stream"))
+    }
+
     @Test fun exactProposalPageFollowsDeclaredNativeOutputRatherThanSortedObjectOrdinal(){
         for(reverse in listOf(true,false)){
             val checked=proof(output(reverse))

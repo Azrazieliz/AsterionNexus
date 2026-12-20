@@ -400,7 +400,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             this@NexusExecutableResultsActivity,file.created,android.text.format.DateUtils.FORMAT_SHOW_DATE or
                                 android.text.format.DateUtils.FORMAT_SHOW_TIME),style=MaterialTheme.typography.bodySmall)
                         Text(file.mime+" · "+NexusDownloadMeter.size(file.bytes)+" · "+file.revision.take(12),style=MaterialTheme.typography.bodySmall)
-                        NexusResultPreview(file)
+                        val opensCreator=NexusCreatorRetained.openReview(intent.getBooleanExtra(NexusCreatorRetained.OPEN_REVIEW,false),
+                            focused,file.locator,file.profile,file.mime)
+                        // The explicit action already opens the full verified record.
+                        if(!opensCreator)NexusResultPreview(file)
                         val token=remember(file){NexusResultReference.save(applicationContext,file)}
                         TextButton(enabled=!busy&&pending==null,onClick={
                             when(a){
@@ -416,7 +419,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             NexusWritingEditorialReview(file)
                         }
                         if(profile in setOf("E08","E09")&&file.mime=="application/json")NexusObservationReview(file,
-                            profile=="E08"&&focused=="m:"+file.locator&&intent.getBooleanExtra("result.openSimilarity",false))
+                            openSimilarity=profile=="E08"&&focused=="m:"+file.locator&&intent.getBooleanExtra("result.openSimilarity",false),
+                            openCreatorProposal=opensCreator)
                         Row{
                             TextButton(enabled=!busy&&pending==null,onClick={openRetained(file)}){Text(when(file.mime){
                                 "audio/wav"->"Listen"

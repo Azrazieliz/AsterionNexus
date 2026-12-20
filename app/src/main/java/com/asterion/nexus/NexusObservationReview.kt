@@ -58,12 +58,15 @@ private fun ObservationStep(label:String,previous:(()->Unit)?,next:(()->Unit)?){
 }
 
 @Composable
-internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimilarity:Boolean=false){
+internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimilarity:Boolean=false,
+                                    openCreatorProposal:Boolean=false){
     val creator=file.profile=="E09"
-    var open by rememberSaveable(file.locator,file.sha){mutableStateOf(openSimilarity)}
+    var open by rememberSaveable(file.locator,file.sha,openSimilarity,openCreatorProposal){
+        mutableStateOf(openSimilarity||openCreatorProposal)
+    }
     TextButton(onClick={open=!open}){Text(when{
         open->"Close evidence"
-        creator->"Inspect proposal and linked Knowledge"
+        creator->"Inspect proposal and linked construction"
         else->"Explore regions and Character comparisons"
     })}
     if(!open)return
@@ -77,10 +80,12 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
     var current by remember(file,attempt,page,plane,section){mutableStateOf<ReviewedRecord?>(null)}
     var failure by remember(file,attempt,page,plane,section){mutableStateOf<String?>(null)}
     DisposableEffect(signal){onDispose{signal.cancel()}}
-    LaunchedEffect(file,attempt,page,plane,section){
+    LaunchedEffect(file,attempt,page,plane,section,openCreatorProposal){
         val index=page;val channel=plane;val details=section
         try{
-            val source=pages?:readResultWindow{NexusIntegratedResults.observations(context,file,signal)}.also{pages=it}
+            val source=pages?:readResultWindow{NexusIntegratedResults.observations(context,file,signal)}
+            require(!openCreatorProposal||source.creator!=null){"The exact reviewed Creator proposal is unavailable."}
+            if(pages==null)pages=source
             current=readResultWindow{projectObservation(source,if(index<0)source.firstPage else index,creator,channel,details,signal)}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:OutOfMemoryError){failure="Not enough memory for this record. The saved original is unchanged."}
@@ -91,7 +96,13 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimila
     val shown=current
     val count=shown?.count?:pages?.count?:0
     val displayed=page.takeIf{it>=0}?:pages?.firstPage?:0
-    if(count>1)ObservationStep("Record ${displayed+1} of $count",
+    val exactCreator=pages?.creator
+    if(exactCreator!=null){
+        val proposal=displayed==exactCreator.page
+        TextButton(onClick={page=if(proposal)1-exactCreator.page else exactCreator.page}){
+            Text(if(proposal)"Inspect linked construction" else "Back to this exact proposal")
+        }
+    }else if(count>1)ObservationStep("Record ${displayed+1} of $count",
         if(displayed>0)({page=displayed-1}) else null,if(displayed+1<count)({page=displayed+1}) else null)
     when{
         error!=null->{

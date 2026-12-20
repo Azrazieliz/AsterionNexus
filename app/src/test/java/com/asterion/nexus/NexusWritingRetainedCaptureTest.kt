@@ -46,17 +46,38 @@ class NexusWritingRetainedCaptureTest {
         val stage=folder.newFolder().canonicalFile
         val output=File(stage,"output-0.txt")
         val original=p.utf8("序章\n\nFin.")
-        assertNull(protocol.fullPayload(stage,original.size.toLong()){fail("No stage payload yet")})
+        val expected=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(original))
+        assertNull(protocol.fullPayload(stage,original.size.toLong(),expected,{}){fail("No stage payload yet")})
         output.writeBytes(original.copyOf(5))
-        assertNull(protocol.fullPayload(stage,original.size.toLong()){})
+        assertNull(protocol.fullPayload(stage,original.size.toLong(),expected,{}){})
         assertArrayEquals(original.copyOf(5),output.readBytes())
         output.writeBytes(original)
-        assertEquals(output,protocol.fullPayload(stage,original.size.toLong()){})
+        assertEquals(output,protocol.fullPayload(stage,original.size.toLong(),expected,{}){})
         output.appendBytes(byteArrayOf(1))
-        assertThrows(IllegalArgumentException::class.java){protocol.fullPayload(stage,original.size.toLong()){}}
+        assertThrows(IllegalArgumentException::class.java){protocol.fullPayload(stage,original.size.toLong(),expected,{}){}}
         File(stage,"receipt.json").writeText("already sealed")
-        assertThrows(IllegalArgumentException::class.java){protocol.fullPayload(stage,original.size.toLong()+1L){}}
+        assertThrows(IllegalArgumentException::class.java){protocol.fullPayload(stage,original.size.toLong()+1L,expected,{}){}}
     }
+    @Test fun damagedFullPrivatePayloadCanRetryButCannotBecomeVisible(){
+        val stage=folder.newFolder().canonicalFile
+        val output=File(stage,"output-0.txt")
+        val original=p.utf8("序章\n\nFin.")
+        val expected=p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(original))
+        val damaged=original.clone().apply{this[lastIndex]='!'.code.toByte()}
+        output.writeBytes(damaged)
+        assertNull(protocol.fullPayload(stage,original.size.toLong(),expected,{}){})
+        assertArrayEquals(damaged,output.readBytes())
+        assertFalse(File(stage,"receipt.json").exists())
+
+        output.writeBytes(original)
+        var calls=0
+        assertThrows(IllegalStateException::class.java){
+            protocol.fullPayload(stage,original.size.toLong(),expected,{if(++calls==2)error("Stop")}){}
+        }
+        assertArrayEquals(original,output.readBytes())
+        assertEquals(output,protocol.fullPayload(stage,original.size.toLong(),expected,{}){})
+    }
+
     @Test fun exactMultilingualDocumentReadbackDoesNotReconstructOrReplaceIt(){
         val text=listOf("始まり 🌱","La suite.")
         val payload=p.utf8(text.joinToString("\n\n"))

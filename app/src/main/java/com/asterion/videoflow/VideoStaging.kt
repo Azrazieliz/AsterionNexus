@@ -3,6 +3,10 @@ package com.asterion.videoflow
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Resume bytes must not remain in Android's evictable cache directory.
@@ -63,14 +67,31 @@ internal object VideoStaging {
         if(!durable.canWrite())
             throw IOException("Durable video staging directory is not writable")
         if(legacyCache.isDirectory && legacyCache.canonicalPath!=durable.canonicalPath) {
-            for(old in legacyCache.listFiles().orEmpty().filter{it.isFile && it.length()>0L}) {
+            val oldFiles=legacyCache.listFiles().orEmpty().filter{it.isFile && it.length()>0L}
+            val duplicates=HashSet<File>()
+            // An earlier download may have resumed in this durable stage
+            // and selected different bytes. Length does not choose the
+            // current revision. On a conflict, neither replace the durable
+            // file nor graft other cache sidecars onto its current payload.
+            for(old in oldFiles){
                 val destination=File(durable,old.name)
-                if(destination.isFile && destination.length()>=old.length()){
-                    // Older migration versions left both complete copies.
-                    // Reclaim the redundant cache file only when its exact
-                    // SHA-256 equals the independently durable copy. A longer
-                    // or different resumable original is never discarded.
-                    if(sameBytes(old,destination))old.delete()
+                val existing=try{
+                    Files.readAttributes(destination.toPath(),BasicFileAttributes::class.java,NOFOLLOW_LINKS)
+                }catch(_:NoSuchFileException){null}
+                if(existing!=null){
+                    if(!existing.isRegularFile||!sameBytes(old,destination))return durable
+                    duplicates.add(old)
+                }
+            }
+            for(old in oldFiles){
+                val destination=File(durable,old.name)
+                if(old in duplicates){
+                    // The overlap preflight may have checked other files
+                    // since this one. Do not remove the cache copy if the
+                    // durable copy became unavailable or changed.
+                    if(!Files.isRegularFile(destination.toPath(),NOFOLLOW_LINKS)||!sameBytes(old,destination))
+                        throw IOException("Durable video staging changed during migration")
+                    old.delete()
                     continue
                 }
                 val temporary=File(durable,"."+old.name+".migrating")
@@ -83,15 +104,14 @@ internal object VideoStaging {
                             output.fd.sync()
                         }
                     }
-                    if(temporary.length()!=old.length())
+                    if(!sameBytes(old,temporary))
                         throw IOException("Incomplete migration of resumable video bytes")
-                    if(destination.exists() && !destination.delete())
-                        throw IOException("Unable to replace incomplete staging copy")
-                    if(!temporary.renameTo(destination))
-                        throw IOException("Unable to finalize durable staging migration")
-                    // The durable copy is verified byte-for-byte before
-                    // deleting the duplicate legacy cache payload.
-                    if(sameBytes(old,destination))old.delete()
+                    if(!Files.notExists(destination.toPath(),NOFOLLOW_LINKS))
+                        throw IOException("Durable video staging changed during migration")
+                    Files.move(temporary.toPath(),destination.toPath())
+                    // The synced, verified private copy now has its durable
+                    // name; the cache copy is redundant only at this point.
+                    old.delete()
                 } finally {
                     if(temporary.exists())temporary.delete()
                 }
