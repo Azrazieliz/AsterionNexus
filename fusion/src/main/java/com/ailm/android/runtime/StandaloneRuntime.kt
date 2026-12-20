@@ -2270,17 +2270,19 @@ object StandaloneRuntime {
             stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
         }
         val stagedRemote = sourceStage?.file
-        val digestMismatch=admission.sha256!=null && stagedRemote!=null && sourceStage?.sha256!=admission.sha256
-        if (!runCurrent() || digestMismatch) {
-            if (stagedRemote != null) cleanupPreparedRemoteImage(
-                mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
-            if(digestMismatch)return mapOf("ok" to false,"status" to "source_identity_conflict",
-                "message" to "Original fingerprint changed. Reopen metadata before analysing.")
-            return interruptedAutomationResult()
+        val digestMismatch = admission.sha256 != null && stagedRemote != null && sourceStage?.sha256 != admission.sha256
+        val sourceStillCurrent = runCurrent()
+        if ((!sourceStillCurrent || digestMismatch) && stagedRemote != null) {
+            cleanupPreparedRemoteImage(mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
         }
-        if (sourceStage != null && stagedRemote == null) {
+        if (!sourceStillCurrent) return interruptedAutomationResult()
+        if (sourceStage != null && (stagedRemote == null || digestMismatch)) {
             val provider = Uri.parse(source?.uri.orEmpty()).authority.orEmpty().ifBlank { "local_file" }
-            val errorCode = sourceStage.errorCode.ifBlank { "source_staging_failed" }
+            // The provider may prove the same remote object even though
+            // Fusion has a different saved original digest. Retain the exact
+            // row for retry instead of counting an unwritten failure.
+            val errorCode = if (digestMismatch) AutomationSourcePolicy.INTEGRITY
+                else sourceStage.errorCode.ifBlank { "source_staging_failed" }
             // A confirmed network outage says nothing about this artwork.
             // Keep the exact original pending, without inserting a bogus Review
             // decision or altering any prior recognition / approval.

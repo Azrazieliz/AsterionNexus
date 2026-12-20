@@ -120,6 +120,18 @@ class CoreExactOriginalTest(unittest.TestCase):
             self.assertEqual([row[0] for row in self.deliverable(mode, independent=9)],
                              [] if mode == "failed" else [11, 12])
 
+    def test_known_staged_digest_conflict_uses_exact_durable_integrity_hold(self):
+        frame = SOURCE.split("val digestMismatch =", 1)[1].split("val sourceReadyAt", 1)[0]
+        self.assertLess(frame.index("cleanupPreparedRemoteImage"), frame.index("commitAutomationResult(generation)"))
+        self.assertLess(frame.index("if (!sourceStillCurrent) return interruptedAutomationResult()"),
+                        frame.index("if (sourceStage != null && (stagedRemote == null || digestMismatch))"))
+        self.assertIn("if (digestMismatch) AutomationSourcePolicy.INTEGRITY", frame)
+        exact_receipt = frame.split("commitAutomationResult(generation)", 1)[1]
+        self.assertLess(exact_receipt.index("nexusRatingSource(imageId) != admission"),
+                        exact_receipt.index("resolutionStore.markAutomationState("))
+        self.assertIn('"automation_state" to "retry_required", "automation_skipped" to 1', exact_receipt)
+        self.assertNotIn('"status" to "source_identity_conflict"', frame)
+
     def test_native_handoff_cannot_reopen_or_consume_displaced_stage(self):
         workflow = SOURCE.split("val preparedBase = prepareAiPipelinePayload(", 1)[1]
         entry = workflow.split("val classifierResponse = runVisualStage", 1)[0]
