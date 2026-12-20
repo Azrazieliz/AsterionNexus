@@ -131,7 +131,8 @@ import java.io.File
 }
 
 private enum class AnimationDocument(val type:String,val suffix:String){
-    PICTURES("image/apng","apng"),MOVIE("video/quicktime","mov"),COMPATIBLE("video/mp4","mp4"),EDIT("application/json","json")
+    PICTURES("image/apng","apng"),MOVIE("video/quicktime","mov"),AVC_SOUND("video/quicktime","mov"),
+    COMPATIBLE("video/mp4","mp4"),EDIT("application/json","json")
 }
 
 /** Only an explicit owner-selected, empty destination gets a copy. No Control
@@ -170,6 +171,14 @@ private enum class AnimationDocument(val type:String,val suffix:String){
                             require(movie&&saved.take.cues.isNotEmpty())
                             val file=NexusAnimationMovie.verified(base,saved,signal)
                             copy(file,saved.record.getJSONObject("movie").getString("sha256"))
+                        }else if(selected==AnimationDocument.AVC_SOUND){
+                            require(movie&&saved.take.cues.isNotEmpty())
+                            scope.launch{if(job===signal)message="Checking the AVC picture clock and exact native soundtrack…"}
+                            NexusE04RetainedMp4.exportWithSound(app,pin,saved,signal){stage->
+                                NexusNativeOutputGrant.export(app,stage.file,stage.bytes,stage.sha256,uri,signal){step->
+                                    scope.launch{if(job===signal)message=step}
+                                }
+                            }
                         }else if(selected==AnimationDocument.COMPATIBLE){
                             scope.launch{if(job===signal)message="Encoding the exact saved picture timing…"}
                             NexusE04RetainedMp4.export(app,pin,saved,signal){stage->
@@ -203,13 +212,15 @@ private enum class AnimationDocument(val type:String,val suffix:String){
             destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 .setType(document.type)
-                .putExtra(Intent.EXTRA_TITLE,"animation-"+plan.take(10)+"."+document.suffix))
+                .putExtra(Intent.EXTRA_TITLE,"animation-"+plan.take(10)+
+                    (if(document==AnimationDocument.AVC_SOUND)"-avc" else "")+"."+document.suffix))
         }catch(_:Exception){request=null;message="No document destination available."}
     }
     val idle=enabled&&job==null&&request==null
     if(movie){
-        OutlinedButton(enabled=idle,onClick={export(AnimationDocument.MOVIE)}){Text("Export timed movie · MOV")}
-        Text("Use the timed MOV to keep the soundtrack.")
+        OutlinedButton(enabled=idle,onClick={export(AnimationDocument.MOVIE)}){Text("Export original timed movie · MOV")}
+        OutlinedButton(enabled=idle,onClick={export(AnimationDocument.AVC_SOUND)}){Text("Try AVC movie with sound · MOV")}
+        Text("Nexus copies the AVC version only if this phone can read both tracks and all pictures are opaque. The original timed movie stays unchanged.")
     }else OutlinedButton(enabled=idle,onClick={export(AnimationDocument.COMPATIBLE)}){Text("Export compatible video · MP4")}
     OutlinedButton(enabled=idle,onClick={export(AnimationDocument.PICTURES)}){Text("Export silent animation · APNG")}
     TextButton(enabled=idle,onClick={export(AnimationDocument.EDIT)}){Text("Export editable shot list · JSON")}

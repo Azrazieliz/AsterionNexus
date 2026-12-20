@@ -41,6 +41,27 @@ class OriginalFileReceiptTest {
         assertEquals(saved.size.toLong(),stopped.bytes)
         assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(stopped,0,0,1000,manual=false))
         assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(stopped,0,0,1000,manual=true))
+
+        val delayed=OriginalFileReceipt.verifyStructure(header){
+            val inaccessible=object:java.io.FilterInputStream(saved.inputStream()){
+                override fun read():Int=throw java.io.IOException("Staged read temporarily unavailable")
+                override fun read(bytes:ByteArray,offset:Int,length:Int):Int=
+                    throw java.io.IOException("Staged read temporarily unavailable")
+            }
+            ArchiveIntegrity.inspect(inaccessible,"ZIP",1)
+        }
+        assertFalse(delayed.valid)
+        assertTrue(delayed.retryRead)
+        assertEquals(saved.size.toLong(),delayed.bytes)
+        assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(delayed,0,0,1000,manual=false))
+        assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(delayed,0,0,1000,manual=true))
+        for(failure in listOf(java.util.zip.ZipException("Invalid entry CRC"),
+            java.io.EOFException("Truncated archive"))){
+            val malformed=OriginalFileReceipt.verifyStructure(header){throw failure}
+            assertFalse(malformed.valid)
+            assertFalse(malformed.retryRead)
+        }
+
         val reopened=OriginalFileReceipt.verifyStructure(header){
             assertEquals(1,ArchiveIntegrity.inspect(saved.inputStream(),"ZIP",1).images)
         }

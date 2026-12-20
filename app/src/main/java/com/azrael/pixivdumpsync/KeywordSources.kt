@@ -633,6 +633,16 @@ object KeywordSources {
         "#b_captcha, #captcha, #challenge-form, form[action*=captcha], input[name=captcha]"
     private const val PUBLIC_NO_MATCH="#b_results > .b_no, #b_results > .b_noResults"
 
+    /** A shell or a hidden empty-state template does not prove a terminal
+     * search. A visible empty notice must not conflict with cards or paging. */
+    private fun confirmedOrganicEmpty(doc:Document,step:SearchIndexStep):Boolean{
+        fun hidden(element:Element)=element.hasAttr("hidden")||
+            element.attr("aria-hidden").equals("true",true)||sponsored(element)
+        return step.finished&&doc.selectFirst(PUBLIC_ORGANIC)==null&&doc.select(PUBLIC_NO_MATCH).any{
+            !hidden(it)&&it.parents().none(::hidden)&&organicText(it).isNotBlank()
+        }
+    }
+
     internal data class GeneralWebPage(val hits:List<RankedHit>,val nextFirst:Long?,
                                        val incomplete:Boolean=false,val noMatch:Boolean=false){
         init { require(!noMatch||(hits.isEmpty()&&nextFirst==null&&!incomplete)) }
@@ -653,8 +663,7 @@ object KeywordSources {
         val step=indexStep(doc,base,query,first,30,PUBLIC_ORGANIC)
         // A 200 response, absent cards or a provider shell is not evidence
         // of a successful zero-result search. Require the index's empty state.
-        val noMatch=hits.isEmpty()&&doc.selectFirst(PUBLIC_ORGANIC)==null&&step.next==null&&
-            !step.incomplete&&doc.selectFirst(PUBLIC_NO_MATCH)!=null
+        val noMatch=hits.isEmpty()&&confirmedOrganicEmpty(doc,step)
         return GeneralWebPage(hits,step.next,step.incomplete,noMatch)
     }
 
@@ -747,7 +756,10 @@ object KeywordSources {
         return "https://www.bing.com/search?q="+URLEncoder.encode(webQuery(keyword,area),"UTF-8")+
             "&count=50&first="+first
     }
-    internal data class WebIndexPage(val hits:List<RankedHit>,val paged:Boolean,val step:SearchIndexStep?=null)
+    internal data class WebIndexPage(val hits:List<RankedHit>,val paged:Boolean,val step:SearchIndexStep?=null,
+                                    val noMatch:Boolean=false){
+        init { require(!noMatch||(hits.isEmpty()&&!paged&&step?.finished==true)) }
+    }
     internal fun videoIndexPage(html:String,keyword:String,area:VideoSearchArea,first:Long):WebIndexPage{
         val address=webIndexAddress(keyword,area,first)
         val doc=Jsoup.parse(html,address)
@@ -756,33 +768,37 @@ object KeywordSources {
         if(hits.isEmpty()&&doc.selectFirst("input[type=password]")!=null)
             throw PublicWebFailure(PublicWebProblem.SIGN_IN)
         val step=indexStep(doc,address,webQuery(keyword,area),first,50,PUBLIC_ORGANIC)
-        return WebIndexPage(hits,step.next!=null,step)
+        return WebIndexPage(hits,step.next!=null,step,hits.isEmpty()&&confirmedOrganicEmpty(doc,step))
     }
-    private fun broadWebIndex(context:Context,keyword:String,
-                              area:VideoSearchArea,first:Long):WebIndexPage{
+
+    internal fun readVideoWeb(keyword:String,area:VideoSearchArea,first:Long,
+                              fetch:(String,Boolean)->String):WebIndexPage{
         val url=webIndexAddress(keyword,area,first)
-        // Both normal and fallback requests must fit the shared route
-        // deadline, rather than letting the second request always expire.
-        val response=connection(context,url).followRedirects(false).ignoreHttpErrors(true)
-            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(12_000).execute()
-        DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX)
-        val result=videoIndexPage(response.body(),keyword,area,first)
-        if(result.hits.isNotEmpty()||result.paged)return result
-        // Bing's HTTP 200 JavaScript shell has no result cards. Retrying
-        // the first page in supported RSS format is preferable to silently
-        // reporting zero web results. Explicit later pages cannot reuse
-        // first-page RSS results and must surface an index-shape failure.
-        check(first==1L){"No parseable organic results at position "+first}
-        val rssUrl=url+"&format=rss"
-        val rss=connection(context,rssUrl).followRedirects(false).ignoreHttpErrors(true)
-            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(10_000).execute()
-        DiscoveryPageBody.checked(rss,DiscoveryPageBody.INDEX)
-        val rssHits=parseBingRss(rss.body())
-        check(rssHits.isNotEmpty()){
-            "Bing returned no parseable publisher links in HTML or RSS"
+        fun checkCancelled(){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Public video search stopped")
         }
-        return WebIndexPage(rssHits,false,SearchIndexStep(first,null,true))
+        checkCancelled()
+        val result=videoIndexPage(fetch(url,false),keyword,area,first)
+        checkCancelled()
+        if(result.noMatch||result.hits.isNotEmpty()||result.paged)return result
+        // Only a first-page shell may use the same index's RSS form.
+        // Do not turn a later page into first-page results or a false end.
+        if(first!=1L)throw PublicWebFailure(PublicWebProblem.UNREADABLE_NEXT)
+        val hits=parseBingRss(fetch(url+"&format=rss",true))
+        checkCancelled()
+        if(hits.isEmpty())throw PublicWebFailure(PublicWebProblem.UNREADABLE_FIRST)
+        return WebIndexPage(hits,false,SearchIndexStep(first,null,true))
     }
+
+    private fun broadWebIndex(context:Context,keyword:String,
+                              area:VideoSearchArea,first:Long):WebIndexPage=
+        readVideoWeb(keyword,area,first){url,rss->
+            // Both representations fit the same route deadline. No redirect
+            // or alternate publisher is followed by the fallback.
+            val response=connection(context,url).followRedirects(false).ignoreHttpErrors(true)
+                .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(if(rss)10_000 else 12_000).execute()
+            DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX).body()
+        }
 
     /** Broad web indexes must start in the FIRST search batch. The old
      * task order put them after every site (many of which had no form),

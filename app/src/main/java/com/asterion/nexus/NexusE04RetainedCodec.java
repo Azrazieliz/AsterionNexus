@@ -1,6 +1,7 @@
 package com.asterion.nexus;
 
 import android.media.MediaCodec;
+import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
@@ -8,7 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
-/** Transports an already retained silent animation through Android AVC.
+/** Transports the exact pictures of an already retained animation through Android AVC.
  * The caller owns the codecs, muxer, custody and publication. */
 final class NexusE04RetainedCodec {
     private NexusE04RetainedCodec() {}
@@ -70,11 +71,15 @@ final class NexusE04RetainedCodec {
 
     /** Reopen the result and verify exact sample inventory, frame clock and authored end. */
     static void verifyVideo(File mp4, NexusE04RetainedPictures source, Runnable check) throws IOException {
+        verifyVideo(mp4, source, false, check);
+    }
+
+    static void verifyVideo(File mp4, NexusE04RetainedPictures source, boolean sound, Runnable check) throws IOException {
         MediaExtractor extractor = new MediaExtractor();
         try {
             extractor.setDataSource(mp4.getAbsolutePath());
-            require(extractor.getTrackCount() == 1,
-                    "Silent E04 must contain exactly one video track");
+            require(extractor.getTrackCount() == (sound ? 2 : 1),
+                    "E04 output does not contain its exact requested tracks");
             int video = -1;
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 MediaFormat format = extractor.getTrackFormat(i);
@@ -86,6 +91,8 @@ final class NexusE04RetainedCodec {
                         && format.containsKey(MediaFormat.KEY_DURATION)
                         && onClock(format.getLong(MediaFormat.KEY_DURATION), source.durationUs),
                         "The encoded E04 picture size or authored end changed");
+                if(sound)require(new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)!=null,
+                        "This phone did not admit the encoded AVC format");
                 video = i;
             }
             require(video >= 0, "The encoded E04 video track is missing");

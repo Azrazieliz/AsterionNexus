@@ -16,6 +16,7 @@ import com.asterion.nexus.NexusCreatorPersonalVault.Record
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -206,6 +207,22 @@ internal object NexusCreatorPersonalPermit {
         return auth to measured.media
     }
 
+    /** This suggestion is only for authoring another lesson. It neither
+     * admits native work nor gates the reading of a saved owner approval. */
+    internal fun freshAllowanceMiB(spendable:Long):Long? {
+        if(spendable<NexusCreatorSpans.MIN_BYTES)return null
+        return (spendable shr 22).coerceIn(NexusCreatorSpans.MIN_BYTES shr 20,256L)
+    }
+
+    /** Reopening an approval with existing read access does not enroll
+     * a request. Count only retained files; new work still reserves its
+     * full authorized capacity in the foreground runner. */
+    internal fun checkSavedStorage(base:File,job:String,maximum:Long,witness:NexusCreatorResume.Witness?,
+                                   signal:CancellationSignal?=null) {
+        if(witness==null)NexusCreatorSpans.verifyRetained(base,job,maximum,signal)
+        else witness.verifyRetained(base,job,maximum,signal)
+    }
+
     fun restore(c:Context,job:String,source:NexusCreatorResume.Source,documents:List<Uri>,
                 signal:CancellationSignal,witness:NexusCreatorResume.Witness?=null,
                 recovery:NexusCreatorResume.Recovery?=null):NexusCreatorForeground.Review {
@@ -213,10 +230,8 @@ internal object NexusCreatorPersonalPermit {
         require(record.owner==source.owner && record.binding==source.binding && record.sheet==source.sheet &&
             source.documents==record.recipe.addresses)
         preflight(c,record.recipe,signal)
-        fun checkStorage() {
-            if(witness==null)NexusCreatorSpans.review(c,"E09",job,record.recipe.maximum,signal)
-            else witness.verifyRetained(c.noBackupFilesDir.canonicalFile,job,record.recipe.maximum,signal)
-        }
+        val base=c.noBackupFilesDir.canonicalFile
+        val maximum=record.recipe.maximum
         if(recovery!=null) {
             recovery.requireExact(job,source,witness)
             // Rebuild every measured input and authenticate its original
@@ -224,7 +239,10 @@ internal object NexusCreatorPersonalPermit {
             val (temporary,media)=remeasure(c,record,documents,signal,retained=false)
             val measured=NexusCreatorIntake.inspect(media,temporary)
             require(measured.job==job && measured.binding==record.binding && measured.derivative=="K06")
-            checkStorage()
+            // This branch may make picked access durable. Do not change
+            // any precondition for an unstarted lesson's explicit regrant.
+            if(witness==null)NexusCreatorSpans.review(c,"E09",job,maximum,signal)
+            else checkSavedStorage(base,job,maximum,witness,signal)
             preflight(c,record.recipe,signal)
             val current=if(witness==null)NexusCreatorResume.available(c) else NexusCreatorResume.availableWhileLeased(c)
             require(witness?.address==current)
@@ -234,7 +252,8 @@ internal object NexusCreatorPersonalPermit {
         val (approval,inputs)=reopen(c,record,documents,signal)
         val pin=NexusCreatorIntake.inspect(inputs,approval)
         require(pin.job==job && pin.binding==record.binding && pin.derivative=="K06")
-        checkStorage()
+        checkSavedStorage(base,job,maximum,witness,signal)
+        current(record.recipe)
         return NexusCreatorForeground.Review(record.owner,documents,approval,pin,witness,record)
     }
 }
