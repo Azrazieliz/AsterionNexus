@@ -11,6 +11,34 @@ internal object AutomationInferenceBudget {
         else (10_000L - imageElapsedMs.coerceAtLeast(0L)).coerceIn(0L, REQUIRED_STAGE_MS)
 }
 
+/** Core already owns the native lease during subject analysis. Its exact
+ * crop must never wait for itself in the ordinary queue. */
+internal object AutomationSubjectEmbeddingRequest {
+    fun create(
+        cropPath: String, followsCore: Boolean, generation: Long?, remainingMs: Long?,
+    ): Map<String, Any>? {
+        val cropOnly = mapOf(
+            "task_type" to "embedding_generation",
+            "stages" to listOf("embedding_generation"),
+            "path" to cropPath,
+            "image_path" to cropPath,
+            "image_uri" to cropPath,
+            "max_retries" to 0,
+        )
+        if (!followsCore) return cropOnly
+        if (generation == null || generation < 0L) return null
+        // The native pipeline has a one-second minimum. Defer rather than
+        // requesting a minimum that would overrun the remaining crop slice.
+        val timeout = remainingMs?.coerceIn(0L, 12_250L)?.minus(250L) ?: 12_000L
+        if (timeout < 1_000L) return null
+        return cropOnly + mapOf(
+            "automation_generation" to generation,
+            "direct_automation_dispatch" to true,
+            "timeout_ms" to timeout,
+        )
+    }
+}
+
 /** Execute independent enrichment separately so a later OCR timeout cannot
  * erase an already verified safety result. This runs the actual supplied
  * native pipeline; it never creates classification or recognition evidence. */

@@ -4688,8 +4688,8 @@ object StandaloneRuntime {
         checkpoint: VisualStageCheckpoint? = null,
     ): Map<String, Any> {
         val generation = (prepared["automation_generation"] as? Number)?.toLong()
-        fun runCurrent(): Boolean = !stopOnAutomationCancel ||
-            (generation != null && automationRunIsCurrent(generation))
+        fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
+            (!stopOnAutomationCancel || (generation != null && automationRunIsCurrent(generation)))
         if (!runCurrent()) return mapOf("subjects" to emptyList<Any>(),
             "subject_detection_status" to "interrupted", "subject_detection_incomplete" to true)
         val sourcePath = sequenceOf(
@@ -4947,19 +4947,16 @@ object StandaloneRuntime {
                             try {
                                 val crop = detector.crop(detection, box, cropDirectory)
                                 try {
-                                    val response = localAiManager.runPipeline(mapOf(
-                                        "task_type" to "embedding_generation",
-                                        "stages" to listOf("embedding_generation"),
-                                        "path" to crop.absolutePath,
-                                        "image_path" to crop.absolutePath,
-                                        "image_uri" to crop.absolutePath,
-                                        "max_retries" to 0,
-                                    ))
+                                    val request = if (runCurrent()) AutomationSubjectEmbeddingRequest.create(
+                                        crop.absolutePath, stopOnAutomationCancel, generation,
+                                        analysisDeadline?.let { it - SystemClock.elapsedRealtime() },
+                                    ) else null
+                                    val response = request?.let(localAiManager::runPipeline).orEmpty()
                                     val result = (response["result"] as? Map<*, *>)
                                         ?.toStringAnyMap().orEmpty()
                                     val rawVector = (result["embedding"] as? List<*>)
                                         ?.mapNotNull { (it as? Number)?.toDouble() }.orEmpty()
-                                    if (response["ok"] == true &&
+                                    if (runCurrent() && response["ok"] == true &&
                                         rawVector.size in 16..8192 &&
                                         rawVector.all(Double::isFinite)) {
                                         embeddingPasses++

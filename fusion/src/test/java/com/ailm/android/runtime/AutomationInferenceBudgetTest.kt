@@ -16,6 +16,30 @@ class AutomationInferenceBudgetTest {
         assertEquals(0L, AutomationInferenceBudget.timeoutMs("ocr", 90_000L))
     }
 
+    @Test fun coreCropUsesTheInlineRouteAndItsExactGenerationAndRemainingSlice() {
+        val path = "/stage/subject-03.jpg"
+        val stage = checkNotNull(AutomationSubjectEmbeddingRequest.create(path, true, 12L, 2_500L))
+        assertEquals(true, stage["direct_automation_dispatch"])
+        assertEquals(12L, stage["automation_generation"])
+        assertEquals(2_250L, stage["timeout_ms"])
+        assertEquals(0, stage["max_retries"])
+        for (alias in listOf("path", "image_path", "image_uri")) assertEquals(path, stage[alias])
+        assertFalse(stage.containsKey("original_uri"))
+        assertNull(AutomationSubjectEmbeddingRequest.create(path, true, 12L, 1_249L))
+        assertNull(AutomationSubjectEmbeddingRequest.create(path, true, null, 2_500L))
+        assertNull(AutomationSubjectEmbeddingRequest.create(path, true, -1L, 2_500L))
+        val stillBounded = checkNotNull(AutomationSubjectEmbeddingRequest.create(path, true, 0L, Long.MAX_VALUE))
+        assertEquals(12_000L, stillBounded["timeout_ms"])
+    }
+
+    @Test fun independentCropDoesNotBorrowCoreAuthorityOrChangeItsQueue() {
+        val stage = checkNotNull(AutomationSubjectEmbeddingRequest.create("/stage/manual.jpg", false, 12L, 0L))
+        assertEquals("embedding_generation", stage["task_type"])
+        assertFalse(stage.containsKey("direct_automation_dispatch"))
+        assertFalse(stage.containsKey("automation_generation"))
+        assertFalse(stage.containsKey("timeout_ms"))
+    }
+
     @Test fun optionalFailureDoesNotEraseRequiredNativeOutput() {
         val executed = mutableListOf<String>()
         val result = AutomationEnrichmentRunner.run(listOf("ocr", "nsfw_classification"),
