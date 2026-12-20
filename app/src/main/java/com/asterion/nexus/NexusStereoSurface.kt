@@ -23,9 +23,9 @@ internal object NexusStereoSurface {
     private fun stream(file:File)=DataOutputStream(file.outputStream().buffered(131072))
     private fun DataOutputStream.le(value:Int)=writeInt(Integer.reverseBytes(value))
 
-    private data class StagedGlb(val file:File,val sha:String)
+    internal data class StagedGlb(val file:File,val sha:String)
 
-    private class Mesh(val cols:Int,val rows:Int,val directory:File){
+    internal class Mesh(val cols:Int,val rows:Int,val directory:File){
         // Rectified subcharts visit at most 17 grid rows, left to right.
         // Only the final row can be referenced by the following strip.
         private val ids=IntArray(cols*minOf(rows,17)){-1}
@@ -33,8 +33,8 @@ internal object NexusStereoSurface {
         private var lastRow=-1
         val points=File(directory,"points")
         val faces=File(directory,"faces")
-        val min=FloatArray(3){Float.POSITIVE_INFINITY}
-        val max=FloatArray(3){Float.NEGATIVE_INFINITY}
+        private val min=FloatArray(3){Float.POSITIVE_INFINITY}
+        private val max=FloatArray(3){Float.NEGATIVE_INFINITY}
         var vertices=0
         var triangles=0
         var minimumCorrelation=1.0
@@ -64,14 +64,19 @@ internal object NexusStereoSurface {
                 for(i in 0..4){
                     val f=q.getDouble(i).toFloat()
                     require(f.isFinite())
-                    if(i<3){min[i]=minOf(min[i],f);max[i]=maxOf(max[i],f)}
-                    else require(f in 0f..1f)
+                    if(i>=3)require(f in 0f..1f)
                     block.putFloat(f)
                 }
                 minimumCorrelation=minOf(minimumCorrelation,q.getDouble(5))
                 if(ids[key]<0){
                     ids[key]=vertices++
                     point.seek(ids[key]*20L);point.write(block.array())
+                    // The accessor describes the stored floats, not later
+                    // overlapping observations that weld to this vertex.
+                    for(i in 0..2){
+                        val f=block.getFloat(i*4)
+                        min[i]=minOf(min[i],f);max[i]=maxOf(max[i],f)
+                    }
                 }else{
                     // Crops can round the same projection slightly differently.
                     // Never weld two inconsistent observations.
@@ -97,14 +102,11 @@ internal object NexusStereoSurface {
             }
         }
 
-        fun glb(texture:File,record:JSONObject,signal:CancellationSignal):StagedGlb{
-            require(points.length()==20L*vertices&&faces.length()==12L*triangles&&triangles>0)
-            val buffer=points.length()+faces.length()+texture.length()
-            val maximum=record.getLong("maximumGlbBytes")
-            require(buffer in 1..maximum&&maximum<=0xffff_ffffL)
-            val bin=(buffer+3)/4*4
+        fun glbDocument(textureBytes:Long,record:JSONObject):ByteArray{
+            require(points.length()==20L*vertices&&faces.length()==12L*triangles&&triangles>0&&textureBytes>0)
+            val buffer=points.length()+faces.length()+textureBytes
             fun extent(n:FloatArray)=n.joinToString(",","[","]")
-            val document="""{
+            return """{
               "asset":{"version":"2.0","generator":"Asterion Nexus","extras":$record},
               "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
               "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
@@ -113,11 +115,20 @@ internal object NexusStereoSurface {
               "buffers":[{"byteLength":$buffer}],
               "bufferViews":[{"buffer":0,"byteLength":${points.length()},"byteStride":20,"target":34962},
                 {"buffer":0,"byteOffset":${points.length()},"byteLength":${faces.length()},"target":34963},
-                {"buffer":0,"byteOffset":${points.length()+faces.length()},"byteLength":${texture.length()}}],
+                {"buffer":0,"byteOffset":${points.length()+faces.length()},"byteLength":${textureBytes}}],
               "accessors":[{"bufferView":0,"componentType":5126,"count":$vertices,"type":"VEC3","min":${extent(min)},"max":${extent(max)}},
                 {"bufferView":0,"byteOffset":12,"componentType":5126,"count":$vertices,"type":"VEC2"},
                 {"bufferView":1,"componentType":5125,"count":${triangles*3},"type":"SCALAR"}]
-            }""".toByteArray()
+            }""".toByteArray(Charsets.UTF_8)
+        }
+
+        fun glb(texture:File,record:JSONObject,signal:CancellationSignal):StagedGlb{
+            val textureBytes=texture.length()
+            val buffer=points.length()+faces.length()+textureBytes
+            val maximum=record.getLong("maximumGlbBytes")
+            require(buffer in 1..maximum&&maximum<=0xffff_ffffL)
+            val bin=(buffer+3)/4*4
+            val document=glbDocument(textureBytes,record)
             val length=(document.size+3)/4*4
             val total=28L+length+bin
             require(total<=maximum){"The complete GLB needs more than the chosen allowance. Raise it and resume."}
