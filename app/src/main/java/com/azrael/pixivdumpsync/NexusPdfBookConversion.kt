@@ -56,21 +56,41 @@ internal object NexusPdfBookConversion {
         val scale=minOf(200.0/72.0,4096.0/max(width,height),sqrt(12_000_000.0/(width.toDouble()*height)))
         return maxOf(1,floor(width*scale).toInt()) to maxOf(1,floor(height*scale).toInt())
     }
-    fun convert(c:Context,source:File,rawTitle:String,format:String,stop:()->Boolean):Edition{
+    /** The caller's received PDF is part of the selection. A second valid
+     * PDF with the same length must not become the source of this edition. */
+    internal fun proveInput(source:File,extent:Long,expectedSha:String?,check:()->Unit):String{
+        require(extent>0&&(expectedSha==null||expectedSha.matches(Regex("[0-9a-f]{64}"))))
+        check()
+        if(source.length()!=extent)throw IOException("PDF input extent differs from the original receipt")
+        val actual=sha(source,check)
+        if(source.length()!=extent||expectedSha!=null&&actual!=expectedSha)
+            throw IOException("PDF input differs from the original receipt")
+        return actual
+    }
+    fun convert(c:Context,source:File,rawTitle:String,format:String,extent:Long,expectedSha:String?,
+                stop:()->Boolean):Edition{
         require(format in setOf("EPUB","ZIP"))
         fun checkActive(){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("PDF conversion interrupted")}
         checkActive()
-        val extent=source.length();require(extent>0)
+        // Validation, rendering and final readback must open the same inode,
+        // not look up a mutable stage pathname a second time. PdfRenderer
+        // takes ownership of a duplicate, not our pinned descriptor.
+        return ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{held->
+            convertHeld(c,File("/proc/self/fd/"+held.fd),held,rawTitle,format,extent,expectedSha,::checkActive)
+        }
+    }
+    private fun convertHeld(c:Context,source:File,held:ParcelFileDescriptor,rawTitle:String,format:String,
+                            extent:Long,expectedSha:String?,checkActive:()->Unit):Edition{
+        val sourceSha=proveInput(source,extent,expectedSha,checkActive)
         AdaptiveFileFormat.PDF.verifyFile(source)
-        val sourceSha=sha(source,::checkActive)
         val title=rawTitle.trim().ifBlank{"PDF book"}
         val name=NduTeraboxClient.safeFileName(title).take(100).ifBlank{"PDF book"}+if(format=="EPUB")".epub" else ".zip"
         val working=NexusPdfEditionJournal.open(c,sourceSha,extent,format,title)
         fun result(hash:String)=Edition(working.edition,name,if(format=="EPUB")"application/epub+zip" else "application/vnd.comicbook+zip",
             format,hash,sourceSha,extent,working::accepted,working::close)
         try{
-            working.recoverEdition(::checkActive)?.let{return result(it)}
-            val fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)
+            working.recoverEdition(checkActive)?.let{return result(it)}
+            val fd=ParcelFileDescriptor.dup(held.fileDescriptor)
             val renderer=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
             var count=0
             var ocrUnavailable=false
@@ -80,7 +100,7 @@ internal object NexusPdfBookConversion {
                 for(index in 0 until count){
                     checkActive()
                     val number=index+1
-                    if(working.recoverPage(number,count,::checkActive)!=null)continue
+                    if(working.recoverPage(number,count,checkActive)!=null)continue
                     if(working.dir.usableSpace<512L*1024*1024)throw IOException("Insufficient PDF conversion space")
                     pdf.openPage(index).use{page->
                         val (width,height)=rasterSize(page.width,page.height)
@@ -123,13 +143,12 @@ internal object NexusPdfBookConversion {
                                 .put("sourceWidth",page.width).put("sourceHeight",page.height)
                                 .put("rasterWidth",width).put("rasterHeight",height)
                                 .put("text",org.json.JSONArray(layer.text)).put("readingOrder",layer.method)
-                                .put("reflow",layer.reflow).put("textEvidence",layer.evidence),::checkActive)
+                                .put("reflow",layer.reflow).put("textEvidence",layer.evidence),checkActive)
                         }finally{bitmap.recycle();part.delete()}
                     }
                 }
             }
-            checkActive()
-            check(source.length()==extent&&sha(source,::checkActive)==sourceSha){"PDF input changed during conversion"}
+            proveInput(source,extent,sourceSha,checkActive)
             // Completed page receipts are immutable across interrupted archive
             // assembly. Verify each once while packaging, preserving all pages.
             FileOutputStream(working.building).use{raw->
@@ -149,7 +168,7 @@ internal object NexusPdfBookConversion {
                     }
                     for(number in 1..count){
                         checkActive()
-                        val row=working.recoverPage(number,count,::checkActive)
+                        val row=working.recoverPage(number,count,checkActive)
                             ?:throw IOException("A retained PDF page needs regeneration: "+number)
                         val image=working.image(number)
                         if(working.dir.usableSpace<512L*1024*1024+image.length())throw IOException("Insufficient PDF edition assembly space")
@@ -202,7 +221,7 @@ internal object NexusPdfBookConversion {
                     if(format=="EPUB")check(zip.getEntry("OEBPS/page-"+i+".xhtml")?.size?.let{it>0}==true)
                 }
             }
-            val hash=sha(working.building,::checkActive)
+            val hash=sha(working.building,checkActive)
             working.installEdition(count,hash)
             return result(hash)
         }catch(e:Throwable){working.building.delete();working.close();throw e}

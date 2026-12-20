@@ -414,7 +414,8 @@ class MediaStoreFiles @JvmOverloads constructor(
                 if(edition!=null){
                     checkLease()
                     report("Converting verified PDF to "+edition+" · "+gallery.title.take(70))
-                    val output=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(context,file,gallery.title,edition){
+                    val output=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(context,file,gallery.title,edition,
+                        received.bytes,received.sha){
                         checkLease();false
                     }
                     try{
