@@ -38,6 +38,9 @@ class NativeRuntimeIntegration(unittest.TestCase):
             ["git", "rev-parse", "HEAD:vendor/asterion-format"], cwd=ROOT, text=True).strip())
         self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], admission.FILES_COMMIT)
         self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntimeTree"], admission.FILES_TREE)
+        self.assertEqual((contract["reviewedConsumer"]["nexusPinnedRuntime"],
+                          contract["reviewedConsumer"]["nexusPinnedRuntimeTree"]), admission.CREATOR_PAIR)
+        self.assertTrue(admission.creator_required(), "Exact current Files pin must verify the Creator Java and mapped JNI surface")
         self.assertTrue(contract["reviewedConsumer"]["readOnly"])
         self.assertIn("researchBegin", contract["methods"])
         self.assertIn("researchCheck", contract["methods"])
