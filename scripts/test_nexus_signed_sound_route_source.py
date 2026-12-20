@@ -12,10 +12,13 @@ assert 'if(pin.profile=="E06")NexusVoicePhraseEditor(this@NexusArrangementActivi
 signed = read("NexusSignedSound.kt")
 assert 'NexusSignedTaskReader.read(c,selected.pin,"E05",project,s,roles,::task)==selected' in signed
 assert 'data.getJSONArray("originals").length()==0' in signed
-assert 'integer(data,"sections")==1' in signed
-assert 'NexusSoundEstimate.sections(listOf(score),bpm,beats,bars)' in signed
-assert "NexusArrangement.run(c,producer,selected.direction,listOf(selected.score),selected.bpm,selected.beats,selected.bars" in signed
+assert 'integer(data,"sections")==score.size' in signed
+assert 'NexusSoundEstimate.sections(score,bpm,beats,bars).map{it.single()}==score' in signed
+assert "NexusArrangement.run(c,producer,selected.direction,selected.score,selected.bpm,selected.beats,selected.bars" in signed
 assert "NexusIntegratedResults.verify(file,saved,s)" in signed
+assert "info.layout.checkText(selected.direction,sections)" in signed
+assert 'put("sections",sections.size)' in read("NexusArrangement.kt")
+assert 'task.score.size' in panel
 sound = read("NexusArrangement.kt")
 assert 'record.put("signedTask",JSONObject().put("namespace",it.namespace)' in sound
 assert 'NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)' in sound
