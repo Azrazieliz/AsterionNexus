@@ -237,7 +237,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 Box{
                     TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                        if(running&&generation!=null)DropdownMenuItem(text={Text("Stop processing")},onClick={
+                        if(generation!=null&&status!=null&&AutomationStartPolicy.allowsDisplayedStop(status))
+                            DropdownMenuItem(text={Text("Stop processing")},onClick={
                             menu=false;stopConfirmGeneration=generation
                         })
                         if(!running&&!paused&&(failed>0||deferred>0))
@@ -359,7 +360,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     }
     stopConfirmGeneration?.let{expected->
         AlertDialog(onDismissRequest={stopConfirmGeneration=null},title={Text("Stop organisation?")},
-            text={Text("Completed work and saved checkpoints are retained.")},
+            text={Text("Stops scheduled checks until you resume. Completed work and checkpoints are kept.")},
             confirmButton={TextButton(onClick={
                 stopConfirmGeneration=null;vm.stopLibraryAutomation(context,expected)
             }){Text("Stop")}},

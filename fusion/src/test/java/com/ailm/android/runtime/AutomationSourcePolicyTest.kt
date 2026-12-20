@@ -9,6 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutomationSourcePolicyTest {
+    @Test fun exactCloudNeverFallsBackToGenericStorageWhenScopedReaderReturnsNull() {
+        var genericReads = 0
+        fun generic() = java.io.ByteArrayInputStream(byteArrayOf(9)).also { genericReads++ }
+        assertEquals(null, AutomationSourcePolicy.openStagingStream(true, { null }, ::generic))
+        assertEquals(7, AutomationSourcePolicy.openStagingStream(true,
+            { java.io.ByteArrayInputStream(byteArrayOf(7)) }, ::generic)?.use { it.read() })
+        assertEquals(0, genericReads)
+        assertEquals(9, AutomationSourcePolicy.openStagingStream(false, { null }, ::generic)?.use { it.read() })
+        assertEquals(1, genericReads)
+    }
+
     private val source = "content://com.asterion.nexus.terabox.documents/document/fixture"
     private val policy = AutomationSourcePolicy
 

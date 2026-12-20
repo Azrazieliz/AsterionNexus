@@ -107,6 +107,10 @@ internal object AutomationStartPolicy {
     }
 
     data class BackgroundPlan(val resetCheckpoint: Boolean, val forceAll: Boolean, val failedOnly: Boolean)
+    enum class BackgroundWake { DISCOVERY, RECOVERY }
+
+    fun backgroundAllowed(status: String, ownerPaused: Boolean): Boolean =
+        !ownerPaused && status !in setOf("pausing", "stopped")
 
     /**
      * A completed attempt is not a permanent stop: new originals and previously
@@ -114,8 +118,9 @@ internal object AutomationStartPolicy {
      * Only an explicit control action disables automatic admission. Legacy
      * resource deferrals used "paused" without setting the owner-pause flag.
      */
-    fun backgroundPlan(status: String, ownerPaused: Boolean, checkpoint: Map<String, Any>): BackgroundPlan? {
-        if (ownerPaused || status in setOf("pausing", "stopped")) return null
+    fun backgroundPlan(status: String, ownerPaused: Boolean, checkpoint: Map<String, Any>,
+                       wake: BackgroundWake = BackgroundWake.DISCOVERY): BackgroundPlan? {
+        if (!backgroundAllowed(status, ownerPaused)) return null
         return when {
             retainsExistingPage(status) ->
                 if (!savedPageScope(checkpoint)) null else BackgroundPlan(
@@ -123,7 +128,7 @@ internal object AutomationStartPolicy {
                     forceAll = checkpoint["force_all"] == true,
                     failedOnly = checkpoint["failed_only"] == true,
                 )
-            status == "idle" || status in discoveryAfterPass ->
+            wake == BackgroundWake.DISCOVERY && (status == "idle" || status in discoveryAfterPass) ->
                 BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)
             else -> null
         }

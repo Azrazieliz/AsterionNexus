@@ -2339,7 +2339,8 @@ object StandaloneRuntime {
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
         // not prove that the catalog's original content:// URI was usable.
         val sourceStage = source?.takeIf { requiresAiStaging(it.uri) }?.let { record ->
-            stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
+            stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L,
+                requireExactCloud = admission.account != null)
         }
         val stagedRemote = sourceStage?.file
         val digestMismatch = admission.sha256 != null && stagedRemote != null && sourceStage?.sha256 != admission.sha256
@@ -2374,32 +2375,10 @@ object StandaloneRuntime {
                 "message" to if (errorCode == AutomationSourcePolicy.COOLDOWN)
                     "TeraBox asked us to wait before reading the original. No analysis was performed."
                     else "TeraBox is unavailable. The original remains pending.")
-            val message = if (errorCode == AutomationSourcePolicy.INTEGRITY)
-                "The original did not match its saved fingerprint. No analysis or move was performed."
-            else "Image source unavailable (provider=$provider, code=$errorCode). " +
-                "Original retained for retry; no inference or organization attempted."
-            val stored = commitOwnedResult {
-                database.writableDatabase.transaction(exclusive = false) {
-                    if (nexusRatingSource(imageId) != admission) return@transaction false
-                    resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
-                        ReviewProcessing.revision(imageId,admission),emptySet(),
-                        mapOf("source_open" to ReviewProcessing.stage(errorCode)),
-                        if (errorCode == AutomationSourcePolicy.INTEGRITY) message else "Original unavailable for analysis."))
-                    resolutionStore.markAutomationState(
-                        imageId = imageId, state = "retry_required",
-                        pipelineComplete = false, organizationComplete = false,
-                        needsReview = true, lastError = message,
-                    )
-                    true
-                }
-            } ?: return interruptedAutomationResult()
-            if (!stored) return automationFingerprintSourceChanged()
-            return mapOf(
-                "ok" to false, "status" to "retry_required", "message" to message,
-                "automation_state" to "retry_required", "automation_skipped" to 1,
-                "automation_stage_failures" to 0,
-                "source_provider" to provider, "source_failure_code" to errorCode,
-            )
+            if (errorCode == "interrupted") return interruptedAutomationResult()
+            return commitOwnedResult {
+                recordAutomationSourceUnavailable(imageId, admission, provider, errorCode)
+            } ?: interruptedAutomationResult()
         }
         val sourceReadyAt = SystemClock.elapsedRealtime()
         val stagedPayload = if (stagedRemote != null) {
@@ -3109,6 +3088,33 @@ object StandaloneRuntime {
             "automation_state" to "retry_required", "automation_skipped" to 1,
             "message" to "Source changed during fingerprint validation; previous evidence retained.")
 
+    /** Commit a problem with this exact original under the caller’s analysis
+     * fence. No failed read is recognition evidence or a filing action. */
+    private fun recordAutomationSourceUnavailable(
+        imageId: Int, expected: NexusRatingSource, provider: String, errorCode: String,
+    ): Map<String, Any> = database.writableDatabase.transaction(exclusive = false) {
+        if (nexusRatingSource(imageId) != expected || nexusArtworkCatalogStore().hasSourceConflict(imageId))
+            return@transaction automationFingerprintSourceChanged()
+        val message = when (errorCode) {
+            AutomationSourcePolicy.INTEGRITY ->
+                "The original did not match its saved fingerprint. No analysis or move was performed."
+            "exact_cloud_original_unavailable" ->
+                "This original has no available account-verified stream. Restore access to the saved account."
+            else -> "Original unavailable for analysis. Kept for retry."
+        }
+        resolutionStore.recordProcessing(imageId, ReviewProcessing.Attempt("source_unavailable",
+            ReviewProcessing.revision(imageId, expected), emptySet(),
+            mapOf("source_open" to ReviewProcessing.stage(errorCode)), message))
+        resolutionStore.markAutomationState(
+            imageId = imageId, state = "retry_required", pipelineComplete = false,
+            organizationComplete = false, needsReview = true, lastError = message,
+        )
+        mapOf("ok" to false, "status" to "retry_required", "message" to message,
+            "automation_state" to "retry_required", "automation_skipped" to 1,
+            "automation_stage_failures" to 0,
+            "source_provider" to provider, "source_failure_code" to errorCode)
+    }
+
     private fun applyAutomationImageInspection(
         imageId: Int,
         record: LocalRepository.ImageRecord,
@@ -3337,19 +3343,27 @@ object StandaloneRuntime {
             }
             current()
             val staged = if (requiresAiStaging(admission.uri))
-                stageAiImageSource(imageId,admission.uri,record.filename,admission.bytes ?: 0L) else null
+                stageAiImageSource(imageId,admission.uri,record.filename,admission.bytes ?: 0L,
+                    requireExactCloud = admission.account != null) else null
             temporary = staged?.file
             current()
-            if (staged != null && temporary == null) {
+            val digestMismatch = admission.sha256 != null && temporary != null && staged?.sha256 != admission.sha256
+            if (staged != null && (temporary == null || digestMismatch)) {
                 val provider = Uri.parse(admission.uri).authority.orEmpty().ifBlank { "local_file" }
-                if (staged.errorCode == AutomationSourcePolicy.STAGING_STORAGE)
+                val errorCode = if (digestMismatch) AutomationSourcePolicy.INTEGRITY
+                    else staged.errorCode.ifBlank { "source_staging_failed" }
+                if (errorCode == "interrupted") return interruptedAutomationResult()
+                if (errorCode == AutomationSourcePolicy.STAGING_STORAGE)
                     return mapOf("ok" to false, "status" to AutomationSourcePolicy.STAGING_STORAGE,
                         "message" to "Waiting for storage for the same selected original.")
-                if (AutomationSourcePolicy.unavailable(staged.errorCode))
+                if (AutomationSourcePolicy.unavailable(errorCode))
                     return mapOf("ok" to false, "status" to "source_offline",
-                        "source_failure_code" to staged.errorCode, "source_provider" to provider,
+                        "source_failure_code" to errorCode, "source_provider" to provider,
                         "source_retry_at_ms" to staged.retryAtMs, "automation_skipped" to 1)
-                return automationFingerprintSourceChanged()
+                return withOwnerArtworkAnalysis(ref,generation) {
+                    if (Thread.currentThread().isInterrupted || signal.isCanceled) interruptedAutomationResult()
+                    else recordAutomationSourceUnavailable(imageId,admission,provider,errorCode)
+                } ?: interruptedAutomationResult()
             }
 
             val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256) {
@@ -4646,6 +4660,16 @@ object StandaloneRuntime {
     fun automationPauseRequested(): Boolean {
         ensureInitialized()
         return automationRuns.snapshot().paused
+    }
+
+    /** Boot and background requests do not need to open the Library merely
+     * to observe a persisted owner Pause or Stop. Admission rechecks later. */
+    internal fun automationBackgroundAllowed(context: Context): Boolean {
+        val saved = context.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
+        return AutomationStartPolicy.backgroundAllowed(
+            (saved[AUTOMATION_STATUS_KEY] as? String).orEmpty().ifBlank { "idle" },
+            saved[AUTOMATION_PAUSE_REQUESTED_KEY] == true,
+        )
     }
 
     fun repairLegacyIncompleteAutomationStates(): Int {
@@ -8547,6 +8571,7 @@ object StandaloneRuntime {
         sourceUri: String,
         filename: String,
         expectedBytes:Long=0L,
+        requireExactCloud: Boolean = false,
     ): AiSourceStage {
         val extension = filename.substringAfterLast('.', "").lowercase().take(10)
             .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }.orEmpty()
@@ -8570,11 +8595,14 @@ object StandaloneRuntime {
             if (available > 0 && expectedBytes > 0 && expectedBytes > available - reserve)
                 return failed(AutomationSourcePolicy.STAGING_STORAGE)
             val digest = MessageDigest.getInstance("SHA-256")
-            val sourceStream = if (parsed.scheme.isNullOrBlank()) {
+            val scopedOriginal = requireExactCloud || isRemoteAiSource(sourceUri) || AutomationSourcePolicy.isCloud(sourceUri)
+            val sourceStream = if (!scopedOriginal && parsed.scheme.isNullOrBlank()) {
                 File(sourceUri).inputStream()
             } else {
-                nexusOriginalReader?.invoke(imageId, parsed) ?: storageProvider.openInputStream(sourceUri)
-            } ?: return failed("provider_returned_no_stream")
+                AutomationSourcePolicy.openStagingStream(scopedOriginal,
+                    scoped = { nexusOriginalReader?.invoke(imageId, parsed) },
+                    unscoped = { storageProvider.openInputStream(sourceUri) })
+            } ?: return failed(if (scopedOriginal) "exact_cloud_original_unavailable" else "provider_returned_no_stream")
             sourceStream.use { input ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)

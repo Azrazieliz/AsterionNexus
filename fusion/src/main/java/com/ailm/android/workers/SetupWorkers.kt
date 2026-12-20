@@ -7,6 +7,7 @@ import android.content.Intent
 import com.ailm.android.MainActivity
 import kotlin.concurrent.thread
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -115,6 +116,7 @@ class AutomationNotificationReceiver : BroadcastReceiver() {
                         // cancellations while fenced, without waiting here.
                         manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                         manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
+                        manager.cancelUniqueWork(LibraryAutomationWorker.DAILY_DISCOVERY_WORK_NAME)
                     }
                 }
             } catch (error: Exception) {
@@ -287,18 +289,16 @@ class CharacterSheetIndexWorker(
 }
 
 
-/**
- * Low-frequency recovery for images intentionally deferred after a complete
- * pass. Only pending/retry-required images are retried; analyzed artwork and
- * the immutable Canonical Knowledge are never reset. Never resumes an
- * explicitly paused/stopped run.
- */
+/** Admit a daily/startup/delta discovery or restore an existing exact pass.
+ * This worker never analyzes originals itself or overrides owner Pause/Stop. */
 class AutomationRecoveryWorker(
     appContext: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
+            if (!StandaloneRuntime.automationBackgroundAllowed(applicationContext))
+                return@withContext Result.success()
             StandaloneRuntime.initialize(applicationContext)
             val wakeInput = inputData.keyValueMap
             if (LibraryAutomationWorker.CONTINUATION_GENERATION in wakeInput) {
@@ -325,9 +325,13 @@ class AutomationRecoveryWorker(
                 val wake = LibraryAutomationWorker.resumeVerifiedModelDependency(applicationContext, hold)
                 return@withContext if (wake == AutomationAdmission.Outcome.ACTIVE) Result.retry() else Result.success()
             }
-            val outcome = AutomationAdmission.admit(applicationContext, automatic = true)
-            if (outcome == AutomationAdmission.Outcome.ACTIVE &&
-                inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY, false))
+            val delta = inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY, false)
+            val discovery = delta || inputData.getBoolean(LibraryAutomationWorker.DISCOVERY_KEY, false)
+            // Blank input is also used by existing installed watchdogs.
+            val wake = if (discovery) AutomationStartPolicy.BackgroundWake.DISCOVERY
+                else AutomationStartPolicy.BackgroundWake.RECOVERY
+            val outcome = AutomationAdmission.admit(applicationContext, backgroundWake = wake)
+            if (outcome == AutomationAdmission.Outcome.ACTIVE && delta)
                 Result.retry() else Result.success()
         } catch (e: CancellationException) {
             throw e
@@ -1085,6 +1089,18 @@ class LibraryAutomationWorker(
             )
         }
 
+        // A healthy Library receives a daily discovery, not a rescan
+        // every 15 minutes. KEEP preserves Android's existing due time.
+        internal fun enqueueDailyDiscovery(context: Context): androidx.work.Operation {
+            val request = PeriodicWorkRequestBuilder<AutomationRecoveryWorker>(1L, TimeUnit.DAYS)
+                .setInputData(workDataOf(DISCOVERY_KEY to true))
+                .setInitialDelay(1L, TimeUnit.DAYS)
+                .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
+            return WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                DAILY_DISCOVERY_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request,
+            )
+        }
+
         /** Headless boot registration needs no artwork database startup. */
         fun ensureAutomaticDiscovery(context: Context) {
             ensureAutomaticDiscovery(context) { enqueue -> enqueue() }
@@ -1095,8 +1111,13 @@ class LibraryAutomationWorker(
         fun ensureAutomaticDiscovery(
             context: Context, submit: (() -> androidx.work.Operation) -> androidx.work.Operation?,
         ): Boolean {
+            if (!StandaloneRuntime.automationBackgroundAllowed(context)) return true
             val watchdog = submit { enqueueRecovery(context) } ?: return false
-            watchdog.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
+            watchdog.result.get(5L, TimeUnit.SECONDS)
+            if (!StandaloneRuntime.automationBackgroundAllowed(context)) return true
+            val daily = submit { enqueueDailyDiscovery(context) } ?: return false
+            daily.result.get(5L, TimeUnit.SECONDS)
+            if (!StandaloneRuntime.automationBackgroundAllowed(context)) return true
             val discovery = submit { enqueueDiscovery(context) } ?: return false
             discovery.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
             return true
@@ -1122,11 +1143,13 @@ class LibraryAutomationWorker(
                     }) return false
                 return current
             }
-            return submit { enqueueRecovery(context) } && submit { enqueueDiscovery(context) }
+            return submit { enqueueRecovery(context) } && submit { enqueueDailyDiscovery(context) } &&
+                submit { enqueueDiscovery(context) }
         }
 
         private fun enqueueDiscovery(context: Context): androidx.work.Operation {
             val request = OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
+                .setInputData(workDataOf(DISCOVERY_KEY to true))
                 .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build()
             return WorkManager.getInstance(context).enqueueUniqueWork(
                 DISCOVERY_WORK_NAME, ExistingWorkPolicy.KEEP, request,
@@ -1215,6 +1238,8 @@ class LibraryAutomationWorker(
         private val automationExecutionGate = Mutex()
         const val UNIQUE_WORK_NAME = "asterion_library_automation"
         const val RECOVERY_WORK_NAME = "asterion_library_automation_deferred_recovery"
+        internal const val DISCOVERY_KEY = "core_discovery"
+        internal const val DAILY_DISCOVERY_WORK_NAME = "asterion_core_daily_library_discovery"
         const val FORCE_ALL_KEY = "force_all"
         const val GENERATION_KEY = "automation_generation"
         private const val CHANNEL_ID = "asterion_automation"

@@ -43,6 +43,12 @@ internal object AutomationSourcePolicy {
         }
     }
 
+    /** A cloud account binding cannot be supplied by an unscoped SAF
+     * stream, even if its location and reported size happen to match. */
+    fun openStagingStream(requireScope: Boolean, scoped: () -> java.io.InputStream?,
+                          unscoped: () -> java.io.InputStream?): java.io.InputStream? =
+        if (requireScope) scoped() else scoped() ?: unscoped()
+
     data class TransportProblem(val code: String, val retryAtMs: Long = 0L)
 
     fun transportFailure(uri: String, error: Throwable): String? = transportProblem(uri, error)?.code

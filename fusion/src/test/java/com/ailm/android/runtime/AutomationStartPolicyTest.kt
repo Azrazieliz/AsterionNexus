@@ -129,6 +129,28 @@ class AutomationStartPolicyTest {
                 AutomationStartPolicy.backgroundPlan(status, false, saved(cursor = 17, forceAll = true)))
         }
     }
+    @Test fun aWatchdogNeverStartsANewPassButDailyDiscoveryCan() {
+        for (status in listOf("idle", "no_work", "completed", "completed_with_errors", "review_pending", "more_pending")) {
+            assertEquals(null, AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true),
+                AutomationStartPolicy.BackgroundWake.RECOVERY))
+            assertEquals(AutomationStartPolicy.BackgroundPlan(true, false, false),
+                AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true),
+                    AutomationStartPolicy.BackgroundWake.DISCOVERY))
+        }
+    }
+
+    @Test fun everyBackgroundWakeRespectsOwnerStopAndRetainsAnInterruptedSelection() {
+        for (wake in AutomationStartPolicy.BackgroundWake.entries) {
+            assertEquals(null, AutomationStartPolicy.backgroundPlan("paused", true, saved(), wake))
+            assertEquals(null, AutomationStartPolicy.backgroundPlan("stopped", false, saved(), wake))
+            assertEquals(null, AutomationStartPolicy.backgroundPlan("running", true, saved(), wake))
+            assertEquals(null, AutomationStartPolicy.backgroundPlan("interrupted", false,
+                saved(cursor = 42) - "checkpoint_present", wake))
+            assertEquals(AutomationStartPolicy.BackgroundPlan(false, false, true),
+                AutomationStartPolicy.backgroundPlan("interrupted", false, saved(cursor = 42, failedOnly = true), wake))
+        }
+    }
+
     @Test fun modelHoldRequiresAnExactCurrentQueuedDependency() {
         val status = mapOf<String, Any>("automation_generation" to 7L, "automation_updated_at_ms" to 19L,
             "automation_status" to "queued", "automation_model_wait" to true, "automation_source_wait" to "")
