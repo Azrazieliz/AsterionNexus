@@ -224,7 +224,10 @@ fun NexusWorkspace(
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
         "Review","Review:files"->NexusCombinedReview(onCoreRoute,section=="Review:files")
         "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
-            NexusProcessingActivity(onCoreRoute)
+            Column {
+                NexusAnalysisRecoveryAction()
+                NexusProcessingActivity(onCoreRoute)
+            }
         }
         "CoreGallery","Organize","Taxonomy","Intelligence","Preference suggestions"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)

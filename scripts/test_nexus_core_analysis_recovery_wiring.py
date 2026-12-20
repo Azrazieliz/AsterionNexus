@@ -10,9 +10,12 @@ class AnalysisRecoveryWiring(unittest.TestCase):
         source = (APP / "NexusCoreAnalysisSelection.kt").read_text()
         body = source.split("fun restoreApprovedPackage(",1)[1].split("fun withdraw(",1)[0]
         self.assertIn("verifiedConfig(c,ticket.raw,ticket.ref.authority)",body)
-        self.assertIn("measured.first == grant.pin.packageSha && measured.second == grant.pin.packageBytes",body)
-        self.assertLess(body.index("NexusCoreAnalysisNative.verify("), body.index("Os.rename("))
-        self.assertLess(body.index("StandaloneRuntime.finishAutomationControl("),body.index("Os.rename("))
+        cache = (APP / "NexusApprovedAnalysisCache.kt").read_text()
+        self.assertIn("NexusApprovedAnalysisCache.restore(dest,grant.pin.packageSha,grant.pin.packageBytes",body)
+        self.assertIn("measured.first==sha && measured.second==bytes",cache)
+        self.assertLess(cache.index("verify(pending)"),cache.index("Files.move("))
+        self.assertIn("StandaloneRuntime.finishAutomationControl(ticket.generation)",body)
+        self.assertIn("StandardCopyOption.ATOMIC_MOVE",cache)
         self.assertNotIn(".edit()",body)
         self.assertNotIn("takePersistableUriPermission",body)
     def test_no_owner_authority_adopted_from_picker(self):
