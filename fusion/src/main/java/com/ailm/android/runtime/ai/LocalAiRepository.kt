@@ -137,6 +137,62 @@ class LocalAiRepository(
         )
     }
 
+    /** The worker's exact owner selection and the registration must become
+     * durable together, before either can authorize a network request. */
+    internal fun registerModelDownload(model: AiModelDescriptor, run: AiInstallRunRecord) {
+        require(run.status == "registered" && LocalModelEligibility.currentDownloadRequest(model, run))
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            upsertModel(model)
+            upsertInstallRun(run)
+            val readback = getInstallRun(run.installId)
+            check(readback != null && readback.status == "registered" &&
+                LocalModelEligibility.currentDownloadRequest(getModel(run.modelId, run.version), readback)) {
+                "Could not save the exact model download registration."
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Recheck the exact registration at publication, after provider and
+     * package I/O. Model, capabilities and success receipt commit together. */
+    internal fun publishRegisteredModelInstall(
+        installId: String, model: AiModelDescriptor, complete: () -> Boolean,
+    ): Boolean {
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val current = getInstallRun(installId)
+            if (current?.status != "running" ||
+                !LocalModelEligibility.currentDownloadRequest(getModel(model.modelId, model.version), current))
+                return false
+            upsertModel(model)
+            check(complete()) { "Could not commit the exact model installation receipt." }
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Do not derive missing work from the truncated activity/history list. */
+    internal fun registeredModelDownloads(): List<AiInstallRunRecord> {
+        val sql = """
+            SELECT r.* FROM ${LocalAiSchema.TABLE_INSTALL_RUNS} r
+            JOIN ${LocalAiSchema.TABLE_MODELS} m ON m.model_id=r.model_id AND m.version=r.version
+            WHERE r.action='download' AND r.status='registered'
+              AND m.installed=0 AND m.install_state='queued'
+              AND m.source_uri=r.source_uri AND m.hash_sha256=r.expected_hash
+            ORDER BY r.created_at_ms, r.install_id
+        """.trimIndent()
+        return database.readableDatabase.rawQuery(sql, emptyArray()).use { rows ->
+            buildList { while (rows.moveToNext()) add(cursorToInstallRun(rows)) }
+        }
+    }
+
     fun updateInstallRun(
         installId: String,
         status: String,

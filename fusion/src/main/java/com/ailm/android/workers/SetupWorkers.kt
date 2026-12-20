@@ -134,6 +134,9 @@ class InitialSetupWorker(
             // model sessions while Compose is still animating the splash and
             // opening the owner's large Fusion-backed gallery.
             delay(15_000L)
+            StandaloneRuntime.initialize(applicationContext)
+            if (!runInterruptible(Dispatchers.IO) { StandaloneRuntime.recoverRegisteredAiModelDownloads() })
+                return Result.retry()
             StandaloneRuntime.detectAiHardwareProfile()
             StandaloneRuntime.validateLocalAiInfrastructure()
             StandaloneRuntime.wakeAiQueue()
@@ -156,6 +159,9 @@ class ModelDownloadWorker(
             return Result.failure()
         }
         return runCatching {
+            // A persisted Android job can be delivered before the async
+            // Application bootstrap has initialized the model directory.
+            StandaloneRuntime.initialize(applicationContext)
             val result = StandaloneRuntime.downloadAiModel(installId)
             when {
                 result["ok"] == true -> Result.success()
@@ -163,6 +169,7 @@ class ModelDownloadWorker(
                 else -> Result.failure()
             }
         }.getOrElse {
+            if (it is CancellationException) throw it
             if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
         }
     }

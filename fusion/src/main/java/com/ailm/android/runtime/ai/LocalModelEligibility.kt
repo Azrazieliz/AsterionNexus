@@ -57,6 +57,16 @@ internal object LocalModelEligibility {
             .filterValues { it.isNotEmpty() }
     }
 
+    const val REGISTERED_DOWNLOAD_ID = "registered_download_install_id"
+
+    /** Only the exact owner-selected package can restore a missing worker. */
+    fun currentDownloadRequest(model: AiModelDescriptor?, run: AiInstallRunRecord): Boolean =
+        model != null && !model.installed && model.installState == "queued" && model.installPath.isEmpty() &&
+            run.action == "download" && model.modelId == run.modelId && model.version == run.version &&
+            model.metadata[REGISTERED_DOWNLOAD_ID] == run.installId && run.details[REGISTERED_DOWNLOAD_ID] == run.installId &&
+            model.sourceUri == run.sourceUri && model.hashSha256 == run.expectedHash &&
+            run.expectedHash.matches(Regex("[0-9a-f]{64}"))
+
     /** Re-delivery of a completed download is not a new package selection.
      * The archive hash can differ from its verified runtime artifact hash. */
     fun currentDownloadReceipt(model: AiModelDescriptor, run: AiInstallRunRecord): Boolean {
