@@ -387,7 +387,7 @@ internal fun NexusLibraryHome(
         NexusHomeStart(modifier,options,onRoute,onAddLink,continuing,checking,opening,issue,
             retry={resumeFailure="";readingRetry++;watchingRetry++},
             recent=recent,showRecent=includeRecent,resume=::resume,
-            openRecent=onLocalCopy)
+            continuationDetails=::continuationDetails,openRecent=onLocalCopy)
         return
     }
     var locationRevision by remember{mutableIntStateOf(0)}

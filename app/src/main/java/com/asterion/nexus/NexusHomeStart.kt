@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -44,6 +45,7 @@ internal fun NexusHomeStart(
     recent: Result<NexusRegistry.Item?>?,
     showRecent: Boolean,
     resume: (NexusRegistry.Continuation, Boolean) -> Unit,
+    continuationDetails: (NexusRegistry.Continuation) -> Unit,
     openRecent: (NexusRegistry.Item, NexusCopyChoice) -> Unit,
 ) {
     var expandContinue by rememberSaveable { mutableStateOf(false) }
@@ -97,11 +99,14 @@ internal fun NexusHomeStart(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val rows = if (expandContinue) continuing else continuing.take(2)
                     rows.forEach { (entry, video) ->
-                        val marker = NexusMediaCaption.resumePosition(video, entry.position(), entry.total())
-                        HomeStartFileRow(entry.name(), if (video) "video" else "book",
-                            listOfNotNull(if (video) "Watching" else "Reading", marker).joinToString(" · "),
-                            enabled = !opening, action = if (video) "Continue watching" else "Continue reading") {
-                            resume(entry, video)
+                        // History may reorder while a finger is down. A
+                        // different original must not inherit the row's click.
+                        key(video, entry.uri(), entry.identity()) {
+                            val marker = NexusMediaCaption.resumePosition(video, entry.position(), entry.total())
+                            HomeStartFileRow(entry.name(), if (video) "video" else "book",
+                                listOfNotNull(if (video) "Watching" else "Reading", marker).joinToString(" · "),
+                                enabled = !opening, action = if (video) "Continue watching" else "Continue reading",
+                                fileActions = { continuationDetails(entry) }) { resume(entry, video) }
                         }
                     }
                 }
@@ -124,9 +129,11 @@ internal fun NexusHomeStart(
                     latest.mime.contains("epub") || latest.mime.contains("comic") -> "book"
                     else -> "file"
                 }
-                HomeStartFileRow(latest.displayName, kind, null, enabled = !opening, action = "Open original",
-                    fileActions = { openRecent(latest, NexusCopyChoice.ACTIONS) }) {
-                    openRecent(latest, NexusCopyChoice.OPEN)
+                key(latest.registeredSelectionKey()) {
+                    HomeStartFileRow(latest.displayName, kind, null, enabled = !opening, action = "Open original",
+                        fileActions = { openRecent(latest, NexusCopyChoice.ACTIONS) }) {
+                        openRecent(latest, NexusCopyChoice.OPEN)
+                    }
                 }
             }
             if (latest == null && recent?.isFailure == true) {
