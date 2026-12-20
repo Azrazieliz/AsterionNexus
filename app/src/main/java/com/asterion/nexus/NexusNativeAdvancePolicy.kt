@@ -9,9 +9,24 @@ internal object NexusNativeAdvancePolicy {
     private const val ACQUISITION="asterion.native-corpus-acquisition/1"
     fun acquisitionContinues(value:JSONObject):Boolean=when(value.getString("protocol")){
         INDEX->!value.getBoolean("complete")
-        ACQUISITION->value.getString("phase") in setOf("proposal","acquisition","fitting","assembly")
+        ACQUISITION->{
+            val phase=value.getString("phase")
+            val status=value.opt("status")
+            val numerical=phase in setOf("proposal","acquisition","fitting","assembly")
+            require(if(numerical)status=="active"||status=="paused"
+                else phase in setOf("complete","cancelled","rejected")&&status==phase){
+                "Native acquisition phase and lifecycle status do not agree"
+            }
+            // Files preserves the current numerical phase while paused. A
+            // host retry cannot supply a new native resume authorization.
+            numerical&&status=="active"
+        }
         else->false
     }
+    fun acquisitionPaused(value:JSONObject):Boolean=
+        value.optString("protocol")==ACQUISITION&&value.opt("status")=="paused"&&
+            value.optString("phase") in setOf("proposal","acquisition","fitting","assembly")
+
     private data class Cursor(val count:Long,val next:Long,val complete:Boolean)
     private fun cursors(value:JSONObject):Map<String,Cursor>{
         val rows=value.getJSONArray("indexes")

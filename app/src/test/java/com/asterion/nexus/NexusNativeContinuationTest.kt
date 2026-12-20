@@ -7,6 +7,7 @@ import org.junit.Test
 class NexusNativeContinuationTest {
     private fun acquisition(sequence:Long,phase:String="acquisition")=JSONObject()
         .put("protocol","asterion.native-corpus-acquisition/1").put("sequence",sequence).put("phase",phase)
+        .put("status",if(phase in setOf("complete","cancelled","rejected"))phase else "active")
     private fun creator(sequence:Long,phase:String,published:Boolean=false)=JSONObject()
         .put("protocol","asterion.native-creator/1").put("sequence",sequence).put("phase",phase).put("published",published)
     @Test fun lostResponseIsInspectedBeforeAdvancingTheRetainedNativeSequence(){

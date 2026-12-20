@@ -793,8 +793,14 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             }
             NexusNativeContinuation.End.BOUNDARY->{
                 val incomplete=outcome.receipt.optString("protocol")=="asterion.native-collection/1"&&outcome.receipt.optBoolean("incomplete")
-                val saved=NexusNativeAcquisitionJobs.update(c,id,generation,if(incomplete)"blocked" else "boundary",outcome.receipt,
-                    if(incomplete)outcome.receipt.optString("lastNativeReason","Native Character construction remains incomplete") else null)
+                val nativePaused=NexusNativeAdvancePolicy.acquisitionPaused(outcome.receipt)
+                val saved=NexusNativeAcquisitionJobs.update(c,id,generation,when{
+                    nativePaused->"paused";incomplete->"blocked";else->"boundary"
+                },outcome.receipt,when{
+                    nativePaused->"The signed acquisition journal is paused. Resume that exact native journal before continuing; no automatic retry is scheduled."
+                    incomplete->outcome.receipt.optString("lastNativeReason","Native Character construction remains incomplete")
+                    else->null
+                })
                 if(saved&&outcome.receipt.optString("protocol")=="asterion.native-research/1")
                     runCatching{NexusResearchReviewNotice.changed(c)}
                 Result.success()
