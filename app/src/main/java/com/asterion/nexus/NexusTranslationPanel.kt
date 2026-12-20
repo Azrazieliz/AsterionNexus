@@ -10,6 +10,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.azrael.pixivdumpsync.NocturneDesign as Design
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -218,6 +220,32 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 .setPositiveButton("Cancel translation"){_,_->stop(value,true)}.show()
         }
     }
+    private fun readSelected(value:Display,label:String){
+        action(label){
+            // Reading this copy is independent of the translation job's
+            // source location, lease, next part and any draft edition.
+            submit(true,"Opening book…",work={
+                val selected=NexusTranslationCopies.selected(app,uri)
+                val book=target(selected)
+                check(book==value.book){"The selected copy changed. Reopen this book."}
+                // The worker may admit a sole copy for a legacy hash URI.
+                // Hand that exact row to the Reader, never the old alias.
+                // An already qualified pin/receipt keeps its access mode.
+                val exact=if(uri.getQueryParameter("location")==null)
+                    NexusLibraryProvider.uriForItem(app,selected) else uri
+                book to exact
+            }){result->
+                if((activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==false)
+                    return@submit
+                result.mapCatching{(book,exact)->
+                    check(NexusFileOpen.openNative(activity,exact,book.mime,book.title,-1L)){
+                        "No native reader for this file."
+                    }
+                }.onFailure{Toast.makeText(activity,it.message?:"Reopen the selected book.",Toast.LENGTH_LONG).show()}
+            }
+        }
+    }
+
     private fun render(value:Display){
         val job=value.job
         val sha=value.book.sha
@@ -226,6 +254,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         label(value.book.title,true)
         if(NexusLibraryProvider.retainedPin(app,uri)){
             label("This pin is for offline reading. Book processing needs the registered original and can use TeraBox.")
+            readSelected(value,"Read offline")
             action("Use the registered original",true){
                 observe(value,after={live->
                     dialog.dismiss()
@@ -236,6 +265,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         }
         if(job!=null && job.location>0 && job.location!=value.book.id){
             label("This book has another Library copy. Its translation is tied to that original.")
+            readSelected(value,"Read this copy")
             action("Open the translation’s original",true){
                 observe(value,after={
                     dialog.dismiss()
@@ -344,20 +374,6 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 })
             }
         }
-        action(if(value.derivative)"Read this edition" else "Read original"){
-            // Reading is not a translation operation. A new worker lease,
-            // part or diagnosis cannot invalidate an unchanged original.
-            submit(true,"Opening book…",work={
-                val exact=target(NexusTranslationCopies.selected(app,uri))
-                check(exact==value.book){"The selected copy changed. Reopen this book."}
-                exact
-            }){result->
-                result.mapCatching{book->
-                    check(NexusFileOpen.openNative(activity,uri,book.mime,book.title,-1L)){
-                        "No native reader for this file."
-                    }
-                }.onFailure{Toast.makeText(activity,it.message?:"Reopen the selected book.",Toast.LENGTH_LONG).show()}
-            }
-        }
+        readSelected(value,if(value.derivative)"Read this edition" else "Read original")
     }
 }
