@@ -36,6 +36,23 @@ class NexusCloudSearchPageFenceTest {
         assertNull(fence.retryOffset(current))
     }
 
+    @Test fun theFirstContinuationPinsCoverageBeforeAnyRowsReturn(){
+        val fence=NexusCloudSearchPageFence("account-a")
+        fence.begin(1,0,current)
+        assertFalse(fence.hasContinuation)
+        // The size of an index page is private to the index. Any nonzero
+        // offset pins once issued, even if its first response is a failure.
+        fence.begin(2,1,current)
+        assertTrue(fence.hasContinuation)
+        fence.fail(checkNotNull(fence.receive("account-a",2,1)))
+        assertTrue(fence.hasContinuation)
+        assertEquals(1,fence.retryOffset(current))
+        fence.clear()
+        assertFalse(fence.hasContinuation)
+        assertNull(fence.receive("account-a",2,1))
+        assertNull(fence.retryOffset(current))
+    }
+
     @Test fun aNewQueryOrRevocationRemovesTheOldContinuation(){
         val fence=NexusCloudSearchPageFence("account-a")
         fence.begin(2,96,current)

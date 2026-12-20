@@ -12,6 +12,10 @@ internal class NexusCloudSearchPageFence(private val account:String) {
     private var pending:Ticket?=null
     private var failed:Ticket?=null
 
+    /** The first continuation already pins a frontier. Keep that pin after
+     * it returns or fails, until the owner updates/restarts this query. */
+    val hasContinuation get()=(latest?.offset?:0)>0
+
     fun begin(token:Int,offset:Int,snapshot:Snapshot):Ticket {
         require(offset>=0)
         return Ticket(token,offset,snapshot.takeIf{offset>0}).also{latest=it;pending=it;failed=null}
