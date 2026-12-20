@@ -17,10 +17,31 @@ CURRENT = sql("current")
 EVIDENCE = sql("evidence").replace("$current",CURRENT)
 TERM = sql("search").replace("$evidence",EVIDENCE).replace("$current",CURRENT)
 TRAITS = (RUNTIME / "FusionSubjectTraits.kt").read_text()
-NAME = TRAITS.split('fun names(word:String) = """',1)[1].split('"""',1)[0].replace("$word","?")
+NAME_TEMPLATE = TRAITS.split('fun names(word:String) = """',1)[1].split('"""',1)[0]
+SHADOW_TEMPLATE = TRAITS.split('fun legacyShadow(name:String,word:String)="""',1)[1].split('"""',1)[0]
 PREFIX = re.search(r'val familyClause = .*? else "(.*?)"',TRAITS).group(1)
-FAMILY = TRAITS.split('val legacy = ',1)[1].split('terms += """',1)[1].split('"""',1)[0].replace(
-    "$familyClause",PREFIX).replace("$name",NAME).replace("$legacy","i.taxonomy_text").replace("$current",CURRENT)
+
+def typed_name(word):
+    return NAME_TEMPLATE.replace("$word",word)
+
+def legacy_shadow(word):
+    return SHADOW_TEMPLATE.replace("$name",typed_name(word)).replace("$word",word)
+
+def single(family=False):
+    return TRAITS.split('val legacy = ',1)[1].split('terms += """',1)[1].split('"""',1)[0].replace(
+        "$familyClause",PREFIX if family else "").replace("$name",typed_name("?")).replace(
+        "$shadow",legacy_shadow("?")).replace("$legacy","i.taxonomy_text" if family else "i.tags_text").replace("$current",CURRENT)
+
+FAMILY = single(family=True)
+GROUP_OBSERVED = TRAITS.split('val observed=if(options.sameSubject)',1)[1].split('}else{',1)[1].split('"""',2)[1]
+GROUP = TRAITS.split('terms+="""',1)[1].split('"""',1)[0]
+
+def group(count, require_all=False, negative=False):
+    observed = GROUP_OBSERVED.replace("$same",typed_name("wanted.word")).replace(
+        "$shadow",legacy_shadow("wanted.word")).replace("$current",CURRENT)
+    return GROUP.replace("${outer}","NOT " if require_all or negative else "").replace(
+        "${inner}","NOT " if require_all else "").replace("$rows",",".join(["(?)"]*count)).replace("$observed",observed)
+
 COVERAGE = REPO.split("fun artworkSearchCoverage(",1)[1].split('"""',2)[1].replace(
     "$scope",SCOPE).replace("$eligible","i.active=1")
 
@@ -70,7 +91,7 @@ class ArtworkSearchSqlTest(unittest.TestCase):
         self.assertEqual(self.fetch(TERM,["%"]*TERM.count("?")),[])
         for label in ("aa001","océan"):
             group=["aa"]+[label]*3
-            self.assertEqual(self.fetch(FAMILY,group+[f"|aa={label}|"]+group),[(1,)])
+            self.assertEqual(self.fetch(FAMILY,group+[f"|aa={label}|"]+group+[label]),[(1,)])
         self.assertEqual(self.fetch(TERM,["rain"]*TERM.count("?")),[(2,)])
         self.assertEqual(self.db.execute(COVERAGE).fetchone(),(3,1,0))
 
@@ -78,6 +99,30 @@ class ArtworkSearchSqlTest(unittest.TestCase):
         self.db.execute("INSERT INTO fusion_tags VALUES('AA001','Été')")
         self.assertEqual(self.fetch(TERM,["water"]*TERM.count("?")),[])
         self.assertEqual(self.fetch(TERM,["été"]*TERM.count("?")),[(1,)])
+
+    def test_renamed_labels_do_not_return_through_any_all_excluded_or_family_legacy_fallback(self):
+        self.db.executescript("""
+            INSERT INTO fusion_tags VALUES('AA001','Été');
+            UPDATE images SET tags_text='water|landscape|wide|daytime|blue',taxonomy_text='aa=water'
+              WHERE image_id IN (1,3);
+            INSERT INTO images VALUES(4,'legacy.png','/legacy.png','root','','water|landscape|wide|daytime|blue','aa=water',100,NULL,1);
+        """)
+        def args(label, family=False):
+            exact = (["aa"] if family else [])+[label]*3
+            return exact+[f"|aa={label}|" if family else f"|{label}|"]+exact+[label]
+        # Only the genuinely legacy image matches the old spelling. Both
+        # current and stale structured observations shadow their old copy.
+        self.assertEqual(self.fetch(single(),args("water")),[(4,)])
+        self.assertEqual(self.fetch(FAMILY,args("water",True)),[(4,)])
+        self.assertEqual(self.fetch(group(1),["water"]),[(4,)])
+        self.assertEqual(self.fetch(group(1,negative=True),["water"]),[(1,),(2,),(3,)])
+        self.assertEqual(self.fetch(group(5,require_all=True),["water","landscape","wide","daytime","blue"]),[(4,)])
+        self.assertEqual(self.fetch(single(),args("été")),[(1,)])
+        self.assertEqual(self.fetch(group(1),["océan"]),[(1,)])
+        self.assertEqual(self.fetch(group(5,require_all=True),["été","landscape","wide","daytime","blue"]),[(1,)])
+        self.db.execute("INSERT INTO fusion_tag_aliases VALUES('AA001','Water')")
+        # An actual current alias remains valid and is still source-scoped.
+        self.assertEqual(self.fetch(group(1),["water"]),[(1,),(4,)])
 
     def test_revocation_removes_results_and_coverage(self):
         self.db.execute("INSERT INTO library_folders VALUES('root',0)")

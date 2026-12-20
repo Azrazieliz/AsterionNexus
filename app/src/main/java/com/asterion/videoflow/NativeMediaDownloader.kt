@@ -334,14 +334,17 @@ internal object NativeMediaDownloader {
                             continuationTotal=null
                             continue
                         }
-                        if(fullRange.end<fullRange.total-1L &&
-                            (!DirectRangeJournal.strong(etag) || fullRange.end+1<=offset))
+                        if(fullRange.end<fullRange.total-1L && !DirectRangeJournal.strong(etag))
                             throw IOException("Partial media has no advancing verified revision")
                     }
                 }
                 if(journal==null && continuationTotal!=null &&
                     (fullRange==null || fullRange.total!=continuationTotal))
                     throw IOException("Media source changed or ignored continued byte range")
+                // A provider can cap a response at the overlap itself. Keep
+                // the saved prefix, but never repeatedly ask for that span.
+                if(fullRange!=null && fullRange.end<fullRange.total-1L && fullRange.end<offset)
+                    throw IOException("Media provider did not advance beyond the saved range")
                 val append=status==206 && offset>0L
                 val advertised=fullRange?.total?:conn.contentLengthLong.takeIf{it>=0L}
                 if(journal!=null&&advertised!=null){
