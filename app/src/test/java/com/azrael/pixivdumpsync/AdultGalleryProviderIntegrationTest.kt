@@ -74,6 +74,8 @@ class AdultGalleryProviderIntegrationTest {
         assertEquals("https://en.girlstop.info/psto.php?page=2&id=258008",
             GenericSiteAdapter(HttpClient()).nextListingPage(document, selected, setOf(selected)))
         assertFalse(AdultGalleryActions.automaticCatalogAllowed(selected))
-        assertTrue(AdultGalleryActions.automaticCatalogAllowed("https://www.pornpics.com/popular/"))
+        assertFalse(AdultGalleryActions.automaticCatalogAllowed("https://www.pornpics.com/popular/"))
+        assertFalse(AdultGalleryActions.automaticCatalogAllowed("https://cdn.erosberry.com/source/"))
+        assertTrue(AdultGalleryActions.automaticCatalogAllowed("https://everia.club/cosplay-gallery/"))
     }
 }

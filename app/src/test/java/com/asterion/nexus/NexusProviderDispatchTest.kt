@@ -46,6 +46,21 @@ class NexusProviderDispatchTest {
         assertEquals("games",routing.category(com.azrael.pixivdumpsync.ModuleOriginalAgents.folder("MODS")))
         assertEquals("koikatsu",routing.category(com.azrael.pixivdumpsync.ModuleOriginalAgents.folder("KOIKATSU")))
     }
+    @Test fun removedGalleryCannotStartNewTransferThroughANeutralCdn(){
+        val file="https://cdn.example.org/file.webp"
+        for(publisher in listOf("https://m.fr.pornpics.com/", "https://pic.pirnpics.com/",
+            "https://en.girlstop.info/", "https://cdn.girlstop.top/", "https://content9.erosberry.com/")){
+            assertEquals(com.azrael.pixivdumpsync.RegistrationMedia.GALLERY_SOURCE_REMOVED,
+                assertThrows(IllegalArgumentException::class.java){
+                    NexusProviderDispatch.route(file,"ARTWORK","original",null,false,indexedPublisher=publisher)
+                }.message)
+            assertEquals(NexusProviderDispatch.Route.ALREADY_TRACKED,
+                NexusProviderDispatch.route(file,"ARTWORK","original",null,true,indexedPublisher=publisher))
+        }
+        assertEquals(NexusProviderDispatch.Route.PUBLIC_FILE,
+            NexusProviderDispatch.route(file,"ARTWORK","original",null,false,indexedPublisher="https://www.pixiv.net/"))
+    }
+
     @Test fun nonHttpsIsRejected(){
         assertThrows(IllegalArgumentException::class.java){NexusProviderDispatch.route("http://example.org/file.zip","ASSETS","",null,false)}
     }

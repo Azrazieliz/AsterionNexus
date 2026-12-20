@@ -73,6 +73,7 @@ import com.azrael.pixivdumpsync.PublicWebProblem
 import com.azrael.pixivdumpsync.SearchRoutePage
 import com.azrael.pixivdumpsync.SearchPageCoverage
 import com.azrael.pixivdumpsync.AdultGalleryActions
+import com.azrael.pixivdumpsync.RegistrationMedia
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.SourceIndex
@@ -1392,6 +1393,9 @@ internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
 internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):String{
     check(!item.reviewCurrentPost){SourceIndexParser.TEMPORARY_ORIGINAL}
     val url=requireNotNull(item.web){"No original source selected"}
+    require(!RegistrationMedia.removedGallerySource(url,item.origin,item.indexedPublisher)){
+        RegistrationMedia.GALLERY_SOURCE_REMOVED
+    }
     require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
     NexusDownloadRecovery.power(activity)
     val requestedArea=item.area.uppercase(java.util.Locale.ROOT)
@@ -2186,6 +2190,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 else if(directReceipt==null)TextButton(enabled=!acquiring,onClick={
                     val url=address.trim()
                     val isMagnet=url.startsWith("magnet:?",true)
+                    if(RegistrationMedia.removedGallerySource(url)){
+                        error=RegistrationMedia.GALLERY_SOURCE_REMOVED;return@TextButton
+                    }
                     if(!isMagnet&&!SourceIndexParser.safe(url)){error="Enter a valid HTTPS address or magnet";return@TextButton}
                     val directProblem=if(isMagnet)"" else com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(url)
                     if(directProblem==null){

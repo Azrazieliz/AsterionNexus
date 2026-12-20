@@ -495,7 +495,7 @@ class SourceIndexDb(context:Context):
         "discovery_filename,discovery_referer,discovery_provider,discovery_query,discovery_creators"
 
     fun add(url:String,name:String,area:String,adapter:String="generic"){
-        if(ProviderRetirement.isRetired(url))return
+        if(ProviderRetirement.isRetired(url)||RegistrationMedia.removedGallerySource(url))return
         val v=ContentValues().apply{
             put("url",url);put("name",name);put("area",area);put("adapter",adapter)
         }
@@ -1904,7 +1904,8 @@ internal object SourceIndexParser {
      * thumbnails to a generic download: native provider adapters resolve those.
      * Books remain EPUB-only; comics use ZIP/CBZ; videos use VideoFlow.
      */
-    internal fun autoOriginal(item:IndexedItem):Boolean=!item.reviewCurrentPost&&when(item.area){
+    internal fun autoOriginal(item:IndexedItem):Boolean=!item.reviewCurrentPost&&
+        !RegistrationMedia.removedGallerySource(item.source,item.url,item.referer)&&when(item.area){
         "BOOKS"->(item.kind=="epub"&&
             (runCatching{URI(item.url).path.endsWith(".epub",true)}.getOrDefault(false)||
                 item.publisherBook?.let{it.name==publisherBookName(item)}==true)) ||
@@ -2343,7 +2344,7 @@ object SourceIndex {
                 check(edit.commit()){"Unable to retain adaptation continuation"}
             }
             prefs.all.mapNotNull{(address,value)->
-                if(address in stopped || address in held ||
+                if(address in stopped || address in held || RegistrationMedia.removedGallerySource(address)||
                     (!address.startsWith("https://")&&!address.startsWith("http://")))null
                 else (value as? Long)?.let{address to it}
             }.filter{(address,stamp)->!dueOnly||checkDue(context,address,stamp)<=now}
@@ -2428,7 +2429,7 @@ object SourceIndex {
             // variants. Keep their identities and progress while assigning
             // every torrent publisher to the same native module.
             for(record in db.sources()) {
-                if (AdultGalleryActions.owns(record.url)) {
+                if (!RegistrationMedia.removedGallerySource(record.url)&&AdultGalleryActions.owns(record.url)) {
                     db.retainPhotoCatalogue(record.url)
                 }
                 if(SiteControls.key(record.url) in setOf(
@@ -2446,8 +2447,8 @@ object SourceIndex {
                 if(delim<1)continue
                 val type=record.substring(0,delim)
                 val url=record.substring(delim+1)
-                if(!SourceIndexParser.safe(url) ||
-                    ProviderRetirement.isRetired(url))continue
+                if(!SourceIndexParser.safe(url) || ProviderRetirement.isRetired(url)||
+                    RegistrationMedia.removedGallerySource(url))continue
                 val area=when(type){
                     "PIXIV"->"ARTWORK"
                     "X"->"X"
@@ -2740,7 +2741,8 @@ object SourceIndex {
     }
     fun enroll(context:Context,address:String,area:String,sourceName:String,
                native:Boolean=false){
-        if(!SourceIndexParser.safe(address) || ProviderRetirement.isRetired(address))return
+        if(!SourceIndexParser.safe(address) || ProviderRetirement.isRetired(address)||
+            RegistrationMedia.removedGallerySource(address))return
         SourceIndexDb(context).use{it.add(address,sourceName,area,
             if(native)"native" else "generic")}
         if(native||!AppPower.enabled(context))return
@@ -3267,7 +3269,7 @@ object SourceIndex {
 
     internal fun submitOriginal(context:Context,item:IndexedItem,
                                  onDirectEnqueued:(Long)->Unit={}):Boolean=runCatching{
-        if(!SourceIndexParser.safe(item.url))return false
+        if(!SourceIndexParser.safe(item.url)||RegistrationMedia.removedGallerySource(item.source,item.url,item.referer))return false
         if(item.area=="COSPLAY"){
             // SourceIndex owns only gallery *discovery*. Previously it sent
             // individual publisher .jpg links to Android DownloadManager,
@@ -3311,7 +3313,7 @@ object SourceIndex {
     }
     fun status(context:Context,area:String):List<IndexedSource> =
         SourceIndexDb(context).use{db->
-            db.sources().filter{!ProviderRetirement.isRetired(it.url)&&
+            db.sources().filter{!ProviderRetirement.isRetired(it.url)&&!RegistrationMedia.removedGallerySource(it.url)&&
                 (area=="ALL"||it.moduleArea==area)}
         }
     /** Legacy callers must not silently move every other path on the host. */
@@ -3345,14 +3347,15 @@ object SourceIndex {
                   limit:Int=100,unqueuedOnly:Boolean=false):List<IndexedItem> =
         SourceIndexDb(context).use{db->
             db.nexusPage(term.trim().take(180),area,source,offset,limit,unqueuedOnly).filter{entry->
-                !ProviderRetirement.isRetired(entry.url)&&!ProviderRetirement.isRetired(entry.source)
+                !ProviderRetirement.isRetired(entry.url)&&!ProviderRetirement.isRetired(entry.source)&&
+                    !RegistrationMedia.removedGallerySource(entry.url,entry.source,entry.referer)
             }
         }
     fun items(context:Context,area:String?=null,limit:Int=40):List<IndexedItem> =
         SourceIndexDb(context).use{db->
             db.items(area,limit).filter{entry->
-                !ProviderRetirement.isRetired(entry.url) &&
-                !ProviderRetirement.isRetired(entry.source)
+                !ProviderRetirement.isRetired(entry.url)&&!ProviderRetirement.isRetired(entry.source)&&
+                    !RegistrationMedia.removedGallerySource(entry.url,entry.source,entry.referer)
             }
         }
 }

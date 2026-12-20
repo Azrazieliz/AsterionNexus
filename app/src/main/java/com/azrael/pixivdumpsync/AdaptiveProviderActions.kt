@@ -104,7 +104,7 @@ internal object AdaptiveProviderActions {
     internal fun registeredChoices(context:Context,address:String):List<IndexedSource>{
         val candidate=websiteAddress(address)?:return emptyList()
         val normalized=candidate.toString()
-        if(ProviderRetirement.isRetired(normalized))return emptyList()
+        if(ProviderRetirement.isRetired(normalized)||RegistrationMedia.removedGallerySource(normalized))return emptyList()
         return SourceIndexDb(context).use{it.matchingRegistrations(normalized)}
     }
 

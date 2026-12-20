@@ -17,10 +17,10 @@ import com.azrael.galleryflow.SyncMode
 internal object AdultGalleryActions {
     const val INDEX_ADAPTER = "adult_gallery"
     fun owns(url: String): Boolean = RegistrationMedia.photoPublisher(url)
-    // Nexus #12 retains publisher browsing and exact album selection.
-    // GirlsTop has not authorized automated monitoring or backfill.
-    fun automaticCatalogAllowed(url: String): Boolean = SiteControls.key(url) != "girlstop.info"
-    const val AUTOMATION_RESTRICTED = "GirlsTop requires publisher permission for automated catalog checks and backfill."
+    // Historical album recognition is a receipt contract, not authority to
+    // advertise, enroll or start another scan for a removed provider.
+    fun automaticCatalogAllowed(url: String): Boolean = !RegistrationMedia.removedGallerySource(url)
+    const val AUTOMATION_RESTRICTED = RegistrationMedia.GALLERY_SOURCE_REMOVED
 
     fun isAlbum(source: String, target: String): Boolean =
         owns(source) && SiteBackfillProfiles.recognizesGalleryPage(source, target)
@@ -31,6 +31,7 @@ internal object AdultGalleryActions {
         } ?: error("Unknown approved adult photo gallery provider")
 
     fun ensureIndex(context: Context, address: String) {
+        require(automaticCatalogAllowed(address)){AUTOMATION_RESTRICTED}
         val approved = site(address)
         SourceIndexDb(context).use { db ->
             db.add(approved.url, approved.name, "ARTWORK", INDEX_ADAPTER)
@@ -62,9 +63,9 @@ internal object AdultGalleryActions {
 
     private fun enqueue(context: Context, address: String, mode: SyncMode,
                         album: String? = null, title: String? = null): String {
+        require(!RegistrationMedia.removedGallerySource(address,album)){AUTOMATION_RESTRICTED}
         val approved = site(address)
         if(!AppPower.enabled(context)) return "Downloads are paused"
-        if (album == null && !automaticCatalogAllowed(approved.url)) return AUTOMATION_RESTRICTED
         if(album != null) require(isAlbum(approved.url, album)) {
             "Select an individual first-party photo album, not a category or model"
         }

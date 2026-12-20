@@ -25,6 +25,7 @@ internal object NexusSelectedLink {
             ?:return blocked("Paste a public HTTPS item or a supported torrent link.")
         if(address.toByteArray(Charsets.UTF_8).size>=4096)
             return blocked("This item address is too long to retain safely.")
+        if(RegistrationMedia.removedGallerySource(address))return blocked(RegistrationMedia.GALLERY_SOURCE_REMOVED)
         if(ProviderRetirement.isRetired(address))return blocked("This website is no longer supported.")
         val uri=runCatching{URI(address)}.getOrNull()
             ?:return blocked("Check the original address.")

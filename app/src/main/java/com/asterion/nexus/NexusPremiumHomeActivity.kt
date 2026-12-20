@@ -1901,7 +1901,8 @@ internal object NexusWebsiteOpen {
         .digest(url.toByteArray(Charsets.UTF_8)).joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
 
     internal fun savedRoute(site:IndexedSource):String?{
-        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(site.url))return null
+        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(site.url)||
+            com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(site.url))return null
         if(AdaptiveProviderActions.isRegistration(site.adapter))
             return AcquisitionModule.forAdaptiveArea(site.moduleArea)?.route
         if(site.adapter !in setOf("generic","native",com.azrael.pixivdumpsync.AdultGalleryActions.INDEX_ADAPTER))return null
@@ -1914,7 +1915,8 @@ internal object NexusWebsiteOpen {
         previous.url==current.url&&previous.area==current.area&&previous.moduleArea==current.moduleArea&&
             previous.adapter==current.adapter&&savedRoute(current)!=null
     internal fun retainedAddress(address:String,websiteMode:Boolean):String?{
-        if(!websiteMode||NexusDirectAcquisition.admissionProblem(address)==null||
+        if(!websiteMode||com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(address)||
+            NexusDirectAcquisition.admissionProblem(address)==null||
             com.azrael.pixivdumpsync.SelectedOriginalDestination.exactFilename(address)!=null)return null
         return AdaptiveProviderActions.websiteAddress(address)?.toString()
     }

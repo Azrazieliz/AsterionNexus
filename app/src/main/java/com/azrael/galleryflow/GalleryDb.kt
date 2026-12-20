@@ -542,7 +542,8 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         readableDatabase.rawQuery("SELECT canonical_url,selected FROM entities WHERE "+ACTIVE_ENTITIES,null).use{c->
             while(c.moveToNext()){
                 if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
-                if(!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(c.getString(0))){
+                if(!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(c.getString(0))&&
+                    !com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(c.getString(0))){
                     total++;if(c.getInt(1)==1)selected++
                 }
             }
@@ -582,7 +583,8 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 while(c.moveToNext()){
                     visited++
                     after=DirectoryKey(c.getString(2),c.getString(0),c.getString(1),reverse)
-                    if(active(c))rows+=registration(c)
+                    if(active(c)&&!com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource(c.getString(3)))
+                        rows+=registration(c)
                     if(rows.size>limit)break
                 }
             }

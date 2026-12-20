@@ -40,6 +40,11 @@ internal object GalleryRequestLedger {
         val retired get()=siteSource=="4kgirl" ||
             siteHost?.let{com.azrael.pixivdumpsync.ProviderRetirement.isRetired("https://"+it+"/")}==true ||
             albumUrl?.let{com.azrael.pixivdumpsync.ProviderRetirement.isRetired(it)}==true
+        // Whole-site jobs stay in the ledger but never replay for removed
+        // registrations. A previously selected exact album is not a listing.
+        val suppressedListing get()=albumUrl==null&&siteHost?.let{
+            com.azrael.pixivdumpsync.RegistrationMedia.removedGallerySource("https://"+it+"/")
+        }==true
         fun signature():String=listOf(mode.name,entityId,siteHost,albumUrl,siteSource)
             .joinToString(""){value->value?.let{it.length.toString()+":"+it}?:"-:"}
     }
@@ -85,11 +90,11 @@ internal object GalleryRequestLedger {
     }
 
     fun pending(context:Context):List<Request> = synchronized(lock){
-        read(context).toList()
+        read(context).filterNot{it.suppressedListing}
     }
 
     fun remember(context:Context,request:Request)=synchronized(lock){
-        if(!request.targeted || request.retired)return@synchronized
+        if(!request.targeted || request.retired || request.suppressedListing)return@synchronized
         val all=read(context)
         if(all.none{it.signature()==request.signature()}){
             check(all.size<MAX_REQUESTS){

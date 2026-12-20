@@ -66,7 +66,7 @@ object AsterionSmartAdd {
     private fun record(a:Activity,kind:Kind,address:String,status:String){
         // A transfer receipt, including a signed download or magnet, is never
         // authority to store that URL in the list of websites.
-        if(!GalleryListing.retainable(address))return
+        if(!GalleryListing.retainable(address)||RegistrationMedia.removedGallerySource(address))return
         val p=a.getSharedPreferences("asterion_custom_site_enrollment",0)
         val key=kind.name+"|"+address
         val current=p.getStringSet("sites",emptySet()).orEmpty().toMutableSet()
@@ -123,6 +123,7 @@ object AsterionSmartAdd {
         val pixivOwner=if(kind==Kind.PIXIV)SessionStore.verifiedAccount(app) else null
         thread(name="nexus-source-intent"){
             val outcome=runCatching{
+                require(!RegistrationMedia.removedGallerySource(address)){RegistrationMedia.GALLERY_SOURCE_REMOVED}
                 require(GalleryListing.retainable(address)&&!ProviderRetirement.isRetired(address))
                 val creator=CreatorArchives.parseCreatorUrl(address)
                 when{
@@ -455,6 +456,9 @@ object AsterionSmartAdd {
 
     fun enrollFromSearch(a:Activity,raw:String,report:(String)->Unit,done:()->Unit){
             val url=raw.trim()
+            if(RegistrationMedia.removedGallerySource(url)){
+                report(RegistrationMedia.GALLERY_SOURCE_REMOVED);return
+            }
             if(url.startsWith("magnet:?xt=urn:btih:",true)){
                 AlertDialog.Builder(a).setTitle("Select torrent content type")
                     .setItems(arrayOf("Game / visual novel","Video","EPUB book")){_,type->
