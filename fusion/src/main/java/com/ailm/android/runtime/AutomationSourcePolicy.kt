@@ -5,6 +5,12 @@ package com.ailm.android.runtime
 class ArtworkOriginalIntegrityException(cause: Throwable? = null) :
     java.io.IOException("Artwork original integrity mismatch", cause)
 
+/** A positive, absolute deadline from the existing provider admission gate. */
+class ArtworkOriginalCooldownException(val retryAtMs: Long, cause: Throwable) :
+    java.io.IOException("Artwork provider asked to defer reading", cause) {
+    init { require(retryAtMs > 0L) }
+}
+
 /** An unreachable TeraBox host is not evidence about an individual image.
  * Only actual transport failures enter the alternate keyset. Integrity errors,
  * missing documents, owner revocation and failures in other providers keep
@@ -12,6 +18,7 @@ class ArtworkOriginalIntegrityException(cause: Throwable? = null) :
 internal object AutomationSourcePolicy {
     const val DNS = "cloud_dns"
     const val CONNECTION = "cloud_connection"
+    const val COOLDOWN = "cloud_provider_cooldown"
     const val ACCOUNT_DIRECTORY = "cloud_account_directory"
     const val READS = "source_reads"
     const val INTEGRITY = "original_integrity_mismatch"
@@ -34,18 +41,24 @@ internal object AutomationSourcePolicy {
         }
     }
 
-    fun transportFailure(uri: String, error: Throwable): String? {
+    data class TransportProblem(val code: String, val retryAtMs: Long = 0L)
+
+    fun transportFailure(uri: String, error: Throwable): String? = transportProblem(uri, error)?.code
+
+    fun transportProblem(uri: String, error: Throwable): TransportProblem? {
         if (!isCloud(uri) || Thread.currentThread().isInterrupted) return null
         var cause: Throwable? = error
-        var transport: String? = null
+        var transport: TransportProblem? = null
         repeat(8) {
             val current = cause ?: return transport
             when (current) {
-                is java.net.UnknownHostException -> if (transport == null) transport = DNS
+                is ArtworkOriginalCooldownException -> if (current.retryAtMs > (transport?.retryAtMs ?: 0L))
+                    transport = TransportProblem(COOLDOWN, current.retryAtMs)
+                is java.net.UnknownHostException -> if (transport == null) transport = TransportProblem(DNS)
                 // SocketTimeoutException extends InterruptedIOException, but
                 // is a connection timeout rather than an owner/OS stop.
                 is java.net.SocketTimeoutException, is java.net.ConnectException,
-                is java.net.NoRouteToHostException -> if (transport == null) transport = CONNECTION
+                is java.net.NoRouteToHostException -> if (transport == null) transport = TransportProblem(CONNECTION)
                 // Keep scanning past a timeout candidate. An authoritative
                 // source refusal anywhere in the observed chain wins.
                 is SecurityException, is ArtworkOriginalIntegrityException, is java.io.FileNotFoundException,
@@ -60,7 +73,15 @@ internal object AutomationSourcePolicy {
         return transport.takeIf { cause == null }
     }
 
-    fun unavailable(code: String): Boolean = code == DNS || code == CONNECTION
+    fun unavailable(code: String): Boolean = code == DNS || code == CONNECTION || code == COOLDOWN
+
+    fun cooldownDeadline(snapshot: Map<String, Any>): Long =
+        (snapshot["automation_source_retry_at_ms"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+
+    /** A day is the longest local wake; a very long provider deadline
+     * stays absolute and a wake before it checks local state only. */
+    fun cooldownDelayMillis(deadline: Long, now: Long): Long =
+        (deadline.coerceAtLeast(0L) - now.coerceAtLeast(0L)).coerceIn(0L, 86_400_000L)
 
     /** A local roster read failure is not a network or per-original failure.
      * Hold cloud work without interpreting earlier scope rows as current. */
@@ -126,6 +147,7 @@ internal object AutomationSourcePolicy {
         return when (snapshot["automation_source_wait"]) {
             DNS -> DNS
             CONNECTION -> CONNECTION
+            COOLDOWN -> COOLDOWN
             ACCOUNT_DIRECTORY -> ACCOUNT_DIRECTORY
             READS -> READS
             else -> if (snapshot["automation_message"]?.toString()?.startsWith(
@@ -133,9 +155,12 @@ internal object AutomationSourcePolicy {
                 READS else null
         }
     }
+    fun ownerRetryAvailable(snapshot: Map<String, Any>, now: Long = System.currentTimeMillis()): Boolean =
+        waitingReason(snapshot)?.let { !holdCloud(it) || cooldownDelayMillis(cooldownDeadline(snapshot), now) == 0L } == true
+
     fun mayRetry(snapshot: Map<String, Any>, saved: Map<String, Any>, expected: Long,
                  observedUpdate: Long, ownerPaused: Boolean): Boolean =
-        waitingReason(snapshot) != null && observedUpdate > 0L &&
+        ownerRetryAvailable(snapshot) && observedUpdate > 0L &&
             snapshot["automation_updated_at_ms"] == observedUpdate &&
             !ownerPaused && expected >= 0L && snapshot["automation_generation"] == expected &&
             saved["checkpoint_present"] == true &&

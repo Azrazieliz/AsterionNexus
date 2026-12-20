@@ -133,6 +133,7 @@ object StandaloneRuntime {
     private const val AUTOMATION_INDEPENDENT_ORDER_KEY = "independent_order"
     private const val AUTOMATION_INDEPENDENT_ID_KEY = "independent_id"
     private const val AUTOMATION_SOURCE_WAIT_KEY = "source_wait"
+    private const val AUTOMATION_SOURCE_RETRY_AT_KEY = "source_provider_retry_at_ms"
     private const val AUTOMATION_MODEL_WAIT_KEY = "model_dependency_wait"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
     private const val AUTOMATION_CATALOG_PREPARED_KEY = "catalog_prepared"
@@ -2277,10 +2278,15 @@ object StandaloneRuntime {
             // A confirmed network outage says nothing about this artwork.
             // Keep the exact original pending, without inserting a bogus Review
             // decision or altering any prior recognition / approval.
-            if (generation != null && payload["automation_generation"] == generation &&
-                AutomationSourcePolicy.unavailable(errorCode)) return mapOf(
+            if (AutomationSourcePolicy.unavailable(errorCode) &&
+                (errorCode == AutomationSourcePolicy.COOLDOWN ||
+                    (generation != null && payload["automation_generation"] == generation))) return mapOf(
                 "ok" to false, "status" to "source_offline", "source_failure_code" to errorCode,
-                "source_provider" to provider, "automation_skipped" to 1)
+                "source_provider" to provider, "automation_skipped" to 1,
+                "source_retry_at_ms" to sourceStage.retryAtMs,
+                "message" to if (errorCode == AutomationSourcePolicy.COOLDOWN)
+                    "TeraBox asked us to wait before reading the original. No analysis was performed."
+                    else "TeraBox is unavailable. The original remains pending.")
             val message = if (errorCode == AutomationSourcePolicy.INTEGRITY)
                 "The original did not match its saved fingerprint. No analysis or move was performed."
             else "Image source unavailable (provider=$provider, code=$errorCode). " +
@@ -4242,6 +4248,7 @@ object StandaloneRuntime {
             "automation_skipped" to integer(AUTOMATION_SKIPPED_KEY),
             "automation_current_image_id" to integer(AUTOMATION_CURRENT_IMAGE_KEY),
             "automation_source_wait" to string(AUTOMATION_SOURCE_WAIT_KEY),
+            "automation_source_retry_at_ms" to long(AUTOMATION_SOURCE_RETRY_AT_KEY),
             "automation_model_wait" to (snapshot[AUTOMATION_MODEL_WAIT_KEY] == true),
             "automation_message" to string(AUTOMATION_MESSAGE_KEY),
             "automation_updated_at_ms" to long(AUTOMATION_UPDATED_AT_KEY),
@@ -4271,6 +4278,7 @@ object StandaloneRuntime {
         independentId: Int? = null,
         sourceWait: String = "",
         modelWait: Boolean = false,
+        sourceRetryAtMs: Long = 0L,
     ): Boolean {
         ensureInitialized()
         return automationRuns.publish(expectedGeneration, status) { state ->
@@ -4289,6 +4297,10 @@ object StandaloneRuntime {
                 .putString(AUTOMATION_SOURCE_WAIT_KEY, sourceWait)
                 .putBoolean(AUTOMATION_MODEL_WAIT_KEY, modelWait)
                 .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
+            // The TeraBox service deadline covers every scope and survives
+            // control changes; successful local work cannot erase it.
+            if (sourceRetryAtMs > 0L) editor.putLong(AUTOMATION_SOURCE_RETRY_AT_KEY,
+                maxOf(sourceRetryAtMs, AutomationSourcePolicy.cooldownDeadline(automationProgress())))
             if (cursorOrder != null && cursorImageId != null) {
                 require((independentOrder == null) == (independentId == null))
                 editor.putLong(AUTOMATION_INDEPENDENT_ORDER_KEY, independentOrder ?: cursorOrder)
@@ -7857,6 +7869,7 @@ object StandaloneRuntime {
         val file: File? = null,
         val errorCode: String = "",
         val sha256: String = "",
+        val retryAtMs: Long = 0L,
     )
 
     private fun stageAiImageSource(
@@ -7871,12 +7884,12 @@ object StandaloneRuntime {
         val target = File(directory, "image_${imageId}_${SystemClock.elapsedRealtimeNanos()}" +
             if (extension.isBlank()) "" else ".$extension")
         val provider = Uri.parse(sourceUri).authority.orEmpty().ifBlank { "local_file" }
-        fun failed(code: String, cause: Throwable? = null): AiSourceStage {
+        fun failed(code: String, cause: Throwable? = null, retryAtMs: Long = 0L): AiSourceStage {
             target.delete()
             // Never log source URIs, artwork paths, tokens or decoded content.
             Log.w("AsterionImageSource",
                 "source_stage_failed provider=$provider code=$code cause=${cause?.javaClass?.simpleName.orEmpty()}")
-            return AiSourceStage(errorCode = code)
+            return AiSourceStage(errorCode = code, retryAtMs = retryAtMs)
         }
         return try {
             val parsed = Uri.parse(sourceUri)
@@ -7931,14 +7944,16 @@ object StandaloneRuntime {
         } catch (error: java.io.FileNotFoundException) {
             failed("stale_or_missing_document", error)
         } catch (error: java.io.IOException) {
+            val transport = AutomationSourcePolicy.transportProblem(sourceUri, error)
             failed(when {
                 Thread.currentThread().isInterrupted -> "interrupted"
                 error is ArtworkOriginalIntegrityException -> AutomationSourcePolicy.INTEGRITY
                 error.message == "provider_zero_length_read" -> "provider_zero_length_read"
-                else -> AutomationSourcePolicy.transportFailure(sourceUri, error) ?: "provider_io_failure"
-            }, error)
+                else -> transport?.code ?: "provider_io_failure"
+            }, error, transport?.retryAtMs ?: 0L)
         } catch (error: Exception) {
-            failed(AutomationSourcePolicy.transportFailure(sourceUri, error) ?: "provider_open_or_copy_failure", error)
+            val transport = AutomationSourcePolicy.transportProblem(sourceUri, error)
+            failed(transport?.code ?: "provider_open_or_copy_failure", error, transport?.retryAtMs ?: 0L)
         }
     }
 

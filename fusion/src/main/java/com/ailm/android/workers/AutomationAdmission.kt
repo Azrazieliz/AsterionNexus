@@ -161,7 +161,7 @@ internal object AutomationAdmission {
         // Also checks that the independent keyset does not precede the main cursor.
         AutomationSourcePolicy.cursor(saved)
         val reason = AutomationSourcePolicy.waitingReason(status)
-        val delayMillis = if (reason == null) 0L else {
+        val sourceDelay = if (reason == null) 0L else {
             // The lost request had a bounded delayed continuation. Without
             // its Android timing record use the existing upper bound, not an
             // immediate provider retry. The explicit Retry action is separate.
@@ -172,8 +172,11 @@ internal object AutomationAdmission {
             if (savedAt == null || savedAt !in 1L..now) ceiling
             else (ceiling - (now - savedAt)).coerceAtLeast(0L)
         }
+        val providerDelay = if (reason != null && AutomationSourcePolicy.holdCloud(reason))
+            AutomationSourcePolicy.cooldownDelayMillis(AutomationSourcePolicy.cooldownDeadline(status),
+                System.currentTimeMillis()) else 0L
         if (ensureWatchdog && !ensureCurrentWatchdog(app, generation)) return Outcome.SUPERSEDED
-        return enqueueConfirmed(app, generation, saved["force_all"] == true, delayMillis)
+        return enqueueConfirmed(app, generation, saved["force_all"] == true, maxOf(sourceDelay, providerDelay))
     }
 
     /** Called with both the worker execution gate and admission held. A

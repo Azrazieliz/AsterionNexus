@@ -33,6 +33,14 @@ object NexusCloudIdentity{
         client.requireScope(remote.account)
         return result
     }
+    /** Only the provider's typed, locally enforced cooldown becomes a
+     * Core-wide hold; ordinary IO, permission and integrity errors do not. */
+    private inline fun <T> analysisRead(block: () -> T): T = try {
+        block()
+    } catch (throttle: com.openlocal.office.core.FgProviderRateGate.RateLimitedException) {
+        throw com.ailm.android.runtime.ArtworkOriginalCooldownException(throttle.retryAtMs, throttle)
+    }
+
     internal fun openForAnalysis(context:Context,imageId:Int,uri:Uri):java.io.InputStream{
         // Resolve legacy SAF documents with the same pinned primary scope as
         // Rounder. A disconnected account must fail before any original read.
@@ -47,7 +55,7 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
             client.requireScope(scope)
-            val row=client.selectedFileDetails(path)
+            val row=analysisRead { client.selectedFileDetails(path) }
             client.requireScope(scope)
             return pin.bind(scope,path,hinted,requested,row)
         }
@@ -68,9 +76,11 @@ object NexusCloudIdentity{
         // this stream or misreport an integrity error as a network outage.
         val whole=bound.hasChecksum &&
             revision.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
-        return NexusVerifiedImageSource(context,client,bound).open(whole,analysis=true){
-            current()
-            checkBinding()
+        return analysisRead {
+            NexusVerifiedImageSource(context,client,bound).open(whole,analysis=true){
+                current()
+                checkBinding()
+            }
         }
     }
 
