@@ -97,4 +97,27 @@ class NexusLibraryNativeTrainingTest {
         }
         assertNull(NexusLibraryNativeTraining.job(row().put("mode","cancel").put("startAttempted",true)))
     }
+
+    @Test fun historicalRecoveryRequiresTheExactReviewedObservationInTheSameConnection(){
+        val observed=NexusCorpusInventory.RetainedObservation("inventory","key","READY",cap)
+        val record=JSONObject().put("collection",source.id).put("connectionEpoch",source.connectionEpoch)
+            .put("inventoryKey","key").put("reviewedInventoryId","inventory").put("reviewedCatalogue",cap.json())
+        val restored=NexusLibraryNativeTraining.recoveredObservation(source,"inventory",record,observed)
+        assertEquals("inventory",restored.id)
+        assertEquals(cap,restored.capture)
+        for(change in listOf(observed.copy(state="SCANNING"),observed.copy(key="refreshed"),observed.copy(id="other"),
+            observed.copy(capture=cap.copy(generation=8)),observed.copy(capture=cap.copy(revision=12)),observed.copy(capture=null))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.recoveredObservation(source,"inventory",record,change)
+            }
+        }
+        for(change in listOf(JSONObject(record.toString()).put("collection",other.id),
+            JSONObject(record.toString()).put("connectionEpoch","other-connection"),
+            JSONObject(record.toString()).put("reviewedInventoryId","other"),
+            JSONObject(record.toString()).apply{remove("reviewedCatalogue")})){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.recoveredObservation(source,"inventory",change,observed)
+            }
+        }
+    }
 }
