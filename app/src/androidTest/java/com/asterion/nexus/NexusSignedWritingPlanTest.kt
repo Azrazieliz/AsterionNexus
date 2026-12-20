@@ -26,4 +26,20 @@ class NexusSignedWritingPlanTest {
             assertTrue(runCatching{NexusSignedWriting.task(bad,"E07",pin)}.isFailure)
         }
     }
+    @Test fun correctionBindsAnExactParentAndOneSection(){
+        val parent=NexusWritingSequence.Parent("12345678-9abc-4def-8123-456789abcdef","output-0.txt",200,"a".repeat(64))
+        val row=example().put("revisionOf",parent.json()).put("section",2)
+        val t=requireNotNull(NexusSignedWriting.task(row,"E07",pin))
+        assertEquals(NexusSignedWriting.Revision(parent,2),t.correction)
+        assertTrue(t.directions.isEmpty())
+        assertEquals("Explain the crossing",t.opening)
+        for(bad in listOf(example().put("section",2),example().put("revisionOf",parent.json()),
+            JSONObject(row.toString()).put("section","2"),JSONObject(row.toString()).put("section",0),
+            JSONObject(row.toString()).put("directions",JSONArray().put("append")),
+            JSONObject(row.toString()).put("revisionOf",parent.json().put("file","../wrong.txt")),
+            JSONObject(row.toString()).put("revisionOf",parent.json().put("bytes","200")))){
+            assertTrue(runCatching{NexusSignedWriting.task(bad,"E07",pin)}.isFailure)
+        }
+    }
+
 }
