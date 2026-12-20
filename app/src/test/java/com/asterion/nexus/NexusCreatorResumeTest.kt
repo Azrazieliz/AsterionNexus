@@ -34,7 +34,7 @@ class NexusCreatorResumeTest {
 
     @Test fun exactPickerRepairInSeveralFoldersCannotReviseAPausedSelection() {
         val signed = NexusCreatorResume.Witness(address, request, refinement,
-            p.digest("record"), 8, p.digest("checkpoint"))
+            p.digest("record"), 8, p.digest("checkpoint"), NexusCreatorSpans.MAX_BYTES)
         for (files in listOf(documents, documents + "content://local/recording")) {
             val current = source.copy(documents = files.map { p.digest(it) })
             val missing = listOf(current.documents.first(), current.documents.last())
@@ -57,6 +57,8 @@ class NexusCreatorResumeTest {
             assertEquals(files, NexusCreatorResume.resolve(current.documents, all.chosen.asSequence()))
             assertTrue(runCatching { all.requireExact(job, current, null) }.isFailure)
             assertTrue(runCatching { all.requireExact(job, current, signed.copy(step = 12)) }.isFailure)
+            assertTrue(runCatching { all.requireExact(job, current,
+                signed.copy(maximumStorageBytes=2*NexusCreatorSpans.MAX_BYTES)) }.isFailure)
             assertTrue(runCatching { all.requireExact(job, current.copy(sheet = p.digest("other")), signed) }.isFailure)
             assertTrue(runCatching { all.requireExact(job, current.copy(documents = current.documents.reversed()), signed) }.isFailure)
             assertTrue(runCatching { all.requireExact(id, current, signed) }.isFailure)
@@ -70,8 +72,34 @@ class NexusCreatorResumeTest {
         requestAccess.requireExact(job, local, null)
         assertTrue(runCatching {
             requestAccess.requireExact(job, local, NexusCreatorResume.Witness(address, request, refinement,
-                p.digest("record"), 0, ""))
+                p.digest("record"), 0, "", NexusCreatorSpans.MAX_BYTES))
         }.isFailure)
+    }
+
+    @Test fun anExactSavedFrameCanBeConfirmedWhenAnotherAllocationWouldFail() {
+        val base=folder.newFolder("actual-private-volume").canonicalFile
+        val spans=File(base,"nexus-creator-components/$job/spans")
+        assertTrue(spans.mkdirs())
+        val retained=byteArrayOf(21,8)
+        File(spans,"acquisition-span-retained").writeBytes(retained)
+        val signed=NexusCreatorResume.Witness(address,request,refinement,p.digest("record"),8,
+            p.digest("checkpoint"),NexusCreatorSpans.STORAGE_LIMIT)
+        fun authenticate()=signed.verifyRetained(base,job,signed.maximumStorageBytes)
+        fun reserveNew()=NexusCreatorSpans.admit(base,job,signed.maximumStorageBytes)
+        val noOptimizer={ throw AssertionError("No new optimization can start without capacity") }
+        val replay=NexusCreatorTraining.storedSlice(retained,::authenticate,::reserveNew,noOptimizer)
+        assertSame(retained,replay)
+        assertThrows(NexusCreatorSpans.StorageUnavailable::class.java){
+            NexusCreatorTraining.storedSlice<ByteArray>(null,::authenticate,::reserveNew,noOptimizer)
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            signed.verifyRetained(base,id,signed.maximumStorageBytes)
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            signed.verifyRetained(base,job,NexusCreatorSpans.MAX_BYTES)
+        }
+        assertTrue(File(spans,"unexpected-directory").mkdir())
+        assertThrows(IllegalArgumentException::class.java){authenticate()}
     }
 
     @Test fun bindingAndPredecessorCannotMoveAcrossForegroundRechecks() {
