@@ -5,13 +5,13 @@
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "dot/nexus-native-candidate-20261220",
-    "latestInspected": "bacbf2d132f321b0aa53b41fb460b0e4e63adfa8",
+    "latestInspected": "071395d879e6987fdb137bf76134a17a5adb683b",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "bacbf2d132f321b0aa53b41fb460b0e4e63adfa8",
-    "nexusPinnedRuntimeTree": "838512489efb1e47441a25acfdc8061a20d616a9",
+    "nexusPinnedRuntime": "071395d879e6987fdb137bf76134a17a5adb683b",
+    "nexusPinnedRuntimeTree": "b2125d746bc5a99f7eca62a5e4a123eee7a6ce97",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "previousNexusPinnedRuntime": "d65945087ed6c49f29445e600fe3eb2176d02adf",
+    "previousNexusPinnedRuntime": "bacbf2d132f321b0aa53b41fb460b0e4e63adfa8",
     "runtimeStatus": "Source implementation of retained phone-native learning, scoped matched observations for E01 through E09, signed improvement continuation and dependency-bound activation. Scope, resource and evidence limits remain explicit. Compilation and empirical qualification are not established."
   },
   "authority": {
@@ -170,7 +170,8 @@
         "assetId",
         "assetRevision",
         "originalSha256",
-        "purpose"
+        "purpose",
+        "observedSource (when opening exact verified TeraBox inventory witness)"
       ],
       "reply": [
         "original"
@@ -187,7 +188,8 @@
         "expiresAtEpochMs"
       ],
       "uri": "content://${applicationId}.corpus/original/<snapshotId>/<ordinal>/<purpose>/<expiry>/<hmac>",
-      "read": "read-only seekable native proxy FD, maximum 3 concurrent descriptors; 2 MiB bounded TeraBox range window; local original verified against open inode; actual source/revocation rechecked; no media through Binder"
+      "read": "read-only seekable native proxy FD, maximum 3 concurrent descriptors; 2 MiB bounded TeraBox range window; local original verified against open inode; actual source/revocation rechecked; no media through Binder",
+      "observedSource": "inventoryId and sourceRevision; the descriptor, live metadata and repeat checks must resolve the same verified immutable tuple."
     },
     "renew": {
       "request": [
