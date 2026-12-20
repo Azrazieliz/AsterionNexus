@@ -88,6 +88,28 @@ class OriginalFileReceiptTest {
         assertTrue(OriginalFileReceipt.inspect("anim.gif",gif,ByteArray(0),2048).valid)
         assertFalse(OriginalFileReceipt.inspect("anim.webp",gif,ByteArray(0),2048).valid)
     }
+    @Test fun completeWebpOriginalCanBeSmallerThan64Bytes(){
+        val lossless=java.util.Base64.getDecoder().decode(
+            "UklGRjAAAABXRUJQVlA4TCQAAAAvH8AHAA/wE5g/6N6ne/4DD2raNmBa/qBzdwCI6P8EKA8+EAU=")
+        val lossy=java.util.Base64.getDecoder().decode(
+            "UklGRjIAAABXRUJQVlA4ICYAAADQAgCdASogACAAPqlQokwmJKMiKAgAwBUJaQAAPaOgAP73CIAAAA==")
+        fun inspect(bytes:ByteArray,total:Long=bytes.size.toLong(),name:String="原画.webp")=
+            OriginalFileReceipt.inspect(name,bytes,byteArrayOf(),total)
+        assertEquals(56,lossless.size)
+        assertEquals(58,lossy.size)
+        for(bytes in listOf(lossless,lossy)){
+            assertTrue(inspect(bytes).valid)
+            assertFalse(inspect(bytes.copyOf(bytes.size-1),bytes.size.toLong()).valid)
+            assertFalse(inspect(bytes.copyOf(bytes.size-1)).valid)
+            assertFalse(inspect(bytes.copyOf().apply{this[4]=0}).valid)
+            assertFalse(inspect(bytes.copyOf().apply{this[16]=0}).valid)
+            assertFalse(inspect(bytes.copyOf().apply{this[12]='J'.code.toByte()}).valid)
+            assertFalse(inspect(bytes,name="original.png").valid)
+            assertFalse(OriginalFileReceipt.expectedSize(inspect(bytes),bytes.size+1L).valid)
+        }
+        val access="Forbidden".toByteArray(Charsets.UTF_8)
+        assertTrue(inspect(access).accessPage)
+    }
     @Test fun declaredTransferSizeMustMatchPersistedOriginalBytes(){
         val valid=OriginalFileReceipt.Check(true,"Header verified",1024L)
         assertTrue(OriginalFileReceipt.expectedSize(valid,1024L).valid)

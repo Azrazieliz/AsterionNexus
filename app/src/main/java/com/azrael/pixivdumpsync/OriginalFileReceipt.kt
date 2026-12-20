@@ -51,6 +51,31 @@ internal object OriginalFileReceipt {
         val visible=minOf(extent,head.size.toLong()).toInt()
         return (16..(visible-4) step 4).any(::brand)
     }
+    /** A complete simple WebP can be below the generic 64-byte floor.
+     * Permit only a fully present RIFF with one complete image chunk here.
+     * The staged-original path still performs normal Android image decode. */
+    private fun shortWebp(head:ByteArray,total:Long):Boolean{
+        if(total !in 26L..63L||head.size.toLong()!=total||
+            !ascii(head,0,"RIFF")||!ascii(head,8,"WEBP"))return false
+        fun little(offset:Int,count:Int):Long=(0 until count).fold(0L){n,i->
+            n or ((head[offset+i].toLong() and 255L) shl (8*i))
+        }
+        val chunk=little(16,4)
+        if(8L+little(4,4)!=total||20L+chunk+(chunk and 1L)!=total||
+            (chunk and 1L)!=0L&&head.last()!=0.toByte())return false
+        return when{
+            ascii(head,12,"VP8L")->chunk>5L&&head[20]==0x2f.toByte()&&(little(21,4) shr 29)==0L
+            ascii(head,12,"VP8 ")->{
+                if(chunk<=10L)return false
+                val frame=little(20,3)
+                val firstPartition=frame shr 5
+                (frame and 1L)==0L&&firstPartition>0L&&10L+firstPartition<=chunk&&
+                    little(23,3)==0x2a019dL&&(little(26,2) and 0x3fffL)>0L&&
+                    (little(28,2) and 0x3fffL)>0L
+            }
+            else->false
+        }
+    }
     internal fun inspect(filename:String,head:ByteArray,
                          tail:ByteArray,total:Long):Check {
         val prefix=String(head.take(300).toByteArray(),Charsets.UTF_8)
@@ -63,8 +88,13 @@ internal object OriginalFileReceipt {
             prefix.startsWith("forbidden")){
             return Check(false,"Provider returned an HTML/XML error or access page",total,accessPage=true)
         }
-        if(total<64L || head.size<8)return failed("Empty or truncated original",total)
         val ext=filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if(total<64L){
+            if(ext=="webp"&&shortWebp(head,total))
+                return Check(true,"Verified downloaded original signature",total)
+            return failed("Empty or truncated original",total)
+        }
+        if(head.size<8)return failed("Empty or truncated original",total)
         val ok=when(ext){
             "zip","cbz","epub","apk","unitypackage" ->
                 (first(head,0x50,0x4b,0x03,0x04) ||
