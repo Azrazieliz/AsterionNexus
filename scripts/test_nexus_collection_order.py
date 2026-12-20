@@ -4,6 +4,7 @@ import base64
 import hashlib
 import pathlib
 import random
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -142,20 +143,27 @@ class CollectionOrderTest(unittest.TestCase):
                     self.assertEqual(self.expected(db,order,name,minimum,maximum),result)
                     self.assertEqual(len(result),len({r[0] for r in result}))
 
+    def core_revision_schema(self, db):
+        for column in ("folder_uri","folder_name","relative_path","imported_order","tags_text","taxonomy_text","metadata_text","last_modified_ms","extension","width","height","orientation"):
+            db.execute("ALTER TABLE images ADD COLUMN "+column)
+        db.execute("CREATE TABLE fusion_tags(tag_id,canonical_name)")
+        db.execute("CREATE TABLE fusion_characters(character_id,canonical_name)")
+        db.execute("CREATE TABLE fusion_character_aliases(character_id,alias_value)")
+        db.execute("CREATE TABLE fusion_collections(collection_name,collection_id,collection_kind)")
+        db.execute("CREATE TABLE library_folders(enabled,folder_uri,added_at_ms)")
+        db.execute("CREATE TABLE fusion_automation_state(image_id,state,pipeline_complete,needs_review,source_modified_at_ms)")
+        db.execute("CREATE TABLE nexus_artwork_catalog_accounts(authorized,account)")
+        db.execute("CREATE TABLE nexus_artwork_catalog_bindings(authorized,conflicted,image_id,account,path,remote_id,checksum)")
+        db.execute("CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY,sha256 TEXT,source_size_bytes INTEGER,source_modified_ms INTEGER,updated_at_ms INTEGER)")
+        for table in ["fusion_visual_search_index","fusion_image_subjects","fusion_tag_aliases",
+                      "nexus_artwork_catalog_exclusions","nexus_artwork_catalog_roots","fusion_collection_images",
+                      "fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags"]:
+            db.execute("CREATE TABLE "+table+"(value TEXT)")
+        for sql in self.query(operation="core-revision"):db.execute(sql)
+
     def test_core_collection_revision_tracks_relevant_changes_and_ignores_scan_ticks(self):
         with self.population() as db:
-            for column in ("folder_uri","folder_name","relative_path","imported_order","tags_text","taxonomy_text","metadata_text","last_modified_ms","extension","width","height","orientation"):
-                db.execute("ALTER TABLE images ADD COLUMN "+column)
-            db.execute("CREATE TABLE fusion_collections(collection_name,collection_id,collection_kind)")
-            db.execute("CREATE TABLE library_folders(enabled,folder_uri,added_at_ms)")
-            db.execute("CREATE TABLE fusion_automation_state(image_id,state,pipeline_complete,needs_review,source_modified_at_ms)")
-            db.execute("CREATE TABLE nexus_artwork_catalog_accounts(authorized,account)")
-            db.execute("CREATE TABLE nexus_artwork_catalog_bindings(authorized,conflicted,image_id,account,path,remote_id,checksum)")
-            for table in ["fusion_visual_search_index","fusion_image_fingerprints","fusion_image_subjects","fusion_tag_aliases",
-                          "nexus_artwork_catalog_exclusions","nexus_artwork_catalog_roots","fusion_collection_images",
-                          "fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags"]:
-                db.execute("CREATE TABLE "+table+"(value TEXT)")
-            for sql in self.query(operation="core-revision"):db.execute(sql)
+            self.core_revision_schema(db)
             db.commit();before=db.execute("SELECT epoch,revision FROM fusion_collection_revision").fetchone()
             db.execute("UPDATE images SET scanned_at_ms=123");db.commit()
             self.assertEqual(before,db.execute("SELECT epoch,revision FROM fusion_collection_revision").fetchone())
@@ -166,6 +174,40 @@ class CollectionOrderTest(unittest.TestCase):
             self.assertEqual(before,db.execute("SELECT epoch,revision FROM fusion_collection_revision").fetchone())
             db.execute("INSERT INTO fusion_image_canonical_tags VALUES('actual-tag')");db.commit()
             self.assertEqual(before[1]+1,db.execute("SELECT revision FROM fusion_collection_revision").fetchone()[0])
+
+    def test_visual_cursor_invalidates_only_when_the_legacy_fingerprint_cutoff_changes(self):
+        with self.population() as db:
+            self.core_revision_schema(db)
+            old,modern,mismatched=(9000000001,9000000002,9000000003)
+            for image in (old,modern,mismatched):
+                db.execute("UPDATE images SET size_bytes=16,modified_at_ms=101,scanned_at_ms=100 WHERE image_id=?",(image,))
+                db.execute("INSERT INTO fusion_image_fingerprints VALUES(?,?,?,?,200)",
+                           (image,"a"*64,15 if image==mismatched else 16,101 if image==modern else None))
+            db.commit()
+            order=(FUSION/"FusionArtworkOrder.kt").read_text()
+            observed=re.search(r'const val observed="(.*?)"',order).group(1)
+            fingerprint=order.split('const val currentFingerprint="""',1)[1].split('"""',1)[0].replace("$observed",observed)
+            def eligible():
+                return db.execute("SELECT i.image_id FROM images i JOIN fusion_image_fingerprints f USING(image_id) WHERE "
+                                  +fingerprint+" ORDER BY i.image_id").fetchall()
+            def stamp():return db.execute("SELECT revision FROM fusion_collection_revision").fetchone()[0]
+            before=stamp()
+            self.assertEqual(eligible(),[(old,),(modern,)])
+            db.execute("UPDATE images SET scanned_at_ms=200 WHERE image_id=?",(old,))
+            self.assertEqual(eligible(),[(old,),(modern,)])
+            self.assertEqual(stamp(),before)
+            db.execute("UPDATE images SET scanned_at_ms=201 WHERE image_id IN (?,?,?)",(old,modern,mismatched))
+            self.assertEqual(eligible(),[(modern,)])
+            self.assertEqual(stamp(),before+1)
+            db.execute("UPDATE images SET scanned_at_ms=202 WHERE image_id IN (?,?,?)",(old,modern,mismatched))
+            self.assertEqual(stamp(),before+1)
+            db.rollback()
+            self.assertEqual(eligible(),[(old,),(modern,)])
+            self.assertEqual(stamp(),before)
+            db.execute("UPDATE images SET scanned_at_ms=201 WHERE image_id=?",(old,));db.commit()
+            db.execute("UPDATE images SET scanned_at_ms=200 WHERE image_id=?",(old,))
+            self.assertEqual(eligible(),[(old,),(modern,)])
+            self.assertEqual(stamp(),before+2)
 
     def test_registered_collection_membership_and_metadata_are_paged_in_sql(self):
         for order in ["Collection order","Name A–Z","Name Z–A","Newest first","Oldest first","Largest first","Smallest first"]:
