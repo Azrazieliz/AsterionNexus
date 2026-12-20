@@ -1468,8 +1468,8 @@ private fun NexusHome(
                 var selected by selectionState
                 val selectionLookup=remember(selected){selected.toHashSet()}
                 var picking by rememberSaveable(currentScope){mutableStateOf(false)}
-                val selecting=picking||selected.isNotEmpty()||selectionState.restoring
-                androidx.activity.compose.BackHandler(enabled=picking||selected.isNotEmpty()){
+                val selecting=picking||selectionState.active
+                androidx.activity.compose.BackHandler(enabled=selecting){
                     picking=false;selected=emptyList()
                 }
                 var lastVisible by remember{mutableIntStateOf(-1)}
@@ -1511,8 +1511,12 @@ private fun NexusHome(
                     if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&!indexFailure&&(!(category=="Videos"&&localVideoFeed)&&!(category=="Books"&&localBookDeck)))onMore()
                 }
                 Column(Modifier.fillMaxSize()){
-                    if(selectionState.restoring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-                    else if(!selecting){
+                    if(selectionState.restoring){
+                        NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
+                            Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){
+                            picking=false;selected=emptyList()
+                        }
+                    }else if(!selecting){
                         val narrowed=category!="All"||registeredView.filter.active||query.isNotBlank()
                         val filter=buildList{
                             if(query.isNotBlank())add("Search results")

@@ -341,6 +341,33 @@ class SourceIndexTest {
         assertNull(ResourceDownloads.privacyReferer("http://example.org/api/8",page))
     }
 
+    @Test fun registeredComicKeepsAnExactCbzForIndividualSelection(){
+        val base="https://example.org/"
+        val exact=base+"issue.CBZ?page=2"
+        val listing=Jsoup.parse("""<main><a href="/issue.CBZ?page=2">Issue one</a></main>""",base)
+        val card=SourceIndexParser.entries(listing,base,"COMICS",10L).single()
+        assertEquals(exact,card.url)
+        assertEquals("archive",card.kind)
+        assertTrue(SourceIndexParser.autoOriginal(card))
+        assertFalse(DownloadConsentPolicy.automaticAllowed("COMICS",true))
+        assertEquals("issue.CBZ",SourceIndexParser.stagingFilename(card.copy(title="Stale title.zip")))
+        assertNotEquals("archive",SourceIndexParser.kind(exact,"GAMES"))
+        val post=base+"posts/issue-one"
+        val detail=Jsoup.parse("""<main><article>
+            <a href="/issue.CBZ?page=2">Full edition</a>
+            <a href="/issue-sample.cbz" download>Sample archive</a>
+            <a href="/foreign.rar" download="Misleading.cbz">Other format</a>
+            <a href="/opaque/edition" download="Hidden.cbz">Unknown file</a>
+            <a href="/different.cbz#page=1" download>Preview fragment</a>
+        </article></main>""",post)
+        val source=IndexedItem(post,"Issue one",null,base,"COMICS","comics",10L,false)
+        val original=SourceIndexParser.detailOriginals(detail,source,11L).single()
+        assertEquals(exact,original.url)
+        assertEquals("archive",original.kind)
+        assertNull(original.publisherBook)
+        assertTrue(SourceIndexParser.autoOriginal(original))
+    }
+
     @Test fun stagingKeepsTheDeclaredTypeWithinTheByteBudget(){
         fun original(path:String,title:String,kind:String)=SourceIndexParser.stagingFilename(IndexedItem(
             "https://example.org/files/"+path,title,null,"https://example.org/","STUDIO",kind,2L,false))
