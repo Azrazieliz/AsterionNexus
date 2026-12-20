@@ -131,7 +131,7 @@ import java.io.File
 }
 
 private enum class AnimationDocument(val type:String,val suffix:String){
-    PICTURES("image/apng","apng"),MOVIE("video/quicktime","mov"),EDIT("application/json","json")
+    PICTURES("image/apng","apng"),MOVIE("video/quicktime","mov"),COMPATIBLE("video/mp4","mp4"),EDIT("application/json","json")
 }
 
 /** Only an explicit owner-selected, empty destination gets a copy. No Control
@@ -170,6 +170,13 @@ private enum class AnimationDocument(val type:String,val suffix:String){
                             require(movie&&saved.take.cues.isNotEmpty())
                             val file=NexusAnimationMovie.verified(base,saved,signal)
                             copy(file,saved.record.getJSONObject("movie").getString("sha256"))
+                        }else if(selected==AnimationDocument.COMPATIBLE){
+                            scope.launch{if(job===signal)message="Encoding the exact saved picture timing…"}
+                            NexusE04RetainedMp4.export(app,pin,saved,signal){stage->
+                                NexusNativeOutputGrant.export(app,stage.file,stage.bytes,stage.sha256,uri,signal){step->
+                                    scope.launch{if(job===signal)message=step}
+                                }
+                            }
                         }else{
                             val p=NexusCorpusProtocol
                             val edit=JSONObject().put("schema","nexus.e04-shot-list/1").put("take",saved.take.json())
@@ -200,7 +207,10 @@ private enum class AnimationDocument(val type:String,val suffix:String){
         }catch(_:Exception){request=null;message="No document destination available."}
     }
     val idle=enabled&&job==null&&request==null
-    if(movie)OutlinedButton(enabled=idle,onClick={export(AnimationDocument.MOVIE)}){Text("Export timed movie · MOV")}
+    if(movie){
+        OutlinedButton(enabled=idle,onClick={export(AnimationDocument.MOVIE)}){Text("Export timed movie · MOV")}
+        Text("Use the timed MOV to keep the soundtrack.")
+    }else OutlinedButton(enabled=idle,onClick={export(AnimationDocument.COMPATIBLE)}){Text("Export compatible video · MP4")}
     OutlinedButton(enabled=idle,onClick={export(AnimationDocument.PICTURES)}){Text("Export silent animation · APNG")}
     TextButton(enabled=idle,onClick={export(AnimationDocument.EDIT)}){Text("Export editable shot list · JSON")}
     Text("The list includes directions, timing, project and source identifiers. Keep the referenced originals in Nexus.")
