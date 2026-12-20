@@ -1234,7 +1234,12 @@ public final class FgTeraboxClient {
 
     private JSONArray currentDirectoryRows(String scope,String folder,int page)throws Exception{
         requireScope(scope);
-        String session=cookie();
+        return currentDirectoryRows(scope,folder,page,cookie());
+    }
+
+    private JSONArray currentDirectoryRows(String scope,String folder,int page,String session)throws Exception{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Folder continuation cancelled");
+        requireSameBrowseSession(scope,session);
         JSONArray rows;
         try{rows=directoryRows(folder,page,session);}
         catch(MetadataFailure rejected){
@@ -1246,6 +1251,34 @@ public final class FgTeraboxClient {
         requireSameBrowseSession(scope,session);
         return rows;
     }
+    @FunctionalInterface public interface BrowsePageFingerprint {
+        String of(JSONArray rows,boolean includeChecksum)throws Exception;
+    }
+
+    /** Playback follows live offsets without writing to, or depending on,
+     * the background catalogue. Keep all proof on this exact saved session. */
+    public JSONArray browseDirectoryContinuation(String scope,String folder,int page,Long folderId,
+            String boundary,boolean checksumBoundary,BrowsePageFingerprint fingerprint)throws Exception{
+        if(!scope.equals(fixedScope)||page<2||page>100000)
+            throw new IOException("Saved playback folder changed");
+        String path=safePath(folder);
+        requireScope(scope);
+        String session=cookie();
+        long epoch=directoryEditedAt(scope,path);
+        JSONArray rows=FgDirectoryEvidence.checkedContinuation(path,page,PAGE,boundary,checksumBoundary,
+            number->{
+                if(directoryEditedAt(scope,path)!=epoch)throw new DirectoryChanged();
+                return currentDirectoryRows(scope,path,number,session);
+            },fingerprint,()->{
+                if(folderId!=null&&directoryIdentity(scope,path,session)!=folderId)
+                    throw new IOException("The selected playback folder changed. Reopen it from its parent.");
+            });
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Folder continuation cancelled");
+        requireSameBrowseSession(scope,session);
+        if(directoryEditedAt(scope,path)!=epoch)throw new DirectoryChanged();
+        return rows;
+    }
+
     private void requireSameBrowseSession(String scope,String session)throws Exception{
         synchronized(SLOT_CHANGES){
             requireScope(scope);
@@ -1465,12 +1498,17 @@ public final class FgTeraboxClient {
      * Root is account-scoped and uses identity zero; all real folders have a
      * positive provider fs_id. An inconclusive response never grants access. */
     public long directoryIdentity(String expectedScope,String path)throws Exception{
+        return directoryIdentity(expectedScope,path,null);
+    }
+    private long directoryIdentity(String expectedScope,String path,String session)throws Exception{
         String folder=safePath(path);requireScope(expectedScope);
+        if(session!=null)requireSameBrowseSession(expectedScope,session);
         if("/".equals(folder))return 0L;
         Map<String,String> args=new LinkedHashMap<>();
         args.put("target",new JSONArray().put(folder).toString());args.put("dlink","0");
         try{
-            JSONObject response=api("/api/filemetas",args);
+            JSONObject response=session==null?api("/api/filemetas",args):api("/api/filemetas",args,session);
+            if(session!=null)requireSameBrowseSession(expectedScope,session);
             JSONArray info=response.optJSONArray("info");
             JSONObject row=FgDirectoryEvidence.exactMetadataRow(info,folder);
             if(row!=null){
@@ -1479,6 +1517,7 @@ public final class FgTeraboxClient {
                 if(id>0){requireScope(expectedScope);return id;}
             }
         }catch(MetadataFailure rejected){
+            if(session!=null)requireSameBrowseSession(expectedScope,session);
             // A filemetas rejection for a directory is ambiguous. A live
             // listing of its parent can still prove the exact directory id.
             if(rejected.sessionExpired&&rejected.providerCode!=-9&&rejected.providerCode!=2)throw rejected;
@@ -1489,7 +1528,8 @@ public final class FgTeraboxClient {
         for(int page=1;page<=100000;page++){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
             requireScope(expectedScope);
-            JSONArray rows=browseDirectoryPage(parent,page);
+            JSONArray rows=session==null?browseDirectoryPage(parent,page):
+                currentDirectoryRows(expectedScope,parent,page,session);
             if(directoryEditedAt(expectedScope,parent)!=editedAt)throw new DirectoryChanged();
             JSONObject row=FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen);
             if(row!=null){

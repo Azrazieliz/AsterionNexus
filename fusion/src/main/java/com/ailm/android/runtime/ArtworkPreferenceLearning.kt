@@ -62,6 +62,10 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
 
     fun visualEvidence(features: List<Double>): VisualEvidence = visualPredictor()(features)
 
+    /** Both channels describe the same retained owner-preference revision. */
+    fun predictionEvidence(tags:Collection<String>, pixels:List<Double>):Pair<Evidence,VisualEvidence> =
+        synchronized(prefs) { evidence(tags) to visualEvidence(pixels) }
+
     private fun readJsonList(array: JSONArray?): List<Double> {
         if (array == null) return emptyList()
         val result = (0 until array.length()).map { index ->

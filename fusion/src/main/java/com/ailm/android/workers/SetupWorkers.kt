@@ -579,13 +579,15 @@ class LibraryAutomationWorker(
                 // it. Inspect ordinary eligibility independently of a forced
                 // or failed-only run. Never allocate the remaining ID set.
                 val originalTotal = total
-                if (cataloguePrepared && processed != total) {
-                    // New rows, disabled roots or a receipt persisted before a
-                    // crash can change a pass's size. Recount this exact suffix
-                    // rather than looping forever on an obsolete denominator.
+                if (cataloguePrepared) {
+                    // An empty batch and an equal tally are not a durable
+                    // end: a commit may add an eligible row just after paging.
+                    // Recount the exact suffix before retiring this run's scope.
                     val suffix = StandaloneRuntime.countAutomationPass(
                         forceAll, checkpoint["failed_only"] == true, pass,
                     )
+                    if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation))
+                        return Result.success()
                     total = Math.addExact(processed, suffix)
                     if (suffix > 0) {
                         if (continuePass(generation, forceAll))

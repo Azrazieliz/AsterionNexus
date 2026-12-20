@@ -1,6 +1,7 @@
 package com.openlocal.office.core;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -29,6 +30,30 @@ final class FgDirectoryEvidence {
         return row;
     }
 
+    interface PageRead { JSONArray read(int page)throws Exception; }
+    interface FolderProof { void verify()throws Exception; }
+
+    /** Offsets have no provider snapshot token. Bracket the new page with
+     * the same prior boundary and refuse a duplicated or shifting window. */
+    static JSONArray checkedContinuation(String folder,int page,int pageSize,String boundary,
+            boolean checksumBoundary,PageRead provider,FgTeraboxClient.BrowsePageFingerprint fingerprint,
+            FolderProof folderProof)throws Exception {
+        JSONArray before=provider.read(page-1);
+        String exact=fingerprint.of(before,true);
+        if(before.length()!=pageSize||!(checksumBoundary?exact:fingerprint.of(before,false)).equals(boundary))
+            throw new IOException("Folder contents changed; reopen the folder to continue in the new order");
+        JSONArray rows=provider.read(page);
+        Set<String> seen=new HashSet<>();
+        checkedChildPage(before,folder,null,seen);
+        checkedChildPage(rows,folder,null,seen);
+        folderProof.verify();
+        JSONArray after=provider.read(page-1);
+        checkedChildPage(after,folder,null,new HashSet<>());
+        if(!exact.equals(fingerprint.of(after,true)))
+            throw new IOException("Folder contents changed while continuing playback; reopen the folder");
+        return rows;
+    }
+
     /** Inspect the entire returned page before accepting any matching row.
      * A duplicated, malformed or out-of-parent response cannot establish
      * an exact directory identity or justify a subsequent absence decision. */
@@ -44,7 +69,7 @@ final class FgDirectoryEvidence {
             if(child.isEmpty()||child.equals(".")||child.equals("..")||child.indexOf('/')>=0||
                 child.indexOf('\\')>=0||child.indexOf('\r')>=0||child.indexOf('\n')>=0||!seen.add(path))
                 throw new IOException("Unstable destination directory pagination");
-            if(wanted.equals(path))match=row;
+            if(path.equals(wanted))match=row;
         }
         return match;
     }

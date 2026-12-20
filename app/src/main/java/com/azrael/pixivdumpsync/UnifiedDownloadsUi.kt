@@ -1456,6 +1456,11 @@ object UnifiedDownloadsUi {
                 source==other.source && title==other.title && mime==other.mime &&
                 destination==other.destination && routeBlocked==other.routeBlocked &&
                 routeSite==other.routeSite && actionLabel==other.actionLabel
+        /** Cooldown expiry changes the shown action, not the saved account
+         * or publication being renewed. Never use this for file or queue actions. */
+        fun sameReconnectSubject(other:NexusQueueEntry):Boolean =
+            reconnectPublication&&publicationId!=null&&publicationBrowser!=null&&
+                sameSubject(other.copy(state=state,actionLabel=actionLabel))
         val canOpenPublication:Boolean get()=state=="DONE"&&publicationId!=null&&publicationBrowser!=null
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
         // Direct TeraBox imports are downloads themselves. Other storage
@@ -1480,6 +1485,7 @@ object UnifiedDownloadsUi {
             val manual=phone&&!automatic
             val permissionNeeded=phone&&row.oneOffEpoch!=epoch
             val browser=browsers[row.scope]?.takeIf{it in labels}
+            val reconnect=NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()
@@ -1561,8 +1567,7 @@ object UnifiedDownloadsUi {
                 publicationId=row.ledgerId,publicationBrowser=browser,cleanupRetryAt=pendingCleanup?.retryAfter,
                 publicationGeneration=row.authorityGeneration,publicationApproval=row.oneOffEpoch,
                 publicationEdition=row.editionLocation,
-                reconnectPublication=browser!=null&&state=="FAILED"&&row.state in setOf("PENDING","VERIFY_PENDING")&&
-                    NexusPublicationIssue.needsReconnect(row.error))
+                reconnectPublication=reconnect)
         }
     }
     @JvmStatic

@@ -63,7 +63,7 @@ internal object NexusPublicationSelection {
         check(shown.reconnectPublication)
         val row=NduCloudQueue(activity).use{checkNotNull(it.publication(checkNotNull(shown.publicationId)))}
         val fresh=UnifiedDownloadsUi.publicationEntries(activity,listOf(row)).single()
-        check(fresh.sameSubject(shown))
+        check(shown.sameReconnectSubject(fresh))
         val browser=checkNotNull(fresh.publicationBrowser)
         check(NexusCloudPublication.hasUploadAccount(activity,browser))
         check(NduSettings.browserForReceipt(activity,row.scope)==browser)

@@ -188,6 +188,28 @@ class NexusTranslationQueue(context:Context){
                 return changed
             }finally{db.endTransaction()}
         }
+        internal fun canRetry(job:CursorState):Boolean=job.lease==null && job.language in setOf("ja","ko") &&
+            job.state in setOf("blocked_engine","failed","paused","waiting_remote","blocked_layout")
+
+        /** Retry the job the owner reviewed, not a newer pause or failure.
+         * The exact cursor comparison and queue admission share one writer. */
+        internal fun retryCurrent(db:SQLiteDatabase,sha:String,location:Long,mime:String,expected:CursorState):Boolean{
+            if(location<=0 || !canRetry(expected) ||
+                (expected.location!=0L && expected.location!=location))return false
+            db.beginTransactionNonExclusive()
+            try{
+                if(cursorState(db,sha)!=expected)return false
+                val row=ContentValues().apply{
+                    put("source_location",location);put("state","queued");putNull("error")
+                    putNull("run_token");put("updated",System.currentTimeMillis())
+                }
+                val changed=db.update("jobs",row,"sha=? AND mime=? AND state=? AND pause_generation=?",
+                    arrayOf(sha,mime,expected.state,expected.generation.toString()))==1
+                if(changed)db.setTransactionSuccessful()
+                return changed
+            }finally{db.endTransaction()}
+        }
+
         // The JobService may be recreated while its previous native inference
         // is unwinding. One process-local writer owns checkpoint files at a time.
         private val runLock=java.util.concurrent.locks.ReentrantLock(true)
@@ -393,22 +415,17 @@ class NexusTranslationQueue(context:Context){
         }finally{helper.close()}
         if(language!="zh")schedule()
     }
-    fun retry(sha:String,location:Long){
+    internal fun retry(sha:String,location:Long,expected:CursorState){
         val item=checkNotNull(registry.findLocation(location,sha)){"Restore the selected original first."}
         check(!derived(item) && supportsEdition(item.mime) && !registry.hasTranslationSource(sha)){"Choose a supported original book."}
         DB(app).use{h->
-            val row=ContentValues().apply{
-                put("source_location",location);put("state","queued");putNull("error")
-                putNull("run_token");put("updated",System.currentTimeMillis())
-            }
-            check(h.writableDatabase.update("jobs",row,"sha=? AND language IN ('ja','ko') "+
-                "AND state IN ('blocked_engine','failed','paused','waiting_remote','blocked_layout') "+
-                "AND (source_location IS NULL OR source_location=?)",arrayOf(sha,location.toString()))==1){
-                "The translation changed. Reopen its current source."
+            check(retryCurrent(h.writableDatabase,sha,location,item.mime,expected)){
+                "The translation changed. Review it before retrying or resuming."
             }
         }
         schedule()
     }
+
     internal fun retryUnavailableCloudSources(){
         val helper=DB(app)
         val changed=try{

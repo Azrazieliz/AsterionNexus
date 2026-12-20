@@ -5463,11 +5463,17 @@ object StandaloneRuntime {
      * The same two personal learners and residual combiner serve full metadata. */
     fun nexusRetainedRatingSuggestion(context: Context, imageId: Int, sourceUri: String): String {
         require(imageId > 0 && sourceUri.isNotBlank())
-        val db = libraryDatabase(context).readableDatabase
-        fun retained(): String? = db.rawQuery(
-            """SELECT p.metadata_json FROM images i
-                JOIN fusion_image_profiles p ON p.image_id=i.image_id
+        val library = libraryDatabase(context)
+        val db = library.readableDatabase
+        data class Retained(val metadata:String, val source:NexusRatingSource)
+        fun retained(): Retained? = db.rawQuery(
+            """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
+                    NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum
+                FROM images i
+                JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
                 LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
+                LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND ${FusionArtworkOrder.currentFingerprint}
+                LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
                 WHERE i.image_id=? AND i.uri=? AND i.active=1
                 AND (s.image_id IS NULL OR (s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
                      AND s.state NOT IN ('pending','retry_required','failed')))
@@ -5476,20 +5482,30 @@ object StandaloneRuntime {
                 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                 LIMIT 1""".trimIndent(),
             arrayOf(imageId.toString(), sourceUri)
-        ).use { row -> if (row.moveToFirst()) row.getString(0) else null }
+        ).use { row ->
+            if(!row.moveToFirst()) null else {
+                fun number(column:Int)=if(row.isNull(column)) null else row.getLong(column)
+                Retained(row.getString(0),NexusRatingSource(row.getString(1),number(2),number(3),
+                    row.getString(4),row.getString(5),row.getString(6),number(7),row.getString(8)))
+            }
+        }
         val record = retained() ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
-        val data = JSONObject(record.ifBlank { "{}" })
+        val data = JSONObject(record.metadata.ifBlank { "{}" })
         val source = data.optString("aesthetic_model_source", "")
         val base = ArtworkPrecisionRatingPolicy.automaticScore(data.optDouble("aesthetic_score", Double.NaN))
             ?.takeIf { source.isNotBlank() } ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
-        val features = FusionResolutionStore(libraryDatabase(context)).preferenceTagIds(imageId)
+        val observations = FusionResolutionStore(library)
+        val features = observations.preferenceTagIds(imageId)
         val preferences = ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
             "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
-        val tags = preferences.evidence(features)
         val visual = artworkVisualFeatures(data)
-        val pixels = preferences.visualEvidence(visual)
+        val (tags,pixels) = preferences.predictionEvidence(features,visual)
         val predicted = ArtworkPrecisionRatingPolicy.personalizedScore(base, tags, pixels)
-        check(retained() == record) { "Selected artwork evidence changed" }
+        // An identical score payload is not proof that the original or its
+        // visual observations remained the same while computing the rating.
+        check(observations.preferenceTagIds(imageId)==features && retained()==record) {
+            "Selected artwork evidence changed. Retry from the original."
+        }
         return ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
             "automatic_score" to predicted, "automatic_base_score" to base,
             "automatic_model" to source, "preference_matching_tags" to tags.matchingTags,

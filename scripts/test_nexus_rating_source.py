@@ -41,7 +41,7 @@ class RatingSourceTest(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE images(image_id INTEGER PRIMARY KEY,uri TEXT,active INTEGER,size_bytes INTEGER,folder_uri TEXT);
             CREATE TABLE library_folders(folder_uri TEXT, enabled INTEGER);
-            CREATE TABLE fusion_image_profiles(image_id INTEGER PRIMARY KEY,rating INTEGER,metadata_json TEXT);
+            CREATE TABLE fusion_image_profiles(image_id INTEGER PRIMARY KEY,rating INTEGER,metadata_json TEXT,source_uri TEXT);
         """)
         for schema in re.findall(r'db.execSQL\("""(CREATE TABLE .*?)"""\)', SRC, re.S):
             self.db.execute(schema)
@@ -57,7 +57,7 @@ class RatingSourceTest(unittest.TestCase):
         self.assertIsNotNone(self.db.execute(MATCH,("7",CANON,"128",*IDENTITY)).fetchone())
         self.assertIsNone(self.db.execute(MATCH,("7",GALLERY,"128",*IDENTITY)).fetchone())
         manual = '{"precision_overall_set":true,"aesthetic_score":0.99}'
-        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,63,?)",(manual,))
+        self.db.execute("INSERT INTO fusion_image_profiles(image_id,rating,metadata_json) VALUES(7,63,?)",(manual,))
         self.db.commit()
         self.db.close()
         self.db = sqlite3.connect(self.path)
@@ -67,8 +67,9 @@ class RatingSourceTest(unittest.TestCase):
 
     def test_exact_cloud_proof_outside_recent_page_and_replacement(self):
         registry = (ROOT / "app/src/main/java/com/asterion/nexus/NexusRegistry.java").read_text()
-        body = registry.split("boolean hasVerifiedCloudLocation(",1)[1]
-        exact = re.search(r'"(SELECT 1 FROM remote_locations r JOIN remote_content_proofs p [^"]+)"',body).group(1)
+        body = registry.split("private static boolean verifiedLocation(",1)[1].split("public List<RemoteLocation>",1)[0]
+        ordinary = body.split("(staging?",1)[0].split("db.rawQuery(",1)[1]
+        exact = "".join(re.findall(r'"([^"]+)"', ordinary)) + " LIMIT 1"
         self.db.executescript("""
             CREATE TABLE remote_locations(account TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,
                 remote_md5 TEXT,sha256 TEXT,PRIMARY KEY(account,fs_id));
@@ -102,13 +103,15 @@ class RatingSourceTest(unittest.TestCase):
             INSERT INTO fusion_automation_state VALUES (7,41,'complete');
         """)
         record = '{"precision_overall_set":true,"aesthetic_score":7.8,"aesthetic_model_source":"source"}'
-        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?)", (record,))
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?,?)", (record,CANON))
         def read(uri=CANON):
             return self.db.execute(sql, ("7", uri)).fetchone()
-        self.assertEqual(read(), (record,))
+        original = (record,CANON,128,41,"cd"*32,"a","/image",44,CHECKSUM)
+        self.assertEqual(read(), original)
         self.assertIsNone(read(GALLERY))  # only a separately verified binding can resolve the alias
         for change in ("UPDATE nexus_artwork_catalog_accounts SET authorized=0",
                        "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                       "UPDATE fusion_image_profiles SET source_uri='content://provider/document/replaced'",
                        "UPDATE fusion_image_fingerprints SET source_modified_ms=-1",
                        "UPDATE fusion_automation_state SET state='pending'",
                        "UPDATE images SET modified_at_ms=42", "UPDATE images SET active=0",
@@ -118,6 +121,26 @@ class RatingSourceTest(unittest.TestCase):
             self.assertIsNone(read())
             self.db.execute("ROLLBACK TO prior")
             self.db.execute("RELEASE prior")
+        # A concurrent same-URL replacement can produce the same score JSON,
+        # with both fingerprint and analysis marked current for the new bytes.
+        self.db.commit()
+        other = sqlite3.connect(self.path)
+        self.addCleanup(other.close)
+        for changes in (
+            ("UPDATE images SET modified_at_ms=42", "UPDATE fusion_image_fingerprints SET source_modified_ms=42",
+             "UPDATE fusion_automation_state SET source_modified_at_ms=42"),
+            ("UPDATE fusion_image_fingerprints SET sha256='"+"ef"*32+"'",),
+            ("UPDATE nexus_artwork_catalog_bindings SET remote_id=45",),
+            ("UPDATE nexus_artwork_catalog_bindings SET checksum='"+"ef"*16+"'",),
+        ):
+            for change in changes:
+                other.execute(change)
+            other.commit()
+            replacement = read()
+            self.assertEqual(replacement[0], record)  # previous readback compared only this field
+            self.assertNotEqual(replacement, original)
+            original = replacement
+        self.assertIn("observations.preferenceTagIds(imageId)==features && retained()==record", body)
         self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (99,))
         self.assertNotIn("writableDatabase", body)
         self.assertNotIn("ensureArtworkRatingProfile", body)
@@ -177,7 +200,7 @@ class RatingSourceTest(unittest.TestCase):
             return self.db.execute(FINGERPRINT, ("7",CANON,sha)).fetchone()
         self.assertEqual(manual(),(None,None))
         record = '{"precision_overall_set":true,"precision_overall_score":0}'
-        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,0,?)",(record,))
+        self.db.execute("INSERT INTO fusion_image_profiles(image_id,rating,metadata_json) VALUES(7,0,?)",(record,))
         self.assertEqual(manual(),(0,record))
         self.assertEqual(fingerprint(),(1,))
         self.db.execute("INSERT INTO nexus_artwork_catalog_roots VALUES('ancestor','a','/')")
@@ -202,7 +225,7 @@ class RatingSourceTest(unittest.TestCase):
         original = '{"precision_overall_set":true}'
         fresh = '{"precision_overall_set":true,"recognition":"current"}'
         edit = '{"precision_overall_set":true,"recognition":"current","rating_dimensions_v2":{"impact":0}}'
-        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,92,?)",(original,))
+        self.db.execute("INSERT INTO fusion_image_profiles(image_id,rating,metadata_json) VALUES(7,92,?)",(original,))
         self.db.commit()
         # The refresh commits on a different connection after the editor took its snapshot.
         other = sqlite3.connect(self.path)

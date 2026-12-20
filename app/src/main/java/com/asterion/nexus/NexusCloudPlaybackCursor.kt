@@ -68,17 +68,11 @@ data class NexusCloudPlaybackCursor(
                 Page(rows,nextPage(next!=null,next.orEmpty(),""))
             }
         }else{
-            // An unversioned provider offset is not a retained catalogue
-            // generation. Check the actual previous boundary even when a
-            // stale page exists on disk, then read the current continuation.
-            val previous=client.refreshDirectoryPage(folder,page-1)
-            // Older queues did not include available checksums. Compare
-            // their stored shape once; the next boundary uses all evidence.
-            if(providerFingerprint(folder,previous,checksumBoundary)!=boundary)
-                throw IOException("Folder contents changed; reopen the folder to continue in the new order")
-            val rows=client.refreshDirectoryPage(folder,page)
-            if(folderId!=null&&client.directoryIdentity(scope,folder)!=folderId)
-                throw IOException("The selected playback folder changed. Reopen it from its parent.")
+            // Live offsets are matched to the saved boundary using the
+            // exact browsing session, not a secondary catalogue write.
+            val rows=client.browseDirectoryContinuation(scope,folder,page,folderId,boundary,checksumBoundary){data,checksum->
+                providerFingerprint(folder,data,checksum)
+            }
             val fingerprint=providerFingerprint(folder,rows)
             val items=buildList{
                 for(i in 0 until rows.length()){
@@ -94,8 +88,6 @@ data class NexusCloudPlaybackCursor(
                         row.optString("fs_id"),FgCloudRevision.checksum(row.opt("md5") as? String))?.let(::add)
                 }
             }
-            if(rows.length()>0&&(fingerprint==boundary||!checksumBoundary&&providerFingerprint(folder,rows,false)==boundary))
-                throw IOException("Provider returned the same directory page")
             Page(items,nextPage(rows.length()>=FgTeraboxClient.pageSize(),"",fingerprint))
         }
         client.requireScope(scope)

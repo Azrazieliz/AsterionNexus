@@ -286,10 +286,9 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 }
                 action("Pause translation"){stop(value,false)}
             }else{
-                if(state in setOf("blocked_engine","failed","waiting_remote","paused") ||
-                    (state=="blocked_layout" && NexusTranslationQueue.supportsEdition(value.book.mime)))
+                if(job!=null && NexusTranslationQueue.canRetry(job) && NexusTranslationQueue.supportsEdition(value.book.mime))
                     action(if(state=="paused")"Resume translation" else "Retry translation",true){
-                        observe(value,{queue.retry(sha,it.book.id)})
+                        observe(value,{queue.retry(sha,it.book.id,checkNotNull(it.job))})
                     }
                 val start=job==null || state=="language_review" || state=="cancelled"
                 if(start)label("Choose the source language to start now. "+NexusReaderBooks.editionNotice(comic))

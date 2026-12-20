@@ -75,6 +75,27 @@ class DownloadOverviewPolicyTest {
         assertFalse(rejected.sameSubject(rejected.copy(publicationId=16L)))
     }
 
+    @Test fun exactAccountReconnectSurvivesTransferCooldownProjection(){
+        val rejected="Renew TeraBox access for this destination"
+        assertTrue(NexusPublicationIssue.mayReconnectPublication(true,"PENDING",rejected))
+        assertTrue(NexusPublicationIssue.mayReconnectPublication(true,"VERIFY_PENDING",rejected))
+        assertFalse(NexusPublicationIssue.mayReconnectPublication(false,"PENDING",rejected))
+        for(state in listOf("PAUSED","CANCELLED","VERIFIED"))
+            assertFalse(NexusPublicationIssue.mayReconnectPublication(true,state,rejected))
+        assertFalse(NexusPublicationIssue.mayReconnectPublication(true,"PENDING",
+            "Waiting for source authorization"))
+        val held=UnifiedDownloadsUi.NexusQueueEntry("nexus-publication:1","Cloud","Original","",
+            "HELD",null,0,44,"Pause saving",null,null,null,"image/png",revision=12L,publicationId=15L,
+            publicationBrowser="account",reconnectPublication=true,publicationApproval=21L)
+        val due=held.copy(state="FAILED",actionLabel="Retry saving")
+        assertTrue(held.sameReconnectSubject(due))
+        assertFalse(held.sameSubject(due))
+        assertFalse(held.sameReconnectSubject(due.copy(publicationBrowser="other")))
+        assertFalse(held.sameReconnectSubject(due.copy(revision=13L)))
+        assertFalse(held.sameReconnectSubject(due.copy(publicationApproval=22L)))
+        assertFalse(held.sameReconnectSubject(due.copy(reconnectPublication=false)))
+    }
+
     @Test fun loginRejectionAndUploadBootstrapAreNotTheSameFailure(){
         val renewal="Renew TeraBox access for this destination"
         for(code in listOf(-6,-9,2)){

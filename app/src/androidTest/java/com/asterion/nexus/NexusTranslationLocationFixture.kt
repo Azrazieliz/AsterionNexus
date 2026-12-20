@@ -126,6 +126,28 @@ internal object NexusTranslationLocationFixture {
             db.execSQL("UPDATE jobs SET state='waiting_remote' WHERE sha='sibling'")
             check(NexusTranslationQueue.cancelCurrent(db,"sibling",5L,"text/plain",read("sibling")))
             check(read("sibling").state=="cancelled" && read("issued")==issued)
+
+            // An old Resume button must not restart a second pause, even
+            // when the book, location, state and saved part are unchanged.
+            db.execSQL("INSERT INTO jobs VALUES('resume','text/plain','ja','paused',2,5,'model','prior',1,NULL,4,'Paused',0)")
+            val staleResume=read("resume")
+            db.execSQL("UPDATE jobs SET state='queued' WHERE sha='resume'")
+            db.execSQL("UPDATE jobs SET state='paused' WHERE sha='resume'")
+            val allowed=read("resume")
+            check(allowed==staleResume.copy(generation=staleResume.generation+1))
+            fun resume(view:NexusTranslationQueue.CursorState,location:Long=4L,mime:String="text/plain")=
+                NexusTranslationQueue.retryCurrent(db,"resume",location,mime,view)
+            check(!resume(staleResume) && !resume(allowed,9L) &&
+                !resume(allowed,mime="application/epub+zip") && read("resume")==allowed)
+            check(resume(allowed))
+            check(read("resume")==allowed.copy(state="queued",generation=allowed.generation+1) && read("issued")==issued)
+            check(!resume(allowed))
+
+            db.execSQL("INSERT INTO jobs VALUES('recover','text/plain','ko','waiting_remote',1,3,'model',NULL,2,NULL,NULL,'Offline',0)")
+            val unbound=read("recover")
+            check(NexusTranslationQueue.retryCurrent(db,"recover",9L,"text/plain",unbound))
+            check(read("recover")==unbound.copy(state="queued",location=9L,generation=1L))
+            check(!NexusTranslationQueue.retryCurrent(db,"recover",10L,"text/plain",unbound))
         }
     }
 

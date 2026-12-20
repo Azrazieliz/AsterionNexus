@@ -35,6 +35,10 @@ internal object NexusPublicationIssue {
         return listOf("session may have expired","expired or the account","renew terabox","signed in",
             "authorization changed","account changed","login error").any{text.contains(it)}
     }
+    /** Account renewal is independent of cooldown or per-file approval. */
+    fun mayReconnectPublication(boundAccount:Boolean,storedState:String,reason:String?):Boolean=
+        boundAccount&&(storedState=="PENDING"||storedState=="VERIFY_PENDING")&&needsReconnect(reason)
+
     /** The durable outbox and cleanup ledger need a failure family, never
      * exception text containing a document URI, private path or signed URL.
      * Only the known account failures use the resettable renewal marker. */
