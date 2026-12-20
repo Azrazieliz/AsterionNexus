@@ -3,6 +3,7 @@ package com.ailm.android.runtime.ai
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import android.os.Debug
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1864,12 +1865,13 @@ class LocalAiTaskDispatcher(
         val backendSelection = backendSelector.select(runtimeCandidates, runningTask.taskType, model)
 
         val sessionId = UUID.randomUUID().toString()
-        queue.setTaskSession(runningTask.taskId, sessionId)
+        if (!queue.setTaskSession(runningTask.taskId, sessionId)) return
 
         var activeBackend: AiBackendRuntime? = backendSelection?.backend
         var memoryReservationBytes = 0L
         var context: AiExecutionContext? = null
         var keepCompiledSessionCache = false
+        var savedResult = false
 
         try {
             if (AiTaskTypes.isExecutionTask(runningTask.taskType) && backendSelection == null) {
@@ -1930,21 +1932,7 @@ class LocalAiTaskDispatcher(
                     message = "Infrastructure task completed",
                     details = mapOf("task_type" to runningTask.taskType),
                 )
-                queue.markTaskCompleted(
-                    taskId = runningTask.taskId,
-                    status = "succeeded",
-                    result = result.details + mapOf(
-                        "status" to result.status,
-                        "message" to result.message,
-                        "session_id" to sessionId,
-                    ),
-                )
-                executionHistory.completeSession(
-                    sessionId = sessionId,
-                    status = "succeeded",
-                    result = result.details,
-                    errorMessage = "",
-                )
+                savedResult = publishSuccessfulResult(runningTask, sessionId, result)
                 return
             }
 
@@ -2038,32 +2026,20 @@ class LocalAiTaskDispatcher(
 
             val cachedResult = executionCache.lookup(context)
             if (cachedResult != null) {
-                queue.markTaskCompleted(
-                    taskId = runningTask.taskId,
-                    status = "succeeded",
-                    result = cachedResult.details + mapOf(
-                        "status" to cachedResult.status,
-                        "message" to cachedResult.message,
-                        "session_id" to sessionId,
-                        "cache_hit" to true,
-                    ),
-                )
-                executionHistory.recordEvent(
-                    sessionId = sessionId,
-                    taskId = runningTask.taskId,
-                    eventType = "cache_hit",
-                    message = "Execution served from result cache",
-                    progress = 1.0,
-                )
-                executionHistory.completeSession(
-                    sessionId = sessionId,
-                    status = "succeeded",
-                    result = cachedResult.details,
-                    errorMessage = "",
-                )
-                sessionCache.markCompiledSession(sessionId, runningTask.modelId, runtimeId, backendSelection.backend.runtimeId)
-                keepCompiledSessionCache = true
-                runtimeHealthMonitor.capture(backendSelection.backend, phase = "after_execute")
+                savedResult = publishSuccessfulResult(runningTask, sessionId, cachedResult, mapOf("cache_hit" to true))
+                if (!savedResult) return
+                runCatching {
+                    executionHistory.recordEvent(
+                        sessionId = sessionId,
+                        taskId = runningTask.taskId,
+                        eventType = "cache_hit",
+                        message = "Execution served from result cache",
+                        progress = 1.0,
+                    )
+                    sessionCache.markCompiledSession(sessionId, runningTask.modelId, runtimeId, backendSelection.backend.runtimeId)
+                    keepCompiledSessionCache = true
+                    runtimeHealthMonitor.capture(backendSelection.backend, phase = "after_execute")
+                }.onFailure { Log.w("LocalAiDispatcher", "Saved cached result; diagnostics not updated.", it) }
                 return
             }
 
@@ -2090,8 +2066,6 @@ class LocalAiTaskDispatcher(
                 // release reservation and model lifetime in finally section
                 return
             }
-            runtimeHealthMonitor.capture(backendSelection.backend, phase = "after_execute")
-
             val resultValidation = resultValidator.validate(context, runtimeResult)
             if (!resultValidation.valid) {
                 val validationMessage = resultValidation.issues.joinToString("; ") { it.message }
@@ -2108,52 +2082,23 @@ class LocalAiTaskDispatcher(
                 return
             }
 
-            val cacheReceipt = executionCache.store(context, runtimeResult)
-            sessionCache.markCompiledSession(sessionId, runningTask.modelId, runtimeId, backendSelection.backend.runtimeId)
-            keepCompiledSessionCache = true
-            queue.markTaskCompleted(
-                taskId = runningTask.taskId,
-                status = "succeeded",
-                result = runtimeResult.details + mapOf(
-                    "status" to runtimeResult.status,
-                    "message" to runtimeResult.message,
-                    "session_id" to sessionId,
-                    "cache" to cacheReceipt,
-                ),
-            )
-            executionHistory.completeSession(
-                sessionId = sessionId,
-                status = "succeeded",
-                result = runtimeResult.details + mapOf("cache" to cacheReceipt),
-                errorMessage = "",
-            )
+            savedResult = publishSuccessfulResult(runningTask, sessionId, runtimeResult)
+            if (!savedResult) return
+            // A cache/telemetry failure after an exact native output was
+            // saved cannot turn that result into another task attempt.
+            runCatching {
+                val cache = executionCache.store(context, runtimeResult)
+                repository.attachSuccessfulDispatchCache(runningTask, sessionId, cache)
+                sessionCache.markCompiledSession(sessionId, runningTask.modelId, runtimeId, backendSelection.backend.runtimeId)
+                keepCompiledSessionCache = true
+                runtimeHealthMonitor.capture(backendSelection.backend, phase = "after_execute")
+            }.onFailure { Log.w("LocalAiDispatcher", "Saved native result; optional cache or diagnostics not updated.", it) }
         } catch (paused: AiTaskPausedException) {
             activeBackend?.requestPause(sessionId)
-            queue.markTaskPaused(runningTask.taskId, paused.message ?: "paused")
-            executionHistory.completeSession(
-                sessionId = sessionId,
-                status = "paused",
-                result = mapOf("paused" to true),
-                errorMessage = paused.message ?: "paused",
-            )
+            handleFailure(runningTask, sessionId, "paused", paused.message ?: "paused", mapOf("paused" to true))
         } catch (cancelled: AiTaskCancelledException) {
             activeBackend?.requestCancellation(sessionId)
-            queue.markTaskCompleted(
-                taskId = runningTask.taskId,
-                status = "cancelled",
-                result = mapOf(
-                    "status" to "cancelled",
-                    "message" to (cancelled.message ?: "cancelled"),
-                    "session_id" to sessionId,
-                ),
-                errorMessage = cancelled.message ?: "cancelled",
-            )
-            executionHistory.completeSession(
-                sessionId = sessionId,
-                status = "cancelled",
-                result = mapOf("cancelled" to true),
-                errorMessage = cancelled.message ?: "cancelled",
-            )
+            handleFailure(runningTask, sessionId, "cancelled", cancelled.message ?: "cancelled", mapOf("cancelled" to true))
         } catch (error: Throwable) {
             // Inline artwork is still owned by Core's durable image cursor.
             // A journal I/O fault is not model output or a per-image failure.
@@ -2167,12 +2112,39 @@ class LocalAiTaskDispatcher(
             )
         } finally {
             val runtimeId = context?.runtimeId.orEmpty()
-            modelLifetimeManager.release(model, runtimeId)
-            memoryManager.release(sessionId)
-            if (!keepCompiledSessionCache) {
-                sessionCache.clearCompiledSession(sessionId)
+            try {
+                modelLifetimeManager.release(model, runtimeId)
+            } catch (storage: SQLiteException) {
+                if (!savedResult) throw storage
+                Log.w("LocalAiDispatcher", "Saved native result; model cache cleanup deferred.", storage)
+            } finally {
+                memoryManager.release(sessionId)
+                if (!keepCompiledSessionCache) {
+                    try {
+                        sessionCache.clearCompiledSession(sessionId)
+                    } catch (storage: SQLiteException) {
+                        if (!savedResult) throw storage
+                        Log.w("LocalAiDispatcher", "Saved native result; session cache cleanup deferred.", storage)
+                    }
+                }
             }
         }
+    }
+
+    private fun publishSuccessfulResult(
+        task: AiTaskRecord, sessionId: String, result: AiExecutionResult, extras: Map<String, Any> = emptyMap(),
+    ): Boolean {
+        val saved = repository.settleSuccessfulDispatch(task, sessionId,
+            result.details + mapOf("status" to result.status, "message" to result.message) + extras)
+        runCatching {
+            executionHistory.completeSession(
+                sessionId = sessionId,
+                status = saved?.status ?: "interrupted",
+                result = saved?.result ?: mapOf("status" to "interrupted", "session_id" to sessionId),
+                errorMessage = saved?.message ?: "The running task changed before its result could be saved.",
+            )
+        }.onFailure { Log.w("LocalAiDispatcher", "Native task history could not be updated.", it) }
+        return saved?.status == "succeeded"
     }
 
     private suspend fun handleFailure(

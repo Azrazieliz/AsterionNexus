@@ -148,6 +148,76 @@ class InlineOwnershipTest(unittest.TestCase):
                       REPO.split("fun resumePausedTask(", 1)[1].split("fun retryTask(", 1)[0])
 
 
+    def test_exact_native_result_cannot_overwrite_a_different_attempt_or_owner(self):
+        frame = REPO.split("internal fun settleSuccessfulDispatch(", 1)[1].split(
+            "internal fun attachSuccessfulDispatchCache(", 1)[0]
+        predicate = extract(frame, r'"(task_id = \? AND status = .running. AND session_id = \?.*?)"')
+        update = f"UPDATE {TABLE} SET status='succeeded' WHERE " + predicate
+        b, i = (OWNER[key] for key in ("BACKGROUND", "INLINE_ARTWORK"))
+        for key, status, owner, session, attempt, changes in (
+            ("exact", "running", b, "audit", 2, 1),
+            ("other-session", "running", b, "new", 2, 0),
+            ("other-attempt", "running", b, "audit", 3, 0),
+            ("other-owner", "running", i, "audit", 2, 0),
+            ("replacement-pending", "pending", b, "audit", 2, 0),
+            ("owner-hold", "paused", b, "audit", 2, 0),
+        ):
+            self.insert(key, status, owner)
+            self.db.execute(f"UPDATE {TABLE} SET session_id=?,retry_count=? WHERE task_id=?", (session, attempt, key))
+            self.assertEqual(self.db.execute(update, (key, "audit", 2, b)).rowcount, changes, key)
+        self.assertIn("db.beginTransactionNonExclusive()", frame)
+        self.assertLess(frame.index('current.cancellationRequested -> "cancelled"'),
+                        frame.index('current.pauseRequested -> "paused"'))
+        self.assertIn('if (status == "succeeded") result + ("session_id" to sessionId)', frame)
+
+    def test_explicit_native_retry_cannot_erase_a_new_running_or_controlled_record(self):
+        retry = REPO.split("fun scheduleTaskRetry(", 1)[1].split("fun upsertCacheEntry(", 1)[0]
+        sql = extract(retry, r'"(task_id = \? AND status = \?.*?)" \+\s*"([^"]+)"') + extract(
+            retry, r'"(AND updated_at_ms = \? AND pause_requested = \? AND cancellation_requested = \?)"')
+        update = f"UPDATE {TABLE} SET status='pending', session_id='' WHERE " + sql
+        owner = OWNER["BACKGROUND"]
+        for key, state, attempt, updated, paused, cancelled, changes in (
+            ("exact", "failed", 0, 1, 0, 0, 1),
+            ("claimed", "running", 0, 1, 0, 0, 0),
+            ("newer-attempt", "failed", 1, 1, 0, 0, 0),
+            ("newer-record", "failed", 0, 2, 0, 0, 0),
+            ("paused-in-same-ms", "failed", 0, 1, 1, 0, 0),
+            ("cancelled-in-same-ms", "failed", 0, 1, 0, 1, 0),
+        ):
+            self.insert(key, state, owner, paused=paused)
+            self.db.execute(f"UPDATE {TABLE} SET session_id='original',retry_count=?,updated_at_ms=?,"
+                            "cancellation_requested=? WHERE task_id=?", (attempt, updated, cancelled, key))
+            self.assertEqual(self.db.execute(update, (key, "failed", 0, owner, 1, 0, 0)).rowcount, changes, key)
+            saved = self.db.execute(f"SELECT session_id FROM {TABLE} WHERE task_id=?", (key,)).fetchone()[0]
+            self.assertEqual(saved, "" if changes else "original", key)
+
+    def test_queue_control_no_longer_reports_a_saved_result_as_paused_or_cancelled(self):
+        for method in ("requestTaskPause", "requestTaskCancellation"):
+            frame = REPO.split(f"fun {method}(", 1)[1].split("    fun ", 1)[0]
+            predicate = extract(frame, r'"(task_id = \? AND status = .running.)"')
+            self.insert(method, "succeeded", OWNER["BACKGROUND"])
+            self.assertEqual(self.db.execute(f"UPDATE {TABLE} SET pause_requested=1 WHERE " + predicate,
+                                             (method,)).rowcount, 0)
+        frame = REPO.split("fun cancelPendingTask(", 1)[1].split("fun pausePendingTask(", 1)[0]
+        predicate = extract(frame, r'"(task_id = \? AND status IN .*?)"')
+        self.insert("closed-owner-hold", "paused", OWNER["BACKGROUND"])
+        self.assertEqual(self.db.execute(f"UPDATE {TABLE} SET status='cancelled' WHERE " + predicate,
+                                         ("closed-owner-hold",)).rowcount, 1)
+
+    def test_native_result_is_durable_before_optional_artifact_cache(self):
+        dispatcher = SCHEDULER.split("class LocalAiTaskDispatcher(", 1)[1].split(
+            "class LocalAiExecutionScheduler(", 1)[0]
+        self.assertEqual(dispatcher.count("publishSuccessfulResult(runningTask, sessionId,"), 3)
+        self.assertNotIn("queue.markTaskCompleted(", dispatcher)
+        self.assertLess(dispatcher.index("publishSuccessfulResult(runningTask, sessionId, runtimeResult)"),
+                        dispatcher.index("executionCache.store(context, runtimeResult)"))
+        self.assertIn("repository.attachSuccessfulDispatchCache(runningTask, sessionId, cache)", dispatcher)
+        self.assertIn("repository.settleSuccessfulDispatch(task, sessionId,", dispatcher)
+        attachment = REPO.split("internal fun attachSuccessfulDispatchCache(", 1)[1].split(
+            "internal data class FailedDispatch", 1)[0]
+        self.assertIn('it.result["session_id"] == sessionId', attachment)
+        self.assertIn('it.finishedAtMs > 0L', attachment)
+
     def test_owner_pause_survives_startup_and_automation_queue_wakes(self):
         manager_start = MANAGER.split("fun initialize()", 1)[1].split("fun ", 1)[0]
         self.assertIn("queueOwnerPreferences().all[QUEUE_OWNER_PAUSE]", manager_start)

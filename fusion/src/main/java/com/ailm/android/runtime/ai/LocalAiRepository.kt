@@ -512,7 +512,7 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ?",
+            "task_id = ? AND status = 'running'",
             arrayOf(taskId),
         )
         return count > 0
@@ -526,7 +526,7 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ?",
+            "task_id = ? AND status = 'running'",
             arrayOf(taskId),
         )
         return count > 0
@@ -544,7 +544,7 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ? AND status = 'pending'",
+            "task_id = ? AND status IN ('pending','paused')",
             arrayOf(taskId),
         )
         return count > 0
@@ -583,6 +583,84 @@ class LocalAiRepository(
             arrayOf(taskId, task.dispatchOwner.toString()),
         )
         return count > 0
+    }
+
+    internal data class SuccessfulDispatch(
+        val status: String, val result: Map<String, Any>, val message: String,
+    )
+
+    /** Only the exact live attempt can publish its verified output. A
+     * request saved after the last native callback still wins this commit. */
+    internal fun settleSuccessfulDispatch(
+        expected: AiTaskRecord, sessionId: String, result: Map<String, Any>,
+    ): SuccessfulDispatch? {
+        if (sessionId.isBlank()) return null
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val current = getTask(expected.taskId)?.takeIf {
+                it.status == "running" && it.sessionId == sessionId &&
+                    it.retryCount == expected.retryCount && it.dispatchOwner == expected.dispatchOwner &&
+                    (it.dispatchOwner == AiTaskDispatchOwner.INLINE_ARTWORK || AiTaskDispatchOwner.isBackground(it))
+            } ?: return null
+            val status = when {
+                current.cancellationRequested -> "cancelled"
+                current.pauseRequested -> "paused"
+                else -> "succeeded"
+            }
+            val message = when (status) {
+                "cancelled" -> "Task cancelled by owner."
+                "paused" -> "Task paused by owner."
+                else -> ""
+            }
+            val saved = if (status == "succeeded") result + ("session_id" to sessionId)
+                else mapOf("status" to status, "message" to message, "session_id" to sessionId)
+            val now = System.currentTimeMillis()
+            val values = ContentValues().apply {
+                put("status", status)
+                put("result_json", LocalAiJson.encodeMap(saved))
+                put("updated_at_ms", now)
+                put("finished_at_ms", if (status == "paused") 0L else now)
+                put("error_message", message)
+                put("pause_requested", 0)
+                put("cancellation_requested", if (status == "cancelled") 1 else 0)
+                if (status != "paused") {
+                    put("progress", if (status == "succeeded") 1.0 else 0.0)
+                    put("session_id", "")
+                }
+            }
+            val changed = db.update(LocalAiSchema.TABLE_TASK_QUEUE, values,
+                "task_id = ? AND status = 'running' AND session_id = ? AND retry_count = ? AND dispatch_owner = ?",
+                arrayOf(expected.taskId, sessionId, expected.retryCount.toString(), expected.dispatchOwner.toString()))
+            if (changed != 1) return null
+            db.setTransactionSuccessful()
+            return SuccessfulDispatch(status, saved, message)
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Add optional cache information only to the same committed result,
+     * never to a replacement attempt that reused the task ID. */
+    internal fun attachSuccessfulDispatchCache(expected: AiTaskRecord, sessionId: String, cache: Map<String, Any>) {
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val current = getTask(expected.taskId)?.takeIf {
+                it.status == "succeeded" && it.finishedAtMs > 0L &&
+                    it.retryCount == expected.retryCount && it.dispatchOwner == expected.dispatchOwner &&
+                    it.result["session_id"] == sessionId
+            } ?: return
+            val values = ContentValues().apply {
+                put("result_json", LocalAiJson.encodeMap(current.result + ("cache" to cache)))
+            }
+            db.update(LocalAiSchema.TABLE_TASK_QUEUE, values,
+                "task_id = ? AND status = 'succeeded' AND retry_count = ? AND dispatch_owner = ?",
+                arrayOf(expected.taskId, expected.retryCount.toString(), expected.dispatchOwner.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     internal data class FailedDispatch(
@@ -666,8 +744,11 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ? AND dispatch_owner = ?",
-            arrayOf(taskId, task.dispatchOwner.toString()),
+            "task_id = ? AND status = ? AND retry_count = ? AND dispatch_owner = ? " +
+                "AND updated_at_ms = ? AND pause_requested = ? AND cancellation_requested = ?",
+            arrayOf(taskId, task.status, task.retryCount.toString(), task.dispatchOwner.toString(),
+                task.updatedAtMs.toString(), if (task.pauseRequested) "1" else "0",
+                if (task.cancellationRequested) "1" else "0"),
         )
         return count > 0
     }
