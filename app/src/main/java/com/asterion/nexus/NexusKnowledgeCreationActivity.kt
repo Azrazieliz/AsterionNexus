@@ -70,6 +70,24 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         }
         val type = requested
         setContent { NexusSkin {
+            if (simpleTask && type=="K01") {
+                var localOriginals by rememberSaveable(type) { mutableStateOf(false) }
+                if (!localOriginals) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TextButton(onClick = { finish() }) { Text("‹  Workspace") }
+                            Text("Create Character Knowledge", style = MaterialTheme.typography.headlineSmall)
+                            Text("Give E09 a character name. It looks for references with your approved online sources. You review the results before any file is created.")
+                            Button(onClick = {
+                                startActivity(NexusNativeResearchActivity.characterReferences(this@NexusKnowledgeCreationActivity))
+                            }) { Text("Find references online") }
+                            OutlinedButton(onClick = { localOriginals = true }) { Text("Use local originals instead") }
+                        }
+                    }
+                    return@NexusSkin
+                }
+            }
             // An untyped home shortcut can have no producer yet. Once the
             // user has selected a study, keep that exact binding on rotation.
             var chosen by rememberSaveable(type) { mutableStateOf(selected) }

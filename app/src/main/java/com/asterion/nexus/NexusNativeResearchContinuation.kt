@@ -6,13 +6,20 @@ import java.io.IOException
 /** Adapter to the existing signed E09 research journal. There is deliberately
  * no host inference, roster generation, submission, admission or learning. */
 internal object NexusNativeResearchContinuation {
+    const val CHARACTER_SUBJECT="character-subject"
+
+    fun characterWebOnly(noLibrarySources:Boolean,policy:JSONObject):Boolean=
+        noLibrarySources&&!policy.has("nexusOriginalCapture")&&
+            (policy.optJSONObject("webOriginalCapture")?.optJSONArray("providers")?.length()?:0)>0
+
     data class Objective(val mode:String,val reference:String,val locale:String){
         init{
-            require(mode in setOf("add-series","update-characters"))
+            require(mode in setOf("add-series","update-characters",CHARACTER_SUBJECT))
             require(reference.isNotBlank()&&reference.toByteArray(Charsets.UTF_8).size<=2048&&reference.none{it.isISOControl()})
             if(mode=="update-characters")require(reference.toByteArray(Charsets.UTF_8).size<=128)
             require(locale.isNotBlank()&&locale.toByteArray(Charsets.UTF_8).size<=64&&locale.none{it.isISOControl()})
         }
+        val usesCharacterSubject get()=mode==CHARACTER_SUBJECT
         fun json()=JSONObject().put("mode",mode).put("reference",reference).put("locale",locale)
         companion object {
             fun parse(value:JSONObject):Objective {
@@ -31,8 +38,8 @@ internal object NexusNativeResearchContinuation {
             }
             val actual=report.getJSONObject("objective")
             require(actual.getString("mode")==objective.mode&&actual.getString("locale")==objective.locale&&
-                if(objective.mode=="add-series")actual.getString("reference")==objective.reference
-                else actual.getString("seriesScope")==objective.reference){"Native research objective changed"}
+                if(objective.mode=="update-characters")actual.getString("seriesScope")==objective.reference
+                else actual.getString("reference")==objective.reference){"Native research objective changed"}
             require(report.getString("phase") in setOf("investigating","awaiting-host","review","submitted","approved","admitting","admitted","complete","cancelled"))
             for(field in listOf("researchComplete","canonicalWrite","externalCanonicalWrite"))require(report.get(field) is Boolean)
         }

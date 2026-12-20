@@ -145,6 +145,13 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                 Text("Choose what to learn. Identification keeps its own review process.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
             }
+            if(simpleTask) item {
+                Button(onClick={
+                    activity.startActivity(NexusNativeResearchActivity.characterReferences(activity))
+                    close()
+                }){Text("Find character references online")}
+                Text("Start with a character name. E09 uses approved online sources and stops for review before creating a file.",style=type.bodySmall)
+            }
             if(simpleTask && producer==null) item {
                 OutlinedButton(onClick={
                     activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
@@ -165,7 +172,9 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                     Text(code, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                     Column(Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp)) {
                         Text(name, style = MaterialTheme.typography.titleMedium)
-                        Text(NexusCreatorStudyRoute.inputs(code), style = MaterialTheme.typography.bodySmall,
+                        val hint = if (simpleTask && code=="K01") "Find online references by name, or use approved local originals"
+                            else NexusCreatorStudyRoute.inputs(code)
+                        Text(hint, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
