@@ -21,10 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** This is an authoring tool, not another acquisition strategy. Each saved
- * document belongs to the owner; no draft text is put in saved instance
- * state, and access is not retained here. The ordinary inspection step will
- * re-open all four actual documents and check these exact digests. */
+/** Explicit authoring is separate from permission to learn. The ordinary
+ * inspection step still reopens all four role-bound original digests. */
 internal data class NexusWrittenOriginal(val uri: Uri, val sha: String)
 
 private val writingFields = listOf(
@@ -116,6 +114,24 @@ internal fun NexusWritingComposer(
         }
     }
 
+    fun saveInNexus(files: List<String>) {
+        if (!free || reviewed !== files || saved.isNotEmpty()) return
+        val signal = CancellationSignal()
+        active = signal
+        problem = ""
+        scope.launch {
+            try {
+                val originals = withContext(Dispatchers.IO) { NexusPrivateWritingOriginals.saveLesson(app, files, signal) }
+                signal.throwIfCanceled()
+                if (active === signal && reviewed === files) saved = originals
+            } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
+            catch (_: Exception) {
+                problem = if (signal.isCanceled) "Saving stopped. Any previously saved examples are still available."
+                    else "Could not confirm all four private originals. Retry saving without changing the examples."
+            } finally { if (active === signal) active = null }
+        }
+    }
+
     fun back() {
         when {
             !free -> active?.cancel()
@@ -141,7 +157,7 @@ internal fun NexusWritingComposer(
             Text("Write your own examples", style = MaterialTheme.typography.headlineSmall)
             val files = reviewed
             if (files == null) {
-                Text("Use your own writing, never sealed evaluation material. Keep each example about the same passage. Nothing is saved until you choose a file.")
+                Text("Use your own writing, never sealed evaluation material. Keep each example about the same passage. Nothing is saved until you choose how to keep the reviewed examples.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     examples.indices.forEach { index ->
                         TextButton(enabled = index != page, onClick = { page = index }) { Text((index + 1).toString()) }
@@ -200,11 +216,12 @@ internal fun NexusWritingComposer(
                     }
                 }) { Text("Review the four originals") }
             } else {
-                Text("Nexus separates the aligned examples into four plain text documents. Save each in a local folder you control. Those files remain outside Nexus. This does not start learning.")
+                Text("Save the four examples privately in Nexus, or export them as separate device files. Saving does not approve learning or independent evaluation.")
                 val next = Role.entries.getOrNull(saved.size)
                 if (next != null) {
                     Text(saved.size.toString() + " of 4 verified", style = MaterialTheme.typography.titleMedium)
-                    Button(enabled = free, onClick = {
+                    if (saved.isEmpty()) Button(enabled = free, onClick = { saveInNexus(files) }) { Text("Save originals in Nexus") }
+                    OutlinedButton(enabled = free, onClick = {
                         picking = next
                         try { save.launch("Writing-" + next.title + ".txt") }
                         catch (_: Exception) { picking = null; problem = "The system document picker is unavailable." }

@@ -52,12 +52,28 @@ internal object NexusCreatorWriting {
             localDocumentId(id) && DocumentsContract.buildDocumentUri(STORAGE, id) == uri
     }
 
+    fun retainForInspection(c: Context, uri: Uri) {
+        if (NexusPrivateWritingOriginals.owns(c, uri)) return // The ordered read below verifies the exact role and bytes.
+        if (!local(c, uri)) throw Invalid("Choose device text files or examples authored in Nexus.")
+        NexusRetainedRead.retain(c, uri)
+    }
+
+    private fun requireExternalReads(c: Context, originals: List<Uri>) {
+        require(originals.filterNot { NexusPrivateWritingOriginals.owns(c, it) }.all { local(c, it) && NexusRetainedRead.has(c, it) }) {
+            "Restore the exact original's authorized read in the app before resuming."
+        }
+    }
+
     private fun read(c: Context, originals: List<Uri>, signal: CancellationSignal): List<NexusCreatorEvidence.Source> {
-        if (originals.size != 4 || originals.toSet().size != 4 || originals.any { !local(c, it) })
-            throw Invalid("Choose four different local documents from device storage.")
-        return originals.map {
+        val roles = NexusFirstWriting.Role.entries
+        if (originals.size != roles.size || originals.distinct().size != roles.size)
+            throw Invalid("Choose four different Writing originals.")
+        requireExternalReads(c, originals)
+        return originals.mapIndexed { index, uri ->
             signal.throwIfCanceled()
-            NexusCreatorEvidence.read(c, it, signal, motion = false,
+            if (NexusPrivateWritingOriginals.owns(c, uri))
+                NexusCreatorEvidence.readPrivateWriting(c, uri, roles[index], signal)
+            else NexusCreatorEvidence.read(c, uri, signal, motion = false,
                 remaining = NexusWritingIntake.MAX_ORIGINAL.toLong(), acquire = true)
         }
     }
@@ -77,12 +93,18 @@ internal object NexusCreatorWriting {
 
     internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
         require(row.get("schema")=="nexus.writing-continuation/1"&&row.get("profile")=="E07")
-        val originals=NexusRetainedTrainingIntake.documents(c,row,signal)
+        val values = row.getJSONArray("references")
+        require(values.length() == NexusFirstWriting.Role.entries.size)
+        val originals = List(values.length()) { index ->
+            signal.throwIfCanceled()
+            val raw = values.getString(index)
+            Uri.parse(raw).also { require(it.toString() == raw) }
+        }
         val maximum=NexusCreatorSpans.range(row.getLong("maximum"))
         val boundaries=row.getString("boundaries")
         val raw=read(c,originals,signal).map{checkNotNull(it.sample)}
         val pin=NexusWritingIntake.inspect(originals.map(Uri::toString),raw,boundaries,maximum)
-        require(originals.all{NexusRetainedRead.has(c,it)})
+        requireExternalReads(c, originals)
         return Selection(originals,boundaries,pin).also{require(NexusCorpusProtocol.same(it.continuation(),row))}
     }
 
@@ -135,7 +157,7 @@ internal object NexusCreatorWriting {
         return drafts.exclusive {
             progress("Reopening all four Writing originals")
             checkCampaign()
-            if(backgroundRequest!=null)require(selection.originals.all{NexusRetainedRead.has(c,it)})
+            if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
             val sources = read(c, selection.originals, signal)
             val request = NexusWritingIntake.request(graphs(c), selection.originals.map { it.toString() },
                 sources.map { checkNotNull(it.sample) }, selection.boundaries, selection.pin)
@@ -149,10 +171,10 @@ internal object NexusCreatorWriting {
                 // URI permission alone is insufficient: a retained URI may
                 // now point at different bytes. Check each sample source.
                 checkCampaign()
-                if(backgroundRequest!=null)require(selection.originals.all{NexusRetainedRead.has(c,it)})
+                if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
                 val current = read(c, selection.originals, signal).map { checkNotNull(it.sample) }
                 NexusWritingIntake.requireSame(selection.pin, current)
-                if(backgroundRequest!=null)require(selection.originals.all{NexusRetainedRead.has(c,it)})
+                if(backgroundRequest!=null)requireExternalReads(c, selection.originals)
                 signal.throwIfCanceled()
             }, backgroundRequest, {approved->
                 NexusImprovementCampaign.retainTrainingSource(c,selection.continuation(),approved,signal)
