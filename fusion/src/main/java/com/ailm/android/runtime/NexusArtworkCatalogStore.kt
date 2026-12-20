@@ -128,6 +128,17 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         } == true
     }
 
+    /** Read the exact applied directory without changing retained bindings.
+     * A checked absence is different from a directory that could not be read. */
+    fun matchesConnectedAccounts(accounts: Set<String>): Boolean =
+        database.readableDatabase.rawQuery(
+            "SELECT account FROM nexus_artwork_catalog_accounts WHERE authorized=1", null,
+        ).use { rows ->
+            val unmatched = accounts.toMutableSet()
+            while (rows.moveToNext()) if (!unmatched.remove(rows.getString(0))) return@use false
+            unmatched.isEmpty()
+        }
+
     /** Authorization is independent of the file/hash identity; disconnection
      * excludes existing rows without deleting their metadata or decisions. */
     fun connectedAccounts(accounts: List<String>, keepGoing: () -> Boolean = { true }) {

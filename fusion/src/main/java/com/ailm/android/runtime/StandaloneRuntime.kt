@@ -45,7 +45,7 @@ object StandaloneRuntime {
     data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String,val automationGeneration:Long?=null)
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
     @Volatile private var nexusArtworkCatalogPreparation: ((() -> Boolean) -> Map<String, Any>)? = null
-    @Volatile private var nexusArtworkCatalogAdvanceProbe: ((() -> Boolean) -> Boolean)? = null
+    @Volatile private var nexusArtworkCatalogReconciliationProbe: ((Boolean, () -> Boolean) -> Boolean)? = null
 
     @Volatile private var nexusOriginalReader: ((Int, Uri) -> java.io.InputStream?)? = null
 
@@ -57,14 +57,14 @@ object StandaloneRuntime {
         nexusArtworkCatalogPreparation = preparer
     }
 
-    fun installNexusArtworkCatalogAdvanceProbe(probe: (() -> Boolean) -> Boolean) {
-        nexusArtworkCatalogAdvanceProbe = probe
+    fun installNexusArtworkCatalogReconciliationProbe(probe: (Boolean, () -> Boolean) -> Boolean) {
+        nexusArtworkCatalogReconciliationProbe = probe
     }
 
-    internal fun hasCommittedNexusArtworkDelta(expectedGeneration: Long): Boolean {
-        val probe = nexusArtworkCatalogAdvanceProbe ?: return false
+    internal fun nexusArtworkCatalogNeedsReconciliation(expectedGeneration: Long, checkFrontier: Boolean): Boolean {
+        val probe = nexusArtworkCatalogReconciliationProbe ?: return false
         fun current() = automationRunIsCurrent(expectedGeneration) && !Thread.currentThread().isInterrupted
-        return current() && probe(::current) && current()
+        return current() && probe(checkFrontier, ::current) && current()
     }
 
     /** Host catalogue metadata is reconciled before the Core candidate count;

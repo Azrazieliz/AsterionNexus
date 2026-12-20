@@ -11,6 +11,7 @@ bridge = (root / "app/src/main/java/com/asterion/nexus/NexusArtworkCatalogBridge
 method = host.split("public java.util.List<ArtworkMetadata> artworkMetadataChangesPage", 1)[1]
 page = "".join(re.findall(r'"([^"]+)"', method.split("getReadableDatabase().rawQuery(", 1)[1].split("new String[]{", 1)[0]))
 saved = re.search(r'db.rawQuery\("(SELECT generation,cursor_path,complete,policy,authorized.*?)"', store).group(1)
+connected = re.search(r'"(SELECT account FROM nexus_artwork_catalog_accounts WHERE authorized=1)"', store).group(1)
 watermark = re.search(r'"(SELECT 1 FROM nexus_artwork_catalog_accounts.*?)"',
                       store.split("fun stableDeltaAlreadyComplete(", 1)[1]).group(1)
 a = "00000000-0000-0000-0000-000000000001"
@@ -67,6 +68,23 @@ class CatalogueAdvance(unittest.TestCase):
         self.assertEqual([(r[0], r[7], r[8]) for r in self.suffix()], [("/removed.png", 9, 1)])
         self.commit("9:/removed.png")
         self.assertEqual(self.suffix(), [])
+
+    def test_checked_directory_change_does_not_depend_on_an_artwork_delta(self):
+        def applied_accounts():
+            return {row[0] for row in self.db.execute(connected)}
+        self.commit("8:\uffff", complete=True)
+        self.db.execute("INSERT INTO nexus_artwork_catalog_accounts(account,authorized) VALUES(?,0)", (b,))
+        self.assertEqual(self.suffix(), [])
+        self.assertEqual(applied_accounts(), {a})
+        self.assertNotEqual(applied_accounts(), set())  # Definite disconnection.
+        self.assertNotEqual(applied_accounts(), {b})    # Exact different slot.
+        self.assertEqual(self.db.execute("SELECT cursor_path FROM nexus_artwork_catalog_accounts WHERE account=?",
+                                         (a,)).fetchone()[0], "8:\uffff")
+        probe = bridge.split("private fun needsReconciliation(", 1)[1].split("internal fun reconcileAccountDirectory(", 1)[0]
+        self.assertIn("FgTeraboxClient.checkedAccounts(context) } ?: return current()", probe)
+        self.assertLess(probe.index("matchesConnectedAccounts"), probe.index("if (!checkFrontier)"))
+        self.assertLess(probe.index("if (!checkFrontier)"), probe.index("artworkIntakeFrontier"))
+        self.assertNotIn("connectedAccounts(", probe)  # Only the existing preparer may apply its fresh check.
 
     def test_complete_watermark_then_bounded_revocation_fenced_probe(self):
         self.commit("8:\uffff", complete=True)
