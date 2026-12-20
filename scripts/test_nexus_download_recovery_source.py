@@ -112,17 +112,20 @@ class NexusDownloadRecoverySource(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
         conn.execute("""CREATE TABLE videos(id, state, progress, attempts,
-            retry_after, request_origin, error, lease, updated)""")
-        conn.executemany("INSERT INTO videos VALUES(?,?,45,2,900,'user','old',10,100)",
+            retry_after, request_origin, watch_id, error, lease, updated)""")
+        conn.executemany("INSERT INTO videos VALUES(?,?,45,2,900,'watch',51,'old',10,100)",
                          [(1, "error"), (2, "running"), (3, "done"), (4, "retry_wait")])
         self.assertEqual(conn.execute(sql, (101, 2)).rowcount, 0)
         self.assertEqual(conn.execute(sql, (101, 3)).rowcount, 0)
         self.assertEqual(conn.execute(sql, (101, 1)).rowcount, 1)
         self.assertEqual(conn.execute(sql, (102, 1)).rowcount, 0)
         self.assertEqual(conn.execute(
-            "SELECT id, state, lease, error FROM videos ORDER BY id").fetchall(),
-            [(1, "queued", 11, None), (2, "running", 10, "old"),
-             (3, "done", 10, "old"), (4, "retry_wait", 10, "old")])
+            """SELECT id, state, lease, error, progress, attempts, retry_after,
+               request_origin, watch_id, updated FROM videos ORDER BY id""").fetchall(),
+            [(1, "queued", 11, None, 0, 0, 0, "user", 0, 101),
+             (2, "running", 10, "old", 45, 2, 900, "watch", 51, 100),
+             (3, "done", 10, "old", 45, 2, 900, "watch", 51, 100),
+             (4, "retry_wait", 10, "old", 45, 2, 900, "watch", 51, 100)])
         row = (BASE / "com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt").read_text()
         self.assertIn("when(VideoEngine.retrySelectedVideo(a,item))", row)
         worker = (VIDEO / "TransferService.kt").read_text()

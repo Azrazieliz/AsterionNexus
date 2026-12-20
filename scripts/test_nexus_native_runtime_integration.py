@@ -41,7 +41,9 @@ class NativeRuntimeIntegration(unittest.TestCase):
         self.assertTrue(contract["reviewedConsumer"]["readOnly"])
         self.assertIn("researchBegin", contract["methods"])
         self.assertIn("researchCheck", contract["methods"])
-        self.assertIn("source candidate only", contract["reviewedConsumer"]["runtimeStatus"])
+        self.assertIs(contract["completeContractAdmission"], False)
+        self.assertIn("Compilation and empirical qualification are not established",
+                      contract["reviewedConsumer"]["runtimeStatus"])
         script = (ROOT / "scripts/build_asterion_runtime.sh").read_text()
         self.assertIn("ASTERION_QAIRT_LOCAL_LICENSE_ACK", script)
         self.assertNotIn("rustup target add", script)
