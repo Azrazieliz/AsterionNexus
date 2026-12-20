@@ -141,4 +141,63 @@ assert db.execute(done, ("modern", "other-peer", "cipher-1")).rowcount == 0
 assert db.execute(done, ("modern", "peer", "cipher-2")).rowcount == 0
 assert db.execute(done, ("modern", "peer", "cipher-1")).rowcount == 1
 assert db.execute(done, ("unbound-legacy", "peer", "cipher-1")).rowcount == 0
-print("Inter-app imports, admission, exact managed book custody and restart: passed")
+# Upgrade a deployed v6 database without writing any request rows.
+# The SQL below comes from the actual cursor/table functions.
+cursor_schema = define(ipc, "managed_book_probe")
+cursor_init = re.search(r'"(INSERT INTO managed_book_probe[^"]+)"', ipc)[1]
+queue = re.search(r'private val bookQueue="([^"]+)"', ipc)[1]
+index = re.search(r'"(CREATE INDEX interapp_managed_book_probe_order[^"]+)"', ipc)[1] + queue
+cursor_cas = re.search(r'"(slot=1 AND generation=\?)"', ipc)[1]
+queries = ipc.split("internal fun inFlightBooks", 1)[1].split("internal fun checkpointBookProbe", 1)[0].replace("+bookQueue+", '+"' + queue + '"+')
+upper_query = statement(queries.split("val upper=readableDatabase.rawQuery(", 1)[1].split(",null)", 1)[0])
+page_query = statement(queries.split("val entries=readableDatabase.rawQuery(", 1)[1].split("arrayOf(cursor.after", 1)[0])
+slot_state = re.search(r'"(SELECT after_id,upper_id,generation FROM managed_book_probe WHERE slot=1)"', ipc)[1]
+for job_index in range(1, 502):
+    key = f"{job_index:064x}"
+    db.execute("INSERT INTO requests(id,secret,category,name,sender,last_update,state,managed_selection,managed_plan) "
+               "VALUES(?,?,?,?,?,?,?,?,?)", (key, "sealed", "BOOKS", "exact", "peer", job_index, "QUEUED", key, "cipher"))
+before = db.execute("SELECT id,last_update,state,managed_plan FROM requests ORDER BY id").fetchall()
+db.execute(cursor_schema)
+db.execute(cursor_init)
+db.execute(index)
+assert before == db.execute("SELECT id,last_update,state,managed_plan FROM requests ORDER BY id").fetchall()
+last = f"{501:064x}"
+first = f"{1:064x}"
+assert db.execute(upper_query).fetchone() == (last,)
+def checkpoint(conn, generation, after, upper):
+    return conn.execute("UPDATE managed_book_probe SET after_id=?,upper_id=?,generation=? WHERE " + cursor_cas,
+                        (after, upper, generation + 1, generation)).rowcount
+def page(conn, bounds, cap):
+    return [r[0] for r in conn.execute(page_query, (*bounds, cap))]
+assert checkpoint(db, 0, "", last) == 1
+batch = page(db, ("", last), 500)
+assert len(batch) == 500 and batch[0] == first and not last in batch
+assert not any("unbound" in v for v in batch)
+assert any("interapp_managed_book_probe_order" in row[3]
+           for row in db.execute("EXPLAIN QUERY PLAN " + page_query, ("", last, 500)))
+# The plans in the first chunk may all be unreadable. That doesn't remove
+# any candidate or stop the cursor at them. Crash after that checkpoint.
+assert "add(BookProbe(id,plan))" in ipc and "(index+1)%16==0" in ipc
+sixteenth = batch[15]
+assert checkpoint(db, 1, sixteenth, last) == 1
+db.commit()
+reopened = sqlite3.connect(":memory:")
+db.backup(reopened)
+db.close()
+db = reopened
+after, upper, generation = db.execute(slot_state).fetchone()
+assert (after, upper, generation) == (sixteenth, last, 2)
+assert checkpoint(db, 1, first, last) == 0
+# A higher new request cannot indefinitely shift a fixed sweep's end.
+future = f"{900:064x}"
+db.execute("INSERT INTO requests(id,secret,category,name,sender,last_update,state,managed_selection,managed_plan) "
+           "VALUES(?,?,?,?,?,?,?,?,?)", (future, "sealed", "BOOKS", "exact", "peer", 0, "QUEUED", future, "cipher"))
+rest = page(db, (after, upper), 500)
+assert rest[0] == batch[16] and rest[-1] == last and len(rest) == 485 and future not in rest
+assert checkpoint(db, generation, "", "") == 1
+assert db.execute(upper_query).fetchone() == (future,)
+assert page(db, ("", future), 1000)[0] == first
+assert page(db, ("", future), 1000)[-1] == future
+# Checkpointing has not relabelled any request or altered its last_update.
+assert before == db.execute("SELECT id,last_update,state,managed_plan FROM requests WHERE id<>? ORDER BY id", (future,)).fetchall()
+print("Inter-app imports, exact managed custody, fair bounded probe and restart: passed")
