@@ -1167,6 +1167,9 @@ private fun NexusHome(
                     DropdownMenuItem(text={Text("Home shelves")},onClick={done{onRoute(NEXUS_HOME_SHELVES)}})
                     DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                     DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
+                    DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
+                    DropdownMenuItem(text={Text("Core automation")},onClick={done{select("Organising","Activity")}})
+                    DropdownMenuItem(text={Text("Executables")},onClick={done{select("Astra","Executables")}})
                     DropdownMenuItem(text={Text("External search")},onClick={done{select("Downloading","Search")}})
                     DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library-options"})
                 }else when(toolGroup){
@@ -1277,32 +1280,29 @@ private fun NexusHome(
         }
     }
     @Composable fun DestinationNavigation(){
+        val atHome=compactHome||section==NEXUS_HOME_SHELVES
+        val atLibrary=NexusNavigationFrame.libraryChoice(section)=="Folders"
+        fun closeMenus(){showMore=false;showTools=false;toolGroup=""}
         NexusFloatingPill{
-            Row(Modifier.horizontalScroll(rememberScrollState())){
-            listOf("Library" to "Folder","Organising" to "Organise","Downloading" to "Download","Astra" to "Astra").forEach{(target,mark)->
-                Box{
-                    IconButton(onClick={
-                        showTools=false;toolGroup=""
-                        if(target==destination)showMore=!showMore
-                        else{
-                            showMore=false
-                            select(target,when(target){
-                                "Library"->"Folders"
-                                "Organising"->organisingContext
-                                "Astra"->astraContext
-                                else->downloadingContext
-                            },resume=true)
-                        }
-                    },modifier=Modifier.size(48.dp).semantics{
-                        selected=target==destination
-                        stateDescription=if(target==destination)"Selected · open sections" else "Switch workspace"
-                    }){
-                        NexusActionMark(mark,if(target==destination)NexusVisual.accent else NexusVisual.muted,23,
-                            if(target=="Downloading")"Downloads" else target)
-                    }
-                    if(target==destination)SectionMenu(target)
-                }
+            IconButton(onClick={closeMenus();select("Library","Home")},
+                modifier=Modifier.size(48.dp).semantics{selected=atHome}){
+                NexusActionMark("Home",if(atHome)NexusVisual.accent else NexusVisual.muted,23,"Home")
             }
+            Box{
+                IconButton(onClick={closeMenus();select("Library","Folders",resume=true)},
+                    modifier=Modifier.size(48.dp).semantics{selected=atLibrary}){
+                    NexusActionMark("Folder",if(atLibrary)NexusVisual.accent else NexusVisual.muted,23,"Library")
+                }
+                // Root Back and the existing accessibility action can open
+                // the Library menu without adding a third primary control.
+                if(destination=="Library")SectionMenu("Library")
+            }
+            // Tool sections are contextual, not another destination.
+            if(destination!="Library")Box{
+                NexusFloatingAction("Menu","Open "+destination.lowercase()+" sections"){
+                    showTools=false;toolGroup="";showMore=!showMore
+                }
+                SectionMenu(destination)
             }
         }
     }
@@ -1681,11 +1681,8 @@ private fun NexusHome(
             }
             }
             if(compactHome)NexusHomeDock(
-                library={showTools=false;toolGroup="";showMore=!showMore},
-                organising={select("Organising","Activity")},
-                downloads={select("Downloading","Transfers")},
-                astra={select("Astra","Executables")},
-                libraryMenu={SectionMenu("Library")})
+                home={showMore=false;showTools=false;toolGroup=""},
+                library={showMore=false;showTools=false;toolGroup="";select("Library","Folders",resume=true)})
             if(fixedLibraryChrome&&!showSearch){
                 if(stackedChrome){
                     Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
@@ -1741,6 +1738,7 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
             androidx.compose.ui.geometry.Offset(x1*u,y1*u),androidx.compose.ui.geometry.Offset(x2*u,y2*u),
             1.8f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
         when(name){
+            "Home"->{line(3f,11f,12f,3f);line(12f,3f,21f,11f);line(5f,10f,5f,21f);line(19f,10f,19f,21f);line(5f,21f,19f,21f);line(10f,21f,10f,15f);line(10f,15f,14f,15f);line(14f,15f,14f,21f)}
             "Organise"->{line(4f,5f,20f,5f);line(4f,12f,20f,12f);line(4f,19f,20f,19f);line(8f,3f,8f,7f);line(16f,10f,16f,14f);line(11f,17f,11f,21f)}
             "Refresh"->{line(5f,10f,7f,5f);line(7f,5f,15f,3f);line(15f,3f,21f,9f);line(21f,9f,17f,9f);line(21f,9f,21f,5f);line(19f,14f,17f,19f);line(17f,19f,9f,21f);line(9f,21f,3f,15f);line(3f,15f,7f,15f)}
             "Astra"->{line(12f,2f,15f,9f);line(15f,9f,22f,12f);line(22f,12f,15f,15f);line(15f,15f,12f,22f);line(12f,22f,9f,15f);line(9f,15f,2f,12f);line(2f,12f,9f,9f);line(9f,9f,12f,2f)}
