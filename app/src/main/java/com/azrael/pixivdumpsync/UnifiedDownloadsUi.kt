@@ -649,36 +649,42 @@ object UnifiedDownloadsUi {
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("running"))100 else 60)}
                 .distinctBy{it.id}
             for(item in tracked){
-                val present=readable(a,item.saved)
+                val receipt=if(item.state=="done")db.savedEvidence(item)else null
                 val state=when{
-                    item.state=="done" && present->State.DONE
-                    item.state=="done" || item.state=="error"->State.FAILED
+                    receipt!=null->State.DONE
+                    item.state=="error"->State.FAILED
                     item.state=="paused"->State.PAUSED
                     item.state=="running"->State.ACTIVE
                     else->State.QUEUED
                 }
-                val name=fileName(a,if(present)item.saved else null,
-                    item.photo.substringBefore('?').substringAfterLast('/').ifBlank{"X image"})
+                val name=receipt?.publication?.name?:item.photo.substringBefore('?').substringAfterLast('/').ifBlank{"X image"}
                 rows+=Row("X",name,"X image · "+when(state){
-                    State.DONE->"Original available"
-                    State.FAILED->item.error?:"Saved image is missing"
+                    State.DONE->checkNotNull(receipt).detail
+                    State.FAILED->item.error?:"Original transfer failed"
                     State.PAUSED->"Photo paused by user"
                     State.ACTIVE->"Transferring X image"
                     else->if(item.state=="publication_pending")"Awaiting verified TeraBox publication" else item.error?:"Waiting for photo worker"
                 },state,null,item.updated,{
                     when(state){
-                        State.DONE->item.saved?.let{open(a,it,"image/*",name)}
+                        State.DONE->{
+                            val app=a.applicationContext
+                            NexusSavedOriginalAccess.show(a,name,"image/*"){
+                                XPhotoQueue(app).use{it.savedEvidence(item,recheck=true)}
+                            }
+                        }
                         State.FAILED->XPhotoEngine.resume(a,item.id)
                         State.ACTIVE,State.QUEUED->if(item.state!="publication_pending")XPhotoEngine.pause(a,item.id)
                         State.PAUSED->XPhotoEngine.resume(a,item.id)
                         else->{}
                     }
-                },if(present)item.saved else null,image=item.photo,mime="image/*",
+                },receipt?.local?.uri?.toString(),image=item.photo.takeIf{receipt==null},mime="image/*",
+                    exactReceipt=receipt!=null,
                     actionText=when(state){
                         State.ACTIVE->"PAUSE"
                         State.QUEUED->if(item.state=="publication_pending")null else "HOLD"
                         State.PAUSED->"RESUME"
                         State.FAILED->"RETRY"
+                        State.DONE->if(receipt?.openable==true)"Open" else "Check access"
                         else->null
                     },
                     onRemove={

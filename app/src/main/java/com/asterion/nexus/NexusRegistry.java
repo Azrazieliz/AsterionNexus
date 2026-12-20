@@ -1346,6 +1346,20 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
 
+    /** Reopen the recorded digest of this exact source, not a newer revision
+     * or an account/location that happens to contain the same bytes. */
+    public Item findSourceRevision(String kind,String account,String source,String sha){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+            "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=?",
+            new String[]{sha,kind,account,NexusOriginalStore.sourceKey(source)})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
     public static final class CleanupFailure {
         public final String sha256,account,error;
         public final long fsId,retryAfter;

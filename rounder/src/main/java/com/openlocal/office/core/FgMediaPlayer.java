@@ -116,7 +116,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         this.video=video;this.onExit=onExit;
         this.mediaNavigator=mediaNavigator;
         teraboxDirect=FgTeraboxDocumentsProvider.AUTHORITY.equals(original.getAuthority());
-        nexusOriginal=(activity.getPackageName()+".library").equals(original.getAuthority());
+        nexusOriginal=FgMediaOriginalPolicy.keepsOriginal(activity.getPackageName(),original.getScheme(),original.getAuthority());
         previousOrientation=activity.getRequestedOrientation();
         previousSystemUi=activity.getWindow().getDecorView().getSystemUiVisibility();
         int flags=activity.getWindow().getAttributes().flags;
@@ -713,9 +713,9 @@ public final class FgMediaPlayer implements AutoCloseable {
                 }else showMessage("Unable to decode or play this file: "+error.getMessage());
             }
         });
-        // TeraBox supports seekable native ranges. Other selected Android
-        // documents use their granted file URI; progressive fallback is
-        // activated only if the media decoder reports an actual failure.
+        // TeraBox uses native ranges. Nexus's private results and Library
+        // originals stay with their provider. Other granted Android files
+        // may use progressive fallback if the decoder reports a failure.
         if(initialPosition>0)frameReason="resume";
         if(teraboxDirect){
             playTeraboxRanges(Math.max(0L,initialPosition),initiallyPlaying);
@@ -1050,6 +1050,7 @@ public final class FgMediaPlayer implements AutoCloseable {
      * moov index at the end still requires seekable provider or later bytes.
      */
     private void copyThenPlay(){
+        if(nexusOriginal)return; // No scratch copy of a private Nexus original.
         final int version=session;
         showMessage("Connecting to media stream…");
         io.execute(()->{
