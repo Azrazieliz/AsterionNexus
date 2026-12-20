@@ -76,6 +76,46 @@ internal object NexusLibraryLearningPresentation {
         project.isNullOrEmpty() && NexusLibraryLearningApproval.supports(profile) && storedLearningAvailable(profile)
 }
 
+/** Direct Library entry. This discovers installed study capabilities only;
+ * the existing study screen still owns exact review, approval and Start. */
+@Composable
+internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
+    var profiles by remember(host) { mutableStateOf<List<NexusLibraryLearningApproval.Profile>?>(null) }
+    LaunchedEffect(host) {
+        profiles = withContext(Dispatchers.IO) {
+            NexusLibraryLearningApproval.Profile.entries.filter { option ->
+                NexusLibraryLearningPresentation.supports(option.code, null)
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Train from Library") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Review existing verified images on this phone before training. Cloud-only originals aren’t supported by this study yet.")
+                val ready = profiles
+                when {
+                    ready == null -> Text("Checking available tools…")
+                    ready.isEmpty() -> Text("No Library training tools are available on this installation.")
+                    else -> ready.forEach { option ->
+                        OutlinedButton(
+                            onClick = {
+                                if (!host.isFinishing && !host.isDestroyed) {
+                                    host.startActivity(NexusExecutableLearningActivity.libraryStudy(host, option.code))
+                                    onClose()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(option.label) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Cancel") } }
+    )
+}
+
 /** Keeps the existing single-study form reachable without enrolling anything. */
 @Composable
 internal fun NexusLibraryLearningEntry(onOpen: () -> Unit) {
