@@ -18,8 +18,19 @@ import java.io.*;
 import java.util.*;
 import com.ailm.android.runtime.FusionCollectionOrder;
 public class HistorySqlHarness {
-  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(boolean warm){names=warm?new String[]{"source_bytes","source_modified","selected_location","local_pin","remaining_scroll"}:new String[0];}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
-  static class SQLiteDatabase{boolean warm;List<String> statements=new ArrayList<>();SQLiteDatabase(boolean w){warm=w;}void execSQL(String s){statements.add(s);}Cursor rawQuery(String s,String[]a){return new Cursor(warm);}}
+  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(String[] n){names=n;}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
+  static class SQLiteDatabase{
+    final BufferedReader in; SQLiteDatabase(BufferedReader i){in=i;}
+    String call(String operation,String sql){
+      System.out.println(operation+"\t"+encode(sql));
+      try{return Objects.requireNonNull(in.readLine());}catch(IOException e){throw new UncheckedIOException(e);}
+    }
+    void execSQL(String s){if(!call("EXEC",s).equals("OK"))throw new IllegalStateException(s);}
+    Cursor rawQuery(String s,String[]a){
+      String v=call("QUERY",s);
+      return new Cursor(v.isEmpty()?new String[0]:Arrays.stream(v.split("\t",-1)).map(HistorySqlHarness::decode).toArray(String[]::new));
+    }
+  }
   /* MIGRATION */
   static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
   static String encode(String s){return Base64.getEncoder().encodeToString(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
@@ -27,9 +38,9 @@ public class HistorySqlHarness {
     BufferedReader in=new BufferedReader(new InputStreamReader(System.in));String line;
     while((line=in.readLine())!=null){
       String[] p=line.split("\t",-1);for(int i=1;i<p.length;i++)p[i]=decode(p[i]);
-      if(p[0].startsWith("migration")){
-        SQLiteDatabase db=new SQLiteDatabase(p[0].equals("migration-warm"));new HistorySqlHarness().ensureHistoryMetadata(db);
-        System.out.println(String.join("\t",db.statements.stream().map(HistorySqlHarness::encode).toArray(String[]::new)));continue;
+      if(p[0].equals("migration")){
+        new HistorySqlHarness().ensureHistoryMetadata(new SQLiteDatabase(in));
+        System.out.println("DONE");continue;
       }
       FusionCollectionOrder.View view=new FusionCollectionOrder.View(p[1],p[2],p[3].isEmpty()?null:Long.valueOf(p[3]),p[4].isEmpty()?null:Long.valueOf(p[4]));
       NexusContinuationOrder.Plan plan=new NexusContinuationOrder.Plan(p[5].equals("1"),view,Arrays.asList("a","b"));
@@ -60,11 +71,34 @@ class ContinuationOrderTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.java.stdin.close();cls.java.wait(timeout=10);cls.java.stdout.close();cls.temp.cleanup()
 
-    def query(self,order="Collection order",name="",minimum="",maximum="",watching=False,limit=17,anchor=None,operation="page"):
+    def query(self,order="Collection order",name="",minimum="",maximum="",watching=False,limit=17,anchor=None):
         fields=[order,name,minimum,maximum,int(watching),limit]+([] if anchor is None else list(anchor))
-        self.java.stdin.write("\t".join([operation]+[base64.b64encode(str(x).encode()).decode() for x in fields])+"\n");self.java.stdin.flush()
+        self.java.stdin.write("\t".join(["page"]+[base64.b64encode(str(x).encode()).decode() for x in fields])+"\n");self.java.stdin.flush()
         line=self.java.stdout.readline().strip()
         return [] if not line else [base64.b64decode(v).decode() for v in line.split("\t")]
+
+    def migrate(self,db):
+        # Feed production PRAGMA reads from the same real SQLite database to
+        # which we apply each preceding statement, including CREATE on recovery.
+        self.java.stdin.write("migration\n");self.java.stdin.flush()
+        statements=[]
+        while True:
+            line=self.java.stdout.readline().rstrip("\n")
+            if line=="DONE":return statements
+            operation,encoded=line.split("\t",1)
+            sql=base64.b64decode(encoded).decode()
+            if operation=="EXEC":
+                statements.append(sql)
+                try:
+                    db.execute(sql)
+                except sqlite3.Error:
+                    self.java.stdin.write("ERROR\n");self.java.stdin.flush()
+                    raise
+                result="OK"
+            else:
+                self.assertEqual("QUERY",operation)
+                result="\t".join(base64.b64encode(r[1].encode()).decode() for r in db.execute(sql))
+            self.java.stdin.write(result+"\n");self.java.stdin.flush()
 
     def population(self,legacy=False):
         db=sqlite3.connect(":memory:")
@@ -80,7 +114,7 @@ class ContinuationOrderTest(unittest.TestCase):
           CREATE TABLE cloud_progress(uri TEXT,kind TEXT,scope TEXT,name TEXT,mime TEXT,identity TEXT,position INTEGER,total INTEGER,updated_at INTEGER);
         """)
         if not legacy:
-            for sql in self.query(operation="migration"):db.execute(sql)
+            self.migrate(db)
         rng=random.Random(9203);self.rows=[]
         for i in range(317):
             sha=f"{i:064x}";name=rng.choice(["same","Same","A%_","Zebra","α"]);size=rng.choice([-1,0,7,10000000000]);modified=rng.choice([0,1700000000000,1700000001000]);updated=i%23;position=0 if i%7==0 else 4;total=5 if i%11==0 else 10
@@ -197,21 +231,22 @@ class ContinuationOrderTest(unittest.TestCase):
     def test_history_metadata_upgrade_preserves_positions_and_missing_values(self):
         with self.population(legacy=True) as db:
             before=db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall()
-            for sql in self.query(operation="migration"):db.execute(sql)
+            self.migrate(db)
             self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
             self.assertTrue(all(r==(None,None) for r in db.execute("SELECT source_bytes,source_modified FROM device_progress")))
             for table in ("reading_progress","device_progress","cloud_progress"):
                 self.assertEqual(0,db.execute(f"SELECT count(*) FROM {table} WHERE remaining_scroll<>0").fetchone()[0])
-            warm=self.query(operation="migration-warm")
+            for table in ("playback_progress","reading_progress"):
+                self.assertEqual(0,db.execute(f"SELECT count(*) FROM {table} WHERE local_receipt<>0").fetchone()[0])
+            warm=self.migrate(db)
             self.assertFalse(any("ALTER TABLE" in sql for sql in warm))
-            for sql in warm:db.execute(sql)
             self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
 
     def test_missing_history_artifact_is_recovered_without_changing_other_history(self):
         with self.population(legacy=True) as db:
             before=db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall()
             db.execute("DROP TABLE cloud_progress")
-            for sql in self.query(operation="migration"):db.execute(sql)
+            self.migrate(db)
             self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
             columns={r[1] for r in db.execute("PRAGMA table_info(cloud_progress)")}
             self.assertTrue({"scope","identity","position","total","source_bytes","source_modified"}.issubset(columns))
