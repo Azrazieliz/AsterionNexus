@@ -3851,6 +3851,24 @@ object StandaloneRuntime {
         }
     }
 
+    /** WorkManager acknowledgment is not processing evidence. A handoff
+     * only sets the nonterminal phase and optional exact recount; both
+     * cursors, counters and an existing source/model wait remain intact. */
+    internal fun retainAutomationContinuation(expectedGeneration: Long, total: Int?, message: String): Boolean {
+        ensureInitialized()
+        return automationRuns.publish(expectedGeneration, "queued") { state ->
+            val previous = automationProgress()
+            val pref = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+            val edit = pref.edit().putString(AUTOMATION_STATUS_KEY, state.status)
+            if (total != null) edit.putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))
+            if (AutomationSourcePolicy.waitingReason(previous) == null &&
+                AutomationStartPolicy.modelHold(previous) == null) edit
+                .putString(AUTOMATION_MESSAGE_KEY, message)
+                .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
+            check(edit.commit()) { "Could not retain the automation continuation." }
+        }
+    }
+
     fun automationCheckpoint(): Map<String, Any> {
         ensureInitialized()
         val snapshot = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
