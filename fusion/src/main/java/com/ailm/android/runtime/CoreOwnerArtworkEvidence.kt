@@ -10,6 +10,38 @@ import org.json.JSONObject
  * or permission to move a file. Keep their exact evidence and review receipt
  * separate from all previously saved scores, tags, and fallback outputs. */
 internal object CoreOwnerArtworkEvidence {
+    const val NOTICE_TYPE = "owner_analysis_observation"
+    // The existing unique index permits a nonempty comparison_key only for
+    // true duplicate comparisons. Keep a single *informational* row per
+    // original; its exact result is independently pinned in the payload.
+    internal const val NOTICE_SQL = """
+        INSERT INTO review_items(image_id,image_uri,review_type,comparison_key,
+              reason,status,payload_json,last_updated_ms)
+        SELECT i.image_id,i.uri,'owner_analysis_observation','',
+              'Saved owner Analysis result. No filing or rating decision is requested.',
+              'pending',?,? FROM images i WHERE i.image_id=? AND i.active=1
+        ON CONFLICT(image_uri,review_type,comparison_key) DO UPDATE SET
+          image_id=excluded.image_id, status='pending', payload_json=excluded.payload_json,
+          correction_json='{}', reason=excluded.reason,
+          last_updated_ms=MAX(excluded.last_updated_ms,review_items.last_updated_ms+1)
+        WHERE review_items.image_id IS NOT excluded.image_id OR review_items.payload_json<>excluded.payload_json
+    """
+    fun noticePayload(revision:String,ref:CoreOwnerArtworkAnalysis.Ref,proof:String):String =
+        JSONObject().put("revision",revision).put("edition",ref.edition)
+            .put("authority",ref.authority).put("proof",proof).toString()
+
+    fun publishNotice(db:SQLiteDatabase,id:Int,revision:String,ref:CoreOwnerArtworkAnalysis.Ref,proof:String) {
+        check(db.inTransaction())
+        db.execSQL(NOTICE_SQL,arrayOf(noticePayload(revision,ref,proof),System.currentTimeMillis(),id))
+    }
+
+    data class Notice(val id:Int,val uri:String,val payload:String)
+    fun notice(db:SQLiteDatabase,id:Long,updated:Long):Notice? = db.rawQuery(
+        """SELECT image_id,image_uri,payload_json FROM review_items
+          WHERE review_id=? AND review_type='owner_analysis_observation' AND status='pending' AND last_updated_ms=?""",
+        arrayOf(id.toString(),updated.toString())).use { row ->
+            if(row.moveToFirst()) Notice(row.getInt(0),row.getString(1),row.getString(2)) else null
+        }
     data class Saved(val score: Double?, val suggestions: List<String>, val receipt: String, val abstained: Boolean)
 
     fun ensureSchema(db: SQLiteDatabase) {
@@ -33,6 +65,7 @@ internal object CoreOwnerArtworkEvidence {
                 after_independent_order INTEGER NOT NULL, after_independent_id INTEGER NOT NULL
             )
         """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_owner_analysis_review_recovery ON fusion_owner_analysis_evidence(edition,authority,image_id)")
     }
 
     private fun upsert(db: SQLiteDatabase, table: String, values: ContentValues) {
@@ -52,6 +85,8 @@ internal object CoreOwnerArtworkEvidence {
             put("proof", result.receiptSha); put("score", result.aesthetic)
             put("suggestions", JSONArray(suggestions).toString()); put("abstained", if (result.abstained) 1 else 0)
         })
+        // Same transaction as the native result and crash-recovery receipt.
+        publishNotice(db,imageId,sourceRevision,ref,result.receiptSha)
         if (passOwner == null || step == null) return
         require(step.imageId == imageId)
         upsert(db, "fusion_owner_analysis_review_receipt", ContentValues().apply {
