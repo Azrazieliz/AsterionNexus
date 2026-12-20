@@ -37,7 +37,11 @@ def check():
     # Inspect mounted primary navigation and the separate contextual menu.
     nav=shell.split("@Composable fun DestinationNavigation(){",1)[1].split("CompositionLocalProvider(LocalNexusChromeVisible",1)[0]
     assert 'select("Library","Home")' in nav and 'select("Library","Folders",resume=true)' in nav
-    assert 'SectionMenu(destination)' in nav and 'listOf("Library" to "Folder","Organising"' not in nav
+    assert nav.count('IconButton(') == 2, "Only Home and Library are primary destinations"
+    home_dock = (APP/"java/com/asterion/nexus/NexusHomeStart.kt").read_text(encoding="utf-8").split('internal fun NexusHomeDock(',1)[1].split('private fun HomeDestination(',1)[0]
+    assert 'if(compactHome)NexusHomeDock(' in shell and re.findall(r'HomeDestination\("([^"]+)"', home_dock) == ['Home','Library']
+    assert 'if(destination!="Library")Box{' in nav and 'SectionMenu(destination)' in nav
+    assert 'listOf("Library" to "Folder","Organising"' not in nav
     assert 'AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible' in shell
     assert 'if(released&&hideAfterContact&&!showMore&&!showTools)' in shell
     assert 'LaunchedEffect(scrollEpoch)' not in shell
@@ -52,7 +56,12 @@ def check():
     assert 'routeHistory.removeAt(routeHistory.lastIndex)' in shell and 'onReturn=::returnToPrevious' in shell
     cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusUnifiedOrganize(",1)[0]
     assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
-    assert 'if(addingAccount)ConnectNexusAccount(accountLabel,false,' in cloud_body, "Connection credentials must be contextual"
+    account_form = 'if(addingAccount&&canAdd)ConnectNexusAccount('
+    assert cloud_body.count(account_form) == 1, "Connection credentials must be contextual and eligible"
+    assert 'val saved=access.snapshot?:return' in cloud_body
+    assert 'val firstAvailable=saved.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST' in cloud_body
+    assert 'val canAdd=accounts.isNotEmpty()||firstAvailable' in cloud_body
+    assert 'saved.firstConnection(connectOnOpen,access.retries)' in cloud_body
     assert 'TeraBox session (ndus)' not in cloud_body
     session=(APP/"java/com/asterion/nexus/NexusBrowseSession.kt").read_text(encoding="utf-8")
     dialog=session.split('fun ConnectNexusAccount(',1)[1].split('private class DownloadAccounts',1)[0]
@@ -62,11 +71,21 @@ def check():
     assert 'offerAutomatic:Boolean=false' in dialog and 'var enable by remember{mutableStateOf(false)}' in dialog
     assert 'val automatic=selectForDownloads||offerAutomatic&&enable' in dialog
     assert 'navGlyph' not in shell
-    assert 'DropdownMenu(expanded=showMore' in shell and "FilterChip(selected=context==choice" not in shell
+    sections = shell.split('@Composable fun SectionMenu(target:String)', 1)[1].split('@Composable fun DestinationNavigation()', 1)[0]
+    assert 'NexusAnchoredMenu(expanded=showMore,onDismissRequest={showMore=false},title="$target sections")' in sections
+    assert 'onClick={showMore=false;select(target,choice' in sections
+    assert 'NexusLibraryNavigationMenu.choices' in sections and 'FilterChip(selected=context==choice' not in shell
+    popup = (APP/"java/com/asterion/nexus/NexusAnchoredMenu.kt").read_text(encoding="utf-8").split('internal fun NexusAnchoredMenu(', 1)[1]
+    assert 'Popup(' in popup and 'popupPositionProvider = frame' in popup
+    assert 'Modifier.width(width).heightIn(max = height)' in popup and '.verticalScroll(scroll)' in popup
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
-    assert "client.cachedDirectoryPage(path,page,true)" in cloud_media
-    assert "client.refreshDirectoryPage(path,page)" in cloud_media and "NexusAdaptiveGallery(rows,density,{density=it}" in cloud_media, "Directory pagination and adaptive rendering required"
+    folder_pages = cloud_media.split('suspend fun loadPages(',1)[1].split('fun requestMore(',1)[0]
+    assert 'client.cachedDirectoryPage(path,page,true)' in folder_pages
+    assert 'client.browseDirectoryPage(path,page).also{confirmLiveFolder()}' in folder_pages, "The visible directory must fetch the exact provider page even while indexing is deferred"
+    assert 'directory.update(id,path,page,result,refresh)' in folder_pages
+    assert re.search(r'catch\s*\(cancelled:\s*CancellationException\)\s*{\s*throw cancelled\s*}\s*catch\s*\(problem:\s*Exception\)', folder_pages)
+    assert 'NexusAdaptiveGallery(rows,density,{density=it}' in cloud_media, "Adaptive directory rendering required"
     assert "NexusFolderPolicy.directChild(path, child)" in cloud_media
     assert 'val folderKey = "folder:$accountScope"' in cloud_media
     assert 'listOf("All","Images","Books","Videos","Audio","Assets")' not in cloud_media
@@ -91,19 +110,32 @@ def check():
     assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
     assert 'onBrowseAccount={scope->onStorage(true,scope)}' in shell
     assert 'NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}' in shell
-    assert 'BrowseReconnectAction(affected.ifEmpty{selected})' in cloud_media
-    assert 'if(previous==verified.scope&&selected.size==1)requestMore(refresh=true)' in cloud_media
+    reconnect_failures = cloud_media.split('val affected=selected.filter',1)[1].split('Text(affected.mapNotNull',1)[0]
+    assert reconnect_failures.startswith('{it.scope in directory.errors || it.scope in directory.refreshErrors}')
+    assert 'val denied=affected.filter{directory.needsAccess[it.scope]==true}' in reconnect_failures
+    same_account = 'if(previous==verified.scope)refreshAfterAction=true'
+    assert same_account in reconnect_failures.split('if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy)',1)[1]
+    # A user can still explicitly renew current access without an error.
+    reconnect_menu = cloud_media.split('if(selected.isNotEmpty())BrowseReconnectAction(selected,enabled=!busy)',1)[1].split('Text("Manage TeraBox")',1)[0]
+    assert same_account in reconnect_menu and 'folderMenu=false' in reconnect_menu
+    deferred = cloud_media.split('LaunchedEffect(directory,busy,refreshAfterAction)',1)[1].split('LaunchedEffect(viewOrder',1)[0]
+    assert re.search(r'if\(refreshAfterAction&&!directory\.busy\)\s*{\s*refreshAfterAction=false\s*requestMore\(refresh=true\)', deferred)
     assert 'TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}' not in cloud_media
     assert 'BrowseReconnectAction(eligible,enabled=!connecting)' in cloud_body
     # Manage, reconnect and add-account are distinct owner actions.
     reconnect=cloud_body.split('BrowseReconnectAction(eligible,enabled=!connecting)',1)[1].split('confirmStop?.let{',1)[0]
     assert 'NexusCloudPublication' not in reconnect and 'accountScope=verified.scope' in reconnect
     # Enrollment alone is neither destination selection nor send permission.
-    enrollment=cloud_body.split('if(addingAccount)ConnectNexusAccount(',1)[1].split('if(selectedTree==null&&accounts.isNotEmpty())Row(',1)[0]
-    assert 'offerAutomatic=publicationScope.isBlank()' in enrollment
-    assert enrollment.index('NexusCloudPublication.addAccount(ctx,label,token,firstOnly=first)') < enrollment.index('if(automatic){')
-    selection='NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection)'
-    assert enrollment.count(selection)==1 and selection in enrollment.split('if(automatic){',1)[1].split('}else{',1)[0]
+    enrollment=cloud_body.split(account_form,1)[1].split('if(selectedTree==null&&accounts.isNotEmpty())Row(',1)[0]
+    assert enrollment.startswith('accountLabel,false,') and 'offerAutomatic=publicationScope.isBlank()' in enrollment
+    verified = enrollment.index('check(saved.sameDownloadSettings(before))')
+    first = enrollment.index('if(first)check(before.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST)')
+    issued = enrollment.index('NexusCloudPublication.addAccount(ctx,label,token,firstOnly=first)')
+    assert verified < first < issued < enrollment.index('if(automatic){')
+    selection='NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection,before.epoch)'
+    opt_in = enrollment.split('if(automatic){',1)[1].split('}else{',1)[0]
+    assert enrollment.count('NexusCloudPublication.selectAccount(')==1
+    assert opt_in.index('check(linked.sameDownloadSettings(access.checked()))') < opt_in.index(selection)
     assert 'NduSettings.enabled(ctx)||accounts.none{NexusCloudPublication.hasUploadAccount(ctx,it.scope)}' in cloud_body
     history=(APP/"java/com/asterion/nexus/NexusPublicationHistory.kt").read_text(encoding="utf-8")
     manual=history.split('if(connecting)ConnectNexusAccount("Primary",false,',1)[1].split('fun act(',1)[0]
