@@ -1040,6 +1040,16 @@ internal object NexusIntegratedExecutables {
         commitIdentity()
         selected
     }
+    internal fun expireCreatorReservation(c:Context,campaign:JSONObject,signal:CancellationSignal)=locked(c,"E09"){dir->
+        val voucher=checkNotNull(NexusCreatorAdvance.expiredUnclaimed(campaign))
+        val s=state(dir,"E09")
+        if(NexusCreatorAdvance.releaseExpiredState(s,voucher)){
+            signal.throwIfCanceled()
+            write(File(dir,"identity.json"),s,requireScopedContinuity=true)
+            require(p.same(state(dir,"E09"),s)){"The exact Creator reservation retirement could not be reopened."}
+        }
+    }
+
     fun updateProbeReview(c:Context,profile:String,baseline:String,change:(JSONObject)->Unit)=locked(c,profile){dir->
         require(profile in profiles&&profile !in setOf("E01","E02"))
         val identity=state(dir,profile)

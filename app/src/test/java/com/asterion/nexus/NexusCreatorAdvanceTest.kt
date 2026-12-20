@@ -167,6 +167,67 @@ class NexusCreatorAdvanceTest {
         assertTrue(runCatching{advance.replayHistory(prior,journal.put("lineageComplete",false))}.isFailure)
     }
 
+    @Test fun expiredUnclaimedReservationNeverTransfersOrConsumesTheLearnedParent(){
+        val origin=JSONObject().put("baseline",h("candidate")).put("parent",h("checkpoint")).put("request",h("request"))
+        val next=campaign().apply{remove("trial");remove("comparison")}
+            .put("phase","ready").put("round",2).put("settings",JSONObject()).put("origin",origin)
+            .put("monitoredParent",JSONObject().put("trial",h("candidate")).put("comparison",h("comparison")))
+        val voucher=JSONObject().put("schema","nexus.next-creator-acquisition/1").put("campaign","campaign")
+            .put("round",2).put("parent",h("candidate")).put("earlier",h("comparison"))
+            .put("parentCheckpoint",h("checkpoint")).put("parentRequest",h("request")).put("expires",100L)
+        next.put(advance.START,voucher)
+        assertNull(advance.expiredUnclaimed(next,99))
+        assertEquals(voucher,advance.expiredUnclaimed(next,100))
+        assertEquals(voucher,advance.expiredUnclaimed(next.put("background",false),101))
+        assertTrue(p.same(origin,next.getJSONObject("origin")))
+        for(field in listOf("job","request","approval","comparison","storage","visualLocator","advancedBy","lastSlice"))
+            assertNull(advance.expiredUnclaimed(p.copy(next).put(field,"already reserved"),101))
+        for(phase in listOf("claimed","learning","review"))
+            assertNull(advance.expiredUnclaimed(p.copy(next).put("phase",phase),101))
+        val wrong=p.copy(next)
+        wrong.getJSONObject(advance.START).put("parentRequest",h("other"))
+        assertTrue(runCatching{advance.expiredUnclaimed(wrong,101)}.isFailure)
+    }
+
+    @Test fun onlyExactExpiredPreclaimProjectionAndMarkerAreRemoved(){
+        val parent=h("candidate")
+        val prefix=JSONObject().put("baseline",parent).put("automatic",false).put("protectedCases",1)
+            .put("cases",JSONArray().put(JSONObject().put("purpose","preserve")))
+        val reserved=p.copy(prefix).put("automatic",true).apply{
+            getJSONArray("cases").put(JSONObject().put("purpose","novel"))
+        }
+        val voucher=JSONObject().put("parent",parent).put("parentCheckpoint",h("checkpoint"))
+            .put("parentRequest",h("request")).put("comparison",p.digest(reserved))
+            .put("protected",p.digest(prefix)).put("job","expired")
+        val acquired=JSONObject().put("checkpointSha256",h("checkpoint")).put("requestSha256",h("request"))
+        val activation=JSONObject().put("candidate",parent).put("competenceProfile",h("certificate"))
+        fun state()=JSONObject().put("acquisition",p.copy(acquired)).put("activation",p.copy(activation))
+            .put("revisions",JSONArray().put(parent)).put("probeReview",p.copy(reserved))
+            .put("learning",JSONObject().put("job","expired").put("state","running"))
+        val exact=state()
+        assertTrue(advance.releaseExpiredState(exact,voucher))
+        assertTrue(p.same(prefix,exact.getJSONObject("probeReview")))
+        assertTrue(p.same(acquired,exact.getJSONObject("acquisition")))
+        assertTrue(p.same(activation,exact.getJSONObject("activation")))
+        assertTrue(exact.isNull("learning"))
+        assertFalse(advance.releaseExpiredState(exact,voucher)) // restart after identity-only commit
+        val changed=state()
+        changed.getJSONObject("probeReview").put("ownerEdit",true)
+        val edited=p.copy(changed.getJSONObject("probeReview"))
+        assertTrue(advance.releaseExpiredState(changed,voucher))
+        assertTrue(p.same(edited,changed.getJSONObject("probeReview")))
+        for(blocked in listOf(
+            state().put("learning",JSONObject().put("job","other").put("state","running")),
+            state().put("learning",JSONObject().put("job","expired").put("state","running").put("checkpoint",JSONObject())),
+            state().put("candidates",JSONArray().put(h("another"))),
+            state().put("activation",JSONObject().put("candidate",h("other")))
+        )){
+            val before=p.digest(blocked)
+            assertTrue(runCatching{advance.releaseExpiredState(blocked,voucher)}.isFailure)
+            assertEquals(before,p.digest(blocked))
+        }
+    }
+
     @Test fun enrollmentRequiresSameMonitoredParentComparisonAndFreshPermit(){
         val next=campaign().put("phase","ready").put("round",2).put("settings",JSONObject())
             .put("origin",JSONObject().put("baseline",h("candidate")).put("parent",h("checkpoint")).put("request",h("request")))

@@ -119,7 +119,7 @@ internal class NexusCreatorForeground private constructor(
             }
             val pin = NexusCreatorIntake.inspect(inputs, auth)
             require(pin.job == witness.address.job && pin.binding == source.binding)
-            NexusCreatorSpans.review(c, "E09", pin.job, auth.maximumStorageBytes, signal)
+            witness.verifyRetained(c.noBackupFilesDir.canonicalFile,pin.job,auth.maximumStorageBytes,signal)
             require(auth.current(System.currentTimeMillis()) && witness.address == NexusCreatorResume.availableWhileLeased(c))
             if (!NexusImprovementCampaign.personalCreatorAvailable(c))
                 throw NexusCreatorLessonSet.Problem("Finish the active Creator campaign before restoring this foreground lesson.")
@@ -143,7 +143,7 @@ internal class NexusCreatorForeground private constructor(
             val originals = read(c, media, permission, signal)
             val pin = NexusCreatorIntake.inspect(originals, permission)
             require(pin.job == job && pin.binding == source.binding)
-            NexusCreatorSpans.review(c, "E09", pin.job, permission.maximumStorageBytes, signal)
+            witness.verifyRetained(c.noBackupFilesDir.canonicalFile,pin.job,permission.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(source.owner, files, permission, pin, witness)

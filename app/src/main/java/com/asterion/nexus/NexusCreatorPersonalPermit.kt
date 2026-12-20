@@ -213,6 +213,10 @@ internal object NexusCreatorPersonalPermit {
         require(record.owner==source.owner && record.binding==source.binding && record.sheet==source.sheet &&
             source.documents==record.recipe.addresses)
         preflight(c,record.recipe,signal)
+        fun checkStorage() {
+            if(witness==null)NexusCreatorSpans.review(c,"E09",job,record.recipe.maximum,signal)
+            else witness.verifyRetained(c.noBackupFilesDir.canonicalFile,job,record.recipe.maximum,signal)
+        }
         if(recovery!=null) {
             recovery.requireExact(job,source,witness)
             // Rebuild every measured input and authenticate its original
@@ -220,7 +224,7 @@ internal object NexusCreatorPersonalPermit {
             val (temporary,media)=remeasure(c,record,documents,signal,retained=false)
             val measured=NexusCreatorIntake.inspect(media,temporary)
             require(measured.job==job && measured.binding==record.binding && measured.derivative=="K06")
-            NexusCreatorSpans.review(c,"E09",job,record.recipe.maximum,signal)
+            checkStorage()
             preflight(c,record.recipe,signal)
             val current=if(witness==null)NexusCreatorResume.available(c) else NexusCreatorResume.availableWhileLeased(c)
             require(witness?.address==current)
@@ -230,7 +234,7 @@ internal object NexusCreatorPersonalPermit {
         val (approval,inputs)=reopen(c,record,documents,signal)
         val pin=NexusCreatorIntake.inspect(inputs,approval)
         require(pin.job==job && pin.binding==record.binding && pin.derivative=="K06")
-        NexusCreatorSpans.review(c,"E09",job,record.recipe.maximum,signal)
+        checkStorage()
         return NexusCreatorForeground.Review(record.owner,documents,approval,pin,witness,record)
     }
 }

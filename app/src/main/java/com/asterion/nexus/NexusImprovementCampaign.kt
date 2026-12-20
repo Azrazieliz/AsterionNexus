@@ -759,15 +759,20 @@ internal object NexusImprovementCampaign {
                 require(store.preparationHead(c,profile)==pin&&store.candidates(c,profile).isEmpty()&&
                     store.acquisition(c,profile)?.getString("checkpointSha256")==s.getString("checkpoint")&&
                     NexusLearningDiagnosis.sourceAvailable(c,profile))
-                val next=NexusCreatorSuccession.next(s,source(c,profile),report,replay)
+                val next=NexusCreatorSuccession.next(s,source(c,profile),report,replay).put("phase","ready")
                 NexusCreatorSuccession.requireParent(c,next)
+                val expired=NexusCreatorAdvance.expiredUnclaimed(next)
+                if(expired!=null)next.remove(NexusCreatorAdvance.START)
                 signal.throwIfCanceled()
                 live(next)
-                val continuation=if(next.has(NexusCreatorAdvance.START))
-                    "The approved lessons will start while charging. Another independent review is required."
-                    else "Freeze a new workload and approve fresh lessons. Production permissions are unchanged."
+                val continuation=when{
+                    expired!=null->"The reserved lesson approval expired. Freeze a new workload and approve fresh lessons."
+                    next.has(NexusCreatorAdvance.START)->"The approved lessons will start while charging. Another independent review is required."
+                    else->"Freeze a new workload and approve fresh lessons. Production permissions are unchanged."
+                }
                 val message=save(f,next,"ready","Creator trial "+s.getInt("round")+" passed matched monitoring. "+
                     "Trial "+next.getInt("round")+" uses the accepted checkpoint. "+continuation)
+                NexusCreatorAdvance.retire(f,expired)
                 if(s.has("visualLocator"))opening(c,s.getString("job")).delete()
                 message
             }
@@ -852,6 +857,24 @@ internal object NexusImprovementCampaign {
         val phase=s.getString("phase")
         if(s.has(NexusCreatorAdvance.START)){
             require(profile=="E09")
+            if(NexusCreatorAdvance.expiredUnclaimed(s)!=null)return store.learningLease(c,profile){
+                transaction(c,profile){file,row->
+                    val saved=checkNotNull(current(row))
+                    require(p.same(saved,s))
+                    live(saved);origin(c,saved)
+                    val expired=checkNotNull(NexusCreatorAdvance.expiredUnclaimed(saved))
+                    // An interrupted start can have frozen the prospective
+                    // comparison without yet claiming a job. Restore only
+                    // its exact protected prefix; never replace other work.
+                    store.expireCreatorReservation(c,saved,signal)
+                    signal.throwIfCanceled()
+                    saved.remove(NexusCreatorAdvance.START)
+                    val message=save(file,saved,"ready","The reserved Creator lessons expired before enrollment. "+
+                        "The accepted checkpoint is still available. Freeze a new workload and approve fresh lessons.")
+                    NexusCreatorAdvance.retire(file,expired)
+                    message
+                }
+            }
             if(!background)return "This specific Creator follow-up needs charging and enabled background continuation."
             val voucher=s.getJSONObject(NexusCreatorAdvance.START)
             store.learningLease(c,profile){

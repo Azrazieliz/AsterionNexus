@@ -309,7 +309,7 @@ internal object NexusCreatorTraining {
             require(file.canonicalFile == file)
             val record = readSigned(AtomicFile(file), 0)
             val witness = NexusCreatorResume.Witness(address, sha(request.raw), creatorRefinement(),
-                sha(record.raw), step, if (step == 0) "" else sha(read(step).raw))
+                sha(record.raw), step, if (step == 0) "" else sha(read(step).raw),NexusCreatorSpans.maximum(row))
             val source = NexusCreatorResume.verify(record.json(), address, witness.request, witness.refinement, binding)
             return witness to source
         }
@@ -1156,6 +1156,11 @@ internal object NexusCreatorTraining {
         val id = intake.job
         val binding = NexusGenesisInput.hash(intake.binding)
         val maximum=NexusCreatorSpans.range(intake.maximumStorageBytes)
+        val creator=intake as? NexusCreatorForeground
+        val resumed=creator?.resuming
+        if(resumed!=null)require(checkNotNull(creator).purpose is NexusCreatorAdvance.Private &&
+            backgroundCampaign==null && backgroundRequest==null && creatorStart==null)
+        val base=c.noBackupFilesDir.canonicalFile
         fun authorize() {
             signal.throwIfCanceled()
             require(intake.profile == route.profile && intake.job == id && intake.binding == binding&&
@@ -1170,13 +1175,19 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
         }
         authorize()
-        NexusCreatorSpans.review(c,route.profile,id,maximum,signal)
+        if(resumed==null)NexusCreatorSpans.review(c,route.profile,id,maximum,signal)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route,signal=signal)
+            if(resumed!=null) {
+                val (live,source)=journal.creatorSelection(resumed.address)
+                require(live==resumed && source==checkNotNull(creator).source())
+                live.verifyRetained(base,id,maximum,signal)
+                authorize()
+            }
             val recovered=if(creatorStart==null)journal.recover(c,route.profile,maximum,signal)
                 else journal.recovery().also{require(it==null)}
-            NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
+            if(resumed==null)NexusCreatorSpans.admit(base,id,maximum,signal)
             val signedRequest=journal.staged(0)
             if(creatorStart!=null)require((journal.head()?:0)==0&&journal.staged(route.slice)==null&&
                 (signedRequest==null||sha(signedRequest.raw)==creatorStart.getString("request")))
@@ -1206,7 +1217,6 @@ internal object NexusCreatorTraining {
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
             val storedSelection=signedRequest?.json()
-            val creator=intake as? NexusCreatorForeground
             val personal=creator?.personal
             val campaign=if(personal!=null){
                 require(creatorStart==null && backgroundCampaign==null)
@@ -1269,11 +1279,15 @@ internal object NexusCreatorTraining {
             val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+route.slice)
             while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
                 val next = step + route.slice
-                progress(if (route.slice == 1) "Learning on this phone · step $next of ${route.steps}"
-                    else "Learning on this phone · steps ${step + 1}–$next of ${route.steps}")
                 authorize()
                 val pending = journal.staged(next)
-                val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
+                progress(if(resumed!=null && pending!=null) "Confirming saved Creator checkpoint · step $next of ${route.steps}"
+                    else if (route.slice == 1) "Learning on this phone · step $next of ${route.steps}"
+                    else "Learning on this phone · steps ${step + 1}–$next of ${route.steps}")
+                val bytes = storedSlice(pending?.raw,
+                    {resumed?.let{it.verifyRetained(base,id,maximum,signal);authorize()}},
+                    {NexusPhoneBudget.beforeSlice(c,signal,id,maximum);if(resumed!=null)authorize()},
+                    {advanceStored(journal,head.approved,previous,parent)})
                 signal.throwIfCanceled()
                 NexusFullAcquisition.checkpoint(route, head.request, NexusJournalWire.decode(bytes, RESULT),
                     next, requestSha, signerSha, previous?.let { sha(it.raw) },head.matrices)
@@ -1285,6 +1299,9 @@ internal object NexusCreatorTraining {
                 journal.commit(next, signed)
                 previous = signed
                 step = next
+                // Return the native-verified recovery boundary before
+                // asking the phone for space to run any new optimization.
+                if(resumed!=null && pending!=null)break
             }
             authorize()
             val checked = fullHead(journal, route, id, signal, expected)

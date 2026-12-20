@@ -249,25 +249,77 @@ internal object NexusCreatorAdvance {
         }
     }
 
-    fun requireSuccessor(state:JSONObject, voucher:JSONObject) {
+    private fun requireAddress(state:JSONObject,voucher:JSONObject){
         val origin=state.getJSONObject("origin")
         val parent=state.getJSONObject("monitoredParent")
         require(state.get("profile")=="E09" && state.get(NexusCreatorSuccession.FIELD)==NexusCreatorSuccession.POLICY &&
-            state.get("background")==true && state.get("continueRetained")==true &&
             state.getString("phase") in setOf("ready","claimed","learning") &&
             voucher.get("schema")==SCHEMA && voucher.getString("campaign")==state.getString("id") &&
             voucher.getInt("round")==state.getInt("round") && voucher.getString("parent")==origin.getString("baseline") &&
             voucher.getString("parent")==parent.getString("trial") && voucher.getString("earlier")==parent.getString("comparison") &&
             voucher.getString("parentCheckpoint")==origin.getString("parent") &&
             voucher.getString("parentRequest")==origin.getString("request") &&
-            state.getJSONObject("settings").length()==0 &&
-            System.currentTimeMillis()<voucher.getLong("expires")) { "The exact follow-up grant is unavailable or expired." }
+            state.getJSONObject("settings").length()==0) { "The follow-up no longer matches the monitored Creator parent." }
+    }
+
+    /** Expiry can release a reservation, never an enrolled request or a
+     * learning checkpoint. Return the exact addressed voucher without
+     * opening inputs, creating a grant or changing the accepted edition. */
+    internal fun expiredUnclaimed(state:JSONObject,now:Long=System.currentTimeMillis()):JSONObject?{
+        val voucher=state.optJSONObject(START)?:return null
+        if(state.optString("phase")!="ready"||
+            listOf("job","request","approval","comparison","storage","visualLocator","advancedBy","lastSlice",
+                "trial","checkpoint","certificate").any(state::has))
+            return null
+        val expires=p.integer(voucher,"expires",1L,Long.MAX_VALUE)
+        if(now<expires)return null
+        require(!state.has(PENDING))
+        requireAddress(state,voucher)
+        return voucher
+    }
+
+    fun requireSuccessor(state:JSONObject, voucher:JSONObject) {
+        requireAddress(state,voucher)
+        require(state.get("background")==true&&state.get("continueRetained")==true&&
+            System.currentTimeMillis()<voucher.getLong("expires")){ "The exact follow-up grant is unavailable or expired." }
         NexusImprovementCampaign.trialsRemaining(state)
         if (state.has("job")) require(state.getString("job")==voucher.getString("job") &&
             state.getString("approval")==voucher.getString("binding") &&
             state.getLong("storage")==voucher.getLong("maximum") &&
             state.getString("comparison")==voucher.getString("comparison"))
         if (state.has("request")) require(state.getString("request")==voucher.getString("request"))
+    }
+
+    /** Called under the identity lease after the live campaign's exact
+     * signed monitored-parent readback and expiry check. Roll back only
+     * this unclaimed reservation's unsigned projections. */
+    internal fun releaseExpiredState(identity:JSONObject,voucher:JSONObject):Boolean{
+        val parent=voucher.getString("parent")
+        val issued=identity.getJSONArray("revisions")
+        val learning=identity.optJSONObject("learning")
+        val itsMarker=learning?.optString("job")==voucher.getString("job")
+        val available=identity.getJSONObject("acquisition")
+        require(issued.optString(issued.length()-1)==parent&&
+            identity.getJSONObject("activation").getString("candidate")==parent&&
+            available.getString("checkpointSha256")==voucher.getString("parentCheckpoint")&&
+            available.getString("requestSha256")==voucher.getString("parentRequest")&&
+            (identity.optJSONArray("candidates")?.length()?:0)==0)
+        val current=identity.optJSONObject("probeReview")
+        val exact=current!=null&&p.digest(current)==voucher.getString("comparison")
+        if(!itsMarker&&!exact)return false
+        if(itsMarker)require(!learning.has("checkpoint")&&
+            learning.optString("state") in setOf("running","interrupted"))
+        else require(learning?.optString("state") !in setOf("running","learned"))
+        if(exact){
+            val restored=p.copy(checkNotNull(current))
+            require(restored.getString("baseline")==parent)
+            stripPending(restored,voucher)
+            identity.put("probeReview",restored)
+        }
+        // Older versions set this diagnostic marker before campaign claim.
+        // Neither progress bytes nor a different learning job can be erased.
+        if(itsMarker)identity.put("learning",JSONObject.NULL)
+        return true
     }
 
     /** Ending a campaign before enrollment also withdraws its prospective

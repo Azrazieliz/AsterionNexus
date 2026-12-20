@@ -27,7 +27,17 @@ internal object NexusCreatorResume {
 
     data class Address(val identity: String, val job: String, val producer: String, val origin: String)
     data class Witness(val address: Address, val request: String, val refinement: String, val record: String,
-                       val step: Int, val checkpoint: String)
+                       val step: Int, val checkpoint: String, val maximumStorageBytes: Long) {
+        // The signed step-zero request and the current owner approval must
+        // still give the same ceiling. This measures existing spans only.
+        // Another optimizer allocation needs its own live capacity check.
+        fun verifyRetained(base:File,job:String,maximum:Long,signal:CancellationSignal?=null) {
+            require(job==address.job && maximum==maximumStorageBytes) {
+                "The saved Creator storage approval changed. Reopen the exact lesson."
+            }
+            NexusCreatorSpans.verifyRetained(base,job,maximum,signal)
+        }
+    }
     data class Source(val owner: String, val sheet: String, val binding: String, val documents: List<String>)
 
     /** Read this identity only while holding its existing state lock. A
