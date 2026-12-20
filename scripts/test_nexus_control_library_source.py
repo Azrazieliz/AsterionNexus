@@ -85,7 +85,14 @@ class ControlLibrarySource(unittest.TestCase):
         self.assertIn("grants.issueRead(principal, items, expiresAt)", activity)
         self.assertIn("grants.issueWrite(principal, write, expiresAt)", activity)
         self.assertIn("store.revokeId(row.id)", activity)
-        self.assertNotIn("intent.get", activity)
+        write = activity.split("@Composable private fun WriteConsent()",1)[1].split("class NexusControlLibraryManageActivity",1)[0]
+        self.assertIn("ActivityResultContracts.OpenDocument()", write)
+        self.assertIn("NexusNativeDocumentSession.validatedTrust(raw)", write)
+        self.assertIn("ControlWrite(project, checkNotNull(trust)", write)
+        self.assertIn("confirmButton = { TextButton", write)
+        self.assertLess(write.index("confirmButton = { TextButton"), write.index("grants.issueWrite("))
+        self.assertNotIn("intent", write)
+        self.assertNotIn("grants.issueRead", write)
 
 
 if __name__ == "__main__":
