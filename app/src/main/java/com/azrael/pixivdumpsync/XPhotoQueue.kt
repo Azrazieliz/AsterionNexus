@@ -4,6 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusRegistry
+import com.asterion.nexus.NexusSavedOriginal
 import java.net.URI
 
 data class XSourceRecord(
@@ -13,7 +17,8 @@ data class XSourceRecord(
     val historyComplete:Boolean=false,val userId:String?=null
 )
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
-    val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
+    val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L,
+    val publicationScope:String?=null)
 
 internal data class XFollowedIdentity(val id:String,val handle:String)
 internal data class XRetainedFollowingAccount(val id:String,val handle:String,val observed:Int,val total:Int?,
@@ -813,10 +818,42 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
     }
     fun recent(limit:Int=100):List<XPhotoTask> = listForDownloads(emptyList(),limit)
 
+    /** A recorded completion is reviewed against its exact photo, scope and
+     * digest. Listing history does not open a cloud or publisher descriptor. */
+    internal fun savedEvidence(shown:XPhotoTask,recheck:Boolean=false):NexusSavedOriginal.Evidence{
+        val value=shown.saved
+        if(shown.state!="done"||value.isNullOrBlank())return NexusSavedOriginal.unavailable
+        if(recheck&&!readableDatabase.rawQuery(
+            "SELECT 1 FROM photos WHERE id=? AND source=? AND photo_url=? AND status='done' AND saved_uri=? "+
+                "AND COALESCE(publication_scope,'')=? AND attempts=? AND CAST(COALESCE(updated,0) AS INTEGER)=?",
+            arrayOf(shown.id.toString(),shown.source,shown.photo,value,shown.publicationScope.orEmpty(),
+                shown.attempts.toString(),shown.updated.toString())).use{it.moveToFirst()})
+            throw NexusSavedOriginal.Changed()
+        return try{
+            val uri=Uri.parse(value)
+            if(uri.scheme!="content"||uri.authority!=context.packageName+".library")
+                return NexusSavedOriginal.device(context,uri)
+            val sha=uri.lastPathSegment?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}
+                ?:return NexusSavedOriginal.unavailable
+            val scope=shown.publicationScope?.takeIf{it.isNotBlank()}?:return NexusSavedOriginal.unavailable
+            if(uri!=NexusLibraryProvider.uriFor(context,sha))return NexusSavedOriginal.unavailable
+            val registry=NexusRegistry(context)
+            val source=XOriginalPhotoSelection.original(shown.photo)
+            val original=registry.findSourceRevision("downloader/x",scope,source,sha)
+                ?.takeIf{it.mime.startsWith("image/")}?:return NexusSavedOriginal.unavailable
+            val route=registry.galleryRouteForLocation(original.locationId)
+            if(route!=null&&(route.accountScope!=scope||route.category!="x"))return NexusSavedOriginal.unavailable
+            NexusSavedOriginal.registered(context,registry,original,sha,original.length,
+                NexusSavedOriginal.Reservation(scope,"x",route?.destination))
+        }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
+        catch(cancel:android.os.OperationCanceledException){throw cancel}
+        catch(_:Exception){NexusSavedOriginal.unavailable}
+    }
+
     fun listForDownloads(states:List<String>,limit:Int):List<XPhotoTask>{
         val out=ArrayList<XPhotoTask>()
         val where=if(states.isEmpty())"" else " AND status IN ("+states.joinToString(","){"?"}+")"
-        readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated
+        readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated,publication_scope
             FROM photos WHERE status!='dismissed'"""+where+" ORDER BY id DESC LIMIT ?",
             (states+limit.coerceIn(1,1000).toString()).toTypedArray()).use{c->
             while(c.moveToNext()){
@@ -826,7 +863,7 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
                     .getOrDefault(0L)
                 out.add(XPhotoTask(c.getLong(0),c.getString(1),
                     c.getString(2),c.getString(3),c.getString(4),c.getInt(5),
-                    c.getString(6),updated))
+                    c.getString(6),updated,c.getString(8)))
             }
         }
         return out

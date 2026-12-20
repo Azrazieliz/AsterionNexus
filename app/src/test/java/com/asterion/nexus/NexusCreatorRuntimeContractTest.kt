@@ -24,6 +24,7 @@ class NexusCreatorRuntimeContractTest {
         ("2a0d31c26369ee1a07bc177b8793412ce8a95131" to "f9969968baca61c0027ddaec296e57b3989170fd") to Bridge.CREATOR_VERIFICATION,
         ("cfa4eb09bfd208f48c98c734df5375cba2b8e77a" to "f89ba8d5eda188a72822f5fe1c8af1aa869cb3e6") to Bridge.CREATOR_VERIFICATION,
         ("0b89b2e6ddc26e43b1c802e4f3ac688908e66ea1" to "2bc6f1a266fb5484ee55637ea032abf5789ed5ff") to Bridge.CREATOR_VERIFICATION,
+        ("491adce15c484594c7fa43a2c8c2ec5fa2f22343" to "39a3f9e3a12c53c22b70f5aca1bc8e17eb53700b") to Bridge.CREATOR_VERIFICATION,
         ("ceecea870f4029678a8bb0feef6055912dcb419c" to "c5802ec58c6b838dafa08df77ff82fce4969880d") to Bridge.CREATOR_VERIFICATION,
         ("85ab21eff86e6bcfb8cb8ea6ada6c030e191d125" to "b15fe204e5cdf7b46408aac2c32cfc69316777a1") to Bridge.CREATOR_VERIFICATION,
         ("1b8a5ffbf7613f0acceb4879760d30059311e38e" to "f8d8bb946b928f4a5b445bc5c26e5e6967df3b15") to Bridge.CREATOR_VERIFICATION,

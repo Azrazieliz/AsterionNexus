@@ -295,7 +295,8 @@ internal object NexusPhoneReview {
                 state.getJSONObject("request").getJSONObject("target").getString("candidateSha256")==pin.sha
         state.getString("schema")=="nexus.phone-qualification/1"&&matches&&
             !state.optBoolean("reservedOnly")&&state.getString("phase") !in setOf("routed","restored","withdrawn")&&
-            (state.getString("phase")=="delivered"||state.getInt("remaining")>0)
+            (state.getString("phase")=="delivered"||state.getInt("remaining")>0||
+                NexusCreatorReviewRecovery.eligible(state,pin.profile))
     }
     internal fun save(file:AtomicFile,body:JSONObject){
         val bytes=NexusSymbolicRequest.signed(body)
@@ -373,7 +374,8 @@ internal object NexusPhoneReview {
             require(NexusReviewDispatch.authorized(state,pin.profile,pin.sha,worker,now)){
                 "Background approval expired. Resume manually."
             }
-            require(state.getString("phase")=="delivered"||state.getInt("remaining")>0){
+            require(state.getString("phase")=="delivered"||state.getInt("remaining")>0||
+                NexusCreatorReviewRecovery.eligible(state,pin.profile)){
                 "No authorized calls remain. Inspect the sealed review."
             }
             true
@@ -984,8 +986,8 @@ internal object NexusPhoneReview {
                     saveGrant(file,state)
                 }
             }
-            if(queue){
-                require(worker==null&&state.getInt("remaining")>0)
+            if(queue&&state.getInt("remaining")>0){
+                require(worker==null)
                 signal.throwIfCanceled()
                 dispatch(c,pin,file,state,null)
                 return@exclusive "Queued on power. Check sealed progress or pause background work here."
@@ -996,6 +998,31 @@ internal object NexusPhoneReview {
             }
             val until=android.os.SystemClock.elapsedRealtime()+180000L
             NexusNativeHost.initialize(c)
+            fun deliver(result:JSONObject):String{
+                require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
+                    .getJSONObject("body").getString("allocation")==state.getString("allocation"))
+                require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+                p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
+                val review=NexusCompetenceQualification.accept(c,pin,result,signal)
+                val status=if(review.qualification==null)"Diagnosis retained. "+(if(q.has("edition"))"The production edition" else capability)+" remains unqualified."
+                    else if(q.has("edition"))"Signed review for these conditions retained. Activation still requires the approved workload comparison."
+                    else "Qualified for "+capability+" only. No whole-edition change."
+                state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
+                saveGrant(file,state)
+                return activate(c,pin,state,signal)
+            }
+            // The final JNI reply can be lost after the evaluator signed
+            // its release. Zero allowance still forbids another observation;
+            // this protected host operation can only read that exact outcome.
+            if(NexusCreatorReviewRecovery.eligible(state,pin.profile)){
+                authorized()
+                val request=NexusCreatorReviewRecovery.request(state,pin.profile,File(root(c),"ledger").path)
+                if(request!=null){
+                    available(c,q.getJSONObject("budget").getLong("memory_bytes"))
+                    val retained=NexusFirstFiles.reviewLocal(request.toString(),signal)
+                    if(NexusCreatorReviewRecovery.deliverable(state,retained))return@exclusive deliver(retained)
+                }
+            }
             while(state.getInt("remaining")>0){
                 authorized()
                 if(worker!=null&&android.os.SystemClock.elapsedRealtime()>=until){
@@ -1024,19 +1051,7 @@ internal object NexusPhoneReview {
                     return@exclusive "Reserved. No trial output has been produced. Start this sealed review, or withdraw it and reopen the private draft to correct an entry."
                 }
                 val result=observe(c,state,signal)
-                if(result.getString("schema")=="asterion.independent-outcome/1"){
-                    require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
-                        .getJSONObject("body").getString("allocation")==state.getString("allocation"))
-                    require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
-                    p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
-                    val review=NexusCompetenceQualification.accept(c,pin,result,signal)
-                    val status=if(review.qualification==null)"Diagnosis retained. "+(if(q.has("edition"))"The production edition" else capability)+" remains unqualified."
-                        else if(q.has("edition"))"Signed review for these conditions retained. Activation still requires the approved workload comparison."
-                        else "Qualified for "+capability+" only. No whole-edition change."
-                    state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
-                    saveGrant(file,state)
-                    return@exclusive activate(c,pin,state,signal)
-                }
+                if(result.getString("schema")=="asterion.independent-outcome/1")return@exclusive deliver(result)
                 require(result.getString("schema")=="asterion.phone-review/1")
                 val id=result.getString("allocation")
                 require(!state.has("allocation")||state.getString("allocation")==id)

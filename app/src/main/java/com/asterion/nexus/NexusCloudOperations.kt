@@ -192,24 +192,35 @@ object NexusCloudOperations {
         val current=observed(remote.account,to,fresh)
         check(remote.same(current)){"Destination changed during reconciliation"}
         client.requireScope(remote.account)
+        val modifiedSeconds = FgCloudRevision.number(fresh, "server_mtime", 0L)
+        // Commit the exact Core binding before publishing the old-path
+        // departure in Rounder. A torn later projection can safely replay.
+        val coreCommitted = move.artwork?.let { a ->
+            val core = com.ailm.android.runtime.StandaloneRuntime
+            val source = a.sourceUri
+            val destination = FgTeraboxDocumentsProvider.uriForAccount(remote.account, move.target, remote.bytes).toString()
+            val undo = to == remote.path
+            val parentPath = to.substringBeforeLast('/').ifEmpty { "/" }
+            val parentUri = FgTeraboxDocumentsProvider.folderUriForAccount(remote.account, parentPath).toString()
+            val folder = if (undo) a.sourceFolder else parentUri
+            val proof = com.ailm.android.runtime.StandaloneRuntime.NexusCloudArtworkMoveProof(
+                remote.account, from, to, remote.fsId, remote.bytes, current.md5, a.sha,
+                FgCloudRevision.fromProviderSeconds(modifiedSeconds),
+            )
+            core.initialize(context.applicationContext)
+            core.nexusCommitCloudArtworkPath(a.imageId, if (undo) destination else source,
+                if (undo) source else destination, folder, parentUri, parentPath.substringAfterLast('/'),
+                to.substringAfterLast('/'), if (undo) a.sourceRelative else a.destinationRelative, proof)
+        } ?: true
         NexusRegistry(context).noteRemoteMove(remote.account,remote.fsId,from,to,remote.bytes,remote.md5)
         NduSettings.uploadAccount(context,remote.account)?.let{account->
             NduCloudQueue(context).use{it.relocateVerified(account.scope,remote.fsId,from,to,remote.bytes)}
         }
         FgTeraboxSearchIndex(context,client,remote.account,null).use{index->
             index.noteFileDeparture(remote.account,from,remote.fsId,remote.bytes,remote.md5)
-            index.noteVerifiedFile(remote.account,to,current.bytes,current.fsId,current.md5,fresh.optLong("server_mtime",-1),null)
+            index.noteVerifiedFile(remote.account,to,current.bytes,current.fsId,current.md5,modifiedSeconds,null)
         }
-        move.artwork?.let{a->
-            val source=a.sourceUri
-            val destination=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(remote.account,move.target,remote.bytes).toString()
-            val undo=to==remote.path
-            val folder=if(undo)a.sourceFolder else com.openlocal.office.core.FgTeraboxDocumentsProvider.folderUriForAccount(remote.account,to.substringBeforeLast('/').ifEmpty{"/"}).toString()
-            com.ailm.android.runtime.StandaloneRuntime.initialize(context.applicationContext)
-            check(com.ailm.android.runtime.StandaloneRuntime.nexusCommitCloudArtworkPath(a.imageId,
-                if(undo)destination else source,if(undo)source else destination,folder,to.substringBeforeLast('/').substringAfterLast('/'),
-                to.substringAfterLast('/'),if(undo)a.sourceRelative else a.destinationRelative,a.sha,remote.bytes)){"Core catalog reconciliation required"}
-        }
+        check(coreCommitted) {"Core catalog reconciliation required"}
     }
     /** A prior MOVED journal, not a matching filename alone, can finish
      * a Review interrupted after reconciliation but before feedback. */
@@ -263,7 +274,16 @@ object NexusCloudOperations {
             val selected=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(Uri.parse(it.sourceUri))
             check(selected.scope==current.account&&selected.path==current.path&&selected.size==current.bytes)
         }
-        check(canProceed()){"Artwork organization paused or superseded before move admission"}
+        fun artworkStillBound(): Boolean = artwork?.let {
+            val core = com.ailm.android.runtime.StandaloneRuntime
+            core.initialize(context.applicationContext)
+            core.nexusRatingSource(it.imageId)?.let { pin ->
+                pin.uri == it.sourceUri && pin.sha256 == it.sha && pin.account == current.account &&
+                    pin.path == current.path && pin.remoteId == current.fsId && pin.bytes == current.bytes &&
+                    current.md5.isNotEmpty() && pin.checksum.equals(current.md5, ignoreCase = true)
+            } == true
+        } ?: true
+        check(canProceed() && artworkStillBound()) {"Artwork source is no longer eligible for organization"}
         var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork))
         val job="nexus-cloud-move:"+entry.id
         val registry=NexusRegistry(context)
@@ -276,7 +296,7 @@ object NexusCloudOperations {
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
             client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5){
-                !Thread.currentThread().isInterrupted&&canProceed()
+                !Thread.currentThread().isInterrupted && canProceed() && artworkStillBound()
             }
             return reconcileInternal(context,entry,false)
         }catch(e:FgTeraboxClient.MoveNotStarted){
