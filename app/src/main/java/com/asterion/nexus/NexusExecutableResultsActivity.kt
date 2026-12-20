@@ -126,7 +126,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             val exact=NexusIntegratedResults.uri(applicationContext,file)
                             val (current,source)=NexusIntegratedResults.resolve(applicationContext,exact)
                             require(current==file)
-                            exact to NexusDirectorResultOpen.resolve(applicationContext,file,source)
+                            val selected=if(current.mime=="audio/wav"&&current.profile in setOf("E05","E06"))
+                                NexusGeneratedAudioPlayback.pin(applicationContext,current) else exact
+                            selected to NexusDirectorResultOpen.resolve(applicationContext,file,source)
                         }
                         if(!canOpenRetained())return@launch
                         if(director!=null){
