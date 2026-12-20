@@ -175,6 +175,74 @@ class InternetWideBingSearchTest {
         assertFalse(SearchPageCoverage.hasMore(history+(2 to listOf(route(last))),2))
     }
 
+    @Test fun providerConfirmedEmptyVideoResultsAreTerminalWithoutRssReplay(){
+        val query="impossible film"
+        for(first in listOf(1L,11L)){
+            val trace=mutableListOf<Pair<String,Boolean>>()
+            val page=KeywordSources.readVideoWeb(query,VideoSearchArea.GENERAL,first){url,rss->
+                trace+=url to rss
+                """<main id="b_results"><p class="b_no">No results found</p></main>"""
+            }
+            assertEquals(listOf(
+                ("https://www.bing.com/search?q=impossible+film+video&count=50&first="+first) to false),trace)
+            assertTrue(page.noMatch)
+            assertTrue(page.hits.isEmpty())
+            assertFalse(page.paged)
+            val terminal=checkNotNull(page.step)
+            assertEquals(SearchIndexStep(first,null),terminal)
+            val route=SearchRoutePage.observed("organic",page.paged,emptyList()).copy(index=terminal)
+            assertFalse(SearchPageCoverage.hasMore(mapOf(0 to listOf(route)),0))
+        }
+    }
+
+    @Test fun ambiguousEmptyVideoMarkupCanOnlyUseTheSameFirstPageIndex(){
+        val query="old film"
+        val visible="https://movie.example/watch/first"
+        val rss="""<rss version="2.0"><channel><title>Results</title>
+            <item><title>Old film</title><link>$visible</link></item></channel></rss>"""
+        for(html in listOf("""<main id="b_results"></main>""",
+            """<main id="b_results"><p class="b_no" hidden>No results</p></main>""",
+            """<main id="b_results"><p class="b_no">No results</p>
+                <article class="b_algo"><h2>Unresolved organic card</h2></article></main>""")){
+            val trace=mutableListOf<String>()
+            val page=KeywordSources.readVideoWeb(query,VideoSearchArea.GENERAL,1L){url,alternate->
+                trace+=url
+                if(alternate)rss else html
+            }
+            val exact=KeywordSources.webIndexUrl(query,VideoSearchArea.GENERAL,0)
+            assertEquals(listOf(exact,exact+"&format=rss"),trace)
+            assertFalse(page.noMatch)
+            assertEquals(listOf(visible),page.hits.map{it.url})
+            assertEquals(SearchIndexStep(1L,null,true),page.step)
+        }
+    }
+
+    @Test fun failedOrUnknownLaterVideoPageNeverReplaysTheFirstPage(){
+        val query="old film"
+        for((body,problem) in listOf(
+            """<main id="b_results"></main>""" to PublicWebProblem.UNREADABLE_NEXT,
+            """<main id="b_results"><p class="b_no">No results</p></main><form id="b_captcha"></form>""" to PublicWebProblem.ACCESS,
+            """<main id="b_results"><p class="b_no">No results</p></main><form><input type="password"></form>""" to PublicWebProblem.SIGN_IN)){
+            val trace=mutableListOf<String>()
+            val failed=assertThrows(PublicWebFailure::class.java){
+                KeywordSources.readVideoWeb(query,VideoSearchArea.GENERAL,31L){url,_->
+                    trace+=url
+                    body
+                }
+            }
+            assertEquals(problem,failed.problem)
+            assertTrue(trace.single().endsWith("first=31"))
+        }
+        val only=mutableListOf<String>()
+        assertThrows(java.io.IOException::class.java){
+            KeywordSources.readVideoWeb(query,VideoSearchArea.GENERAL,1L){url,_->
+                only+=url
+                throw java.io.IOException("No provider response")
+            }
+        }
+        assertTrue(only.single().endsWith("first=1"))
+    }
+
     @Test fun videoResultsKeepOpaqueWrapperReplaysAndAccessWallsOutOfDiscovery(){
         val target="https://independent.example/story/rare-title"
         val token=java.util.Base64.getUrlEncoder().encodeToString(target.toByteArray()).replace("=","%3D")
