@@ -57,6 +57,7 @@ internal object ArtworkPrecisionRatingPolicy {
     fun suggestionLabel(scores: Map<String, Any>): String {
         if (scores["read_state"] == "unavailable") return "Suggested rating unavailable. Retry the lookup."
         if (scores["read_state"] == "checking") return "Checking the suggested rating…"
+        (scores["owner_analysis_rating_label"] as? String)?.takeIf(String::isNotBlank)?.let { return it }
         fun number(key: String) = (scores[key] as? Number)?.toInt() ?: -1
         val prediction = number("automatic_score")
         val base = number("automatic_base_score")
