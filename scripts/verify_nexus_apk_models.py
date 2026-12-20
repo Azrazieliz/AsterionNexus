@@ -63,14 +63,14 @@ def source_assets(fusion=FUSION, app=APP):
         "bundled_anime_person_v11_n.onnx", "nexus_reference_knowledge/series_1623_entries.json")}
     manifest_path = fusion / TAXONOMY / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["taxonomy_entries"] == 1278 and manifest["series_entries"] == 1621
-    assert manifest["character_knowledge_complete"] is False
-    assert len(manifest["files"]) == 16
+    runtime.require(manifest["taxonomy_entries"] == 1278 and manifest["series_entries"] == 1621, "Taxonomy counts differ")
+    runtime.require(manifest["character_knowledge_complete"] is False, "Unexpected complete Knowledge claim")
+    runtime.require(len(manifest["files"]) == 16, "Taxonomy file inventory differs")
     entries[f"assets/{TAXONOMY}/manifest.json"] = manifest_path
     for name, metadata in manifest["files"].items():
-        assert pathlib.PurePosixPath(name).name == name
+        runtime.require(pathlib.PurePosixPath(name).name == name and "\\" not in name, "Invalid taxonomy filename")
         source = fusion / TAXONOMY / name
-        assert file_hash(source) == metadata["sha256"], name
+        runtime.require(file_hash(source) == metadata["sha256"], "Taxonomy file digest differs: " + name)
         entries[f"assets/{TAXONOMY}/{name}"] = source
     for language in ("ja", "ko"):
         for name in TRANSLATION_FILES:
@@ -138,30 +138,31 @@ def verify_apk(path, sources, sdk=SDK_OUTPUT):
                        for entry in expected_runtime if entry.endswith("/libasterion_store.so")}
         runtime.require(first_files and first_files <= set(names), "Missing Nexus first-file construction adapter")
         required = set(sources) | native | set(expected_runtime) | first_files
-        assert required <= set(names), sorted(required - set(names))
+        runtime.require(required <= set(names), "Missing APK entries: " + str(sorted(required - set(names))))
         if profile in {"phone", "ndk-arm64"}:
             runtime.require(not any(n.startswith("lib/") and n.endswith(".so") and
                                     not n.startswith("lib/arm64-v8a/") for n in names),
                             "Unexpected ABI in arm64-only APK")
         else:
-            assert {"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names)
-        assert not any(n.startswith("assets/translation-models/zh/") for n in names)
+            runtime.require({"lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"} <= set(names),
+                            "Dual NDK release missing an expected ABI")
+        runtime.require(not any(n.startswith("assets/translation-models/zh/") for n in names), "Unexpected translation payload")
         digests = {}
         for name in sorted(required):
             info = apk.getinfo(name)
-            assert info.file_size > 0, name
+            runtime.require(info.file_size > 0, "Empty APK entry: " + name)
             digest = entry_hash(apk, name)
             if name in sources:
                 source = sources[name]
-                assert source.is_file() and source.stat().st_size == info.file_size, name
-                assert file_hash(source) == digest, f"APK asset differs from validated build input: {name}"
+                runtime.require(source.is_file() and source.stat().st_size == info.file_size, "APK entry extent differs: " + name)
+                runtime.require(file_hash(source) == digest, "APK asset differs from validated build input: " + name)
             if name in expected_runtime:
                 size, expected = expected_runtime[name]
                 runtime.require(size == info.file_size and digest == expected, "APK changed pinned runtime bytes: " + name)
             digests[name] = digest
-        assert digests[DETECTOR] == DETECTOR_SHA
-        assert digests['assets/video-models/transnetv2.onnx'] == '43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436'
-        assert apk.getinfo(DETECTOR).file_size == 12102560
+        runtime.require(digests[DETECTOR] == DETECTOR_SHA, "Artwork detector digest differs")
+        runtime.require(digests["assets/video-models/transnetv2.onnx"] == "43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436", "Scene-cut model digest differs")
+        runtime.require(apk.getinfo(DETECTOR).file_size == 12102560, "Artwork detector extent differs")
         return digests
 
 def main():

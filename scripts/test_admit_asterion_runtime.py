@@ -245,6 +245,24 @@ class NativeHandoffTests(unittest.TestCase):
                 with mock.patch.dict(a.os.environ, {"ASTERION_ANDROID_HOST": host}, clear=True), self.assertRaises(ValueError):
                     a.verify_prepared_record(root, root, "ndk-arm64")
 
+    def test_optimized_python_still_rejects_mismatched_packaging_inputs(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            taxonomy = root / apk_guard.TAXONOMY
+            taxonomy.mkdir(parents=True)
+            (taxonomy / "manifest.json").write_text(json.dumps({
+                "taxonomy_entries": 0, "series_entries": 0,
+                "character_knowledge_complete": False, "files": {}
+            }), encoding="utf-8")
+            code = ("from pathlib import Path; import sys, verify_nexus_apk_models as g; "
+                    "g.source_assets(Path(sys.argv[1]), Path(sys.argv[1]))")
+            observed = subprocess.run([sys.executable, "-B", "-O", "-c", code, str(root)],
+                                      cwd=Path(__file__).resolve().parent, capture_output=True, text=True)
+            self.assertNotEqual(observed.returncode, 0)
+            self.assertIn("Taxonomy counts differ", observed.stderr)
+
     def test_exact_recorded_components(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
