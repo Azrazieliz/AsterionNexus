@@ -61,6 +61,13 @@ public final class FgCloudRevision {
             this.path=path;this.objectId=objectId;this.size=size;this.modified=canonicalMillis(modified);
             this.md5=md5;
         }
+        /** Keep the admitted object and clock when the first exact lookup
+         * contributes a checksum. A later observation cannot rebind it. */
+        public Selection withObservedChecksum(String observed){
+            if(observed==null||observed.equals(md5))return this;
+            if(md5!=null)throw new IllegalArgumentException("Selected cloud checksum changed");
+            return new Selection(path,objectId,size,modified,observed);
+        }
         public boolean matches(String actualPath,long actualObject,long actualSize,long actualSeconds){
             return path.equals(actualPath)&&objectId==actualObject&&size==actualSize&&
                 actualSeconds>0&&modified==fromProviderSeconds(actualSeconds);

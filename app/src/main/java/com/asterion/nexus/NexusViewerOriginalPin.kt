@@ -14,6 +14,7 @@ internal class NexusViewerOriginalPin {
         val md5: String
     ) {
         val hasChecksum get() = md5.isNotEmpty()
+        fun qualifiedRevision()=revision.withObservedChecksum(md5.ifEmpty{null})
 
         fun verifyDigest(digest: ByteArray) {
             if (hasChecksum && digest.joinToString("") { "%02x".format(it.toInt() and 255) } != md5)

@@ -59,6 +59,32 @@ class NexusViewerOriginalPinTest {
         assertSame(requested, selection.revision)
     }
 
+    @Test fun fileActionsAndRangedViewerUseOneChecksumBoundSelection(){
+        for(launch in listOf(null,requested)){
+            val pin=NexusViewerOriginalPin()
+            val opened=pin.bind("scope",path,3L,launch,details().put("md5",md5.uppercase()))
+            val action=FgCloudRevision.parseSelection(path,opened.qualifiedRevision().suffix())
+            assertEquals("scope",opened.account)
+            assertEquals(requested.objectId,action.objectId)
+            assertEquals(requested.modified,action.modified)
+            assertEquals(md5,action.md5)
+            action.requireDetails(details())
+            assertThrows(IOException::class.java){
+                action.requireDetails(details().put("md5","f".repeat(32)))
+            }
+            assertThrows(IOException::class.java){action.requireDetails(details().put("fs_id",43L))}
+            assertEquals(action.suffix(),pin.bind("scope",path,3L,launch,details()).qualifiedRevision().suffix())
+        }
+    }
+
+    @Test fun fileActionsDoNotInventAChecksumWhenProviderOmittedIt(){
+        val row=details().apply{remove("md5")}
+        val exact=NexusViewerOriginalPin().bind("scope",path,3L,requested,row).qualifiedRevision()
+        assertNull(exact.md5)
+        assertSame(requested,exact)
+        assertEquals(requested.suffix(),exact.suffix())
+    }
+
     @Test fun legacyUriIsUpgradedOnceAndRetryCannotRebind() {
         val pin = NexusViewerOriginalPin()
         val first = pin.bind("scope", path, -1L, null, details())

@@ -1,7 +1,6 @@
 package com.asterion.nexus
 
 import android.content.Context
-import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import java.io.IOException
 import java.io.InputStream
@@ -16,10 +15,7 @@ internal class NexusVerifiedImageSource(
 ) {
     private val registry = NexusRegistry(context)
     private val scope = selected.account
-    private val revision = selected.revision.let { version ->
-        if (version.md5 != null || !selected.hasChecksum) version
-        else FgCloudRevision.Selection(version.path, version.objectId, version.size, version.modified, selected.md5)
-    }
+    private val revision = selected.qualifiedRevision()
 
     private fun active() {
         if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Original read interrupted")
