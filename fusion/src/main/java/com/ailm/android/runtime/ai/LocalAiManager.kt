@@ -2233,7 +2233,8 @@ class LocalAiManager(
         val deadlineAtMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1_000L)
         var latest = repository.getTask(taskId)
         var nextSchedulerHealthCheck = System.currentTimeMillis() + 3_000L
-        while (latest != null && latest.status !in TERMINAL_TASK_STATUSES && System.currentTimeMillis() < deadlineAtMs) {
+        while (latest != null && !isAiTaskSettled(latest.status, latest.finishedAtMs) &&
+            System.currentTimeMillis() < deadlineAtMs) {
             if (!stillCurrent()) {
                 executionScheduler.cancelTask(taskId)
                 return null
@@ -2249,7 +2250,7 @@ class LocalAiManager(
         }
         // A pending task is not a completed result. Previously it was
         // returned as a "pending" stage failure and permanently blocked 0/N.
-        if (latest == null || latest.status !in TERMINAL_TASK_STATUSES) {
+        if (latest == null || !isAiTaskSettled(latest.status, latest.finishedAtMs)) {
             executionScheduler.cancelTask(taskId)
             return null
         }
@@ -2591,14 +2592,5 @@ class LocalAiManager(
         private const val TASK_POLL_INTERVAL_MS = 25L
         private const val MAX_BATCH_ITEMS = 500
 
-        private val TERMINAL_TASK_STATUSES = setOf(
-            "succeeded",
-            "failed",
-            "cancelled",
-            "paused",
-            "invalid",
-            "unsupported",
-            "resource_exhaustion",
-        )
     }
 }
