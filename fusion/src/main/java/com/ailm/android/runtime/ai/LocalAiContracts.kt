@@ -694,6 +694,30 @@ data class AiRetryDecision(
     val reason: String,
 )
 
+internal data class FailedDispatchOutcome(
+    val taskStatus: String,
+    val journalStatus: String,
+    val resultStatus: String,
+    val message: String,
+    val nextRunAtMs: Long = 0L,
+)
+
+internal fun failedDispatchOutcome(
+    current: AiTaskRecord, status: String, message: String, retry: AiRetryDecision,
+): FailedDispatchOutcome = when {
+    current.cancellationRequested ->
+        FailedDispatchOutcome("cancelled", "cancelled", "cancelled", "Task cancelled by owner.")
+    current.pauseRequested ->
+        FailedDispatchOutcome("paused", "paused", "paused", "Task paused by owner.")
+    retry.shouldRetry && retry.nextRunAtMs > 0L && current.retryCount < current.maxRetries &&
+        AiTaskDispatchOwner.isBackground(current) ->
+        FailedDispatchOutcome("pending", "retry_scheduled", status, message, retry.nextRunAtMs)
+    else -> {
+        val terminal = if (status in setOf("invalid_output", "runtime_failure")) "failed" else status
+        FailedDispatchOutcome(terminal, terminal, status, message)
+    }
+}
+
 data class AiValidationIssue(
     val code: String,
     val message: String,

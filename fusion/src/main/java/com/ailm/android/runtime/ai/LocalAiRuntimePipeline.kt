@@ -594,10 +594,6 @@ class LocalAiExecutionQueue(
         return repository.markTaskCompleted(taskId, status, result, errorMessage)
     }
 
-    fun scheduleRetry(taskId: String, nextRunAtMs: Long, errorMessage: String): Boolean {
-        return repository.scheduleTaskRetry(taskId, nextRunAtMs, errorMessage)
-    }
-
     fun cancelTask(taskId: String): Boolean {
         val normalized = taskId.trim()
         if (normalized.isBlank()) {
@@ -2177,37 +2173,19 @@ class LocalAiTaskDispatcher(
         message: String,
         details: Map<String, Any>,
     ) {
-        val retryDecision = retryManager.decide(task, status = status, message = message)
-        val resultPayload = details + mapOf(
-            "status" to status,
-            "message" to message,
-            "session_id" to sessionId,
-        )
-
-        if (retryDecision.shouldRetry) {
-            queue.scheduleRetry(task.taskId, retryDecision.nextRunAtMs, message)
-            queue.updateTaskProgress(task.taskId, 0.0, "Retry scheduled: ${retryDecision.reason}")
+        val retry = retryManager.decide(task, status = status, message = message)
+        val published = repository.settleFailedDispatch(task, sessionId, status, message, details, retry)
+        if (published == null) {
             executionHistory.completeSession(
-                sessionId = sessionId,
-                status = "retry_scheduled",
-                result = resultPayload + mapOf("retry" to retryDecision.reason),
-                errorMessage = message,
+                sessionId = sessionId, status = "interrupted",
+                result = details + mapOf("status" to "interrupted", "session_id" to sessionId),
+                errorMessage = "The running task changed before its failure could be saved.",
             )
             return
         }
-
-        val finalStatus = if (status == "invalid_output") "failed" else status
-        queue.markTaskCompleted(
-            taskId = task.taskId,
-            status = if (finalStatus == "runtime_failure") "failed" else finalStatus,
-            result = resultPayload,
-            errorMessage = message,
-        )
         executionHistory.completeSession(
-            sessionId = sessionId,
-            status = if (finalStatus == "runtime_failure") "failed" else finalStatus,
-            result = resultPayload,
-            errorMessage = message,
+            sessionId = sessionId, status = published.status,
+            result = published.result, errorMessage = published.message,
         )
     }
 
