@@ -185,23 +185,12 @@ internal object AutomationAdmission {
             return Outcome.SUPERSEDED
         // The exact saved suffix must still be readable as a keyset.
         AutomationSourcePolicy.cursor(saved)
-        val reason = AutomationSourcePolicy.waitingReason(status)
-        val sourceDelay = if (reason == null) 0L else {
-            // The lost request had a bounded delayed continuation. Without
-            // its Android timing record use the existing upper bound, not an
-            // immediate provider retry. The explicit Retry action is separate.
-            val ceiling = TimeUnit.SECONDS.toMillis(AutomationSourcePolicy.retryDelaySeconds(
-                if (AutomationSourcePolicy.holdCloud(reason)) 3 else 0))
-            val savedAt = status["automation_updated_at_ms"] as? Long
-            val now = System.currentTimeMillis()
-            if (savedAt == null || savedAt !in 1L..now) ceiling
-            else (ceiling - (now - savedAt)).coerceAtLeast(0L)
-        }
-        val providerDelay = if (reason != null && AutomationSourcePolicy.holdCloud(reason))
-            AutomationSourcePolicy.cooldownDelayMillis(AutomationSourcePolicy.cooldownDeadline(status),
-                System.currentTimeMillis()) else 0L
         if (ensureWatchdog && !ensureCurrentWatchdog(app, generation)) return Outcome.SUPERSEDED
-        return enqueueConfirmed(app, generation, saved["force_all"] == true, maxOf(sourceDelay, providerDelay))
+        // A restart without its Android job retains the exact wake, including
+        // the next source backoff step, rather than inventing a long delay.
+        val wake = AutomationSourcePolicy.recoverSourceWork(status, System.currentTimeMillis())
+        return enqueueConfirmed(app, generation, saved["force_all"] == true, wake.delayMs,
+            sourceWaitStreak = wake.nextStreak)
     }
 
     /** Called with both the worker execution gate and admission held. A

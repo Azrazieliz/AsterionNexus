@@ -290,12 +290,27 @@ public final class NexusRounderPlaybackActivity extends Activity {
         playbackLabel(body,heading,22,NexusViewRoles.TEXT);
         playbackLabel(body,item.name(),17,NexusViewRoles.TEXT);
         playbackLabel(body,reason,15,NexusViewRoles.MUTED);
-        playbackAction(body,request,"Retry this item",()->open(openingPosition,openingRequested,openingRevision));
+        playbackAction(body,request,"Retry this item",this::retryCurrentItem);
         if(index+1<queue.size()||continuation!=null)
             playbackAction(body,request,"Next item",()->navigate(1,false));
         if(index>0)playbackAction(body,request,"Previous item",()->navigate(-1,false));
         playbackAction(body,request,"Close player",this::finish);
         NexusViewRoles.install(this,root);
+    }
+
+    record CurrentRetry(long position,boolean play,String revision){}
+    static CurrentRetry currentRetry(long position,String revision,boolean play,boolean deferredAdvance){
+        // A deferred automatic Next is a playback request, but "Retry this
+        // item" chooses the current original rather than that navigation.
+        return new CurrentRetry(position,play||deferredAdvance,revision);
+    }
+
+    private void retryCurrentItem(){
+        CurrentRetry retry=currentRetry(openingPosition,openingRevision,openingRequested,pendingAdvance);
+        pendingAdvance=false;
+        pendingDirection=0;
+        pendingShuffle=false;
+        open(retry.position(),retry.play(),retry.revision());
     }
 
     private void playbackLabel(LinearLayout body,String text,float size,int ink){

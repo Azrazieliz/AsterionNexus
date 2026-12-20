@@ -12,6 +12,32 @@ class AutomationSourcePolicyTest {
     private val source = "content://com.asterion.nexus.terabox.documents/document/fixture"
     private val policy = AutomationSourcePolicy
 
+    @Test fun lostAndroidChildRetainsExactDueTimeAndNextSourceBackoff() {
+        val policy = AutomationSourcePolicy
+        val held = mapOf("automation_status" to "queued", "automation_source_wait" to policy.DNS,
+            "automation_updated_at_ms" to 10_000L, "automation_source_wake_at_ms" to 40_000L,
+            "automation_source_wake_streak" to 1)
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(20_000L, 1), policy.recoverSourceWork(held, 20_000L))
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(0L, 1), policy.recoverSourceWork(held, 80_000L))
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(50_000L, 1),
+            policy.recoverSourceWork(held + ("automation_source_retry_at_ms" to 70_000L), 20_000L))
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(),
+            policy.recoverSourceWork(held + ("automation_status" to "stopped"), 20_000L))
+    }
+
+    @Test fun oldOrIncoherentWakeUsesTheExistingConservativeFallback() {
+        val policy = AutomationSourcePolicy
+        val held = mapOf("automation_status" to "queued", "automation_source_wait" to policy.CONNECTION,
+            "automation_updated_at_ms" to 10_000L, "automation_source_wake_at_ms" to 40_000L,
+            "automation_source_wake_streak" to 4)
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(230_000L), policy.recoverSourceWork(held, 20_000L))
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(230_000L),
+            policy.recoverSourceWork(held - "automation_source_wake_at_ms", 20_000L))
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(20_000L, 0), policy.recoverSourceWork(
+            held + mapOf("automation_source_wait" to policy.READS, "automation_source_wake_streak" to 0),
+            20_000L))
+    }
+
     @Test fun integrityPermissionAndOtherProvidersAreNotCloudOutages() {
         assertEquals(policy.DNS, policy.transportFailure(source, IOException(UnknownHostException())))
         assertEquals(policy.CONNECTION, policy.transportFailure(source, java.net.ConnectException()))

@@ -18,6 +18,10 @@ internal object NexusCreatorProposals {
     private val store=NexusIntegratedExecutables
     private val p=NexusCorpusProtocol
     data class Draft(val kind:String,val request:String,val instruction:String,val confirmation:String)
+    sealed interface Outcome{
+        data class Interpretation(val draft:Draft):Outcome
+        data class Retained(val saved:NexusIntegratedResults.Saved):Outcome
+    }
 
     fun current(c:Context):NexusMeasuredProduction.Route?{
         val route=store.measuredRoute(c,"E09")?:return null
@@ -45,7 +49,7 @@ internal object NexusCreatorProposals {
     }
 
     fun run(c:Context,route:NexusMeasuredProduction.Route,kind:String,text:String,draft:Draft?,
-            project:String?,signal:CancellationSignal):Draft?=store.learningLease(c,"E09"){
+            project:String?,signal:CancellationSignal):Outcome=store.learningLease(c,"E09"){
         NexusPhoneBudget.exclusive(c,signal){
             val pin=route.pin
             require(pin.profile=="E09"&&route.pins==null)
@@ -77,7 +81,7 @@ internal object NexusCreatorProposals {
                 if(draft==null){
                     val instruction=value.getString("instruction")
                     require(instruction.isNotBlank()&&!value.has("objects")&&!value.has("artifacts"))
-                    Draft(kind,q.getString("utterance"),instruction,confirmation)
+                    Outcome.Interpretation(Draft(kind,q.getString("utterance"),instruction,confirmation))
                 }else{
                     require(confirmation==draft.confirmation&&value.getString("sourceRevision")==pin.revision&&
                         value.getString("namespace")==pin.namespace&&value.getString("revision")==pin.revision&&
@@ -96,8 +100,10 @@ internal object NexusCreatorProposals {
                         .put("requestDigest",p.digest(draft.request)).put("instructionDigest",p.digest(draft.instruction))
                         .put("issued",false)
                     NexusPhoneBudget.ready(c,signal)
-                    NexusIntegratedResults.retain(c,pin,native,value.toString(),signal,NexusIntegratedResults.Delivery(pin,project))
-                    null
+                    val exact=checkNotNull(NexusCreatorRetained.primary(value,pin.namespace,pin.revision))
+                    val delivery=NexusIntegratedResults.Delivery(pin,project)
+                    NexusIntegratedResults.retain(c,pin,native,value.toString(),signal,delivery)
+                    Outcome.Retained(NexusIntegratedResults.savedCreatorProposal(c,pin,delivery,exact,signal))
                 }
             }
         }
@@ -106,12 +112,14 @@ internal object NexusCreatorProposals {
 
 @Composable
 internal fun NexusCreatorProposalsUi(route:NexusMeasuredProduction.Route,project:String?,back:()->Unit){
-    val c=LocalContext.current.applicationContext
+    val context=LocalContext.current
+    val c=context.applicationContext
     val scope=rememberCoroutineScope()
     var kind by remember{mutableStateOf("K01")}
     var menu by remember{mutableStateOf(false)}
     var text by remember{mutableStateOf("")}
     var draft by remember{mutableStateOf<NexusCreatorProposals.Draft?>(null)}
+    var saved by remember(route.certificate,route.pin.sha,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     var note by remember{mutableStateOf("")}
     DisposableEffect(route.certificate){onDispose{active?.cancel()}}
@@ -136,8 +144,12 @@ internal fun NexusCreatorProposalsUi(route:NexusMeasuredProduction.Route,project
         note=if(checked==null)"Checking the signed interpretation…" else "Creating the reviewed proposal…"
         scope.launch{
             try{
-                draft=withContext(Dispatchers.IO){NexusCreatorProposals.run(c,route,type,input,checked,project,signal)}
-                note=if(checked==null)"" else "Saved the unaccepted "+type+" proposal in Results."
+                when(val outcome=withContext(Dispatchers.IO){NexusCreatorProposals.run(c,route,type,input,checked,project,signal)}){
+                    is NexusCreatorProposals.Outcome.Interpretation->{draft=outcome.draft;note=""}
+                    is NexusCreatorProposals.Outcome.Retained->{
+                        draft=null;saved=outcome.saved;note="Saved the unaccepted "+type+" proposal."
+                    }
+                }
             }catch(cancel:CancellationException){signal.cancel();throw cancel}
             catch(_:LinkageError){draft=null;note="The local Creator runtime is unavailable."}
             catch(problem:Exception){draft=null;note=if(signal.isCanceled)"Stopped. Check Results before repeating a save."
@@ -146,6 +158,11 @@ internal fun NexusCreatorProposalsUi(route:NexusMeasuredProduction.Route,project
         }
     }){Text(if(draft==null)"Check interpretation" else "Confirm and save this proposal")}
     if(note.isNotEmpty())Text(note)
+    saved?.let{ref->
+        TextButton(enabled=active==null,onClick={
+            context.startActivity(NexusExecutableResultsActivity.focus(context,NexusResultIndex.media(ref)))
+        }){Text("Open the saved proposal")}
+    }
     if(active==null)TextButton(onClick=back){Text("Back to the original or independently routed operation")}
     else TextButton(onClick={active?.cancel()}){Text("Stop")}
 }

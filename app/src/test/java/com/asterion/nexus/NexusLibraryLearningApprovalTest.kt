@@ -114,6 +114,36 @@ class NexusLibraryLearningApprovalTest {
         }
     }
 
+    @Test fun retryReviewKeepsOnlyAvailableExactMembersAndNeverSearchesForReplacement() {
+        val old=listOf(photo(9),photo(7),photo(4))
+        val visited=mutableListOf<Pin>()
+        val recovered=NexusLibraryLearningApproval.reviewableApproved(old,{}){
+            visited.add(it)
+            if(it.locationId==7L)null else Preview(it,"saved "+it.locationId)
+        }
+        assertEquals(old,visited)
+        assertEquals(listOf(9L,4L),recovered.map{it.pin.locationId})
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryLearningApproval.reviewableApproved(old,{}){Preview(photo(8).copy(sha256=it.sha256),"alias")}
+        }
+        val review=Review(Profile.DRAWING,"",3,128L shl 20,"c".repeat(32)+":7",now,recovered,false,
+            previousApproval="b".repeat(64),unavailableOriginals=1)
+        val checked=review.withSelected(setOf(4L))
+        assertEquals(review.previousApproval,checked.previousApproval)
+        assertEquals(1,checked.unavailableOriginals)
+        assertThrows(IllegalArgumentException::class.java){checked.withSelected(setOf(7L))}
+        NexusLibraryLearningApproval.verifyCheckedReview(checked){pins->
+            assertEquals(listOf(old.last()),pins)
+            listOf(recovered.last())
+        }
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java){
+            NexusLibraryLearningApproval.verifyCheckedReview(checked){listOf(Preview(photo(4),"changed name"))}
+        }
+        assertThrows(NexusLibraryLearningApproval.Unavailable::class.java){
+            NexusLibraryLearningApproval.verifyCheckedReview(checked){listOf(Preview(photo(4,bytes=1201),"saved 4"))}
+        }
+    }
+
     @Test fun codecPinsExactLocationOrderBoundAndTime() {
         val scope = manifest()
         val decoded = Manifest.read(scope.wire())

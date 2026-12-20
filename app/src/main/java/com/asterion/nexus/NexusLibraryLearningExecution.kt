@@ -28,14 +28,15 @@ internal object NexusLibraryLearningExecution {
     private const val MAX_IMAGE_PIXELS = 128_000_000L
 
     private class ImageProblem(val explanation: String) : IllegalArgumentException(explanation)
+    internal class UnreadableOriginal(val locationId:Long,message:String): IllegalStateException(message)
 
     private fun unsuitableImage(item: NexusRegistry.Item, position: Int, total: Int,
-                                reason: String): NexusLibraryLearningApproval.Unavailable {
+                                reason: String): UnreadableOriginal {
         val label = item.displayName.substringAfterLast('/').substringAfterLast('\\')
             .filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
             .trim().take(100).ifBlank { "unnamed picture" }
-        return NexusLibraryLearningApproval.Unavailable(
-            "Original $position of $total ($label) $reason. Uncheck it in the Library review, then review and approve the updated selection. No new learning slice was saved."
+        return UnreadableOriginal(item.locationId,
+            "Original $position of $total ($label) $reason. Review this approved group to leave it out. No new learning slice was saved."
         )
     }
 

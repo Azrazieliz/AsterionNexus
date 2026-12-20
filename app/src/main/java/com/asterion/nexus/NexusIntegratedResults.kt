@@ -124,6 +124,7 @@ internal object NexusIntegratedResults {
         val id=delivery.outputId
         val maximum=delivery.remaining(c,pin)
         val primary=if(pin.profile=="E08")NexusIdentificationRetained.primary(output,pin.namespace,pin.revision)else null
+        val creator=if(pin.profile=="E09")NexusCreatorRetained.primary(output,pin.namespace,pin.revision)else null
         if(primary!=null)require(output.getJSONArray("artifacts").length()==0)
         val directory=File(root(c),"pending-$id");check(directory.mkdir())
         val files=JSONArray()
@@ -216,7 +217,11 @@ internal object NexusIntegratedResults {
                     "profile" to JsonPrimitive(pin.profile),"sourceNamespace" to JsonPrimitive(pin.namespace),
                     "sourceRevision" to JsonPrimitive(pin.revision),"knowledgeFile" to JsonPrimitive(false),
                     "qualityAccepted" to JsonPrimitive(false)))
-                save(if(pin.profile=="E09")"Native Knowledge construction" else "Identification observations",
+                save(when{
+                    creator!=null->"Reviewed File Creator proposal"
+                    pin.profile=="E09"->"Native Knowledge construction"
+                    else->"Identification observations"
+                },
                     "application/json",null,null){emit->
                     val prefix=p.utf8(meta.toString().dropLast(1)+",\"records\":[")
                     emit(prefix)
@@ -234,7 +239,13 @@ internal object NexusIntegratedResults {
                             ?:error("Native output records unavailable")
                         val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
                         require(actual.jsonObject["id"]==JsonPrimitive(handle.getString("object")))
-                        if(i==primary?.page){
+                        if(creator!=null){
+                            val obj=actual.jsonObject
+                            val body=obj.getValue("payload").jsonObject
+                            val binding=JsonObject(obj.filterKeys{it=="id"||it=="type"}+
+                                ("payload" to JsonObject(body.filterKeys{it in NexusCreatorRetained.payloadFields})))
+                            NexusCreatorRetained.record(creator,i,JSONObject(binding.toString()))
+                        }else if(i==primary?.page){
                             // Check the binding without building a second in-memory DOM of the tensors.
                             val obj=actual.jsonObject
                             val body=obj.getValue("payload").jsonObject
@@ -289,9 +300,10 @@ internal object NexusIntegratedResults {
     class ObservationPages internal constructor(private val source:File,private val size:Long,
                                                private val spans:JSONArray?,private val handles:JSONArray?,
                                                private val owner:Saved?=null,private val resultSha:String?=null,
-                                               internal val identification:NexusIdentificationRetained.Primary?=null){
+                                               internal val identification:NexusIdentificationRetained.Primary?=null,
+                                               internal val creator:NexusCreatorRetained.Proof?=null){
         val count=spans?.length()?:1
-        val firstPage get()=identification?.page?:0
+        val firstPage get()=identification?.page?:creator?.page?:0
         data class Verified(val records:JSONArray,val origin:String?)
         fun read(page:Int,signal:CancellationSignal)=verified(page,signal).records
         fun verified(page:Int,signal:CancellationSignal):Verified {
@@ -311,7 +323,8 @@ internal object NexusIntegratedResults {
             val record=JSONObject(bytes.toString(Charsets.UTF_8))
             require(record.getString("id")==checkNotNull(handles).getJSONObject(page).getString("object"))
             if(page==identification?.page)NexusIdentificationRetained.source(identification,record)
-            val origin=if(owner==null||resultSha==null)null else
+            creator?.let{NexusCreatorRetained.record(it,page,record)}
+            val origin=if(creator!=null||owner==null||resultSha==null)null else
                 NexusProposal.origin(owner,page,span.getString("sha256"),resultSha)
             return Verified(JSONArray().put(record),origin)
         }
@@ -353,7 +366,9 @@ internal object NexusIntegratedResults {
         if(spans!=null)require(spans.length() in 1..256&&spans.length()==handles?.length())
         val primary=if(saved.profile=="E08")NexusIdentificationRetained.primary(native,saved.namespace,saved.revision)else null
         require(primary==null||spans!=null&&primary.page in 0 until spans.length())
-        return ObservationPages(source,saved.bytes,spans,handles,saved,receipt.opt("resultSha256") as? String,primary)
+        val creator=if(saved.profile=="E09")NexusCreatorRetained.primary(native,saved.namespace,saved.revision)else null
+        require(creator==null||spans?.length()==2)
+        return ObservationPages(source,saved.bytes,spans,handles,saved,receipt.opt("resultSha256") as? String,primary,creator)
     }
 
     /** Return the one durable native observation from this exact invocation. */
@@ -371,6 +386,20 @@ internal object NexusIntegratedResults {
         signal.throwIfCanceled()
         return item
     }
+    /** Return the exact local unissued proposal produced by this invocation. */
+    fun savedCreatorProposal(c:Context,pin:NexusPrivateReviewSource.Binding,delivery:Delivery,
+                             expected:NexusCreatorRetained.Proof,signal:CancellationSignal):Saved{
+        require(pin.profile=="E09"&&pin.kind=="integrated")
+        val item=receiptRows(File(root(c),delivery.outputId)).single()
+        require(item.id==delivery.outputId&&item.profile=="E09"&&item.mime=="application/json"&&item.file=="output-0.json"&&
+            item.namespace==pin.namespace&&item.revision==pin.revision&&item.producer==pin.sha&&item.project.orEmpty()==delivery.project.orEmpty())
+        val pages=observations(c,item,signal)
+        require(pages.creator==expected&&pages.firstPage==expected.page)
+        for(page in 0 until pages.count)pages.verified(page,signal)
+        signal.throwIfCanceled()
+        return item
+    }
+
     fun retainMask(c:Context,pin:NexusPrivateReviewSource.Binding,mask:JSONObject,provenance:JSONObject,signal:CancellationSignal,project:String?=null){
         require(pin.profile=="E08")
         val tmp=File.createTempFile("foreground-", ".pending", c.cacheDir)

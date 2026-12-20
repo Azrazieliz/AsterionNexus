@@ -158,6 +158,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     val reads = remember(profile) { arrayOfNulls<CancellationSignal>(2) }
     var review by remember(profile) { mutableStateOf<NexusLibraryLearningApproval.Review?>(null) }
     var excluded by remember(profile) { mutableStateOf<Set<Long>>(emptySet()) }
+    var unreadable by remember(profile) { mutableStateOf<Pair<String,Long>?>(null) }
     var approvals by remember(profile) { mutableStateOf<List<NexusLibraryLearningApproval.Approval>?>(null) }
     var unverifiedApprovals by remember(profile) { mutableIntStateOf(0) }
     var selected by rememberSaveable(profile) { mutableStateOf<String?>(null) }
@@ -297,6 +298,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                     }
                     work.throwIfCanceled()
                     progress = next
+                    if(unreadable?.first==id)unreadable=null
                     progressLoaded = true
                     progressError = false
                     runStatus = "Saved progress " + next.step + " of " + next.steps
@@ -308,12 +310,15 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                 throw cancelled
             } catch (_: OperationCanceledException) {
                 notice = "Paused. Continue from this approval when ready."
+            } catch (bad: NexusLibraryLearningExecution.UnreadableOriginal) {
+                unreadable=id to bad.locationId
+                notice=bad.message
             } catch (unavailable: NexusLibraryLearningApproval.Unavailable) {
                 notice = unavailable.message ?: "This approval no longer lets Nexus continue."
             } catch (invalid: IllegalArgumentException) {
                 notice = safeLearningFailure(invalid.message)
             } catch (_: Exception) {
-                notice = "Learning stopped. Saved work is kept. Review local originals to leave out a file and try a new group."
+                notice = "Learning stopped. Saved work is kept. Review this approved group to choose which exact originals to use."
             } finally {
                 if (running === work) {
                     running = null
@@ -371,6 +376,20 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
             if(previous==null || review===previous) {
                 excluded=emptySet()
                 review=reviewed
+            }
+        }
+    }
+
+    fun reviewSameGroup(address:String) {
+        if(current?.approvalSha256!=address || review!=null)return
+        requestedStart=null
+        perform("Checking the same approved originals…","Couldn’t review this exact group. No original was substituted."){check->
+            val next=withContext(Dispatchers.IO){NexusLibraryLearningApproval.reviewApproved(app,address,check)}
+            check.throwIfCanceled()
+            if(selected==address && review==null) {
+                val bad=unreadable?.takeIf{it.first==address}?.second
+                excluded=next.entries.filter{it.pin.locationId==bad}.map{it.pin.locationId}.toSet()
+                review=next
             }
         }
     }
@@ -436,6 +455,10 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                                     Text(if (saved == null) "Start learning" else "Resume learning")
                                 }
                             }
+                            if(saved?.complete!=true)TextButton(onClick={reviewSameGroup(current.approvalSha256)},
+                                enabled=idle && resumed) {
+                                Text("Review this approved group")
+                            }
                             TextButton(onClick = { withdraw = current.approvalSha256 }, enabled = signal == null && resumed) {
                                 Text("Stop and withdraw approval")
                             }
@@ -473,6 +496,13 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                             Formatter.formatShortFileSize(app, included.sumOf { it.pin.length }),
                             Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         Text("Uncheck any file you don’t want Nexus to use. Only checked files will be approved.")
+                        if(checked.previousApproval!=null) {
+                            Text("This is a new review of the same original versions. The saved study and approval are unchanged.")
+                            if(checked.unavailableOriginals>0)
+                                Text(sourceCount(checked.unavailableOriginals)+" from the saved group can’t be reopened. No files replaced them.")
+                            if(unreadable?.let{it.first==checked.previousApproval && it.second in excluded}==true)
+                                Text("The file that couldn’t be read is unchecked. You can include it if you’ve restored it.")
+                        }
                         if (included.isEmpty()) Text("Include at least one original to continue.")
                         if(checked.selectionLimited || checked.beforeLocationId!=null) {
                             Text("Only the checked originals in this group will be approved.")
@@ -536,14 +566,14 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                             review = null
                             excluded = emptySet()
                             check.throwIfCanceled()
-                            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            if (exact.previousApproval!=null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 notice = "Approval saved. Start learning when you’re ready."
                             } else {
                                 requestedStart = approved.approvalSha256
                                 notice = "Approval saved. Preparing to learn on this phone."
                             }
                         }
-                    }) { Text("Approve and start learning") }
+                    }) { Text(if(checked.previousApproval==null)"Approve and start learning" else "Approve revised group") }
                     TextButton(onClick = { review = null }, enabled = idle) { Text("Cancel review") }
                 }
             }
