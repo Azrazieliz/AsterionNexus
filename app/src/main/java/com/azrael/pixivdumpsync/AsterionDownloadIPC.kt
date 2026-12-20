@@ -50,7 +50,8 @@ object AsterionDownloadIPC {
 data class InterAppRequest(val id:String,val url:String,val category:String,
     val name:String,val sender:String,val attempts:Int)
 class InterAppDownloadDb(context:Context):
-    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,6){
+    SQLiteOpenHelper(context,"asterion_interapp_downloads.sqlite",null,7){
+    private val bookQueue="state='QUEUED' AND managed_plan IS NOT NULL"
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE requests(
             id TEXT PRIMARY KEY,secret TEXT NOT NULL,
@@ -61,6 +62,14 @@ class InterAppDownloadDb(context:Context):
             video_transfer_secret TEXT,cloud_original_id TEXT,cloud_account_scope TEXT,
             managed_selection TEXT,managed_plan TEXT)""")
         createManagedSelectionIndex(db)
+        createManagedBookCursor(db)
+    }
+    private fun createManagedBookCursor(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE managed_book_probe(
+            slot INTEGER PRIMARY KEY CHECK(slot=1),after_id TEXT NOT NULL,
+            upper_id TEXT NOT NULL,generation INTEGER NOT NULL)""")
+        db.execSQL("INSERT INTO managed_book_probe(slot,after_id,upper_id,generation) VALUES(1,'','',0)")
+        db.execSQL("CREATE INDEX interapp_managed_book_probe_order ON requests(id) WHERE "+bookQueue)
     }
     private fun createManagedSelectionIndex(db:SQLiteDatabase){
         db.execSQL("CREATE UNIQUE INDEX interapp_managed_selection ON requests(managed_selection) "+
@@ -80,6 +89,7 @@ class InterAppDownloadDb(context:Context):
             db.execSQL("ALTER TABLE requests ADD COLUMN managed_plan TEXT")
             createManagedSelectionIndex(db)
         }
+        if(a<7)createManagedBookCursor(db)
     }
     fun attachTransfer(id:String,downloadId:Long){
         val cv=ContentValues().apply{put("download_id",downloadId)}
@@ -224,19 +234,61 @@ class InterAppDownloadDb(context:Context):
         return if(bound)Transfer(plan.id,request.id,plan.sender)else null
     }
 
-    internal fun inFlightBooks(limit:Int=500):List<ManagedBook> = readableDatabase.rawQuery(
-        "SELECT id,sender,category,managed_selection,managed_plan FROM requests "+
-            "WHERE state='QUEUED' AND managed_plan IS NOT NULL ORDER BY last_update ASC LIMIT ?",
-        arrayOf(limit.coerceIn(1,1000).toString())).use{rows->
-        buildList{
-            while(rows.moveToNext()){
-                // Some runs start before the existing key is readable. Keep
-                // those rows exactly as they are for the next local check.
-                val plan=runCatching{restoreBook(rows.getString(0),rows.getString(1),
-                    rows.getString(2),rows.getString(3),rows.getString(4))}.getOrNull()
-                if(plan!=null)add(plan)
-            }
+    internal data class BookCursor(val after:String,val upper:String,val generation:Long)
+    internal data class BookProbe(val id:String,val plan:ManagedBook?)
+    internal data class BookPage(val cursor:BookCursor,val entries:List<BookProbe>)
+
+    private fun bookCursor():BookCursor=readableDatabase.rawQuery(
+        "SELECT after_id,upper_id,generation FROM managed_book_probe WHERE slot=1",null).use{row->
+        check(row.moveToFirst())
+        BookCursor(row.getString(0),row.getString(1),row.getLong(2))
+    }
+
+    private fun moveBookCursor(before:BookCursor,after:String,upper:String):BookCursor?{
+        val next=BookCursor(after,upper,Math.addExact(before.generation,1L))
+        return next.takeIf{
+            writableDatabase.update("managed_book_probe",ContentValues().apply{
+                put("after_id",after);put("upper_id",upper);put("generation",next.generation)
+            },"slot=1 AND generation=?",arrayOf(before.generation.toString()))==1
         }
+    }
+
+    internal fun inFlightBooks(limit:Int=500):BookPage?{
+        var cursor=bookCursor()
+        repeat(2){
+            if(cursor.upper.isEmpty()){
+                // Freeze the upper key of this pass. New arrivals beyond
+                // it cannot postpone wraparound to older unresolved rows.
+                val upper=readableDatabase.rawQuery("SELECT id FROM requests WHERE "+bookQueue+
+                    " ORDER BY id DESC LIMIT 1",null).use{if(it.moveToFirst())it.getString(0)else null}
+                    ?:return null
+                cursor=moveBookCursor(cursor,"",upper)?:return null
+            }
+            val entries=readableDatabase.rawQuery(
+                "SELECT id,sender,category,managed_selection,managed_plan FROM requests WHERE "+bookQueue+
+                    " AND id>? AND id<=? ORDER BY id ASC LIMIT ?",
+                arrayOf(cursor.after,cursor.upper,limit.coerceIn(1,1000).toString())).use{rows->
+                buildList{
+                    while(rows.moveToNext()){
+                        val id=rows.getString(0)
+                        val plan=runCatching{restoreBook(id,rows.getString(1),
+                            rows.getString(2),rows.getString(3),rows.getString(4))}.getOrNull()
+                        // An unreadable plan still occupies its fair slot
+                        // this pass. Never edit it or infer a terminal state.
+                        add(BookProbe(id,plan))
+                    }
+                }
+            }
+            if(entries.isNotEmpty())return BookPage(cursor,entries)
+            cursor=moveBookCursor(cursor,"","")?:return null
+        }
+        return null
+    }
+
+    internal fun checkpointBookProbe(cursor:BookCursor,id:String):BookCursor?{
+        check(id>cursor.after&&id<=cursor.upper)
+        return if(id==cursor.upper)moveBookCursor(cursor,"","")
+            else moveBookCursor(cursor,id,cursor.upper)
     }
 
     internal fun finishBookAttempt(item:InterAppRequest,state:String,message:String?,attempts:Int):Boolean{
@@ -512,9 +564,19 @@ object AsterionDownloadWorker {
                     report(context,job.requestId,job.sender,state)
                 }
             }
-            for(book in db.inFlightBooks()){
-                if(runCatching{hasExactBookReceipt(context,book)}.getOrDefault(false)&&db.completeManagedBook(book))
-                    report(context,book.id,book.sender,"COMPLETED")
+            db.inFlightBooks()?.let{page->
+                var cursor=page.cursor
+                for((index,entry) in page.entries.withIndex()){
+                    if(Thread.currentThread().isInterrupted)break
+                    val book=entry.plan
+                    if(book!=null&&runCatching{hasExactBookReceipt(context,book)}.getOrDefault(false)&&
+                        db.completeManagedBook(book))
+                        report(context,book.id,book.sender,"COMPLETED")
+                    // Bound replay after a killed worker without forcing a
+                    // separate durable write for every unresolved receipt.
+                    if((index+1)%16==0||index==page.entries.lastIndex)
+                        cursor=db.checkpointBookProbe(cursor,entry.id)?:break
+                }
             }
             // VideoFlow has its own native queue and cannot be checked through
             // DownloadManager. Report completion only after its saved media exists.

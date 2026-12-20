@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.text.format.Formatter
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -149,16 +153,43 @@ internal fun NexusLibraryLearningEntry(onOpen: () -> Unit) {
     }
 }
 
+/** Unsigned review metadata only. An Activity recreation keeps the exact
+ * older page and checkbox edits, not a loaded approval, start request, native
+ * progress or a live operation. Process death requires another fresh review. */
+internal class NexusLibraryLearningDraft:ViewModel() {
+    val review=mutableStateOf<NexusLibraryLearningApproval.Review?>(null)
+    val excluded=mutableStateOf<Set<Long>>(emptySet())
+    val unreadable=mutableStateOf<Pair<String,Long>?>(null)
+
+    fun clearReview() {
+        review.value=null
+        excluded.value=emptySet()
+    }
+
+    fun clear() {
+        clearReview()
+        unreadable.value=null
+    }
+
+    companion object {
+        internal fun forProfile(owner:ViewModelStoreOwner,profile:String):NexusLibraryLearningDraft {
+            require(NexusLibraryLearningApproval.supports(profile))
+            return ViewModelProvider(owner)["nexus-library-review:$profile",NexusLibraryLearningDraft::class.java]
+        }
+    }
+}
+
 @Composable
-internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: () -> Unit) {
+internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, onExit: () -> Unit) {
     val app = host.applicationContext
     val mode = NexusLibraryLearningApproval.Profile.parse(profile)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val reads = remember(profile) { arrayOfNulls<CancellationSignal>(2) }
-    var review by remember(profile) { mutableStateOf<NexusLibraryLearningApproval.Review?>(null) }
-    var excluded by remember(profile) { mutableStateOf<Set<Long>>(emptySet()) }
-    var unreadable by remember(profile) { mutableStateOf<Pair<String,Long>?>(null) }
+    val draft=remember(host,profile){NexusLibraryLearningDraft.forProfile(host,profile)}
+    var review by draft.review
+    var excluded by draft.excluded
+    var unreadable by draft.unreadable
     var approvals by remember(profile) { mutableStateOf<List<NexusLibraryLearningApproval.Approval>?>(null) }
     var unverifiedApprovals by remember(profile) { mutableIntStateOf(0) }
     var selected by rememberSaveable(profile) { mutableStateOf<String?>(null) }
@@ -210,6 +241,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
         requestedStart = null
         running?.cancel()
         signal?.cancel()
+        draft.clear()
         onExit()
     }
     BackHandler { exit() }
@@ -398,7 +430,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     val list = rememberLazyListState()
     LaunchedEffect(checked) { list.scrollToItem(0) }
     val included = checked?.entries.orEmpty().filterNot { it.pin.locationId in excluded }
-    val approveEnabled = included.isNotEmpty() && idle && resumed && !loadError
+    val approveEnabled = included.isNotEmpty() && idle && resumed && !loadError && approvals!=null
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             LazyColumn(
@@ -563,8 +595,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                                     throw OperationCanceledException()
                             }
                             selected = approved.approvalSha256
-                            review = null
-                            excluded = emptySet()
+                            draft.clearReview()
                             check.throwIfCanceled()
                             if (exact.previousApproval!=null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 notice = "Approval saved. Start learning when you’re ready."
@@ -574,7 +605,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                             }
                         }
                     }) { Text(if(checked.previousApproval==null)"Approve and start learning" else "Approve revised group") }
-                    TextButton(onClick = { review = null }, enabled = idle) { Text("Cancel review") }
+                    TextButton(onClick = { draft.clearReview() }, enabled = idle) { Text("Cancel review") }
                 }
             }
         }
