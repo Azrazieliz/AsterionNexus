@@ -73,4 +73,28 @@ class NexusLibraryNativeTrainingTest {
             NexusLibraryNativeTraining.requireReviewedIdentity(review,other,catalogue,r)
         }
     }
+
+    @Test fun interruptedFirstStartIsReviewableAndPinsWhetherDispatchWasAttempted(){
+        for(attempted in listOf(false,true)){
+            val entry=row().put("kind","acquisition").put("mode","start").put("startAttempted",attempted)
+            val reviewed=review(entry)
+            assertTrue(reviewed.job.start)
+            NexusLibraryNativeTraining.requireReviewedIdentity(reviewed,source,catalogue,JSONObject(entry.toString()))
+            for(changed in listOf(JSONObject(entry.toString()).put("startAttempted",!attempted),
+                JSONObject(entry.toString()).put("mode","advance"))){
+                assertThrows(IllegalArgumentException::class.java){
+                    NexusLibraryNativeTraining.requireReviewedIdentity(reviewed,source,catalogue,changed)
+                }
+            }
+        }
+        assertFalse(review(row()).job.start)
+        for(value in listOf(JSONObject.NULL, "false", 1)){
+            assertNull(NexusLibraryNativeTraining.job(row().put("mode","start").put("startAttempted",value)))
+        }
+        assertNull(NexusLibraryNativeTraining.job(row().put("mode","start")))
+        for(state in listOf("queued","running","cancelled","withdrawn","complete")){
+            assertNull(NexusLibraryNativeTraining.job(row().put("mode","start").put("startAttempted",false).put("state",state)))
+        }
+        assertNull(NexusLibraryNativeTraining.job(row().put("mode","cancel").put("startAttempted",true)))
+    }
 }
