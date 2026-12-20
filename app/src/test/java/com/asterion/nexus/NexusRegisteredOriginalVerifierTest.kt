@@ -29,6 +29,58 @@ class NexusRegisteredOriginalVerifierTest {
             assertEquals("INTEGRITY",(runCatching{block()}.exceptionOrNull() as NexusCorpusProtocol.Denied).code)
         }
     }
+    @Test fun approvedCloudBackingRecoversATruncatedAttemptWithoutSplicingBytes(){
+        var checked=0
+        var closed=0
+        val routes=mutableListOf<Boolean>()
+        val discard=data.copyOf(5).apply{this[0]=0}
+        NexusRegisteredOriginalVerifier.verifyCloud(data.size.toLong(),hash("SHA-256",data),hash("MD5",data),
+            {false},{complete->
+                routes.add(complete)
+                object:ByteArrayInputStream(if(complete)data else discard){
+                    override fun close(){closed++;super.close()}
+                }
+            },{},{checked++})
+        assertEquals(listOf(false,true),routes)
+        assertEquals(2,closed)
+        assertEquals(3,checked) // initial admission, same revision before retry, then readback
+    }
+
+    @Test fun changedCloudBackingStopsBeforeOpeningTheIndependentRoute(){
+        var checked=0
+        val routes=mutableListOf<Boolean>()
+        val changed=assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusRegisteredOriginalVerifier.verifyCloud(data.size.toLong(),hash("SHA-256",data),hash("MD5",data),
+                {false},{complete->routes.add(complete);ByteArrayInputStream(data.copyOf(5))},{},{
+                    if(++checked==2)throw NexusCorpusProtocol.Denied("STALE","fixture changed")
+                })
+        }
+        assertEquals("STALE",changed.code)
+        assertEquals(listOf(false),routes)
+    }
+
+    @Test fun cloudMismatchOrStopNeverRetainsOrReplaysTheBytes(){
+        var opens=0
+        val changed=data.copyOf().apply{this[0]=0}
+        val mismatch=assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusRegisteredOriginalVerifier.verifyCloud(data.size.toLong(),hash("SHA-256",data),hash("MD5",changed),
+                {false},{opens++;ByteArrayInputStream(changed)},{},{})
+        }
+        assertEquals("INTEGRITY",mismatch.code)
+        assertEquals(1,opens)
+        var stop=false
+        assertThrows(InterruptedIOException::class.java){
+            NexusRegisteredOriginalVerifier.verifyCloud(data.size.toLong(),hash("SHA-256",data),hash("MD5",data),
+                {stop},{opens++;object:ByteArrayInputStream(data.copyOf(5)){
+                    override fun read(b:ByteArray,off:Int,len:Int):Int{
+                        stop=true
+                        return super.read(b,off,len)
+                    }
+                }},{},{})
+        }
+        assertEquals(2,opens)
+    }
+
     @Test fun revisionChangeAfterReadingAndCancellationAreNotSuccess(){
         var checks=0
         assertTrue(runCatching{verify(boundary={if(++checks==2)throw NexusCorpusProtocol.Denied("STALE","changed")})}.isFailure)
