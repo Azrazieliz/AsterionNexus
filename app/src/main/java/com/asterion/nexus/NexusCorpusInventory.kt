@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_ACTIVE_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,19){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,20){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,connection_epoch TEXT NOT NULL DEFAULT 'legacy',UNIQUE(pkg,signer,operation_key))")
@@ -56,6 +56,12 @@ internal object NexusCorpusInventory{
             createCatalogueOnly(db)
             createAssessmentDemand(db)
             createConnectionIndex(db)
+            installDiscoveryRetry(db)
+        }
+        private fun installDiscoveryRetry(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE inventory_scan_retry(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,"+
+                "folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,page INTEGER NOT NULL,"+
+                "attempts INTEGER NOT NULL,retry_at INTEGER NOT NULL)")
         }
         private fun installVerificationRetry(db:SQLiteDatabase){
             db.execSQL("ALTER TABLE verification ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
@@ -98,7 +104,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..18&&newVersion==19)
+            check(oldVersion in 1..19&&newVersion==20)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -135,6 +141,7 @@ internal object NexusCorpusInventory{
                 createConnectionIndex(db)
             }
             if(oldVersion<19)installVerificationRetry(db)
+            if(oldVersion<20)installDiscoveryRetry(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -1294,16 +1301,20 @@ internal object NexusCorpusInventory{
                     db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id=?",arrayOf(i.id))
                     db.execSQL("UPDATE inventory SET state='READY',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
                 })
-                if(captured)db.setTransactionSuccessful()
+                if(captured){
+                    db.delete("inventory_scan_retry","inventory_id=?",arrayOf(i.id))
+                    db.setTransactionSuccessful()
+                }
                 captured
             }finally{db.endTransaction()}
         }
     }
-    private fun scanPage(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
-        val p=partner(i);val s=scope(c,p,i)
-        val folder=db.rawQuery("SELECT id,path,page,boundary FROM folders WHERE inventory_id=? AND complete=0 ORDER BY id LIMIT 1",arrayOf(i.id)).use{
+    private fun nextScanFolder(db:SQLiteDatabase,i:Inventory):Folder?=
+        db.rawQuery("SELECT id,path,page,boundary FROM folders WHERE inventory_id=? AND complete=0 ORDER BY id LIMIT 1",arrayOf(i.id)).use{
             if(!it.moveToFirst())null else Folder(it.getLong(0),it.getString(1),it.getInt(2),it.getString(3))
         }
+    private fun scanPage(c:Context,db:SQLiteDatabase,i:Inventory,p:NexusPartnerBridge.Partner,
+                         s:NexusCorpusConsent.Scope,folder:Folder?,stop:()->Boolean):Boolean{
         if(folder==null){
             db.beginTransactionNonExclusive()
             try{
@@ -1367,6 +1378,7 @@ internal object NexusCorpusInventory{
             P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
             db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(rows.length()<PROVIDER_PAGE)1 else 0,boundary,folder.id,i.id))
             db.execSQL("UPDATE inventory SET state='SCANNING',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
+            db.delete("inventory_scan_retry","inventory_id=?",arrayOf(i.id))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         return true
@@ -1485,6 +1497,28 @@ internal object NexusCorpusInventory{
         }
         return true
     }
+    private fun nextScan(db:SQLiteDatabase,now:Long):Inventory?=
+        db.rawQuery("""SELECT $COLUMNS FROM inventory WHERE state IN ('PENDING','SCANNING')
+            AND NOT EXISTS(SELECT 1 FROM inventory_scan_retry r JOIN folders f
+                ON f.id=r.folder_id AND f.inventory_id=r.inventory_id AND f.page=r.page AND f.complete=0
+                WHERE r.inventory_id=inventory.id AND r.retry_at>?)
+            ORDER BY created,id LIMIT 1""",arrayOf(now.toString())).use{
+            if(it.moveToFirst())inventory(it)else null
+        }
+
+    private fun deferScan(db:SQLiteDatabase,i:Inventory,folder:Folder,failure:Exception,now:Long):Boolean{
+        val prior=db.rawQuery("SELECT attempts FROM inventory_scan_retry WHERE inventory_id=? AND folder_id=? AND page=?",
+            arrayOf(i.id,folder.id.toString(),folder.page.toString())).use{if(it.moveToFirst())it.getInt(0)else 0}
+        val retry=NexusCorpusDiscoveryRetry.defer(failure,prior,now)?:return false
+        // Only the attempted unfinished page can be deferred. Cancellation
+        // or a progressed cursor wins without mutating retained inventory.
+        db.execSQL("""INSERT OR REPLACE INTO inventory_scan_retry(inventory_id,folder_id,page,attempts,retry_at)
+            SELECT f.inventory_id,f.id,f.page,?,? FROM folders f JOIN inventory i ON i.id=f.inventory_id
+            WHERE i.id=? AND f.id=? AND f.page=? AND f.complete=0 AND i.state IN ('PENDING','SCANNING')""",
+            arrayOf(retry.attempts,retry.retryAt,i.id,folder.id,folder.page))
+        return true
+    }
+
     fun drain(c:Context,stop:()->Boolean):Boolean{
         if(!worker.compareAndSet(false,true))return true
         try{return Journal(c).use{h->
@@ -1494,9 +1528,7 @@ internal object NexusCorpusInventory{
             repeat(32){
                 if(stop()||Thread.currentThread().isInterrupted)return@use true
                 if(verifyOne(c,db,stop))return@repeat
-                val i=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state IN ('PENDING','SCANNING') ORDER BY created,id LIMIT 1",null).use{
-                    if(it.moveToFirst())inventory(it)else null
-                }
+                val i=nextScan(db,System.currentTimeMillis())
                 if(i==null){
                     val evidenceRevision=NexusCorpusEvidence.revision(c)
                     val proof=proofRevision(c)
@@ -1526,7 +1558,8 @@ internal object NexusCorpusInventory{
                             !it.moveToFirst()||it.getLong(0)<=now
                         }
                     }?:return@use authorized.isNotEmpty()||db.rawQuery(
-                        "SELECT 1 FROM verification WHERE state IN ('PENDING','VERIFYING') LIMIT 1",null
+                        "SELECT 1 WHERE EXISTS(SELECT 1 FROM verification WHERE state IN ('PENDING','VERIFYING')) "+
+                            "OR EXISTS(SELECT 1 FROM inventory WHERE state IN ('PENDING','SCANNING'))",null
                     ).use{it.moveToFirst()}
                     try{
                         collectFacts(c,db,candidate,stop)
@@ -1544,10 +1577,26 @@ internal object NexusCorpusInventory{
                     }
                     return@repeat
                 }
-                try{scanPage(c,db,i,stop)}catch(e:Exception){
-                    if(e is InterruptedIOException||stop())return@use true
-                    db.execSQL("UPDATE inventory SET state='FAILED',error=? WHERE id=? AND state IN ('PENDING','SCANNING')",
-                        arrayOf(if(e is NexusCorpusProtocol.Denied)e.code else if(e is android.database.sqlite.SQLiteConstraintException)"INTEGRITY" else "UNAVAILABLE",i.id))
+                val folder=nextScanFolder(db,i)
+                var cloud=false
+                try{
+                    val p=partner(i);val source=scope(c,p,i)
+                    cloud=source.kind=="terabox"
+                    scanPage(c,db,i,p,source,folder,stop)
+                }catch(e:Exception){
+                    if(NexusCorpusDiscoveryRetry.interrupted(e,stop()||Thread.currentThread().isInterrupted)||
+                        !cloud&&e is InterruptedIOException){
+                        if(e is InterruptedException)Thread.currentThread().interrupt()
+                        return@use true
+                    }
+                    if(cloud&&folder!=null&&deferScan(db,i,folder,e,System.currentTimeMillis()))return@repeat
+                    db.beginTransactionNonExclusive()
+                    try{
+                        db.execSQL("UPDATE inventory SET state='FAILED',error=? WHERE id=? AND state IN ('PENDING','SCANNING')",
+                            arrayOf(if(e is NexusCorpusProtocol.Denied)e.code else if(e is android.database.sqlite.SQLiteConstraintException)"INTEGRITY" else "UNAVAILABLE",i.id))
+                        db.delete("inventory_scan_retry","inventory_id=?",arrayOf(i.id))
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
                 }
             }
             true
