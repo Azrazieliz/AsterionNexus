@@ -24,6 +24,7 @@ internal object NexusSignedTaskReader {
                 require(files.requireStudySelection(c,it)==pin && it.optString("project","").let{pr->pr.isEmpty()||pr==project})
             }
             "first"->NexusFirstFiles.receipt(c,pin.key).also{
+                require(!files.hasOperationalSelection(c,pin.namespace)){"Use the current selected Knowledge revision."}
                 require(it.get("published")==false && it.get("qualityAccepted")==false && NexusFirstFiles.binding(it)==pin)
             }
             else->error("Unapproved Knowledge source.")
@@ -71,7 +72,7 @@ internal object NexusSignedTaskReader {
         val rows=files.entries(c,s){unavailable++}
         val first=NexusFirstFiles.entries(c)
         val pins=rows.filter{it.optString("profile") in roles&&it.optString("project","").let{pr->pr.isEmpty()||pr==project}}.map(files::binding)+
-            first.filter{!it.optBoolean("incomplete") && it.optString("profile") in roles}.map(NexusFirstFiles::binding)
+            first.filter{!it.optBoolean("incomplete") && it.optString("profile") in roles && !files.hasOperationalSelection(c,it.getString("namespace"))}.map(NexusFirstFiles::binding)
         val result=mutableListOf<T>()
         for(pin in pins){
             try{readNative(c,pin,tool,project,s,roles,parse)?.let(result::add)}

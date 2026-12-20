@@ -229,6 +229,165 @@ internal object NexusKnowledgeFiles {
         require(row.getString("namespace")==namespace&&row.getString("sha256")==sha)
         return metadata(c,binding(row))
     }
+    /** Exact first editions remain readable in history but are not implicit
+     * production fallbacks once this namespace has an operational selection.
+     * A stale or damaged head must not revive obsolete instructions. */
+    fun hasOperationalSelection(c:Context,namespace:String):Boolean{
+        require(p.uuid.matches(namespace))
+        val directory=File(root(c),p.digest(namespace))
+        require(directory.canonicalFile==directory)
+        return File(directory,"head.json").exists()||File(directory,"head.json.bak").exists()
+    }
+
+    /** The caller already rejoined the completed independent native Creator
+     * job under its lock. Keep a distinct immutable copy and switch only the
+     * exact predecessor whose measured output improved. */
+    internal fun adoptReviewedTask(c:Context,source:File,grant:NexusNativeTaskOptions.Admission,
+                                   producer:String,producerRevision:String,job:String,profile:String,namespace:String,
+                                   oldRevision:String,oldSha:String,oldBytes:Long,revision:String,sha:String,bytes:Long,
+                                   proof:NexusCreatorAdoption.Proof,signal:CancellationSignal,requireCurrent:()->Unit):JSONObject {
+        require(profile.matches(Regex("K0[1-6]")) && p.uuid.matches(namespace) && p.sha.matches(revision) &&
+            p.sha.matches(sha) && p.sha.matches(oldRevision) && p.sha.matches(oldSha) && oldRevision!=revision &&
+            oldSha!=sha && bytes in 1..grant.maximumStoreBytes && oldBytes>0L &&
+            source.canonicalFile==source && source.isFile && source.length()==bytes)
+        val directory=folder(c,namespace)
+        return RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Knowledge is being revised")).use{
+                val head=File(directory,"head.json")
+                val active=checkNotNull(selected(c,directory)){"Select the original reviewed Knowledge before applying its successor."}
+                val pin=binding(active)
+                val evidence=JSONObject().put("schema","nexus.creator-adoption/1").put("job",job)
+                    .put("comparisonSha256",proof.comparisonSha256).put("referenceCases",proof.referenceCases)
+                    .put("predecessorRevision",oldRevision).put("predecessorSha256",oldSha)
+                    .put("testedConsumer",proof.consumer.sha).put("testedConsumerRevision",proof.consumer.revision)
+                val current=pin==NexusPrivateReviewSource.Binding("knowledge",sha,namespace,profile,revision,sha,bytes)
+                if(current)require(p.same(active.getJSONObject("independentReview"),evidence))
+                else require(pin==NexusPrivateReviewSource.Binding("knowledge",oldSha,namespace,profile,oldRevision,oldSha,oldBytes)){
+                    "The selected Knowledge changed. This review cannot replace another revision."
+                }
+                requireCurrent()
+                signal.throwIfCanceled()
+                val target=File(directory,sha+".asterion")
+                val rowFile=File(directory,sha+".json")
+                require(target.canonicalFile==target&&rowFile.canonicalFile==rowFile)
+                val stage=if(target.exists())null else File.createTempFile("reviewed-", ".pending", directory)
+                val material=stage?:target
+                try {
+                    if(stage!=null){
+                        require(NexusPhoneBudget.spendable(directory)>=bytes+4L*1024L*1024L){
+                            "Free space for a private immutable copy of the exact reviewed revision."
+                        }
+                        source.inputStream().buffered().use{input->
+                            stage.outputStream().use{out->
+                                val block=ByteArray(128*1024)
+                                var total=0L
+                                while(total<bytes){
+                                    signal.throwIfCanceled()
+                                    val n=input.read(block,0,minOf(bytes-total,block.size.toLong()).toInt())
+                                    require(n>0){"The producer file ended early."}
+                                    out.write(block,0,n);total+=n
+                                }
+                                require(input.read()==-1 && source.length()==bytes){"The producer file extent changed."}
+                                out.fd.sync()
+                            }
+                        }
+                    }
+                    require(material.isFile&&material.length()==bytes)
+                    val opening=knowledgeOpening(grant,grant.trust,bytes)
+                    val admission=NexusNativeTaskOptions.parse(opening.toString())
+                    val options=p.copy(admission.trust).put("compute",false).put("edit",false)
+                        .put("revision",revision).put("preservedBaselineSha256",sha)
+                    NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+                    NexusNativeHost.initialize(c)
+                    NexusResidentBudget.requireOpening(c,options)
+                    val (manifest,title)=NativePackage(material,options.toString()).use{native->
+                        signal.setOnCancelListener(native::cancel)
+                        try{
+                            signal.throwIfCanceled()
+                            val caps=JSONObject(native.request("""{"method":"capabilities"}"""))
+                            require(caps.get("authority")=="Authorized"&&caps.get("namespace")==namespace&&caps.get("profile")==profile&&
+                                caps.get("revision")==revision&&caps.get("preservedBaselineSha256")==sha&&caps.get("compute")==false&&caps.get("edit")==false)
+                            val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+                            val report=closure.getJSONObject("report")
+                            require(closure.get("complete")==true&&report.get("namespace")==namespace&&report.get("revision")==revision&&
+                                report.get("profile")==profile&&report.getLong("ignoredTailBytes")==0L&&
+                                report.getLong("physicalBytes")==bytes&&report.getLong("committedBytes")==bytes)
+                            require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).get("state")=="structurally-admissible")
+                            val manifest=report.getString("signedManifestChunk")
+                            require(p.sha.matches(manifest))
+                            fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+                                .put("namespace",namespace).put("revision",revision)
+                            val meta=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
+                            require(meta.get("complete")==true&&meta.get("profile")==profile&&meta.getJSONArray("dependencies").length()==0){
+                                "This local use route needs self-contained task Knowledge."
+                            }
+                            val id=meta.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                            val records=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("limit",1).toString()))
+                                .getJSONArray("records")
+                            val record=records.getJSONObject(0)
+                            require(records.length()==1&&record.get("id")==id&&record.get("type")=="asterion:profile")
+                            val data=record.getJSONObject("payload").getJSONObject("data")
+                            val task=data.getJSONObject("knowledgeRun")
+                            val tool=task.getString("tool")
+                            require(task.get("schema")=="asterion.knowledge-run/1"&&tool in
+                                setOf("E01","E02","E03","E05","E06","E07","E08")&&tool==proof.consumer.profile){
+                                "This exact file does not describe an ordinary supported Knowledge task."
+                            }
+                            val candidatePin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,profile,revision,sha,bytes)
+                            if(tool!="E08")require(!data.has("originals")||data.getJSONArray("originals").length()==0)
+                            // Prove the existing ordinary route can consume
+                            // the signed task, without executing or fabricating it.
+                            when(tool){
+                                "E01","E02"->require(NexusSignedCanvas.task(task,tool,candidatePin)!=null)
+                                "E03"->require(NexusSignedGeometry.task(task,tool,candidatePin)!=null)
+                                "E05"->require(NexusSignedSound.task(task,tool,candidatePin)!=null)
+                                "E06"->require(NexusSignedVoice.task(task,tool,candidatePin)?.producer?.let{wanted->
+                                    wanted.namespace==proof.consumer.namespace&&wanted.revision==proof.consumer.revision&&
+                                        wanted.sha==proof.consumer.sha&&wanted.bytes==proof.consumer.bytes
+                                }==true){"The voice task names a different producer than the independent review."}
+                                "E07"->require(NexusSignedWriting.task(task,tool,candidatePin)!=null)
+                                "E08"->{
+                                    require(profile=="K01")
+                                    val exact=JSONObject(native.request(JSONObject().put("method","nativeIdentificationEvidence")
+                                        .put("mode","signed-task").put("expected",revision).toString()))
+                                    require(exact.get("schema")=="asterion.signed-e08-input/1"&&exact.get("namespace")==namespace&&
+                                        exact.get("revision")==revision&&exact.getLong("bytes")>0L&&p.sha.matches(exact.getString("sha256")))
+                                }
+                                else->error("Unsupported ordinary Knowledge task")
+                            }
+                            manifest to (task.opt("title") as? String).orEmpty().take(100)
+                        }finally{signal.setOnCancelListener(null)}
+                    }
+                    val adopted=if(rowFile.exists()||File(rowFile.path+".bak").exists()){
+                        read(rowFile).also{
+                            require(binding(it)==NexusPrivateReviewSource.Binding("knowledge",sha,namespace,profile,revision,sha,bytes)&&
+                                it.get("manifestChunk")==manifest && p.same(it.getJSONObject("independentReview"),evidence))
+                        }
+                    }else JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile",profile)
+                        .put("revision",revision).put("sha256",sha).put("bytes",bytes).put("opening",opening).put("manifestChunk",manifest)
+                        .put("producer",producer).put("producerRevision",producerRevision).put("project",active.optString("project"))
+                        .put("previousRevision",oldRevision).put("previousSha",oldSha).put("pins",JSONArray())
+                        .put("independentReview",evidence).put("qualityAccepted",false)
+                        .put("created",System.currentTimeMillis()).put("title",title)
+                    signal.throwIfCanceled()
+                    requireCurrent()
+                    require(proof.consumer.matches(NexusControlAssetWork.general(c,proof.consumer.profile))){
+                        "The reviewed consuming Executable is no longer the current approved edition."
+                    }
+                    if(stage!=null){
+                        require(stage.setReadOnly())
+                        java.nio.file.Files.createLink(target.toPath(),stage.toPath())
+                    }
+                    save(rowFile,adopted)
+                    NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(adopted))}
+                    if(!current)save(head,adopted)
+                    require(binding(checkNotNull(selected(c,directory)))==binding(adopted))
+                    adopted
+                }finally{stage?.delete()}
+            }
+        }
+    }
+
     // The writer uses the producer's approved stage budget. A new Knowledge
     // file gets only its own namespace/key and ordinary operating ceilings;
     // a large output allowance must not silently expand its scratch, compute

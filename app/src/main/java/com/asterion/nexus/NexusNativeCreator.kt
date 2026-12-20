@@ -315,6 +315,51 @@ internal object NexusNativeCreator {
             }
         }
     }
+    fun canAdoptSuccessor(grant:Grant,receipt:JSONObject):Boolean=runCatching{
+        val before=checkNotNull(grant.expectedRevision)
+        val sha=checkNotNull(grant.baselineSha)
+        require(grant.profile.matches(Regex("K0[1-6]")) && grant.target.get("publicationGrant")==true)
+        NexusCreatorAdoption.requireBase(grant.raw.getJSONObject("downstream").getJSONObject("mechanisms"),
+            grant.namespace,grant.profile,before,sha)
+        val next=receipt.getString("revision")
+        val bytes=receipt.getString("publishedSha256")
+        require(next!=before && bytes!=sha)
+        NexusCreatorAdoption.proof(receipt,grant.namespace,next,bytes,
+            NexusCreatorAdoption.consumer(grant.raw.getJSONObject("downstream").getJSONObject("consumers")))
+    }.isSuccess
+
+    /** Owner explicitly uses this independently reviewed successor locally.
+     * Hold the existing native job lock and publish no new material or grant. */
+    fun adoptSuccessor(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
+                       receipt:JSONObject,signal:CancellationSignal):JSONObject{
+        val host=hostRoot(c,g,grant)
+        return RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
+            (handle.channel.tryLock()?:throw IOException("Creator job is active")).use{
+                NexusNativeAcquisition.requireLiveGrant(g)
+                val prior=read(journal(c,g,grant))?:error("Inspect the signed Creator journal first")
+                require(prior.optString("binding")==binding(g,grant,dependencies)&&prior.isNull("pending"))
+                val actual=checked(prior.getJSONObject("receipt"),g,grant)
+                requireObservedStep("export",prior,receipt)
+                require(canAdoptSuccessor(grant,actual)){"The retained publication lacks a complete independent comparison with the exact predecessor."}
+                val revision=actual.getString("revision")
+                val sha=actual.getString("publishedSha256")
+                val size=actual.getLong("publishedBytes")
+                val before=checkNotNull(grant.expectedRevision)
+                val baseSha=checkNotNull(grant.baselineSha)
+                val baseSize=NexusCreatorAdoption.requireBase(grant.raw.getJSONObject("downstream").getJSONObject("mechanisms"),
+                    grant.namespace,grant.profile,before,baseSha)
+                val proof=NexusCreatorAdoption.proof(actual,grant.namespace,revision,sha,
+                    NexusCreatorAdoption.consumer(grant.raw.getJSONObject("downstream").getJSONObject("consumers")))
+                val file=targetFile(c,grant)
+                require(size in 1..minOf(g.trust.maximumStoreBytes,grant.limits.getLong("maximumCandidateBytes")) &&
+                    file.isFile&&file.canonicalFile==file&&file.length()==size)
+                signal.throwIfCanceled()
+                NexusKnowledgeFiles.adoptReviewedTask(c,file,g.trust,g.namespace,g.revision,grant.job,grant.profile,grant.namespace,
+                    before,baseSha,baseSize,revision,sha,size,proof,signal){NexusNativeAcquisition.requireLiveGrant(g)}
+            }
+        }
+    }
+
     internal fun checkReview(value:JSONObject,grant:Grant){
         val review=value.getJSONObject("verification")
         require(review.get("independent")==true&&review.get("actualExecution")==true&&
