@@ -460,12 +460,12 @@ object KeywordSources {
         if(label!="Bing Web")return emptyList()
         val hits=ArrayList<RankedHit>()
         for(card in organicCards(doc,120)){
-            val (literal,caption)=organicHeadline(card)?:continue
-            val url=organicPublisherDestination(resolveLiteral(base,literal)?:continue,label)?:continue
+            val (url,caption)=organicHeadline(card){literal->
+                resolveLiteral(base,literal)?.let{organicPublisherDestination(it,label)}
+            }?:continue
             val title=caption.trim().take(220)
             if(title.length<3||title.any{it.isISOControl()})continue
-            val snippet=card.select(".compText,.b_caption p").firstOrNull{ownCardPart(card,it)}
-                ?.text().orEmpty().take(400)
+            val snippet=organicSnippet(card)
             val video=card.select("[itemtype],video[src],video[poster]").firstOrNull{node->
                 ownCardPart(card,node)&&(node.tagName()=="video"||node.attr("itemtype").split(Regex("\\s+")).any{
                     it.equals("https://schema.org/VideoObject",true)||it.equals("http://schema.org/VideoObject",true)
@@ -571,25 +571,37 @@ object KeywordSources {
     private fun organicCards(doc:Document,limit:Int)=doc.select(PUBLIC_ORGANIC).asSequence()
         .filterNot{card->sponsored(card)||card.parents().any(::sponsored)}.take(limit)
     private fun ownCardPart(card:Element,node:Element)=!sponsored(node)&&
+        (node===card||!node.hasClass("b_algo"))&&
         node.parents().takeWhile{it!==card}.none{it.hasClass("b_algo")||sponsored(it)}
+    private fun organicText(node:Element):String=node.clone().apply{
+        select(".b_ad,.b_sponsored,.b_algo,[hidden],[aria-hidden=true]").remove()
+    }.text()
+    private fun organicSnippet(card:Element):String=
+        card.select(".b_caption p,.compText").firstOrNull{ownCardPart(card,it)}
+            ?.let(::organicText).orEmpty().take(400)
     private fun resolveLiteral(base:String,raw:String):String? =
         runCatching{URI(base).resolve(URI(raw)).toString()}.getOrNull()
 
-    /** The publisher can wrap the heading or be linked inside it. Resolve
-     * only the unambiguous heading destination, never the first nearby
-     * anchor (feedback, sitelinks, tracking or another nested result). */
-    private fun organicHeadline(card:Element):Pair<String,String>?{
+    /** A title and its icon/accessibility link may use the same selected
+     * publisher address, including one through an index wrapper. Compare
+     * validated exact destinations, never canonical host/path/query aliases
+     * and never nearby links belonging to a different result or ad. */
+    private fun organicHeadline(card:Element,destination:(String)->String?):Pair<String,String>?{
         val candidates=linkedMapOf<String,String>()
         for(heading in card.select("h2")){
-            val ancestors=heading.parents().takeWhile{it!==card}
             if(!ownCardPart(card,heading))continue
-            val inside=heading.select("a[href]").filterNot(::sponsored)
-            val wrapper=ancestors.firstOrNull{it.tagName()=="a"&&it.hasAttr("href")}
-            if(inside.size>1||inside.isNotEmpty()&&wrapper!=null)return null
-            val link=inside.singleOrNull()?:wrapper?:continue
-            val address=link.attr("href").trim()
-            val title=if(link===wrapper)heading.text() else link.text()
-            if(address.isNotEmpty()&&title.isNotBlank())candidates.putIfAbsent(address,title)
+            val inside=heading.select("a[href]").filter{ownCardPart(card,it)}
+            val wrapper=heading.parents().takeWhile{it!==card}
+                .firstOrNull{it.tagName()=="a"&&it.hasAttr("href")}
+            val links=inside+listOfNotNull(wrapper)
+            if(links.isEmpty())continue
+            val title=organicText(if(wrapper!=null||inside.size>1)heading else inside.single())
+            if(title.isBlank())continue
+            val selected=links.map{link->
+                val literal=link.attr("href").trim().takeIf{it.isNotEmpty()}?:return null
+                destination(literal)?:return null
+            }.distinct().singleOrNull()?:return null
+            candidates.putIfAbsent(selected,title)
         }
         return candidates.entries.singleOrNull()?.let{it.key to it.value}
     }
@@ -598,19 +610,17 @@ object KeywordSources {
         val hits=linkedMapOf<String,RankedHit>()
         val candidates=if(rss)doc.select("rss > channel > item").asSequence().take(60) else organicCards(doc,60)
         for(node in candidates){
-            val (raw,caption)=if(rss){
+            // Resolve the literal attribute: Jsoup normalization can
+            // discard user-info before publisher validation.
+            fun destination(raw:String)=raw.takeIf{it.isNotEmpty()}?.let{resolveLiteral(base,it)}?.let(::generalPublisherUrl)
+            val (url,caption)=if(rss){
                 val link=node.selectFirst("link")?:continue
-                link.text().trim() to node.selectFirst("title")?.text().orEmpty()
-            }else organicHeadline(node)?:continue
-            // Jsoup's URL normalization can discard user-info before
-            // validation. Resolve the literal attribute using URI instead,
-            // so malformed or credential-bearing destinations fail closed.
-            if(raw.isEmpty())continue
-            val resolved=resolveLiteral(base,raw)?:continue
-            val url=generalPublisherUrl(resolved)?:continue
+                val selected=destination(link.text().trim())?:continue
+                selected to node.selectFirst("title")?.text().orEmpty()
+            }else organicHeadline(node,::destination)?:continue
             val title=caption.trim().take(220)
             if(title.isBlank()||title.any{it.isISOControl()})continue
-            val snippet=node.selectFirst(if(rss)"description" else ".b_caption p,.compText")?.text().orEmpty().take(400)
+            val snippet=if(rss)node.selectFirst("description")?.text().orEmpty().take(400) else organicSnippet(node)
             hits.putIfAbsent(publicPageKey(url),RankedHit(title,url,"Public web index",snippet))
         }
         return hits.values.toList()
