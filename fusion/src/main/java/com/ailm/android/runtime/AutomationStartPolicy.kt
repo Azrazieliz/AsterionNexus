@@ -49,6 +49,11 @@ internal object AutomationStartPolicy {
         "no_work", "completed", "completed_with_errors", "more_pending", "review_pending",
     )
 
+    /** Explicit in-app Resume can reopen these exact saved passes. This
+     * is not a background eligibility rule, notably for owner Stop. */
+    fun allowsDisplayedResume(status: String?): Boolean =
+        status in setOf("paused", "stopped", "interrupted", "failed", "blocked")
+
     /** Stop from a still-displayed notification also stops the next daily
      * pass if this exact generation finished while the tap was dispatched. */
     fun allowsDisplayedStop(status: String): Boolean =

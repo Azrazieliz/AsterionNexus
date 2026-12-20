@@ -440,7 +440,12 @@ object NexusFileDetails {
         if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
                 text="Verify cloud identity"
-                setOnClickListener{NexusCloudActions.verifyIdentity(activity,uri,title?:"File",type){closeSheet();if(panel==null)showInternal(activity,uri,type,title,open)}}
+                setOnClickListener{NexusCloudActions.verifyIdentity(activity,uri,title?:"File",type){
+                    if(visible()){
+                        closeSheet()
+                        if(panel==null)showInternal(activity,uri,type,title,open,changed=changed)
+                    }
+                }}
             })
             if(type.startsWith("video/"))body.addView(android.widget.Button(activity).apply{
                 text="Edit cloud video / transcode"

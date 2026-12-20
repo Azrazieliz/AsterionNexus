@@ -28,9 +28,10 @@ internal class AutomationRunController(
         state.generation == generation && !state.paused && state.status !in setOf("paused", "pausing", "stopped")
     }
 
-    fun begin(expectedGeneration: Long, save: (State) -> Unit = write): Long? = synchronized(lock) {
+    fun begin(expectedGeneration: Long, expectedStatus: String? = null,
+              save: (State) -> Unit = write): Long? = synchronized(lock) {
         val old = read()
-        if (old.generation != expectedGeneration) return null
+        if (old.generation != expectedGeneration || (expectedStatus != null && old.status != expectedStatus)) return null
         val next = State(Math.addExact(old.generation, 1L), "queued", false)
         save(next)
         next.generation

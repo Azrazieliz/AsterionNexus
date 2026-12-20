@@ -6,6 +6,9 @@ UI = pathlib.Path(__file__).resolve().parents[1] / "fusion/src/main/java/com/ail
 PANE = (UI / "screens/NexusCorePane.kt").read_text()
 LEGACY = (UI / "screens/Screens.kt").read_text()
 VM = (UI / "viewmodel/AppViewModel.kt").read_text()
+ADMISSION = (UI.parent / "workers/AutomationAdmission.kt").read_text()
+RUNTIME = (UI.parent / "runtime/StandaloneRuntime.kt").read_text()
+RUN = (UI.parent / "runtime/AutomationRunController.kt").read_text()
 
 
 class DisplayedOwnerControlTest(unittest.TestCase):
@@ -26,6 +29,28 @@ class DisplayedOwnerControlTest(unittest.TestCase):
         self.assertIn("onStopAutomation(generation)", screen)
         self.assertIn("appViewModel.pauseLibraryAutomation(context, expected)", LEGACY)
         self.assertIn("appViewModel.stopLibraryAutomation(context, expected)", LEGACY)
+
+    def test_compact_resume_passes_the_confirmed_generation_and_held_status(self):
+        pane = PANE.split("private fun NexusAutomationActivity(", 1)[1].split(
+            "private fun AutomationMetric(", 1)[0]
+        self.assertIn("resumeConfirm=generation to status", pane)
+        confirm = pane.split("resumeConfirm?.let{(expected,heldStatus)->", 1)[1]
+        self.assertIn("vm.resumeDisplayedLibraryAutomation(context,expected,heldStatus)", confirm)
+        self.assertNotIn("vm.resumeLibraryAutomation(context)", pane)
+        vm = VM.split("internal fun resumeDisplayedLibraryAutomation(", 1)[1].split(
+            "fun stopLibraryAutomation(", 1)[0]
+        self.assertIn("resumeDisplayed(app, expectedGeneration, expectedStatus)", vm)
+        self.assertNotIn("automationGeneration()", vm)
+
+    def test_displayed_resume_never_falls_back_to_new_scope_or_same_generation_phase(self):
+        self.assertIn('resumeDisplayed(context, expected, "paused")', ADMISSION)
+        self.assertIn("if (displayedResumeStatus != null) check(exact)", ADMISSION)
+        self.assertIn("if (displayedResumeStatus != null) check(!policy.resetCheckpoint)", ADMISSION)
+        self.assertIn('observed["automation_status"] != displayedResumeStatus', ADMISSION)
+        self.assertIn("state != displayedResumeStatus", ADMISSION)
+        self.assertIn("expectedStatus = displayedResumeStatus", ADMISSION)
+        self.assertIn("automationRuns.begin(expectedGeneration, expectedStatus)", RUNTIME)
+        self.assertIn("expectedStatus != null && old.status != expectedStatus", RUN)
 
     def test_view_model_never_adopts_or_cancels_another_generation(self):
         controls = VM.split("fun pauseLibraryAutomation(", 1)[1].split("fun pauseAiQueue(", 1)[0]

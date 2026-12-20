@@ -151,7 +151,7 @@ class NexusCorpusProvider:ContentProvider(){
                                    pinned:FgCloudRevision.Selection?=null):FgCloudRevision.Selection?{
         val source=g.source
         signal?.throwIfCanceled()
-        val details=client.selectedFileDetails(source.path)
+        val details=NexusCloudOperations.exactFileDetails(client,source.account,source.path)
         val selected=NexusCloudObservation.retainedRevision(source.path,source.fsId,
             source.asset.getLong("originalBytes"),source.md5,details,pinned)
         checkCloudBinding(g,signal)
@@ -214,59 +214,48 @@ class NexusCorpusProvider:ContentProvider(){
                     now.st_mtime==initial.st_mtime&&now.st_ctime==initial.st_ctime,"STALE","Original inode changed during read")
             }
             val storage=app().getSystemService(StorageManager::class.java)
+            val window=if(cloud && retained==null)NexusOriginalRange.SnapshotWindow(extent,2*1024*1024) else null
             val callback=object:ProxyFileDescriptorCallback(){
-                private var cachedOffset=-1L
-                private var cached:ByteArray?=null
-                override fun onGetSize():Long{
+                @Synchronized override fun onGetSize():Long{
                     return try{
-                        if(cloud)checkCloudBinding(grant,signal) else live(grant)
+                        if(window!=null)window.guarded{checkCloudBinding(grant,signal)}
+                        else if(cloud)checkCloudBinding(grant,signal) else live(grant)
                         if(retained!=null)checkInode()
                         extent
                     }catch(_:Exception){throw ErrnoException("Corpus lease",OsConstants.EACCES)}
                 }
                 @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
                     try{
+                        if(window!=null){
+                            val selected=checkNotNull(cloudRevision)
+                            return window.read(offset,size,data,active={checkCloudBinding(grant,signal)},end={
+                                checkCloudRevision(grant,checkCloudBinding(grant,signal),signal,selected)
+                            }){position,fetch->
+                                val client=checkCloudBinding(grant,signal)
+                                NexusCloudObservation.readRetainedRange(selected,position,fetch,
+                                    {checkCloudRevision(grant,client,signal,it)},client::readRange)
+                            }
+                        }
                         signal?.throwIfCanceled()
                         if(cloud)checkCloudBinding(grant,signal) else live(grant)
                         P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid read range")
                         if(size==0||offset>=extent)return 0
                         val n=minOf(size.toLong(),extent-offset).toInt()
-                        if(retained!=null){
-                            if(device)checkDevice(grant)
-                            checkInode()
-                            val count=readExact(retained,data,n,offset){
-                                signal?.throwIfCanceled();live(grant);checkInode()
-                            }
-                            if(device)checkDevice(grant)
-                            else if(offset+n==extent)
-                                checkCloudRevision(grant,checkCloudBinding(grant,signal),signal,cloudRevision)
-                            checkInode()
-                            if(cloud)checkCloudBinding(grant,signal) else live(grant)
-                            return count
+                        if(device)checkDevice(grant)
+                        checkInode()
+                        val count=readExact(checkNotNull(retained),data,n,offset){
+                            signal?.throwIfCanceled();live(grant);checkInode()
                         }
-                        val selected=checkNotNull(cloudRevision)
-                        var done=0
-                        while(done<n){
-                            signal?.throwIfCanceled()
-                            val position=offset+done
-                            if(cached==null||position<cachedOffset||position>=cachedOffset+cached!!.size){
-                                val client=checkCloudBinding(grant,signal)
-                                val fetch=minOf(2L*1024*1024,extent-position).toInt()
-                                val bytes=NexusCloudObservation.readRetainedRange(selected,position,fetch,
-                                    {checkCloudRevision(grant,client,signal,it)},client::readRange)
-                                cachedOffset=position;cached=bytes
-                            }
-                            val block=cached!!
-                            val start=(position-cachedOffset).toInt()
-                            val count=minOf(n-done,block.size-start)
-                            System.arraycopy(block,start,data,done,count);done+=count
-                        }
-                        checkCloudBinding(grant,signal)
-                        return done
+                        if(device)checkDevice(grant)
+                        else if(offset+n==extent)
+                            checkCloudRevision(grant,checkCloudBinding(grant,signal),signal,cloudRevision)
+                        checkInode()
+                        if(cloud)checkCloudBinding(grant,signal) else live(grant)
+                        return count
                     }catch(_:Exception){throw ErrnoException("Nexus original unavailable or revoked",OsConstants.EIO)}
                 }
                 @Synchronized override fun onRelease(){
-                    cached=null
+                    window?.clear()
                     try{if(cacheHandle!=null)cacheHandle?.close()else retained?.close()}finally{returnPermit()}
                 }
             }

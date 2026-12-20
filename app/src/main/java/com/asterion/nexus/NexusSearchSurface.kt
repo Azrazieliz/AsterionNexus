@@ -49,7 +49,8 @@ internal fun NexusSearchReadout(count:Int,detail:String,partial:Boolean,working:
  * handler always belongs to the exact selected source, never these pixels. */
 @Composable
 internal fun NexusSearchOriginal(name:String,kind:String,source:String,location:String,
-        mime:String,bytes:Long,modified:Long,bitmap:Bitmap?,tile:Boolean,onOpen:()->Unit){
+        mime:String,bytes:Long,modified:Long,bitmap:Bitmap?,tile:Boolean,onOpen:()->Unit,
+        fileActions:(()->Unit)?=null){
     var details by remember(name,location,source,modified,bytes){mutableStateOf(false)}
     val title=if(kind=="Folder")name else name.replace('_',' ')
     val visual=kind in setOf("Book","Video","Image")
@@ -97,6 +98,9 @@ internal fun NexusSearchOriginal(name:String,kind:String,source:String,location:
             if(kind!="Folder")Text(listOfNotNull(mime.takeIf{it.isNotBlank()},
                 bytes.takeIf{it>=0}?.let{java.text.NumberFormat.getIntegerInstance().format(it)+" bytes"}).joinToString(" · "))
             if(modified>0)Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(modified)))
+            fileActions?.let{showActions->
+                TextButton(onClick={details=false;showActions()}){Text("File actions")}
+            }
         }},
         confirmButton={TextButton(onClick={details=false;onOpen()}){Text(openLabel)}},
         dismissButton={TextButton(onClick={details=false}){Text("Close")}})
