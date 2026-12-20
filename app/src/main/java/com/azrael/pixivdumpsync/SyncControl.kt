@@ -40,6 +40,20 @@ object SyncControl {
         }
     }
 
+    internal data class DownloadNotice(val state:String,val detail:String)
+
+    /** Downloads can show the same current run as the Pixiv notification
+     * before its first original is saved. This is intentionally view-only. */
+    internal fun downloadNotice(verified:String?):DownloadNotice?{
+        val (shown,_)=noticeFor(verified)
+        if(!shown.running||shown.mode==null||shown.mode==SyncMode.CLOUD)return null
+        return when{
+            shown.stopping->DownloadNotice("HELD","Stopping Pixiv sync safely…")
+            shown.paused->DownloadNotice("PAUSED","Pixiv sync paused")
+            else->DownloadNotice("ACTIVE",shown.message.take(180).ifBlank{"Preparing the selected Pixiv originals"})
+        }
+    }
+
     internal fun stopVisible(address:String,verified:String?):SyncMode? = synchronized(lock){
         if(!active||stopRequested||ticket!=address||!visibleTo(verified,true))return@synchronized null
         val stopped=mode

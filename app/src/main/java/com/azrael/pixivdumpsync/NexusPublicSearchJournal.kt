@@ -237,7 +237,7 @@ internal object NexusPublicSearchJournal {
     }
     /** A retry preserves every previously retained candidate and successful
      * route observation. Latest failure evidence is not replaced by an
-     * earlier optimistic status. Exact selected URL is never synthesized. */
+     * earlier optimistic status. A display alias is not a resolver identity. */
     internal fun mergeResponse(previous:JSONObject?,next:JSONObject):JSONObject {
         if(previous==null)return JSONObject(next.toString())
         check(previous.getString("query")==next.getString("query")&&
@@ -248,8 +248,16 @@ internal object NexusPublicSearchJournal {
             val prior=items[key]
             if(prior==null)items[key]=JSONObject(row.toString())
             else{
-                for(field in listOf("thumbnail","filename","detail","referer"))
+                for(field in listOf("thumbnail","detail"))
                     if(prior.optString(field).isBlank()&&row.optString(field).isNotBlank())prior.put(field,row.getString(field))
+                // The referrer can carry an exact signed selection; absent
+                // is also part of the original request. Never graft one from
+                // another observation, even if its display key matches.
+                if(prior.getString("url")==row.getString("url")&&
+                    prior.optString("referer")==row.optString("referer")&&
+                    prior.optString("kind")==row.optString("kind")&&
+                    prior.optString("filename").isBlank()&&row.optString("filename").isNotBlank())
+                    prior.put("filename",row.getString("filename"))
                 for(field in listOf("creators","sources"))
                     prior.put(field,JSONArray((strings(prior,field)+strings(row,field)).distinct()))
             }

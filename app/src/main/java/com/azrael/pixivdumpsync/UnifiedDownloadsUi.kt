@@ -1648,8 +1648,19 @@ object UnifiedDownloadsUi {
             val sets=DirectTransferIndex(activity).use{it.selections(records)}
             records.map{directEntry(activity,it,sets[it.root])}
         }.orEmpty()
+        val pixivRun=sources.read("Pixiv sync"){
+            val app=activity.applicationContext
+            val owner=SessionStore.verifiedAccount(app)
+            val notice=SyncControl.downloadNotice(owner)?.takeIf{SessionStore.verifiedAccount(app)==owner}
+            listOfNotNull(notice?.let{
+                // A running sync is not an individual original, a byte
+                // count, or permission to restart a download from this view.
+                NexusQueueEntry("pixiv-run","Pixiv","Pixiv sync",it.detail,
+                    it.state,null,0L,-1L,null,null,null,null,"*/*")
+            })
+        }.orEmpty()
         val other=collect(activity,sources).map(::project)
-        return sources.finish((direct+saving+openPlatform+other).distinctBy{it.key}.let(::boundedNexusRows))
+        return sources.finish((direct+saving+openPlatform+pixivRun+other).distinctBy{it.key}.let(::boundedNexusRows))
     }
 
     /** The board and the deep archive resolve identical controls. Even
