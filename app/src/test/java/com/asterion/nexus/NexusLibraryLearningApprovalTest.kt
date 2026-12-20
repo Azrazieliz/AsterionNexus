@@ -118,6 +118,52 @@ class NexusLibraryLearningApprovalTest {
         }
     }
 
+    @Test fun malformedOrUnauthorizedRowDoesNotHideIndependentlyVerifiedApprovals(){
+        val first=manifest(listOf(photo(9)))
+        val second=manifest(listOf(photo(8,bytes=1201)))
+        val secondProof=signature(second)
+        val address=digest(second.wire())
+        val wrongProof=signature(first)
+        var rejected=0
+        val note:()->Unit={rejected++}
+        val independentlyVerified=listOfNotNull(
+            NexusLibraryLearningApproval.chooserRecord(note){
+                Approval.authenticated(second,address,owner.public,wrongProof,now)
+            },
+            NexusLibraryLearningApproval.chooserRecord(note){
+                Manifest.read(second.wire().copyOf(2))
+                error("Truncated receipt was accepted")
+            },
+            NexusLibraryLearningApproval.chooserRecord(note){
+                Approval.authenticated(second,address,owner.public,secondProof,end)
+            },
+            NexusLibraryLearningApproval.chooserRecord(note){
+                Approval.authenticated(second,address,owner.public,secondProof,now)
+            }
+        )
+        val choices=NexusLibraryLearningApproval.SavedChoices(independentlyVerified,rejected)
+        assertEquals(3,choices.unverified)
+        assertEquals(listOf(address),choices.verified.map{it.approvalSha256})
+        assertEquals(address,choices.keepSelection(null))
+        val blocked=digest(first.wire())
+        assertEquals(blocked,choices.keepSelection(blocked))
+        assertTrue(choices.verified.none{it.approvalSha256==blocked})
+    }
+
+    @Test fun unavailableVaultAndCancellationDoNotTurnIntoUnverifiedRecords(){
+        var rejected=0
+        val cancelled=java.util.concurrent.CancellationException("fixture cancelled")
+        val missing=java.io.IOException("fixture vault unavailable")
+        val note:()->Unit={rejected++}
+        assertSame(cancelled,assertThrows(java.util.concurrent.CancellationException::class.java){
+            NexusLibraryLearningApproval.chooserRecord(note){throw cancelled}
+        })
+        assertSame(missing,assertThrows(java.io.IOException::class.java){
+            NexusLibraryLearningApproval.chooserRecord(note){throw missing}
+        })
+        assertEquals(0,rejected)
+    }
+
     @Test fun subsetRetainsDisplayOrderAndNeverAddsUncheckedOrUnseenOriginals() {
         val visible = (11L downTo 8L).map { Preview(photo(it), "Neutral original " + it) }
         val initial = Review(Profile.DRAWING, "", 16, 128L shl 20, "c".repeat(32) + ":7",

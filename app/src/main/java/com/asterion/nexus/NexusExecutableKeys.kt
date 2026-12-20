@@ -39,6 +39,11 @@ internal object NexusExecutableKeys {
         }
         return checkNotNull(store().getCertificate(OPERATOR)).publicKey
     }
+    /** Opening historical approvals must not enroll a new operator if
+     * the original key is absent. Enrollment still belongs to signing. */
+    @Synchronized fun retainedOperator():PublicKey =
+        checkNotNull(store().getCertificate(OPERATOR)){"The original phone operator key is unavailable."}.publicKey
+
     fun sign(bytes: ByteArray): ByteArray {
         operator()
         return Signature.getInstance("SHA256withECDSA").run {

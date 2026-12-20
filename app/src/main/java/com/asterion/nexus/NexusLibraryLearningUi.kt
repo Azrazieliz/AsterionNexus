@@ -94,6 +94,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     var review by remember(profile) { mutableStateOf<NexusLibraryLearningApproval.Review?>(null) }
     var excluded by remember(profile) { mutableStateOf<Set<Long>>(emptySet()) }
     var approvals by remember(profile) { mutableStateOf<List<NexusLibraryLearningApproval.Approval>?>(null) }
+    var unverifiedApprovals by remember(profile) { mutableIntStateOf(0) }
     var selected by rememberSaveable(profile) { mutableStateOf<String?>(null) }
     var signal by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var busyText by remember(profile) { mutableStateOf("") }
@@ -105,7 +106,6 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
     }
     var withdraw by remember(profile) { mutableStateOf<String?>(null) }
     var requestedStart by remember(profile) { mutableStateOf<String?>(null) }
-    var preferApproval by remember(profile) { mutableStateOf<String?>(null) }
     var running by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var runJob by remember(profile) { mutableStateOf<Job?>(null) }
     var runStatus by remember(profile) { mutableStateOf("") }
@@ -153,15 +153,14 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
         val read = CancellationSignal()
         reads[0] = read
         try {
-            val saved = withContext(Dispatchers.IO) {
+            val choices = withContext(Dispatchers.IO) {
                 NexusLibraryLearningApproval.active(app, profile, read)
             }
+            val saved=choices.verified
             approvals = saved
+            unverifiedApprovals=choices.unverified
             loadError = false
-            val preferred = preferApproval ?: selected
-            selected = saved.firstOrNull { it.approvalSha256 == preferred }?.approvalSha256
-                ?: saved.firstOrNull()?.approvalSha256
-            if (saved.any { it.approvalSha256 == preferApproval }) preferApproval = null
+            selected=choices.keepSelection(selected)
             val automatic = requestedStart
             if (automatic != null && saved.none { it.approvalSha256 == automatic }) {
                 requestedStart = null
@@ -332,6 +331,11 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                         TextButton(onClick = { refreshVersion++ }, enabled = idle && resumed) { Text("Refresh") }
                     } else if (approvals == null) {
                         Text("Checking saved approvals…")
+                    } else {
+                        if(unverifiedApprovals>0)
+                            Text("Some saved approvals couldn’t be verified and can’t be used.")
+                        if(selected!=null&&current==null)
+                            Text("The selected approval isn’t available. Choose another verified approval or review new originals.")
                     }
                 }
                 if (checked == null) {
@@ -449,7 +453,6 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                                     !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
                                     throw OperationCanceledException()
                             }
-                            preferApproval = approved.approvalSha256
                             selected = approved.approvalSha256
                             review = null
                             excluded = emptySet()
@@ -486,7 +489,7 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
                                 NexusLibraryLearningApproval.revoke(app, id, CancellationSignal())
                             }
                         }
-                        if (preferApproval == id) preferApproval = null
+                        if(selected==id)selected=null
                         notice = "Library learning approval withdrawn."
                         progress = null
                     }
