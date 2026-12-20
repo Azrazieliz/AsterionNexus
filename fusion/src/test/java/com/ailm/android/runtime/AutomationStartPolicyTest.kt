@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AutomationStartPolicyTest {
+    @Test fun stagingCapacityStopsBeforeImageAccounting() {
+        assertEquals(AutomationStartPolicy.ImageOutcome.INTERRUPTED, AutomationStartPolicy.imageOutcome(
+            mapOf("ok" to false, "status" to AutomationSourcePolicy.STAGING_STORAGE)))
+        assertEquals(AutomationStartPolicy.ImageOutcome.DEFERRED, AutomationStartPolicy.imageOutcome(
+            mapOf("ok" to false, "status" to "retry_required", "automation_skipped" to 1,
+                "source_failure_code" to "permission_denied")))
+    }
+
     @Test fun modelPreparationDoesNotBlockMetadataOrAuthorizeAnalysis() {
         for (decision in AutomationStartPolicy.Decision.entries) {
             assertEquals(decision in setOf(AutomationStartPolicy.Decision.RUN,

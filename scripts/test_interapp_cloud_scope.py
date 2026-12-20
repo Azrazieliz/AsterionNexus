@@ -64,4 +64,31 @@ db.execute("UPDATE remote_originals SET state='VERIFIED',remote_fs_id=11 WHERE a
 assert db.execute(receipt, (original, "A")).fetchone() == (1,)
 db.execute("UPDATE remote_originals SET remote_path='/other/exact.png' WHERE account_scope='A'")
 assert db.execute(receipt, (original, "A")).fetchone() is None
-print("Inter-app receipt migration, restart, exact account and exact destination: passed")
+# Android's special book path may return false without a submitted transfer.
+# The same original locator is not permission to attach another selection.
+staging = routing.split("if(NexusBookOutputPolicy.required(module)!=null)", 1)[1]
+assert staging.index("return NexusDownloadStaging.enqueue") < staging.index("pinRemote(")
+pending = ipc.split("private fun runPending(", 1)[1]
+rejected = pending.split("if(!accepted){", 1)[1].split('db.status(item.id,"QUEUED"', 1)[0]
+assert 'if(db.rejectUnaccepted(item))report(context,item,"ERROR")' in rejected
+assert "continue" in rejected
+rejection = re.search(r'internal fun rejectUnaccepted.*?return writableDatabase.update\("requests",values,\s*"([^"]+)"',
+                      ipc, re.S)[1]
+for job, module, state in [("book", "BOOKS", "PENDING"), ("comic", "COMICS", "RETRY"),
+                           ("unbound-legacy", "BOOKS", "QUEUED")]:
+    db.execute("INSERT INTO requests(id,secret,category,name,sender,last_update,state) VALUES(?,?,?,?,?,?,?)",
+               (job, "sealed", module, "exact", "peer", 9, state))
+db.commit()
+reopened = sqlite3.connect(":memory:")
+db.backup(reopened)
+db.close()
+db = reopened
+reject = "UPDATE requests SET state='ERROR' WHERE " + rejection
+assert db.execute(reject, ("book", "other-peer")).rowcount == 0
+assert db.execute(reject, ("book", "peer")).rowcount == 1
+assert db.execute(reject, ("comic", "peer")).rowcount == 1
+assert db.execute(reject, ("unbound-legacy", "peer")).rowcount == 0
+assert db.execute("SELECT id,state,download_id,cloud_original_id FROM requests "
+                  "WHERE category IN ('BOOKS','COMICS') ORDER BY id").fetchall() == [
+    ("book", "ERROR", 0, None), ("comic", "ERROR", 0, None), ("unbound-legacy", "QUEUED", 0, None)]
+print("Inter-app receipt migration, restart, exact account/destination and admission rejection: passed")

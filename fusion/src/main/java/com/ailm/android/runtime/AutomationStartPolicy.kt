@@ -139,7 +139,7 @@ internal object AutomationStartPolicy {
         val organization = result["organization"] as? Map<*, *>
         val route = organization?.get("status")?.toString()
         return when {
-            result["status"] == "interrupted" -> ImageOutcome.INTERRUPTED
+            result["status"] in setOf("interrupted", AutomationSourcePolicy.STAGING_STORAGE) -> ImageOutcome.INTERRUPTED
             ((result["automation_skipped"] as? Number)?.toInt() ?: 0) > 0 -> ImageOutcome.DEFERRED
             // Decoding may legitimately fail while the original is retained
             // and its Review referral was successfully persisted.

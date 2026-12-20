@@ -22,6 +22,7 @@ internal object AutomationSourcePolicy {
     const val ACCOUNT_DIRECTORY = "cloud_account_directory"
     const val READS = "source_reads"
     const val INTEGRITY = "original_integrity_mismatch"
+    const val STAGING_STORAGE = "insufficient_staging_storage"
     // Keep the donor SAF authority remote in both the SQL keyset and
     // Kotlin transport handling. The slash is part of the authority boundary.
     private val CLOUD_PREFIXES = listOf(

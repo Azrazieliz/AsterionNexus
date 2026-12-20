@@ -247,6 +247,24 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertNotIn("generation", read)
         self.assertIn("WHERE image_id=? AND stage=? AND revision=?", read)
 
+    def test_known_local_staging_pressure_does_not_consume_the_original(self):
+        staging = SOURCE.split("private fun stageAiImageSource(", 1)[1].split(
+            "private fun materializeRemoteImageForAi(", 1)[0]
+        self.assertEqual(staging.count("failed(AutomationSourcePolicy.STAGING_STORAGE)"), 2)
+        self.assertLess(staging.index("if (available > 0"), staging.index("val sourceStream ="))
+        hold = SOURCE.split("if (sourceStage != null &&", 1)[1].split("val sourceReadyAt", 1)[0]
+        self.assertLess(hold.index("if (errorCode == AutomationSourcePolicy.STAGING_STORAGE) return"),
+                        hold.index("commitAutomationResult(generation)"))
+        no_attempt = hold.split("if (errorCode == AutomationSourcePolicy.STAGING_STORAGE) return", 1)[1].split(
+            "// A confirmed network outage", 1)[0]
+        self.assertNotIn("automation_skipped", no_attempt)
+        self.assertNotIn("markAutomationState", no_attempt)
+        worker = WORKER.split("if (outcome == AutomationStartPolicy.ImageOutcome.INTERRUPTED)", 1)[1].split(
+            "processed++", 1)[0]
+        self.assertIn("storageWait && outage.isNotEmpty()) return waitForSource(outage)", worker)
+        self.assertLess(worker.index("return Result.retry()"), worker.index("skipped++"))
+        self.assertNotIn("saveCursor = true", worker)
+
     def test_native_queue_drain_stays_in_the_worker_cancellation_scope(self):
         manager = (RUNTIME / "runtime/ai/LocalAiManager.kt").read_text()
         drain = manager.split("suspend fun awaitAutomationQueueIdle", 1)[1].split("fun resumeQueue", 1)[0]

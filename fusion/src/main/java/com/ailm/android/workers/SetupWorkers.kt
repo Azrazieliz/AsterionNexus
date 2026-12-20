@@ -793,7 +793,12 @@ class LibraryAutomationWorker(
                     if (outcome == AutomationStartPolicy.ImageOutcome.INTERRUPTED) {
                         // An interrupted original has not completed an attempt.
                         // Leave its durable cursor unchanged for recovery.
-                        status("queued", "Analysis interrupted; current original remains pending.", imageId)
+                        val storageWait = result["status"] == AutomationSourcePolicy.STAGING_STORAGE
+                        if (storageWait && outage.isNotEmpty()) return waitForSource(outage)
+                        val message = if (storageWait)
+                            "Waiting for private storage. Free space to retry the same original."
+                        else "Analysis interrupted; current original remains pending."
+                        status("queued", message, imageId)
                         return Result.retry()
                     }
                     when {

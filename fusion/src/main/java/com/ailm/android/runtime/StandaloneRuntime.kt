@@ -2287,6 +2287,13 @@ object StandaloneRuntime {
             // row for retry instead of counting an unwritten failure.
             val errorCode = if (digestMismatch) AutomationSourcePolicy.INTEGRITY
                 else sourceStage.errorCode.ifBlank { "source_staging_failed" }
+            // The existing private-storage check declined to stage the
+            // original. No image was analyzed, so don't publish a per-image
+            // failure or let the caller cross this exact cursor position.
+            if (errorCode == AutomationSourcePolicy.STAGING_STORAGE) return mapOf(
+                "ok" to false, "status" to AutomationSourcePolicy.STAGING_STORAGE,
+                "message" to "Not enough private storage to stage this original. Free space to retry the same file.",
+            )
             // A confirmed network outage says nothing about this artwork.
             // Keep the exact original pending, without inserting a bogus Review
             // decision or altering any prior recognition / approval.
@@ -7997,7 +8004,7 @@ object StandaloneRuntime {
             val reserve = 8L * 1024L * 1024L
             val available = directory.usableSpace
             if (available > 0 && expectedBytes > 0 && expectedBytes > available - reserve)
-                return failed("insufficient_staging_storage")
+                return failed(AutomationSourcePolicy.STAGING_STORAGE)
             val digest = MessageDigest.getInstance("SHA-256")
             val sourceStream = if (parsed.scheme.isNullOrBlank()) {
                 File(sourceUri).inputStream()
@@ -8017,7 +8024,7 @@ object StandaloneRuntime {
                         bytes += n.toLong()
                         if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
                         if (bytes >= nextSpaceCheck) {
-                            if (directory.usableSpace in 1..reserve) return failed("insufficient_staging_storage")
+                            if (directory.usableSpace in 1..reserve) return failed(AutomationSourcePolicy.STAGING_STORAGE)
                             nextSpaceCheck = bytes + 1024L * 1024L
                         }
                         // Hash the same exact bytes already being copied to
