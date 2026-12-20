@@ -59,6 +59,29 @@ class NexusProviderDispatchTest {
         }
     }
 
+    private fun assertExactWatch(whole:String,route:NexusProviderDispatch.Route){
+        assertEquals(route,NexusProviderDispatch.route(whole,"VIDEOS","video",null,false))
+        for(anchor in listOf("#details","#note=highlight%26t=45"))
+            assertEquals(route,NexusProviderDispatch.route(whole+anchor,"VIDEOS","video",null,false))
+        for(fragment in listOf("#t=45,52","#xywh=0,0,9,9&%74=npt:45")){
+            val refused=assertThrows(IllegalArgumentException::class.java){
+                NexusProviderDispatch.route(whole+fragment,"VIDEOS","video",null,false)
+            }
+            assertEquals("Choose the complete video file, not a fragment.",refused.message)
+        }
+    }
+
+    @Test fun exactExtensionlessWebWatchCannotExpandATimedExcerpt(){
+        val generic="https://video.example.org/watch/example?edition=2&sig=redacted%2Bfixture"
+        assertExactWatch(generic,NexusProviderDispatch.Route.WEB_VIDEO)
+        assertEquals(NexusProviderDispatch.Route.WEB_VIDEO,
+            NexusProviderDispatch.route(generic+"&t=30","VIDEOS","video",null,false))
+    }
+
+    @Test fun exactNativeWatchCannotExpandATimedExcerpt(){
+        assertExactWatch("https://www.eporner.com/video-example/Exact-title/",NexusProviderDispatch.Route.NATIVE_VIDEO)
+    }
+
     @Test fun neutralCdnCannotMoveAPicturePublishersCardIntoVideoFlow(){
         val origin="https://www.pixiv.net/artworks/42"
         val file="https://cdn.example.org/item/exact.mp4?edition=2"

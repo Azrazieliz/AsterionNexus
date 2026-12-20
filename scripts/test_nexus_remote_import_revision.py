@@ -11,6 +11,12 @@ fence = re.search(r'writableDatabase.update\("remote_originals",values,\s*"([^"]
 clock = re.search(r',updated_at=(MAX\(updated_at\+1,\?\)) WHERE ', src).group(1)
 
 
+hold = re.search(r'changeLoginState\(scope,1,"([^"]+)"\)', src)[1]
+renew = re.search(r'changeLoginState\(scope,2,"([^"]+)"\)', src)[1]
+retry = "".join(re.findall(r'"([^"]+)"',
+    src.split('return advance("login_recovery=0",', 1)[1].split('shown.accountScope', 1)[0]))
+
+
 class RemoteImportRevisionTest(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
@@ -53,6 +59,42 @@ class RemoteImportRevisionTest(unittest.TestCase):
         self.assertEqual(self.worker("state='SUBMITTED',retry_after=61000", "QUEUED", 1001, 1002), 1)
         self.assertEqual(self.worker("task_id='typed-server-receipt'", "SUBMITTED", 1002, 1003), 1)
         self.assertEqual(self.row(), ("SUBMITTED", 1003, "/wanted", "typed-server-receipt", 0, 61000))
+
+    def test_late_metadata_rejection_uses_exact_renewal_without_a_new_submission(self):
+        handler = src.split("}catch(e:Exception){\n                    if(lease", 1)[1]
+        branch = handler.split('val submittedOrUncertain=job.state=="SUBMITTED"', 1)[0]
+        self.assertIn('e is FgTeraboxClient.MetadataFailure&&e.sessionExpired', branch)
+        self.assertIn('e.operation in setOf("directory listing","file metadata")', branch)
+        self.assertLess(branch.index("!cancelled()&&NduSettings.holdRemoteImports(ctx,lease,e)"), branch.index("break"))
+        self.assertEqual(self.worker("state='SUBMITTED',task_id='accepted',attempts=4,task_page=23", "QUEUED", 1000, 1001), 1)
+        for key, state in [("queued", "QUEUED"), ("paused", "PAUSED"), ("done", "VERIFIED"), ("stopped", "CANCELLED")]:
+            self.db.execute("""INSERT INTO remote_originals
+                (id,account_scope,url_cipher,category,filename,destination,state,created_at,updated_at,retry_after,attempts,task_page)
+                VALUES (?,'selected','inert','ARTWORK','original.webp','/kept',?,1000,1000,55,4,23)""",
+                (key, state))
+        self.assertEqual(self.db.execute(
+            f"UPDATE remote_originals SET login_recovery=1,updated_at={clock} WHERE account_scope=? AND " + hold,
+            (1010, "selected")).rowcount, 2)
+        self.assertEqual(self.worker("state='ERROR',attempts=5", "SUBMITTED", 1001, 1011), 0)
+        self.db.commit()
+        reopened = sqlite3.connect(":memory:")
+        self.addCleanup(reopened.close)
+        self.db.backup(reopened)
+        self.db = reopened
+        self.assertEqual(reopened.execute(
+            f"UPDATE remote_originals SET login_recovery=2,updated_at={clock} WHERE account_scope=? AND " + renew,
+            (1020, "selected")).rowcount, 2)
+        self.assertEqual(self.row(), ("SUBMITTED", 1020, "/kept", "accepted", 2, 55))
+        owner_retry=f"UPDATE remote_originals SET login_recovery=0,updated_at={clock} WHERE "+retry
+        exact=(1030,"selected","same","SUBMITTED","ARTWORK","original.webp","/kept","accepted",1020)
+        self.assertEqual(reopened.execute(owner_retry,exact[:-1]+(1010,)).rowcount,0)
+        self.assertEqual(reopened.execute(owner_retry,exact).rowcount,1)
+        self.assertEqual(self.row(), ("SUBMITTED", 1030, "/kept", "accepted", 0, 55))
+        self.assertEqual(reopened.execute("SELECT id,state,login_recovery,attempts,task_page FROM remote_originals "
+            "WHERE account_scope='selected' ORDER BY id").fetchall(), [
+            ("done","VERIFIED",0,4,23), ("paused","PAUSED",0,4,23), ("queued","QUEUED",2,4,23),
+            ("same","SUBMITTED",0,4,23), ("stopped","CANCELLED",0,4,23)])
+        self.assertEqual(self.row("other"), ("QUEUED", 1000, "/kept", None, 0, 55))
 
     def test_paused_login_requires_fresh_query_only_verification(self):
         self.assertEqual(self.worker("state='SUBMITTED',task_id='accepted'", "QUEUED", 1000, 1001), 1)

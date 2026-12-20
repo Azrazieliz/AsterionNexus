@@ -227,7 +227,7 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIn(".remove(AUTOMATION_SOURCE_WAKE_STREAK_KEY)", control)
         after_dispatch = wait.split("appendCurrentPass(", 1)[1]
         self.assertNotIn("Result.retry()", after_dispatch)
-        self.assertIn("requestContinuationRecovery(generation)", after_dispatch)
+        self.assertIn("requestContinuationRecovery(generation, successor)", after_dispatch)
         self.assertNotIn("registerAutomationWork", wait)
         self.assertNotIn("enqueueUniqueWork", wait)
         exact = ADMISSION.split("private fun enqueueConfirmed(", 1)[1]
@@ -280,6 +280,18 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertIn("storageWait && outage.isNotEmpty()) return waitForSource(outage)", worker)
         self.assertLess(worker.index("return Result.retry()"), worker.index("skipped++"))
         self.assertNotIn("saveCursor = true", worker)
+
+    def test_fast_check_stops_on_exact_successor_without_assuming_missing_work(self):
+        recovery = ADMISSION.split("suspend fun recoverContinuation(", 1)[1].split(
+            "enum class Continuation", 1)[0]
+        self.assertIn("it.id == successor }) return@withAutomationAdmission Outcome.QUEUED", recovery)
+        self.assertIn("live.none { it.id == predecessor }", recovery)
+        self.assertLess(recovery.index("if (live.isNotEmpty())"), recovery.index("restoreLostWorker("))
+        self.assertIn("val current = pending() ?: return@withAutomationAdmission Outcome.SUPERSEDED", recovery)
+        self.assertIn("onRequest(request.id)", ADMISSION)
+        proof = WORKER.split("private fun requestContinuationRecovery(", 1)[1].split("private fun nativeResourcePressure", 1)[0]
+        self.assertIn(".putString(CONTINUATION_PREDECESSOR, id.toString())", proof)
+        self.assertIn("proof.putString(CONTINUATION_SUCCESSOR, successor.toString())", proof)
 
     def test_native_queue_drain_stays_in_the_worker_cancellation_scope(self):
         manager = (RUNTIME / "runtime/ai/LocalAiManager.kt").read_text()

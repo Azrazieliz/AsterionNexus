@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Intent
 import com.ailm.android.MainActivity
 import kotlin.concurrent.thread
+import java.util.UUID
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -19,6 +20,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.Constraints
+import androidx.work.Data
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -302,7 +304,16 @@ class AutomationRecoveryWorker(
             if (LibraryAutomationWorker.CONTINUATION_GENERATION in wakeInput) {
                 val generation = inputData.getLong(LibraryAutomationWorker.CONTINUATION_GENERATION, -1L)
                 if (generation < 0L) return@withContext Result.success()
-                val recovery = AutomationAdmission.recoverContinuation(applicationContext, generation)
+                fun workId(key: String): UUID? {
+                    val raw = wakeInput[key] as? String ?: return null
+                    return runCatching { UUID.fromString(raw) }.getOrNull()?.takeIf { it.toString() == raw }
+                }
+                val predecessor = workId(LibraryAutomationWorker.CONTINUATION_PREDECESSOR)
+                val successor = workId(LibraryAutomationWorker.CONTINUATION_SUCCESSOR)
+                if ((LibraryAutomationWorker.CONTINUATION_PREDECESSOR in wakeInput && predecessor == null) ||
+                    (LibraryAutomationWorker.CONTINUATION_SUCCESSOR in wakeInput &&
+                        (predecessor == null || successor == null || successor == predecessor))) return@withContext Result.success()
+                val recovery = AutomationAdmission.recoverContinuation(applicationContext, generation, predecessor, successor)
                 return@withContext if (recovery == AutomationAdmission.Outcome.ACTIVE) Result.retry() else Result.success()
             }
             if (LibraryAutomationWorker.MODEL_WAKE_GENERATION in wakeInput ||
@@ -575,9 +586,10 @@ class LibraryAutomationWorker(
                 status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason,
                     retryAtMs = sourceRetryAt, wakeDelayMs = delayMillis, wakeStreak = nextStreak)
                 if (isStopped) return Result.retry()
+                var successor: UUID? = null
                 val handoff = runInterruptible(Dispatchers.IO) {
                     AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll, delayMillis,
-                        sourceWaitStreak = nextStreak)
+                        sourceWaitStreak = nextStreak, onRequest = { successor = it })
                 }
                 if (handoff == AutomationAdmission.Continuation.SUPERSEDED || isStopped) return Result.success()
                 val retry = if (handoff == AutomationAdmission.Continuation.CONFIRMED)
@@ -593,7 +605,7 @@ class LibraryAutomationWorker(
                     true
                 }
                 if (current && handoff == AutomationAdmission.Continuation.UNCONFIRMED) {
-                    runCatching { requestContinuationRecovery(generation) }
+                    runCatching { requestContinuationRecovery(generation, successor) }
                         .onFailure { Log.w("AsterionAutomation", "Fast Core source wait recovery deferred.", it) }
                 }
                 // Release the predecessor so an accepted child can run. A
@@ -930,7 +942,8 @@ class LibraryAutomationWorker(
     private fun continuePass(generation: Long, forceAll: Boolean, confirmedMessage: String, total: Int? = null): Result {
         if (isStopped || !StandaloneRuntime.retainAutomationContinuation(generation, total,
                 "Core checkpoint saved; checking Android’s next batch.")) return Result.success()
-        val handoff = AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll)
+        var successor: UUID? = null
+        val handoff = AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll) { successor = it }
         if (handoff == AutomationAdmission.Continuation.SUPERSEDED) return Result.success()
         val message = if (handoff == AutomationAdmission.Continuation.CONFIRMED) confirmedMessage
             else "Android did not confirm the next batch. Core will check again from saved progress."
@@ -944,7 +957,7 @@ class LibraryAutomationWorker(
         if (current && handoff == AutomationAdmission.Continuation.UNCONFIRMED) {
             // Watchdog is still registered if this fast check cannot be
             // persisted. The check never appends or assumes absence.
-            runCatching { requestContinuationRecovery(generation) }
+            runCatching { requestContinuationRecovery(generation, successor) }
                 .onFailure { Log.w("AsterionAutomation", "Fast Core handoff recovery deferred.", it) }
         }
         // This releases the predecessor, not the saved Core pass. RETRY
@@ -952,9 +965,13 @@ class LibraryAutomationWorker(
         return Result.success()
     }
 
-    private fun requestContinuationRecovery(generation: Long) {
+    private fun requestContinuationRecovery(generation: Long, successor: UUID?) {
+        val proof = Data.Builder()
+            .putLong(CONTINUATION_GENERATION, generation)
+            .putString(CONTINUATION_PREDECESSOR, id.toString())
+        if (successor != null) proof.putString(CONTINUATION_SUCCESSOR, successor.toString())
         val recovery = OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
-            .setInputData(workDataOf(CONTINUATION_GENERATION to generation))
+            .setInputData(proof.build())
             .setInitialDelay(1L, java.util.concurrent.TimeUnit.SECONDS)
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10L, java.util.concurrent.TimeUnit.SECONDS)
             .build()
@@ -1123,6 +1140,8 @@ class LibraryAutomationWorker(
             WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
         }
         internal const val CONTINUATION_GENERATION = "core_retained_continuation_generation"
+        internal const val CONTINUATION_PREDECESSOR = "core_retained_continuation_predecessor"
+        internal const val CONTINUATION_SUCCESSOR = "core_retained_continuation_successor"
         internal const val MODEL_WAKE_GENERATION = "core_ready_model_generation"
         internal const val MODEL_WAKE_STAMP = "core_ready_model_wait_stamp"
 

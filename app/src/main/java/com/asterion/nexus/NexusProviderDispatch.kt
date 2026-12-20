@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import com.azrael.pixivdumpsync.*
 import java.net.URI
+import java.net.URLDecoder
 import java.util.Locale
 
 /** Dispatches existing provider adapters rather than introducing a second acquisition engine. */
@@ -18,6 +19,17 @@ internal object NexusProviderDispatch {
             pairs.toMap()["lang"]=="en"&&pairs.toMap()["format"]=="epub"&&
             pairs.toMap()["page"].orEmpty().isNotBlank()
     }
+    private fun wholeWatch(uri:URI,route:Route):Route {
+        // VideoDb removes webpage fragments, so it cannot faithfully queue
+        // a search result that explicitly selected a temporal excerpt.
+        val timed=uri.rawFragment.orEmpty().split('&').any{field->
+            val delimiter=field.indexOf('=')
+            delimiter>0&&URLDecoder.decode(field.substring(0,delimiter),"UTF-8").equals("t",true)
+        }
+        require(!timed){"Choose the complete video file, not a fragment."}
+        return route
+    }
+
     fun route(url:String,area:String,kind:String,filename:String?,queued:Boolean,
               recordedOrigin:String?=null,indexedPublisher:String?=null):Route {
         if(queued)return Route.ALREADY_TRACKED
@@ -60,10 +72,10 @@ internal object NexusProviderDispatch {
         require(!RegistrationMedia.videoArea(actual)||!pictureOrigin&&!RegistrationMedia.pictureResult(url)){
             RegistrationMedia.PICTURE_WEBSITE
         }
-        if(SelectedVideoRouter.isSelectedVideo(actual,url,kind))return Route.NATIVE_VIDEO
+        if(SelectedVideoRouter.isSelectedVideo(actual,url,kind))return wholeWatch(uri,Route.NATIVE_VIDEO)
         if(kind=="video"||actual=="VIDEOS"){
             require(!pictureOrigin&&!RegistrationMedia.pictureOnlyPublisher(url)){RegistrationMedia.PICTURE_WEBSITE}
-            return Route.WEB_VIDEO
+            return wholeWatch(uri,Route.WEB_VIDEO)
         }
         require(actual in ModuleOriginalAgents.MODULES||actual in setOf("KOIKATSU","GALLERY","VIDEO")){"No supported acquisition category"}
         return Route.AUTHORIZED_ITEM

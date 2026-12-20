@@ -102,6 +102,7 @@ internal class NexusOriginalAdmission:ViewModel(){
                     "This item belongs to a picture source. Open its original in Artwork or Cosplay."
                 "No original source selected","Only HTTPS or supported torrent originals",
                 "A valid HTTPS original is required","Invalid video source"->"Select an HTTPS original or a supported torrent."
+                "Choose the complete video file, not a fragment."->"Choose the full video instead of a timed excerpt."
                 "Selected series is unavailable","Selected video is unavailable"->"That selection is unavailable. Refresh the source."
                 else->"Couldn’t confirm submission. Check Downloads before trying again."
             }
