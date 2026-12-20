@@ -106,7 +106,7 @@ internal object NexusCorpusOperations{
             "preparations"->{fields();NexusCorpusSnapshots.preparation(c,p)}
             "cancelPreparation"->{fields("snapshotId");NexusCorpusSnapshots.cancelPreparation(c,p,P.text(b,"snapshotId",64))}
             "original"->{
-                fields("snapshot","assetId","assetRevision","originalSha256","purpose")
+                fields("snapshot","assetId","assetRevision","originalSha256","purpose","observedSource")
                 val l=lease();val source=NexusCorpusSnapshots.sourceById(c,l,P.text(b,"assetId",256))
                 val asset=source.asset
                 NexusCorpusEvidence.checkPinned(c,asset)
@@ -116,21 +116,32 @@ internal object NexusCorpusOperations{
                 val purpose=P.text(b,"purpose",80)
                 P.require(purpose in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(purpose),
                     "PERMISSION","Purpose is outside approved snapshot")
+                val observed=if(b.has("observedSource")){
+                    P.require(p.pkg==c.packageName&&purpose=="library_read"&&source.kind=="terabox",
+                        "PERMISSION","Observed cloud witnesses are limited to the embedded Library")
+                    NexusObservedCloudRead.Witness(b.getJSONObject("observedSource")).also{
+                        NexusCorpusInventory.requireExactCloudRead(c,l,source,it)
+                    }
+                }else null
                 val expires=l.pin.getLong("expiresAtEpochMs")
-                val token=token(l,source.ordinal,purpose,expires)
-                val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus")
+                val token=token(l,source.ordinal,purpose,expires,observed)
+                val builder=Uri.Builder().scheme("content").authority(c.packageName+".corpus")
                     .appendPath("original").appendPath(l.pin.getString("id")).appendPath(source.ordinal.toString())
-                    .appendPath(purpose).appendPath(expires.toString()).appendPath(token).build()
+                    .appendPath(purpose).appendPath(expires.toString())
+                observed?.let{builder.appendPath(it.inventory).appendPath(it.revision)}
+                val uri=builder.appendPath(token).build()
                 val original=JSONObject()
                 for(key in listOf("assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"))
                     original.put(key,asset.get(key))
                 for(key in NexusCorpusEvidence.fields)if(asset.has(key))original.put(key,asset.get(key))
                 original.put("uri",uri.toString()).put("purpose",purpose).put("expiresAtEpochMs",expires)
+                observed?.let{original.put("observedSource",it.json())}
                 JSONObject().put("original",original)
             }
             else->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Operation not implemented by Nexus")
         }
     }
-    fun token(l:NexusCorpusSnapshots.Lease,ordinal:Long,purpose:String,expires:Long)=P.signature(l.state.getString("cursorSecret"),
-        l.pin.getString("id")+":"+l.pin.getString("revision")+":"+ordinal+":"+purpose+":"+expires)
+    fun token(l:NexusCorpusSnapshots.Lease,ordinal:Long,purpose:String,expires:Long,observed:NexusObservedCloudRead.Witness?=null)=
+        P.signature(l.state.getString("cursorSecret"),
+            l.pin.getString("id")+":"+l.pin.getString("revision")+":"+ordinal+":"+purpose+":"+expires+(observed?.suffix()?:""))
 }

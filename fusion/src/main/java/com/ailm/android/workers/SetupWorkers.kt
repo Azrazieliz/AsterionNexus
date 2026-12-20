@@ -1104,20 +1104,25 @@ class LibraryAutomationWorker(
 
         /** Foreground recovery retries only the same durable registrations.
          * Stop/Pause can win while Android is acknowledging the watchdog. */
-        internal fun ensureAutomaticDiscoveryForInitializedRuntime(context: Context) {
+        internal fun ensureAutomaticDiscoveryForInitializedRuntime(context: Context): Boolean {
             val generation = StandaloneRuntime.automationGeneration()
+            fun ownerAllowsRegistration(): Boolean =
+                !StandaloneRuntime.automationPauseRequested() &&
+                    StandaloneRuntime.automationProgress()["automation_status"] !in setOf("pausing", "stopped")
             fun submit(operation: () -> androidx.work.Operation): Boolean {
                 var submitted: androidx.work.Operation? = null
                 if (!StandaloneRuntime.finishAutomationControl(generation) {
-                        val status = StandaloneRuntime.automationProgress()["automation_status"]
-                        if (!StandaloneRuntime.automationPauseRequested() && status !in setOf("pausing", "stopped"))
-                            submitted = operation()
+                        if (ownerAllowsRegistration()) submitted = operation()
                     }) return false
                 val accepted = submitted ?: return false
                 accepted.result.get(5L, java.util.concurrent.TimeUnit.SECONDS)
-                return true
+                var current = false
+                if (!StandaloneRuntime.finishAutomationControl(generation) {
+                        current = ownerAllowsRegistration()
+                    }) return false
+                return current
             }
-            if (submit { enqueueRecovery(context) }) submit { enqueueDiscovery(context) }
+            return submit { enqueueRecovery(context) } && submit { enqueueDiscovery(context) }
         }
 
         private fun enqueueDiscovery(context: Context): androidx.work.Operation {

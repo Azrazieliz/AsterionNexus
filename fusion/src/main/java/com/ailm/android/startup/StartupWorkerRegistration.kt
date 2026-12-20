@@ -12,7 +12,9 @@ internal class StartupWorkerRegistration(
     private val inFlight = AtomicBoolean(false)
     @Volatile private var complete = false
 
-    fun request(register: () -> Unit) {
+    /** False is an owner-deferred or superseded delivery, not a confirmed
+     * Android registration and not a failure to retry behind owner Stop. */
+    fun request(register: () -> Boolean) {
         if (complete || !inFlight.compareAndSet(false, true)) return
         if (complete) {
             inFlight.set(false)
@@ -23,8 +25,7 @@ internal class StartupWorkerRegistration(
                 try {
                     repeat(3) { attempt ->
                         try {
-                            register()
-                            complete = true
+                            if (register()) complete = true
                             return@Runnable
                         } catch (interrupted: InterruptedException) {
                             throw interrupted

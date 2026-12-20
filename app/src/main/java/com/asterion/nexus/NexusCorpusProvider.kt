@@ -77,21 +77,27 @@ class NexusCorpusProvider:ContentProvider(){
         return Bundle().apply{putString("result_json",result.toString())}
     }
     private data class OpenGrant(val lease:NexusCorpusSnapshots.Lease,val source:NexusCorpusSnapshots.Source,
-                                 val expires:Long,val purpose:String,val uid:Int,var evidenceGeneration:Long)
+                                 val expires:Long,val purpose:String,val uid:Int,var evidenceGeneration:Long,
+                                 val observed:NexusObservedCloudRead.Witness?)
     private fun resolve(uri:Uri,uid:Int):OpenGrant{
         val c=app();val path=uri.pathSegments
         P.require(uri.scheme=="content"&&uri.authority==c.packageName+".corpus"&&uri.query==null&&uri.fragment==null&&
-            path.size==6&&path[0]=="original"&&P.uuid.matches(path[1]),"PERMISSION","Invalid original grant URI")
+            path.size in setOf(6,8)&&path[0]=="original"&&P.uuid.matches(path[1]),"PERMISSION","Invalid original grant URI")
         val p=caller(uid);val l=NexusCorpusSnapshots.currentLease(c,p,path[1])
         val ordinal=path[2].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original ordinal")
         val expires=path[4].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original expiry")
+        val observed=if(path.size==8){
+            P.require(p.pkg==c.packageName&&path[3]=="library_read","PERMISSION","Embedded observed Library read required")
+            NexusObservedCloudRead.Witness(path[5],path[6])
+        }else null
         P.require(ordinal>=0&&expires>System.currentTimeMillis()&&expires<=l.pin.getLong("expiresAtEpochMs")&&
             path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(path[3])&&
-            P.equalSecret(path[5],NexusCorpusOperations.token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
+            P.equalSecret(path.last(),NexusCorpusOperations.token(l,ordinal,path[3],expires,observed)),"PERMISSION","Original grant expired or altered")
         val source=NexusCorpusSnapshots.sourceAt(c,l,ordinal)
+        if(observed!=null)P.require(source.kind=="terabox","PERMISSION","Expected the verified TeraBox original")
         val generation=NexusCorpusEvidence.generation()
         NexusCorpusEvidence.checkPinned(c,source.asset)
-        return OpenGrant(l,source,expires,path[3],uid,generation)
+        return OpenGrant(l,source,expires,path[3],uid,generation,observed)
     }
     private fun live(g:OpenGrant):NexusCorpusSnapshots.Lease{
         val current=caller(g.uid)
@@ -139,7 +145,8 @@ class NexusCorpusProvider:ContentProvider(){
     }
     private fun checkCloudBinding(g:OpenGrant,signal:CancellationSignal?):FgTeraboxClient{
         signal?.throwIfCanceled()
-        val c=app();val source=g.source;val scope=live(g).scope
+        val c=app();val source=g.source;val lease=live(g);val scope=lease.scope
+        g.observed?.let{NexusCorpusInventory.requireExactCloudRead(c,lease,source,it)}
         P.require(scope.kind=="terabox"&&scope.account==source.account&&P.inside(scope.root,source.path),
             "PERMISSION","Remote original is outside approved provider root")
         val actualProof=NexusObservedLibrary.retainedCloudProof(c,source.account,source.fsId,source.path,
@@ -151,9 +158,12 @@ class NexusCorpusProvider:ContentProvider(){
                                    pinned:FgCloudRevision.Selection?=null):FgCloudRevision.Selection?{
         val source=g.source
         signal?.throwIfCanceled()
+        val observed=g.observed?.let{NexusCorpusInventory.requireExactCloudRead(app(),live(g),source,it)}
+        P.require(pinned==null||observed==null||observed.suffix()==pinned.suffix(),
+            "STALE","The admitted cloud original clock changed")
         val details=NexusCloudOperations.exactFileDetails(client,source.account,source.path)
         val selected=NexusCloudObservation.retainedRevision(source.path,source.fsId,
-            source.asset.getLong("originalBytes"),source.md5,details,pinned)
+            source.asset.getLong("originalBytes"),source.md5,details,observed?:pinned)
         checkCloudBinding(g,signal)
         return selected
     }

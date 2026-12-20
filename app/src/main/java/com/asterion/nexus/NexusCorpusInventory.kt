@@ -630,6 +630,20 @@ internal object NexusCorpusInventory{
         db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND asset_id=?",arrayOf(i.id,id)).use{
             P.require(it.moveToFirst(),"PERMISSION","Asset is not in this inventory");entry(it)
         }
+    /** Reopen the same READY, byte-verified inventory row, independent of
+     * the client's copy of the metadata. No read, retry, or scan is started. */
+    fun requireExactCloudRead(c:Context,l:NexusCorpusSnapshots.Lease,source:NexusCorpusSnapshots.Source,
+                              witness:NexusObservedCloudRead.Witness):FgCloudRevision.Selection=Journal(c).use{h->
+        val db=h.readableDatabase
+        val i=get(db,witness.inventory)
+        val current=scope(c,l.partner,i)
+        P.require(i.state=="READY"&&i.purpose=="library_read","STALE","Observed original population is no longer ready")
+        val e=entryById(db,i,source.asset.getString("assetId"))
+        val sha=db.rawQuery("SELECT sha FROM verification WHERE inventory_id=? AND ordinal=? AND state='READY'",
+            arrayOf(i.id,e.ordinal.toString())).use{if(it.moveToFirst())it.getString(0)else null}
+        NexusObservedCloudRead.pin(witness,current,l.scope,e,source,sha)
+    }
+
     /** Original reads do not depend on verification or a completed scan.
      * The issued token identifies an observed entry, not a byte digest. */
     data class Observed(val inventoryId:String,val entry:Entry,val scope:NexusCorpusConsent.Scope,val expires:Long)
