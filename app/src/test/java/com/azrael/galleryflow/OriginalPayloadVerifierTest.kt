@@ -3,6 +3,7 @@ package com.azrael.galleryflow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OriginalPayloadVerifierTest {
@@ -36,6 +37,12 @@ class OriginalPayloadVerifierTest {
         OriginalPayloadVerifier.verify(MediaKind.IMAGE,n,file,file.size)
         assertEquals("image/avif",OriginalPayloadVerifier.detectedMime(file,n))
         OriginalPayloadVerifier.verifyArchiveMember(MediaKind.IMAGE,n,n,file,file.size)
+        val androidReceipt=com.azrael.pixivdumpsync.OriginalFileReceipt
+        assertTrue(androidReceipt.inspect("original.avif",file,byteArrayOf(),n).valid)
+        for(suffix in listOf("mp4","m4v","mov","m4a"))
+            assertFalse(androidReceipt.inspect("wrong."+suffix,file,byteArrayOf(),n).valid)
+        val standardMp4="\u0000\u0000\u0000\u0018ftypisom\u0000\u0000\u0000\u0000isommp42".toByteArray()
+        assertTrue(androidReceipt.inspect("original.mp4",standardMp4,byteArrayOf(),4096L).valid)
         assertFalse(OriginalPayloadVerifier.avif(file,40,n))
         val unaligned=file.copyOf().apply{
             "navifzzz".toByteArray().copyInto(this,16)
@@ -53,6 +60,7 @@ class OriginalPayloadVerifierTest {
         assertThrows(AdapterException::class.java){
             OriginalPayloadVerifier.verify(MediaKind.VIDEO,n,malformedMajor,malformedMajor.size)
         }
+        assertFalse(androidReceipt.inspect("wrong.mp4",malformedMajor,byteArrayOf(),n).valid)
     }
 
     @Test fun acceptsExtensionlessPublisherMp4AndZip(){

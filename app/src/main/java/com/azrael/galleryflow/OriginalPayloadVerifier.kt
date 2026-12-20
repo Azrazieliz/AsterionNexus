@@ -31,17 +31,22 @@ internal object OriginalPayloadVerifier {
         return (16..(end-4) step 4).any(::brand)
     }
 
+    /** ftyp alone describes a container, not whether it is an image or
+     * playable multimedia. Keep known AVIF out of the provisional MP4 path. */
+    internal fun bmffSignature(data:ByteArray,available:Int,total:Long):String?{
+        val n=minOf(data.size,available)
+        if(n<12||ascii(data,4,4)!="ftyp")return null
+        if(avif(data,n,total))return "avif"
+        return if(ascii(data,8,4) in setOf("avif","avis"))null else "mp4"
+    }
+
     private fun signature(data:ByteArray,n:Int,total:Long):String? {
         if(starts(data,n,0xff,0xd8,0xff))return "jpeg"
         if(starts(data,n,0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a))return "png"
         if(n>=6 && ascii(data,0,6) in setOf("GIF87a","GIF89a"))return "gif"
         if(n>=12 && ascii(data,0,4)=="RIFF" &&
             ascii(data,8,4)=="WEBP")return "webp"
-        if(n>=12 && ascii(data,4,4)=="ftyp"){
-            if(avif(data,n,total))return "avif"
-            if(ascii(data,8,4) in setOf("avif","avis"))return null
-            return "mp4"
-        }
+        if(n>=12 && ascii(data,4,4)=="ftyp")return bmffSignature(data,n,total)
         if(starts(data,n,0x1a,0x45,0xdf,0xa3))return "webm"
         if(n>=4 && ascii(data,0,3)=="FLV")return "flv"
         if(starts(data,n,0x50,0x4b,0x03,0x04) ||
