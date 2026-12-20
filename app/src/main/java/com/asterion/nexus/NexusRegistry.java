@@ -1380,6 +1380,22 @@ public final class NexusRegistry {
             return c.moveToFirst()?new GalleryRoute(c):null;
         }finally{helper.close();}
     }
+    Set<Long> publicationDownloadLocations(String sha,String category,String upload,String name,String destination,
+                                           Long editionLocation){
+        ArrayList<String> args=new ArrayList<>(List.of(sha,category,upload,name,destination));
+        String edition="";
+        if(editionLocation!=null){edition=" AND l.id=?";args.add(editionLocation.toString());}
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id FROM locations l JOIN gallery_routes r ON r.origin_key=l.origin_key "+
+            "AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
+            "WHERE l.sha256=? AND r.category=? AND r.account_scope=? AND l.display_name=? AND r.destination=?"+
+            edition+" ORDER BY l.id LIMIT 65",args.toArray(new String[0]))){
+            Set<Long> locations=new HashSet<>();
+            while(c.moveToNext())locations.add(c.getLong(0));
+            return locations.size()>64?Set.of():Set.copyOf(locations);
+        }finally{helper.close();}
+    }
     /** A digest alone cannot identify whose permission a queued upload
      * uses. Stream only the matching source routes, not the whole catalogue. */
     public String firstGalleryOwner(String sha,String category,String scope,String name,

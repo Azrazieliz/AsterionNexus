@@ -24,7 +24,10 @@ import kotlinx.coroutines.*
 internal class NexusOriginalAdmission:ViewModel(){
     enum class Surface{Home,Search,Suggestions,Catalogue}
     data class Result(val detail:String,val cloud:Boolean=false)
-    data class Notice(val surface:Surface,val title:String,val result:Result?=null,val searchId:String?=null){
+    data class Notice(val surface:Surface,val title:String,val result:Result?=null,val searchId:String?=null,
+                      private val attempt:Any=Any()){
+        // Identity is kept by copy(result=...). A visually identical later
+        // failure must not inherit a previous download-account confirmation.
         fun belongsTo(target:Surface,session:String?)=surface==target&&searchId==session
     }
     private var current by mutableStateOf<Notice?>(null)
@@ -137,17 +140,26 @@ internal fun NexusOriginalNotice(admission:NexusOriginalAdmission,surface:NexusO
         return
     }
     val result=notice.result
+    // Repair the publication binding from this card without dropping the
+    // search/category or triggering another submission. Browsing access
+    // alone does not select an upload account.
+    var repairingAccount by remember(notice){mutableStateOf(false)}
+    var accountChecked by remember(notice){mutableStateOf(false)}
+    if(repairingAccount)NexusDownloadAccess(dismiss={repairingAccount=false},ready={
+        repairingAccount=false;accountChecked=true
+    })
     Row(Modifier.fillMaxWidth().padding(start=10.dp,end=4.dp,top=3.dp,bottom=3.dp),
         verticalAlignment=Alignment.CenterVertically){
         Column(Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite}){
             if(notice.surface==surface)Text(notice.title,color=NexusVisual.silver,fontSize=12.sp,
                 maxLines=1,overflow=TextOverflow.Ellipsis)
-            Text(result?.detail?:"Resolving selected original…",color=NexusVisual.text,fontSize=12.sp)
+            Text(if(accountChecked)"Download account verified. Check Downloads before selecting again."
+                else result?.detail?:"Resolving selected original…",color=NexusVisual.text,fontSize=12.sp)
         }
         if(result!=null){
-            if(onRoute!=null)Column{
-                TextButton(onClick={onRoute("Transfers")}){Text("Downloads")}
-                if(result.cloud)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect")}
+            Column{
+                if(onRoute!=null)TextButton(onClick={onRoute("Transfers")}){Text("Downloads")}
+                if(result.cloud)TextButton(onClick={repairingAccount=true}){Text("Download account")}
             }
             NexusFloatingAction("Close","Close submission message"){admission.close(notice)}
         }
