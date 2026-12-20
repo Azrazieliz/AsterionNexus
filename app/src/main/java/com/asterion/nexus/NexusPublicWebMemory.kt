@@ -11,6 +11,32 @@ internal data class NexusPublicWebAction(
     fun matches(draft:String,mode:Int,currentGeneration:Int)=
         mode==8&&generation==currentGeneration&&draft.trim()==query
 
+    companion object{
+        private val previewPart=Regex("""(?i)(?:^|[/_.-])(?:thumb(?:nail)?s?|previews?|posters?|samples?)(?:[/_.-]|$)""")
+        private val transforms=setOf("w","h","width","height","resize","crop","thumbnail","thumb","fit")
+        /** Explicit action on the organic link itself, never a search thumbnail
+         * or signed/derived substitute. Existing acquisition owns byte checks,
+         * account binding, destination, idempotency and publication. */
+        fun linkedFile(row:NexusUnifiedEntry):NexusUnifiedEntry?{
+            val url=row.web?:return null
+            if(row.area!="WEB"||row.kind!="public_web"||KeywordSources.generalPublisherUrl(url)!=url||
+                !AsterionSearchHub.stablePublicLink(url)||
+                !com.azrael.pixivdumpsync.TeraBoxRemoteOriginals.verifiedPublicFileLink(url))return null
+            val uri=java.net.URI(url)
+            val name=runCatching{com.azrael.pixivdumpsync.TeraBoxRemoteOriginals.safeName(url)}.getOrNull()?:return null
+            if(previewPart.containsMatchIn(uri.path)||uri.query.orEmpty().split('&',';').any{
+                    it.substringBefore('=').lowercase(java.util.Locale.ROOT) in transforms})return null
+            val (area,kind)=when(name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT)){
+                "jpg","jpeg","png","webp","avif","gif"->"ARTWORK" to "image"
+                "mp4","m4v","mov","mkv","webm"->"VIDEOS" to "video"
+                else->return null
+            }
+            if(!com.azrael.pixivdumpsync.RegistrationMedia.mayUseModule(url,area))return null
+            return NexusUnifiedEntry(row.title,row.detail,row.source,web=url,filename=name,
+                area=area,kind=kind,sources=row.sources)
+        }
+    }
+
     fun after(page:KeywordSources.GeneralWebPage):NexusPublicWebAction? {
         val next=page.nextFirst
         return when{

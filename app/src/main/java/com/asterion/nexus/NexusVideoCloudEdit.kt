@@ -14,12 +14,12 @@ object NexusVideoCloudEdit{
         a,listOf(NexusFileOpen.PlaybackItem(uri,mime,title,uri.toString())),false)
 
     fun openAssembly(a:Activity,selected:List<NexusFileOpen.PlaybackItem>)=openAssembly(a,selected,emptyList())
-    internal fun openAssembly(a:Activity,selected:List<NexusFileOpen.PlaybackItem>,locations:List<String>){
+    internal fun openAssembly(a:Activity,selected:List<NexusFileOpen.PlaybackItem>,locations:List<String>,stillSelected:()->Boolean={true}){
         require(locations.isEmpty()||locations.size==selected.size)
-        if(selected.size>=2)open(a,selected,true,locations.toList())
+        if(selected.size>=2&&stillSelected())open(a,selected,true,locations.toList(),stillSelected)
     }
 
-    private fun open(a:Activity,files:List<NexusFileOpen.PlaybackItem>,assemble:Boolean,locations:List<String> = emptyList()){
+    private fun open(a:Activity,files:List<NexusFileOpen.PlaybackItem>,assemble:Boolean,locations:List<String> = emptyList(),stillSelected:()->Boolean={true}){
         val selection=runCatching{
             files.map{item->
                 require(item.mime().startsWith("video/"))
@@ -40,7 +40,7 @@ object NexusVideoCloudEdit{
             return
         }
         chooseOrder(a,selection.map{it.name()},locations){indices,title,export->
-            NexusVideoEditActivity.openCloud(a,indices.map{selection[it]},title,true,export)
+            NexusVideoEditActivity.openCloud(a,indices.map{selection[it]},title,true,export,stillSelected)
         }
     }
 

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 const src = (file) => readFileSync(new URL("../app/src/main/java/com/asterion/nexus/" + file + ".kt", import.meta.url), "utf8");
 
-function check(playback, result, editorial, director, assert) {
+function check(playback, result, editorial, director, consent, assert) {
     // All remembers, coroutine scopes, audio focus and CancellationSignals must be below
     // the replaceable group. Merely restarting frame decoding leaves old audio/bitmaps.
     const scope = playback.indexOf("key(pin,plan,shot,draft?.receipt,repeatCut?.edit,repeatCut?.sha,expectedSaved)");
@@ -18,8 +18,9 @@ function check(playback, result, editorial, director, assert) {
     assert(reopen >= 0 && identity > reopen && identity < decode, "check the selected output before decoding or playing it");
     assert(result.includes("AnimationPlayback(binding,plan,0,true,expectedSaved=f)"), "Saved results must carry the selected artifact");
     assert(editorial.includes("expectedSaved=artifact,onVerifiedShot="), "Cut review must carry the selected artifact");
+    assert(consent.includes('AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy, expectedSaved = result.saved)'), "Control preview must be the exact result shown for consent");
     assert(director.includes("AnimationPlayback(pin,takeDigest,selected,idle,"), "Director must pass the selected cut");
 }
 
-check(src("NexusAnimationPlayback"), src("NexusResultPreview"), src("NexusAnimationEditorial"), src("NexusAnimationSequenceActivity"), assert);
+check(src("NexusAnimationPlayback"), src("NexusResultPreview"), src("NexusAnimationEditorial"), src("NexusAnimationSequenceActivity"), src("NexusControlLibraryConsentActivity"), assert);
 console.log("E04 selected-shot and exact saved-result playback wiring passes (not phone acceptance).");
