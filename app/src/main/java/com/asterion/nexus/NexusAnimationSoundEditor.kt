@@ -138,15 +138,17 @@ private enum class AnimationDocument(val type:String,val suffix:String){
 /** Only an explicit owner-selected, empty destination gets a copy. No Control
  * grant is involved. The editable JSON references exact sources, never the
  * source recordings, generated text, raw file paths or Keystore material. */
-@Composable internal fun AnimationExport(pin:NexusPrivateReviewSource.Binding,plan:String,movie:Boolean,enabled:Boolean){
+@Composable internal fun AnimationExport(pin:NexusPrivateReviewSource.Binding,plan:String,movie:Boolean,enabled:Boolean,
+                                            expectedSelection:NexusDirectorResultOpen.Selection?=null){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    var request by rememberSaveable(pin.sha,plan){mutableStateOf<String?>(null)}
+    val requestScope=pin.sha+":"+plan+":"+(expectedSelection?.identity(app)?:"")+":"
+    var request by rememberSaveable(requestScope){mutableStateOf<String?>(null)}
     var job by remember{mutableStateOf<CancellationSignal?>(null)}
     var message by remember{mutableStateOf("")}
     DisposableEffect(Unit){onDispose{job?.cancel()}}
     val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){response->
-        val selected=AnimationDocument.values().singleOrNull{request==pin.sha+":"+plan+":"+it.name}
+        val selected=AnimationDocument.values().singleOrNull{request==requestScope+it.name}
         request=null
         val uri=response.data?.data
         if(response.resultCode==Activity.RESULT_OK&&uri!=null&&selected!=null){
@@ -159,6 +161,7 @@ private enum class AnimationDocument(val type:String,val suffix:String){
                         require(NexusNativeOutputGrant.admitted(response.data?.flags?:0,flags,
                             NexusNativeOutputGrant.identity(app,uri),emptyList())){"Choose a new readable and writable document"}
                         val saved=NexusIntegratedResults.sequence(app,pin,plan)
+                        expectedSelection?.requireExact(saved)
                         val base=NexusAnimationTakes.base(app,pin)
                         NexusIntegratedResults.verify(saved.file,saved.saved,signal)
                         fun copy(file:File,sha:String)=NexusNativeOutputGrant.export(app,file,file.length(),sha,uri,signal){step->
@@ -207,7 +210,7 @@ private enum class AnimationDocument(val type:String,val suffix:String){
         }
     }
     fun export(document:AnimationDocument){
-        request=pin.sha+":"+plan+":"+document.name
+        request=requestScope+document.name
         try{
             destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)

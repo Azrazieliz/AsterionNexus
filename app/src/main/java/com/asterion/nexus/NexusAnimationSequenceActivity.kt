@@ -74,8 +74,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         }}
     }
 
-    private fun openSignedResult(pin:NexusPrivateReviewSource.Binding,project:String,plan:String){
-        startActivity(NexusDirectorResultOpen.Target(pin,project,plan).intent(this))
+    private fun openSignedResult(target:NexusDirectorResultOpen.Target){
+        startActivity(target.intent(this))
     }
 
     /** This surface can run the exact previously approved plan; it cannot
@@ -162,6 +162,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         var more by remember{mutableStateOf(false)}
         var damaged by remember{mutableIntStateOf(0)}
         var savedState by remember{mutableStateOf(TakeState.PLAN)}
+        var openedSelection by remember(pin,project){mutableStateOf<NexusDirectorResultOpen.Selection?>(null)}
         val ready by remember{derivedStateOf{savedState.locked}}
         var launched by remember{mutableStateOf(false)}
         var history by remember{mutableStateOf(emptyList<NexusAnimationTakes.Saved>())}
@@ -183,12 +184,14 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val global=idle&&target==null
         fun update(next:E04Shot){take=take.copy(shots=take.shots.map{if(it.id==next.id)next else it})}
         suspend fun load(key:String,focus:String?=null){
-            val (saved,state)=withContext(Dispatchers.IO){
+            val (saved,state,selection)=withContext(Dispatchers.IO){
                 val base=store.base(account,pin)
                 val plan=store.read(base,key)
                 require(plan.project==project){"This plan belongs to another project."}
-                plan to store.state(account,pin,base,key)
+                val exact=NexusDirectorResultOpen.restore(account,intent,pin,project,key)
+                Triple(plan,store.state(account,pin,base,key),exact)
             }
+            openedSelection=selection
             val lock=if(state.locked)null else saved.reviseOnly
             // A diagnostic may suggest a cut, never release a protected edit.
             val index=saved.shots.indexOfFirst{it.id==(lock?:focus)}.coerceAtLeast(0)
@@ -315,8 +318,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 }
                 if(savedState==TakeState.RETAINED&&original==takeDigest){
                     key(pin.sha,takeDigest){
-                        AnimationPlayback(pin,takeDigest,selected,idle,soundExpected=take.cues.isNotEmpty())
-                        AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle)
+                        AnimationPlayback(pin,takeDigest,selected,idle,soundExpected=take.cues.isNotEmpty(),
+                            expectedSelection=openedSelection.takeIf{intent.getStringExtra("plan")==takeDigest})
+                        AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle,
+                            openedSelection.takeIf{intent.getStringExtra("plan")==takeDigest})
                         if(permit==null&&take.brief==null&&shot.frames>=3)key(pin,original,shot.id){
                             AnimationLoopEditor(pin,checkNotNull(original),shot,selected,take.fps,idle)
                         }

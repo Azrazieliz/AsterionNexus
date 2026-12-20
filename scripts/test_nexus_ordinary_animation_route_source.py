@@ -45,7 +45,7 @@ assert 'putExtra(NexusMeasuredProduction.EXTRA,route.certificate)' in surface
 assert 'text="Direct or revise a sequence"' in surface
 assert 'OutlinedTextField(shot.instruction' in director
 assert 'NexusAnimationSequence.run(account,pin,edit,signal,decision,permit,preview' in director
-assert 'AnimationPlayback(pin,takeDigest,selected,idle,soundExpected=take.cues.isNotEmpty())' in director
+assert 'AnimationPlayback(pin,takeDigest,selected,idle,soundExpected=take.cues.isNotEmpty(),' in director
 assert 'NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),result,signal)' in playback
 assert '"K06"->"motion.condition"' in motion
 assert 'body.get("authorization")=="prepare-private-plan-only"' in brief
