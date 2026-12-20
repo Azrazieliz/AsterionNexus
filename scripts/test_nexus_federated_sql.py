@@ -183,6 +183,28 @@ class FederatedSqlTest(unittest.TestCase):
                 rows=db.execute(sql,args).fetchall()
                 self.assertEqual([(path,identity)],[(r[0],r[10]) for r in rows])
 
+    def test_one_cjk_word_in_private_book_uses_index_and_exact_saved_location(self):
+        with self.population() as db:
+            body_sha = self.samples[1][1]
+            title_sha = self.samples[3][1]
+            db.execute("INSERT INTO registry.locations VALUES(?,?,?)", (990, body_sha, "Chosen original.txt"))
+            db.execute("UPDATE books SET source_location=990 WHERE sha=?", (body_sha,))
+            db.execute("UPDATE book_text SET body='庭に猫がいる' WHERE docid=2")
+            db.execute("UPDATE books SET mime='application/epub+zip' WHERE sha=?", (title_sha,))
+            db.execute("UPDATE chapters SET title='猫の町', declared_title=1 WHERE rowid=4")
+            db.execute("UPDATE chapters SET title='猫', declared_title=0 WHERE rowid=5")
+            # Include a stale posting and a synthetic section label. The
+            # production literal evidence checks must still reject both.
+            for rowid in (2, 3, 4, 5):
+                db.execute("UPDATE chapters SET cjk_ready=1,cjk_full=1 WHERE rowid=?", (rowid,))
+                db.execute("INSERT INTO book_cjk(docid,terms) VALUES(?, 'c732b')", (rowid,))
+            rows = []
+            for offset in range(3):
+                sql,*args = self.query("book", phrase="猫", offset=offset, limit=1)
+                rows += db.execute(sql,args).fetchall()
+            self.assertEqual([(title_sha, "猫の町", 4), (body_sha, "庭に猫がいる", 990)],
+                             [(row[0], row[3], row[5]) for row in rows])
+
     def test_unicode_literal_and_partitioned_words_match_old_indexes_without_reindex(self):
         # lookup / needle columns deliberately retain their old values.
         with self.population() as db:

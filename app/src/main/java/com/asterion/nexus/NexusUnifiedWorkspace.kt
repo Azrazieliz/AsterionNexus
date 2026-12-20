@@ -528,7 +528,7 @@ private fun NexusPrivateSearch(
     }
     fun submit(){
         val query=draft.trim()
-        invalid=query.length !in 2..180
+        invalid=query.length !in 2..180&&!NexusCjkTerms.singleLibraryLetter(query)
         if(invalid)return
         focus.clearFocus()
         submitted=query;request++
@@ -568,7 +568,7 @@ private fun NexusPrivateSearch(
             trailingIcon={NexusFloatingAction("Search","Search Library"){submit()}})
         if(submitted.isBlank()){
             NexusPrivateSearchSources(searchGroup,searchScope,::chooseSource)
-            if(invalid)Text("Enter 2–180 characters",modifier=Modifier.padding(10.dp),color=C_MUTED)
+            if(invalid)Text("Enter 2–180 characters, or one Chinese, Japanese, or Korean character",modifier=Modifier.padding(10.dp),color=C_MUTED)
         }else Box(Modifier.weight(1f).fillMaxWidth()){
             panels.SaveableStateProvider("text"){
                 key(submitted,request){
