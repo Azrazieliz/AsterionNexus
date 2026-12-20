@@ -75,11 +75,25 @@ internal object NexusLibraryLearningExecution {
         return active
     }
 
+    internal fun checkEnrollment(request:JSONObject,id:String,profile:String,binding:String,
+                                 maximum:Long,expected:List<String>){
+        val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+        val rights=request.getJSONObject("authority")
+        val roots=rights.getJSONArray("originals")
+        require(request.getString("schema")==NexusCreatorSpans.SCHEMA&&request.getString("job")==id&&
+            request.getString("profile")==profile&&source.getString("approvalBinding")==binding&&
+            rights.get("learningAllowed")==true&&rights.get("sealedTruth")==false&&rights.getString("partition")=="construction"&&
+            NexusCreatorSpans.maximum(request)==maximum&&roots.length()==expected.size&&
+            expected.indices.all { roots.getString(it)==expected[it] }){"The retained Library enrollment changed its exact approval."}
+    }
+
     /** Do not use the advisory native result: verify exact signed, committed lineage. */
     private fun checkpoint(c: Context, approval: NexusLibraryLearningApproval.Approval,
                            id: String, binding: String, signal: CancellationSignal): Checkpoint? {
-        val row = NexusCreatorTraining.committedLibraryComponent(c, id, signal) ?: return null
         val expected = approval.sources.map { it.sha256 }
+        val row = NexusCreatorTraining.committedLibraryComponent(c, id, signal) { request->
+            checkEnrollment(request,id,approval.profile,binding,approval.batchStorageBytes(0),expected)
+        } ?: return null
         val roots = row.getJSONArray("originalDigests")
         val steps = row.getInt("steps")
         val step = row.getInt("step")
@@ -99,10 +113,11 @@ internal object NexusLibraryLearningExecution {
     fun status(c: Context, approvalSha256: String, signal: CancellationSignal): Checkpoint? {
         val active = scope(c, approvalSha256, signal)
         val (id, binding) = identity(active.profile, approvalSha256)
-        val draft = java.io.File(c.noBackupFilesDir.canonicalFile, "nexus-creator-drafts/$id")
-        require(draft.canonicalFile == draft)
         return NexusIntegratedExecutables.learningLease(c, active.profile) {
-            if (!draft.exists()) return@learningLease null
+            if (!NexusCreatorTraining.libraryComponentPresent(c,id,signal)) {
+                scope(c, approvalSha256, signal)
+                return@learningLease null
+            }
             NexusCreatorDrafts(c, id).exclusive {
                 val result = checkpoint(c, active, id, binding, signal)
                 scope(c, approvalSha256, signal)

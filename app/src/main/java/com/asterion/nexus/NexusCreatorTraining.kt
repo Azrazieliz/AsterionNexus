@@ -1507,28 +1507,59 @@ internal object NexusCreatorTraining {
         return NexusCreatorSequence.check(bytes, id, profile, binding, digest, summary.getString("requestSha256"), prompt)
     }
 
-    /** Caller holds the exact job's write lock and has re-read all originals. */
+    /** The scheduler/draft lock directory is disposable. Only the exact
+     * numerical journal and its existing device witnesses can describe
+     * whether this approval has ever enrolled. This never enrolls a key. */
+    internal fun libraryJournalPresent(base:File,id:String,checkActive:()->Unit,
+                                       witnessed:(Int)->Boolean):Boolean {
+        require(p.uuid.matches(id) && base.canonicalFile == base)
+        val root=File(base,"nexus-creator-components")
+        val dir=File(root,id)
+        require(root.canonicalFile==root && dir.canonicalFile==dir)
+        checkActive()
+        val path=dir.toPath()
+        val noFollow=java.nio.file.LinkOption.NOFOLLOW_LINKS
+        if(java.nio.file.Files.isDirectory(path,noFollow))return true
+        check(java.nio.file.Files.notExists(path,noFollow)){"The exact Library learning journal is unavailable"}
+        for(step in 0..STEPS step SLICE){
+            checkActive()
+            check(!witnessed(step)){"The selected Library checkpoint is missing from this device"}
+        }
+        checkActive()
+        return false
+    }
+
+    internal fun libraryComponentPresent(c:Context,id:String,signal:CancellationSignal):Boolean {
+        val existingKeys by lazy { store() }
+        return libraryJournalPresent(c.noBackupFilesDir.canonicalFile,id,signal::throwIfCanceled){
+            existingKeys.containsAlias(KEY+"."+id+"."+it)
+        }
+    }
 
     /** Committed heads only; staged output and bare initial weights never count.
      * Caller holds this exact draft's lock. Reading cannot enroll or train. */
-    internal fun committedLibraryComponent(c: Context, id: String, signal: CancellationSignal): JSONObject? {
+    internal fun committedLibraryComponent(c: Context, id: String, signal: CancellationSignal,
+                                           checkEnrollment:(JSONObject)->Unit): JSONObject? {
         check(availableLibraryComponent())
-        require(p.uuid.matches(id))
-        val root = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
-        val dir = File(root, id)
-        require(root.canonicalFile == root && dir.canonicalFile == dir)
-        if (!dir.exists()) return null
-        require(dir.isDirectory)
-        signal.throwIfCanceled()
+        if (!libraryComponentPresent(c,id,signal)) return null
         val journal = Journal(c, id, signal = signal)
-        val step = journal.head() ?: return null
-        if (step == 0) return null
-        NexusNativeHost.initialize(c)
+        val step = journal.head()
+        if (step == null) {
+            // A crash before witness zero may leave a signed request. Its
+            // exact private spans still have to be readable; never repair or
+            // reinterpret this as a fresh scope while displaying status.
+            journal.staged(0)?.let{staged->
+                val request=staged.json()
+                checkEnrollment(request)
+                NexusCreatorSpans(journal.spans).recheck(request,signal::throwIfCanceled)
+            }
+            return null
+        }
+        if (step > 0) NexusNativeHost.initialize(c)
         val checked = open(journal, step, id)
-        val approval = checked.request.json()
-        require(approval.getString("schema") == NexusCreatorSpans.SCHEMA)
+        checkEnrollment(checked.request.json())
         signal.throwIfCanceled()
-        return checkNotNull(checked.summary)
+        return if(step==0)null else checkNotNull(checked.summary)
     }
 
     /** At most one authenticated native slice. No legacy in-memory fallback. */
