@@ -261,6 +261,13 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
         environment("ASTERION_PREPARED_RUNTIME_PROFILE", preparedRuntimeProfile)
         commandLine(providers.environmentVariable("ASTERION_PYTHON").orElse("python3").get(),
             verifier.asFile, "admit", root.asFile, preparedNativeRuntime, asterionSdk.get().asFile)
+    } else if (nativeRuntimeHost in setOf("ndk", "ndk-arm64")) {
+        // Never allow Gradle's path/mtime cache to skip native input and artifact admission.
+        val stage = root.file("scripts/run_nexus_native_stage.py")
+        inputs.file(stage)
+        outputs.upToDateWhen { false }
+        commandLine(providers.environmentVariable("ASTERION_PYTHON").orElse("python3").get(),
+            stage.asFile, root.asFile, asterionSdk.get().asFile)
     } else {
         commandLine("bash", script.asFile, asterionSdk.get().asFile)
     }
