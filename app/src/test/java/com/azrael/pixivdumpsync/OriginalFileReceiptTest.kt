@@ -5,6 +5,19 @@ import org.junit.Test
 
 /** DownloadManager transport success is not proof of an original file. */
 class OriginalFileReceiptTest {
+    @Test fun exactAvifMayBeDeclaredInALaterCompatibleBrand(){
+        val data=java.util.Base64.getDecoder().decode(
+            "AAAAIGZ0eXBtaWYxAAAAAG1pYWZNQTFCbWlmMWF2aWYAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAKgAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAEAAAAAwAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAMm1kYXQSAAoJGAz+2iAhoNCAMhsUx4eGZQIIIJ5QAAAAOtxBfmJOWlWfqLJCkQY=")
+        fun receipt(head:ByteArray)=OriginalFileReceipt.inspect("原画.avif",head,byteArrayOf(),data.size.toLong())
+        assertTrue(receipt(data).valid)
+        assertEquals(317L,receipt(data).bytes)
+        assertFalse(receipt(data.copyOf(30)).valid)
+        assertFalse(receipt(data.copyOf().apply{this[3]=28}).valid)
+        assertFalse(receipt(data.copyOf().apply{this[3]=31}).valid)
+        assertFalse(receipt(data.copyOf().also{"ZavifZZZ".toByteArray(Charsets.US_ASCII).copyInto(it,24)}).valid)
+        assertFalse(receipt(data.copyOf().also{"mp41".toByteArray(Charsets.US_ASCII).copyInto(it,28)}).valid)
+    }
+
     @Test fun interruptedComicInspectionReopensTheSameSavedArchive(){
         val artwork=java.util.Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQmGAAAAGcANmP2yD7AAAAAElFTkSuQmCC")

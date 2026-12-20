@@ -29,6 +29,10 @@ internal object NexusIntegratedResults {
                      val bytes:Long,val sha:String,val created:Long,
                      val project:String?=null,val namespace:String="",val revision:String="",val producer:String=""){
         val locator:String get()=id+"/"+file
+        fun writingReaderBinding():NexusGeneratedWritingBinding{
+            require(profile=="E07"&&mime=="text/plain"&&file.endsWith(".txt"))
+            return NexusGeneratedWritingBinding(locator,producer,revision,sha,bytes)
+        }
     }
     private fun root(c:Context)=File(c.filesDir.canonicalFile,"nexus-generated-content").also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))

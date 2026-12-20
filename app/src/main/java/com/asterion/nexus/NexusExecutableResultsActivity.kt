@@ -137,6 +137,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     0,-1L,null,{request.isActive&&canOpenRetained()},finished)
                             }
                             check(opened)
+                        }else if(file.profile=="E07"&&file.mime=="text/plain"){
+                            startActivity(Intent(this@NexusExecutableResultsActivity,NexusReaderActivity::class.java)
+                                .setDataAndType(uri,mime).putExtra("title",title)
+                                .putExtra("reader_selected_identity",file.writingReaderBinding().identity()))
                         }else NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,mime,title)
                     }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
                     catch(_:Exception){if(canOpenRetained())message="The selected original is unavailable. Refresh Results."}

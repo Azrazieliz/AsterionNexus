@@ -54,6 +54,34 @@ class NexusCloudObservationTest {
         assertEquals(sha,bound.md5)
         assertThrows(java.io.IOException::class.java){bound.requireDetails(incomplete)}
     }
+    @Test fun signedSnapshotSeekNeverMovesItsClockEvenWhenTheChecksumStillMatches(){
+        val fsId=9_007_199_254_740_993L
+        fun row()=metadata().put("fs_id",fsId.toString()).put("md5",sha.uppercase())
+        val pinned=NexusCloudObservation.retainedRevision(entry.path,fsId,entry.bytes,sha,row())!!
+        assertEquals(fsId,pinned.objectId)
+        assertEquals(1_234_000L,pinned.modified)
+        assertEquals(sha,pinned.md5)
+        assertSame(pinned,NexusCloudObservation.retainedRevision(entry.path,fsId,entry.bytes,sha,row(),pinned))
+        for(changed in listOf(row().put("server_mtime",1235),row().put("server_mtime",JSONObject.NULL),
+                row().put("fs_id","9007199254740992"),row().put("path","/moved.txt"),row().put("isdir",1),
+                row().put("size",entry.bytes+1),row().put("md5","c".repeat(32)))){
+            val failure=assertThrows(NexusCorpusProtocol.Denied::class.java){
+                NexusCloudObservation.retainedRevision(entry.path,fsId,entry.bytes,sha,changed,pinned)
+            }
+            assertEquals("STALE",failure.code)
+        }
+    }
+
+    @Test fun signedSnapshotWithNoClockCannotProduceARemoteByteSelection(){
+        for(clock in listOf(JSONObject.NULL,0,-1,"9000000000000000000")){
+            assertNull(NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,
+                metadata().put("server_mtime",clock)))
+        }
+        assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,"",metadata())
+        }
+    }
+
     @Test fun ordinaryUnknownChecksumDoesNotBecomeVerified(){
         val unknown=entry.copy(md5="")
         NexusCloudObservation.requireExact(unknown,metadata(),false)

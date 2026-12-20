@@ -24,10 +24,6 @@ import androidx.lifecycle.ViewModelProvider
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
 import kotlinx.coroutines.*
 
-internal fun AsterionContentSuggestions.Pick.suggestionEntry()=NexusUnifiedEntry(
-    title,reason,source,web=url,preview=preview,area=requestArea,kind=kind,origin=origin,
-    filename=filename,creators=creators)
-
 /** Home and Suggestions share just the latest explicit choice. A rotation
  * must not interrupt a local write, lose its Undo or submit it twice. No
  * selected address or revision gets copied into saved-instance state. */

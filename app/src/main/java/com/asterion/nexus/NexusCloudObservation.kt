@@ -27,6 +27,27 @@ internal object NexusCloudObservation {
             (entry.modified<=0||modified==entry.modified),"STALE","Cloud source changed since retained observation")
     }
 
+    /** Older signed snapshots retained the byte digest and exact provider
+     * identity, not a provider modification time. Hold the first clock
+     * observed on descriptor open; never replace it during a byte read. */
+    fun retainedRevision(path:String,fsId:Long,bytes:Long,md5:String,details:JSONObject,
+                         pinned:FgCloudRevision.Selection?=null):FgCloudRevision.Selection?{
+        P.require(details.opt("path")==path&&FgCloudRevision.number(details,"isdir",-1L)==0L&&
+            fsId>0&&FgCloudRevision.number(details,"fs_id",-1L)==fsId&&bytes>0&&
+            FgCloudRevision.number(details,"size",-1L)==bytes&&md5.isNotEmpty()&&
+            checksum(details)==md5,"STALE","Verified cloud original changed")
+        val milliseconds=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(details,"server_mtime",-1L))
+        if(pinned!=null){
+            P.require(pinned.path==path&&pinned.objectId==fsId&&pinned.size==bytes&&pinned.md5==md5&&
+                pinned.modified==milliseconds,"STALE","Cloud original changed during snapshot read")
+            return pinned
+        }
+        // No clock has been invented. The caller can still reuse retained
+        // digest-verified bytes, but cannot open a remote byte range.
+        if(milliseconds<=0)return null
+        return FgCloudRevision.Selection(path,fsId,bytes,milliseconds,md5)
+    }
+
     /** Metadata may still be inspected without an observed clock, but cannot
      * grant a path-only byte read. An authorized open pins the actual clock
      * and any checksum already observed, even for an older metadata token. */

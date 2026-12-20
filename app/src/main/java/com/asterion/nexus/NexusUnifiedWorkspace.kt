@@ -144,7 +144,8 @@ data class NexusUnifiedEntry(
     val objectId:String="",
     val listingPage:Int=-1,
     val publisherBook:com.azrael.pixivdumpsync.PublisherBookOffer?=null,
-    val reviewCurrentPost:Boolean=false
+    val reviewCurrentPost:Boolean=false,
+    val suggestionOriginal:IndexedItem?=null
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false,modifier:Modifier=Modifier){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
@@ -1603,6 +1604,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     val feedKey=NexusCatalogScope.FeedKey(area,appliedQuery,sourceFilter,discovery,suggestions,refresh)
         .copy(preferenceRevision=if(suggestions)preference.revision else 0)
     var rows by remember(feedKey){mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
+    val displayedFeed by rememberUpdatedState(feedKey)
+    val displayedRows by rememberUpdatedState(rows)
     var providers by remember(feedKey){mutableStateOf<List<IndexedSource>>(emptyList())}
     var busy by remember(feedKey){mutableStateOf(true)}
     var catalogPage by remember(feedKey){mutableIntStateOf(0)}
@@ -2022,7 +2025,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     {preference.choose(ctx,source,entry.title,true)}
                 }else null
                 NexusSearchTile(entry,onDismissRecommendation=dismiss,onPreferRecommendation=prefer){
-                    if(!acquiring&&(!suggestions||!preference.busy))admission.submit(scope,ctx,surface,entry,feedKey.area){
+                    if(!acquiring&&(!suggestions||!preference.busy))admission.submit(scope,ctx,surface,entry,feedKey.area,
+                        stillCurrent={!suggestions||displayedFeed==feedKey&&entry in displayedRows}){
                         onLibraryRefresh()
                         if(suggestions)refresh++
                     }

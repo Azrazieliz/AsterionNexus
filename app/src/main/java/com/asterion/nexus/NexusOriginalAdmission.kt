@@ -49,14 +49,23 @@ internal class NexusOriginalAdmission:ViewModel(){
         }
         scope.launch(start=CoroutineStart.UNDISPATCHED){
             val result=try{
-                withContext(Dispatchers.IO){
-                    if(surface==Surface.Suggestions){
-                        val current=com.azrael.pixivdumpsync.AsterionContentSuggestions.currentOriginal(
-                            owner,requireNotNull(suggestionArea),requireNotNull(entry.web))
-                        check(current?.nexusEntry()?.copy(detail=entry.detail)==entry){"Suggestion changed"}
-                        ensureActive()
+                val chosen=if(surface==Surface.Suggestions||surface==Surface.Home){
+                    withContext(Dispatchers.IO){
+                        val retained=com.azrael.pixivdumpsync.AsterionContentSuggestions.currentOriginal(
+                            owner,requireNotNull(suggestionArea),requireNotNull(entry.web),
+                            includeConnected=surface==Surface.Suggestions)
+                        NexusSuggestionSelection.reopen(entry,retained)
                     }
-                    acquireNexusEntry(owner,entry)
+                }else entry
+                // Returning from retained catalogue proof is not authority
+                // to dispatch after the current card or surface has left.
+                if(!stillCurrent()||owner.isDestroyed||owner.isFinishing){
+                    if(current===request)current=null
+                    return@launch
+                }
+                withContext(Dispatchers.IO){
+                    ensureActive()
+                    acquireNexusEntry(owner,chosen)
                 }
             }catch(cancelled:CancellationException){
                 publish(Result("Interrupted. Check Downloads before trying again."))

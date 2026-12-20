@@ -71,19 +71,22 @@ internal object NexusObservedLibrary{
         return c.contentResolver.openFileDescriptor(source.uri,"r",signal)
             ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Provider original cannot be opened")
     }
-    private fun knownDigest(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry):String?{
-        val registry=NexusRegistry(c)
-        if(s.kind=="terabox"){
-            if(e.md5.isEmpty())return null
-            return registry.corpusReadDatabase().use{db->
-                db.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON "+
-                    "p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
-                    "WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
-                    arrayOf(s.account,e.fsId.toString(),e.path,e.bytes.toString(),e.md5)).use{
-                        if(it.moveToFirst())it.getString(0)else null
-                    }
-            }
+    /** Proof lookup shared by live inventory verification and a previously
+     * signed corpus snapshot. No account, object or path may be substituted. */
+    fun retainedCloudProof(c:Context,account:String,fsId:Long,path:String,bytes:Long,md5:String):String?{
+        if(md5.isEmpty())return null
+        return NexusRegistry(c).corpusReadDatabase().use{db->
+            db.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON "+
+                "p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+                "WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
+                arrayOf(account,fsId.toString(),path,bytes.toString(),md5)).use{
+                    if(it.moveToFirst())it.getString(0)else null
+                }
         }
+    }
+    private fun knownDigest(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry):String?{
+        if(s.kind=="terabox")return retainedCloudProof(c,s.account,e.fsId,e.path,e.bytes,e.md5)
+        val registry=NexusRegistry(c)
         if(e.bytes<=0||e.modified<=0)return null
         return registry.corpusReadDatabase().use{h->
             h.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",

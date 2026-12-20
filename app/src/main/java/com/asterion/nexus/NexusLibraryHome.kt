@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -221,7 +222,7 @@ internal fun NexusLibraryHome(
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
     var preferenceUndo by remember{mutableStateOf<AsterionContentSuggestions.PreferenceUndo?>(null)}
-    var acquiring by remember{mutableStateOf(false)}
+    val recommendationAdmission=rememberOriginalAdmission(activity)
     var status by remember { mutableStateOf("") }
     var historyFilter by rememberSaveable{mutableStateOf(HomeHistoryFilter.All)}
     val tasks = rememberCoroutineScope()
@@ -458,6 +459,7 @@ internal fun NexusLibraryHome(
             }
         }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
+    val latestRecommendations by rememberUpdatedState(recommendations)
     var assemblyUnavailable by remember{mutableStateOf(false)}
     val assembly by produceState<androidx.work.WorkInfo?>(null,activity,refresh,resumeEpoch){
         if(!refresh){value=null;return@produceState}
@@ -1087,13 +1089,15 @@ internal fun NexusLibraryHome(
                 }){Text("Undo suggestion preference")}
             }
         }
+        if(recommendationAdmission.at(NexusOriginalAdmission.Surface.Home,null)!=null)item(key="recommendation-action"){
+            NexusOriginalNotice(recommendationAdmission,NexusOriginalAdmission.Surface.Home,onRoute)
+        }
         if(showRecommendations&&recommendations.isNotEmpty())item(key="recommendations"){
             Column{
                 HomeShelfHeader("Suggestions","More"){onRoute("Suggestions")}
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(recommendations,key={it.url}){pick->
-                        val entry=NexusUnifiedEntry(pick.title,pick.reason,pick.source,web=pick.url,preview=pick.preview,
-                            area=pick.area,kind=pick.kind,origin=pick.origin,filename=pick.filename,creators=pick.creators)
+                        val entry=pick.suggestionEntry()
                         Box(Modifier.width(154.dp)){
                             NexusSearchTile(entry,onDismissRecommendation={
                                 preferenceUndo=AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,false)
@@ -1102,17 +1106,10 @@ internal fun NexusLibraryHome(
                                 preferenceUndo=AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,true)
                                 suggestionEpoch++
                             }){
-                                if(!acquiring){
-                                    acquiring=true;status="Resolving selected original"
-                                    tasks.launch{
-                                        try{
-                                            status=withContext(Dispatchers.IO){acquireNexusEntry(activity,entry)}
-                                            onLibraryRefresh()
-                                        }catch(cancelled:CancellationException){throw cancelled}
-                                        catch(failure:Exception){status=failure.message?:"Original unavailable"}
-                                        finally{acquiring=false}
-                                    }
-                                }
+                                recommendationAdmission.submit(tasks,activity,NexusOriginalAdmission.Surface.Home,entry,"ALL",
+                                    stillCurrent={showRecommendations&&latestRecommendations.any{it.observation==entry.suggestionOriginal}&&
+                                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)},
+                                    onResponse=onLibraryRefresh)
                             }
                         }
                     }
