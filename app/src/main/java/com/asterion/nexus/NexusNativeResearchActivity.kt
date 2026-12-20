@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.EditText
@@ -33,7 +34,14 @@ class NexusNativeResearchActivity:ComponentActivity(){
         const val EXTRA_JOB="nexus.research.retained-job"
         private const val EXTRA_SETUP="nexus.research.retained-setup"
         private const val EXTRA_COLLECTION="nexus.research.collection-parent"
+        private const val CHARACTER_REFERENCES="nexus.research.character-references"
+        /** A landing hint only. It never contains an authority, URI, job or command. */
+        fun characterReferences(c:Context):Intent=
+            Intent(c,NexusNativeResearchActivity::class.java).putExtra(CHARACTER_REFERENCES,true)
     }
+    private val isCharacterEntry:Boolean get()=intent.getBooleanExtra(CHARACTER_REFERENCES,false)
+    private fun characterAuthority(g:NexusNativeResearch.Grant):Boolean=
+        NexusNativeResearchContinuation.characterWebOnly(g.sources.isEmpty(),g.research)
     private var setupId:String?=null
     private var pendingCollectionParent:ConstructionRequest?=null
     private var advancedSetup=false
@@ -60,6 +68,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)runOwner("Read owner research opening",{signal->
             val g=NexusNativeResearch.parse(NexusNativeMigration.readText(this,uri,signal))
+            if(isCharacterEntry)require(characterAuthority(g)){"Choose the owner’s HTTPS-only research approval, without Library sources."}
             val baseline=NexusNativeMigration.retainedBaseline(this,"E09",g.namespace,g.revision,g.trust,signal)
             g to baseline
         }){(g,baseline)->
@@ -93,7 +102,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val setup=savedInstanceState?.getString(EXTRA_SETUP)
         if(id!=null)restoreJob(id)
         else if(setup!=null)restoreSetup(setup)
-        else chooseSetup(automatic=true)
+        else if(!isCharacterEntry)chooseSetup(automatic=true)
     }
     override fun onSaveInstanceState(outState:Bundle){
         retainedJob?.optString("id")?.let{outState.putString(EXTRA_JOB,it)}
@@ -153,7 +162,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private fun restoreSetup(id:String){
         runOwner("Recover previously authorized research setup",{signal->
             val row=checkNotNull(NexusNativeAcquisitionJobs.read(this,id)){"Retained research setup unavailable"}
-            NexusNativeAcquisitionJobs.researchOpening(this,row,signal)
+            NexusNativeAcquisitionJobs.researchOpening(this,row,signal).also{
+                if(isCharacterEntry)require(characterAuthority(it.grant)){"This setup is not approved for HTTPS-only Character research."}
+            }
         }){opening->
             applySetup(opening);setupId=id;retainedJob=null;advancedSetup=false
             intent.removeExtra(EXTRA_JOB)
@@ -191,14 +202,20 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val pk=packageKey?:return;val hk=hostKey?:return
         val deps=dependencies.toList();val cal=calibration?.let{JSONArray(it.toString())};val calUri=calibrationUri
         val body=column()
-        text(body,"Operation")
+        if(!isCharacterEntry)text(body,"Operation")
         val group=RadioGroup(this).apply{orientation=LinearLayout.VERTICAL}
         val add=RadioButton(this).apply{id=android.view.View.generateViewId();text="Add series"}
         val update=RadioButton(this).apply{id=android.view.View.generateViewId();text="Update Characters in existing series"}
-        group.addView(add);group.addView(update);group.check(add.id);body.addView(group)
-        val reference=EditText(this).apply{hint="Series title or exact SE identifier";isSingleLine=true}
+        val subject=RadioButton(this).apply{id=android.view.View.generateViewId();text="Find a Character by name";isEnabled=characterAuthority(g)}
+        group.addView(add);group.addView(update);group.addView(subject)
+        group.check(if(isCharacterEntry)subject.id else add.id)
+        if(!isCharacterEntry)body.addView(group)
+        val reference=EditText(this).apply{hint=if(isCharacterEntry)"Character name" else "Series title";isSingleLine=true}
+        group.setOnCheckedChangeListener{_,selected->
+            reference.hint=when(selected){subject.id->"Character name";update.id->"Exact SE identifier";else->"Series title"}
+        }
         val locale=EditText(this).apply{hint="Evidence language";isSingleLine=true;setText(java.util.Locale.getDefault().toLanguageTag())}
-        body.addView(reference);body.addView(locale)
+        body.addView(reference);if(!isCharacterEntry)body.addView(locale)
         text(body,evidence(g)+" · "+deps.size+" cooperating native files")
         g.research.optJSONObject("webOriginalCapture")?.getJSONArray("providers")?.let{providers->
             for(i in 0 until providers.length()){
@@ -208,12 +225,16 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }
         }
         text(body,"Use only these exact authorized sources. Investigation stops at owner review; no canonical write or construction is inferred.")
-        val dialog=AlertDialog.Builder(this).setTitle("Start native investigation").setView(ScrollView(this).apply{addView(body)})
-            .setNegativeButton("Cancel",null).setPositiveButton("Authorize and start",null).create()
+        val dialog=AlertDialog.Builder(this).setTitle(if(isCharacterEntry)"Find Character references" else "Start native investigation").setView(ScrollView(this).apply{addView(body)})
+            .setNegativeButton("Cancel",null).setPositiveButton(if(isCharacterEntry)"Find references" else "Authorize and start",null).create()
         dialog.setOnShowListener{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                 val objective=try{NexusNativeResearchContinuation.Objective(
-                    if(group.checkedRadioButtonId==update.id)"update-characters" else "add-series",
+                    when(group.checkedRadioButtonId){
+                        subject.id->NexusNativeResearchContinuation.CHARACTER_SUBJECT
+                        update.id->"update-characters"
+                        else->"add-series"
+                    },
                     reference.text.toString().trim(),locale.text.toString().trim())
                 }catch(e:Exception){reference.error=e.message?:"Valid target and language required";return@setOnClickListener}
                 dialog.dismiss()
@@ -246,8 +267,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private fun showForm(message:String=""){
         if(isFinishing||isDestroyed)return
         val root=column()
-        text(root,"Series and character research").textSize=22f
-        text(root,"Open the genuine E09 workspace. Library browsing alone does not grant research, construction, or canonical writes.")
+        text(root,if(isCharacterEntry)"Find Character references" else "Series and character research").textSize=22f
+        text(root,if(isCharacterEntry)"Enter a Character name. File Creator searches only your approved HTTPS sources and checks the actual references. Review comes before creating a signed file."
+            else "Open the genuine E09 workspace. Library browsing alone does not grant research, construction, or canonical writes.")
         button(root,"Retained research jobs"){showJobs()}
         val restored=retainedJob
         if(restored!=null){
@@ -268,7 +290,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 setupId=restored.getString("id");retainedJob=null;advancedSetup=false;intent.removeExtra(EXTRA_JOB);showForm("Choose a new target. Retained research is unchanged.")
             }
         }else{
-            button(root,"Use retained setup"){chooseSetup()}
+            button(root,if(isCharacterEntry)"Use approved online sources" else "Use retained setup"){chooseSetup()}
             if(grant==null||advancedSetup)
                 button(root,"Configure owner research authority"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
         }
@@ -277,7 +299,8 @@ class NexusNativeResearchActivity:ComponentActivity(){
             val ready=target!=null&&packageKey!=null&&hostKey!=null&&grantUri!=null
             if(restored==null){
                 text(root,evidence(g))
-                button(root,"Start",ready){startInvestigation()}
+                if(isCharacterEntry&&!characterAuthority(g))text(root,"Choose an HTTPS-only research approval. This lookup will not browse your Library.")
+                button(root,if(isCharacterEntry)"Enter Character name" else "Start",ready&&(!isCharacterEntry||characterAuthority(g))){startInvestigation()}
                 button(root,if(advancedSetup)"Hide setup details" else "Setup details"){
                     advancedSetup=!advancedSetup;showForm()
                 }
