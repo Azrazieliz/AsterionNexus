@@ -109,6 +109,10 @@ def production_inputs(root, gradle, sources):
     # All modeled production inputs are read back, including private reused
     # assets. No model or toolchain installation, donor overwrite or download.
     named = {k: artifact(v.resolve(strict=True)) for k, v in sorted(sources.items())}
+    for name, (title, pin) in verifier.NEXUS_GRAPHS.items():
+        admission.require(named.get(name, {}).get("sha256") == pin,
+                          f"Source {title} graph differs from the approved Nexus operators; "
+                          "restore the exact pinned bytes in the isolated checkout")
     return native.digest_mapping({"modelInputs": named,
         "gradle": artifact(gradle), "gradleLib": native.content_id(gradle.parent.parent / "lib"),
         "tasks": list(GRADLE_TASKS),

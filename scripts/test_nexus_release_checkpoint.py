@@ -33,6 +33,24 @@ class ReleaseCheckpoint(unittest.TestCase):
         self.assertFalse(revision.matches(receipt, "unsigned-apk", self.base, observer))
         observer.assert_not_called()
 
+    def test_restored_graph_mismatch_fails_before_tool_checks(self):
+        graph_names = revision.verifier.NEXUS_GRAPHS
+        paths = {name: Path.cwd() for name in graph_names}
+        expected = [{"sha256": pin, "bytes": 42} for name, (_, pin) in sorted(graph_names.items())]
+        index = sorted(graph_names).index(revision.verifier.CREATOR_GRAPH)
+        drifted = copy.deepcopy(expected)
+        drifted[index]["sha256"] = "0"*64
+        with mock.patch.object(revision, "artifact", side_effect=drifted+[{"sha256":"1"*64,"bytes":42}]), \
+             mock.patch.object(revision.native, "content_id", return_value="2"*64) as gradle_inputs:
+            with self.assertRaisesRegex(ValueError, "Source Creator graph differs"):
+                revision.production_inputs(Path.cwd(), Path.cwd()/"gradle.bat", paths)
+            gradle_inputs.assert_not_called()
+        with mock.patch.object(revision, "artifact", side_effect=expected+[{"sha256":"1"*64,"bytes":42}]), \
+             mock.patch.object(revision.native, "content_id", return_value="2"*64) as gradle_inputs:
+            self.assertRegex(revision.production_inputs(Path.cwd(), Path.cwd()/"gradle.bat", paths),
+                             r"^[0-9a-f]{64}$")
+            gradle_inputs.assert_called_once()
+
     def test_output_is_reopened_before_skip(self):
         prior = {"schema": revision.SCHEMA, "stage": "unsigned-apk", "status": "complete",
                  "input": self.base, "outputs": {"unsigned": {"sha256": "d"*64, "bytes": 14}}}
