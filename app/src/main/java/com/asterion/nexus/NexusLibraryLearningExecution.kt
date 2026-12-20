@@ -42,6 +42,16 @@ internal object NexusLibraryLearningExecution {
     data class Checkpoint(val job: String, val requestSha256: String, val checkpointSha256: String,
                           val step: Int, val steps: Int) {
         val complete get() = step == steps
+
+        /** Only a nonzero, incomplete committed native step can reuse signed
+         * samples. A staged zero request still follows the first-entry path. */
+        internal fun requireResume(id:String,cursor:Int,request:String,checkpoint:String) {
+            require(steps==NexusCreatorCurriculum.STEPS && step in NexusCreatorCurriculum.CHECKPOINT until steps &&
+                step%NexusCreatorCurriculum.CHECKPOINT==0 && job==id && step==cursor &&
+                requestSha256==request && checkpointSha256==checkpoint) {
+                "The saved Library checkpoint changed. Reopen this exact study."
+            }
+        }
     }
 
     fun supports(profile: String): Boolean = approvals.supports(profile) && try {
@@ -174,48 +184,55 @@ internal object NexusLibraryLearningExecution {
                         current()
                     }
                     val stamps = sourceStamps(c, items, signal)
-                    val course = NexusCreatorCurriculum(id, approved.profile, binding, items.size)
-                    for ((i, original) in items.withIndex()) {
-                        // A different screen can withdraw the scope while we're still preparing.
-                        // Don't open another original after that withdrawal is observable.
-                        scope(c, approvalSha256, signal)
+                    val course = if(previous==null)NexusCreatorCurriculum(id,approved.profile,binding,items.size) else null
+                    fun <T> readOriginal(i:Int, original:NexusRegistry.Item,use:(java.io.FileDescriptor)->T):T {
+                        // A different screen can withdraw the scope while we’re checking.
+                        scope(c,approvalSha256,signal)
                         progress("Checking original ${i + 1} of ${items.size}")
-                        val pin = approved.sources[i]
-                        course.add(pin.sha256) { count, emit ->
-                            val uri = NexusLibraryProvider.uriForLocalReceipt(c, original)
-                            val samples = try {
-                                // A Library study needs an actual 8×8 encoded pixel
-                                // window, not the larger guided/reserve image minimum.
-                                NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.LIBRARY_COMPONENT) { fd, receipt ->
-                                    require(receipt.location == pin.locationId && receipt.sha == pin.sha256 &&
-                                        receipt.length == pin.length && receipt.mime == pin.mime &&
-                                        receipt.source == original.sourceKind && receipt.account == original.accountKey)
-                                    pixels(fd, count, signal)
-                                }
-                            } catch (problem: ImageProblem) {
-                                signal.throwIfCanceled()
-                                throw unsuitableImage(original, i + 1, items.size, problem.explanation)
-                            } catch (problem: NexusVisualLesson.Problem) {
-                                signal.throwIfCanceled()
-                                // Report allowlisted reasons only. A raw provider/decoder exception
-                                // can contain a path or other details outside the reviewed roster.
-                                val reason = when (problem.message) {
-                                    NexusVisualStill.pngExtentMessage(SIDE) ->
-                                        "has dimensions outside the supported PNG range"
-                                    "Choose a still picture, not an animation." -> "is animated, not a still image"
-                                    else -> "couldn’t be read as an unchanged supported still PNG or JPEG"
-                                }
-                                throw unsuitableImage(original, i + 1, items.size, reason)
+                        val pin=approved.sources[i]
+                        val uri=NexusLibraryProvider.uriForLocalReceipt(c,original)
+                        val result=try {
+                            NexusVisualLessonLibrary.read(c,uri,signal,NexusVisualStill.Purpose.LIBRARY_COMPONENT){fd,receipt->
+                                require(receipt.location==pin.locationId && receipt.sha==pin.sha256 &&
+                                    receipt.length==pin.length && receipt.mime==pin.mime &&
+                                    receipt.source==original.sourceKind && receipt.account==original.accountKey)
+                                use(fd)
                             }
-                            scope(c, approvalSha256, signal)
-                            samples.forEachIndexed { at, art ->
-                                signal.throwIfCanceled()
-                                flow(art, approved.profile, seed(pin.sha256, at), (at + .5) / count, emit)
+                        } catch (problem:ImageProblem) {
+                            signal.throwIfCanceled()
+                            throw unsuitableImage(original,i+1,items.size,problem.explanation)
+                        } catch (problem:NexusVisualLesson.Problem) {
+                            signal.throwIfCanceled()
+                            // Report allowlisted reasons only, never raw provider or decoder details.
+                            val reason=when(problem.message){
+                                NexusVisualStill.pngExtentMessage(SIDE)->"has dimensions outside the supported PNG range"
+                                "Choose a still picture, not an animation."->"is animated, not a still image"
+                                else->"couldn’t be read as an unchanged supported still PNG or JPEG"
+                            }
+                            throw unsuitableImage(original,i+1,items.size,reason)
+                        }
+                        scope(c,approvalSha256,signal)
+                        return result
+                    }
+                    for ((i,original) in items.withIndex()) {
+                        if(course==null) {
+                            // Even when reusing the signed numerical inputs,
+                            // read the whole exact original under the same row
+                            // and inode checks. Do not depend on today’s decoder
+                            // to regenerate yesterday’s already enrolled samples.
+                            readOriginal(i,original){Unit}
+                        } else {
+                            val pin=approved.sources[i]
+                            course.add(pin.sha256){count,emit->
+                                val samples=readOriginal(i,original){fd->pixels(fd,count,signal)}
+                                samples.forEachIndexed{at,art->
+                                    signal.throwIfCanceled()
+                                    flow(art,approved.profile,seed(pin.sha256,at),(at+.5)/count,emit)
+                                }
                             }
                         }
                     }
-                    val request = course.request()
-                    request.getJSONObject("authority").put("maximumStorageBytes", maximum)
+                    val request=course?.request()?.also{it.getJSONObject("authority").put("maximumStorageBytes",maximum)}
                     // The standard custody lease covers authorization, native compute and witnessed commit.
                     // Another comparison cannot reserve one of these sources midway through that slice.
                     NexusLessonCustody.enroll(c, signal) {
@@ -228,8 +245,11 @@ internal object NexusLibraryLearningExecution {
                         }
                         stillApproved()
                         NexusNativeHost.initialize(c)
-                        NexusCreatorTraining.advanceLibraryComponent(c,request,signal,::stillApproved,
-                            {NexusPhoneBudget.beforeSlice(c,signal,id,maximum)},progress)
+                        fun reserveSlice()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
+                        if(previous==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),signal,
+                            ::stillApproved,::reserveSlice,progress)
+                        else NexusCreatorTraining.continueLibraryComponent(c,previous,signal,::stillApproved,::reserveSlice,
+                            {enrolled->checkEnrollment(enrolled,id,approved.profile,binding,maximum,approved.sources.map{it.sha256})},progress)
                         val result = checkNotNull(checkpoint(c, approved, id, binding, signal))
                         require(result.step == (previous?.step ?: 0) + NexusCreatorCurriculum.CHECKPOINT &&
                             (previous == null || result.requestSha256 == previous.requestSha256))

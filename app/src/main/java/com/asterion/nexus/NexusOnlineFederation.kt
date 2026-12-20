@@ -123,7 +123,8 @@ internal object NexusOnlineFederationPolicy{
     fun video(row:NexusUnifiedEntry):Boolean {
         // A module is not a MIME type. Keep gallery cards out of video
         // presentation, including retained rows with the old ADULT area.
-        if(RegistrationMedia.pictureResult(row.web.orEmpty(),row.kind,row.origin))return false
+        if(RegistrationMedia.pictureOnlyPublisher(row.indexedPublisher)||
+            RegistrationMedia.pictureResult(row.web.orEmpty(),row.kind,row.origin))return false
         if(row.kind=="video"||row.kind=="provider_video")return true
         return row.area in setOf("VIDEOS","ADULT","HENTAI")&&
             RegistrationMedia.pictureWebsiteModule(row.origin)==null

@@ -145,7 +145,9 @@ data class NexusUnifiedEntry(
     val listingPage:Int=-1,
     val publisherBook:com.azrael.pixivdumpsync.PublisherBookOffer?=null,
     val reviewCurrentPost:Boolean=false,
-    val suggestionOriginal:IndexedItem?=null
+    val suggestionOriginal:IndexedItem?=null,
+    // Source attribution is not the selected fetch/referrer address.
+    val indexedPublisher:String?=null
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false,modifier:Modifier=Modifier){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
@@ -1382,7 +1384,8 @@ internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     providerName?:source,web=url,
     preview=preview,area=if(com.azrael.pixivdumpsync.RegistrationMedia.mayUseModule(source,area)) area else "ARTWORK",
     kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
-    filename=filename,creators=creators,publisherBook=publisherBook,reviewCurrentPost=reviewCurrentPost)
+    filename=filename,creators=creators,publisherBook=publisherBook,reviewCurrentPost=reviewCurrentPost,
+    indexedPublisher=source)
 
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */
@@ -1410,7 +1413,8 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
         return AdaptiveProviderActions.acquire(activity, source, url, item.title)
     if (AdultGalleryActions.isAlbum(source, url))
         return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
-    val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued,recordedOrigin=source)
+    val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued,
+        recordedOrigin=source,indexedPublisher=item.indexedPublisher)
     when(plan){
         NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."
         NexusProviderDispatch.Route.TORRENT->{

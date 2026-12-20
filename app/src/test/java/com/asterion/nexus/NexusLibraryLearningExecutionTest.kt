@@ -125,6 +125,28 @@ class NexusLibraryLearningExecutionTest {
         assertEquals(12,bytes.single().toInt())
     }
 
+    @Test fun reuseOfSignedSamplesRequiresTheExactNonterminalNativeCursor() {
+        val scope="2".repeat(64)
+        val job=NexusLibraryLearningExecution.identity("E02",scope).first
+        val another=NexusLibraryLearningExecution.identity("E01",scope).first
+        val request="3".repeat(64)
+        val result="4".repeat(64)
+        val exact=NexusLibraryLearningExecution.Checkpoint(job,request,result,8,16)
+        exact.requireResume(job,8,request,result)
+        for(pins in listOf(
+            exact.copy(job=another),exact.copy(step=0),exact.copy(step=4),
+            exact.copy(step=16),exact.copy(steps=64),exact.copy(requestSha256=result),
+            exact.copy(checkpointSha256=request)
+        )){
+            assertThrows(IllegalArgumentException::class.java){pins.requireResume(job,8,request,result)}
+        }
+        // Even self-consistent step zero, noncadence and terminal cursors
+        // cannot enter a native continuation through this route.
+        for(step in listOf(0,7,16)){
+            assertThrows(IllegalArgumentException::class.java){exact.copy(step=step).requireResume(job,step,request,result)}
+        }
+    }
+
     @Test fun completeOnlyWhenWitnessedStepReachesPlan() {
         val pins = "1".repeat(64)
         val job = NexusLibraryLearningExecution.identity("E02", pins).first

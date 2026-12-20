@@ -3,6 +3,17 @@ package com.asterion.nexus
 /** Selection references the observed location and version, never its position.
  * A partial page or failed refresh cannot prove that a selected entry is absent. */
 internal object NexusFolderSelectionPolicy {
+    enum class RowTap { IGNORE, TOGGLE, OPEN_FOLDER, OPEN_FILE }
+
+    // A disk-backed selection temporarily has no keys. This is not the
+    // browsing state and cannot authorize leaving the physical folder.
+    fun rowTap(restoring:Boolean,hasSelection:Boolean,current:Boolean,folder:Boolean):RowTap=when{
+        restoring||!current->RowTap.IGNORE
+        hasSelection->RowTap.TOGGLE
+        folder->RowTap.OPEN_FOLDER
+        else->RowTap.OPEN_FILE
+    }
+
     fun retain(selected:List<String>,loaded:Collection<String>,complete:Boolean):List<String>{
         if(!complete||selected.isEmpty())return selected
         val available=if(loaded is Set<*>)loaded else loaded.toHashSet()
