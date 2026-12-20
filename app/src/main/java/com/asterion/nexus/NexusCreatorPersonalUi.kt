@@ -116,6 +116,7 @@ internal fun NexusCreatorPersonalUi(
     var prompting by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var recent by remember { mutableStateOf<NexusCreatorPersonalVault.Record?>(null) }
+    var canPrepareFresh by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
     var accepted by remember(d.recipe) { mutableStateOf(false) }
@@ -136,19 +137,18 @@ internal fun NexusCreatorPersonalUi(
         val signal=CancellationSignal()
         checked=false
         unavailable=false
+        recent=null
+        canPrepareFresh=false
         try {
             val info=withContext(Dispatchers.IO) {
                 val origin=permit.origin(app)
                 val pending=if(NexusCreatorResume.available(app)==null)
                     NexusCreatorPersonalVault.latest(app,origin,signal) else null
-                val room=NexusPhoneBudget.spendable(app.noBackupFilesDir) shr 20
-                if(room<4L)throw NexusCreatorSpans.StorageUnavailable()
-                // A visible suggestion, not a cap. The signed grant is the
-                // exact reviewed amount, subject to a fresh storage check.
-                pending to (room/4).coerceIn(4L,256L)
+                pending to permit.freshAllowanceMiB(NexusPhoneBudget.spendable(app.noBackupFilesDir))
             }
             recent=info.first
-            if(d.allowance.isEmpty())d.allowance=info.second.toString()
+            canPrepareFresh=info.second!=null
+            if(d.allowance.isEmpty())info.second?.let{d.allowance=it.toString()}
             d.frames.forEach(protect);d.sound?.let(protect)
             d.repair?.chosen?.forEach { protect(Uri.parse(it)) }
             checked=true
@@ -243,7 +243,7 @@ internal fun NexusCreatorPersonalUi(
         }
     }
     fun choose(slot:NexusCreatorPersonalDraft.Slot) {
-        if(!ready || !foreground())return
+        if(!ready || !foreground() || !canPrepareFresh && slot!=NexusCreatorPersonalDraft.Slot.RESTORE)return
         d.picker=slot
         d.message=""
         try {
@@ -361,6 +361,11 @@ internal fun NexusCreatorPersonalUi(
                 OutlinedButton(onClick={reopen(row)},enabled=ready,modifier=Modifier.fillMaxWidth()){
                     Text("Review saved approval · "+row.recipe.marker)
                 }
+            }
+            if(!canPrepareFresh) {
+                Text("Free some private storage to prepare a new Creator lesson. Saved approvals can still be checked.")
+                OutlinedButton(enabled=ready,onClick={generation++}){Text("Check storage again")}
+                return
             }
             Text("Teach a moving detail",style=MaterialTheme.typography.titleLarge)
             Text("Pick four consecutive PNG or JPEG frames at the same size. The first frame also teaches the still image.")

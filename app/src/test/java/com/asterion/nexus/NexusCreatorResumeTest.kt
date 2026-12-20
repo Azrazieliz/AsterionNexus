@@ -76,6 +76,22 @@ class NexusCreatorResumeTest {
         }.isFailure)
     }
 
+    @Test fun aPreviouslyApprovedUnstartedLessonCanBeReviewedWithoutCreatingAnyWork() {
+        val base=folder.newFolder("review-only").canonicalFile
+        val maximum=NexusCreatorSpans.STORAGE_LIMIT
+        val permit=NexusCreatorPersonalPermit
+        assertNull(permit.freshAllowanceMiB(NexusCreatorSpans.MIN_BYTES-1))
+        assertEquals(4L,permit.freshAllowanceMiB(NexusCreatorSpans.MIN_BYTES))
+        assertThrows(NexusCreatorSpans.StorageUnavailable::class.java){
+            NexusCreatorSpans.admit(base,job,maximum)
+        }
+        permit.checkSavedStorage(base,job,maximum,witness=null)
+        assertTrue(base.list().orEmpty().isEmpty())
+        assertThrows(IllegalArgumentException::class.java){
+            permit.checkSavedStorage(base,job,NexusCreatorSpans.MIN_BYTES-1,witness=null)
+        }
+    }
+
     @Test fun anExactSavedFrameCanBeConfirmedWhenAnotherAllocationWouldFail() {
         val base=folder.newFolder("actual-private-volume").canonicalFile
         val spans=File(base,"nexus-creator-components/$job/spans")
