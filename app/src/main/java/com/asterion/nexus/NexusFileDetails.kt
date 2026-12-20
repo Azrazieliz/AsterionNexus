@@ -529,9 +529,11 @@ object NexusFileDetails {
                 setOnClickListener{
                     NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
                         if(visible()){
+                            // This command is the entry to book tools, not
+                            // another generic sheet for the verified location.
+                            val exact=NexusLibraryProvider.uriForItem(activity,item)
                             closeSheet()
-                            showInternal(activity,NexusLibraryProvider.uriForItem(activity,item),
-                                item.mime,item.displayName,open)
+                            NexusTranslationPanel(activity,exact).show()
                         }
                     }
                 }
