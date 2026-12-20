@@ -1,5 +1,7 @@
 package com.asterion.nexus
 
+import com.azrael.pixivdumpsync.SyncControl
+import com.azrael.pixivdumpsync.SyncMode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,6 +18,28 @@ class NexusNoticeSourceTest {
         assertNull(NexusNoticeSource.forAddress("nexus-download:source:VIDEO:restart"))
         assertNull(NexusNoticeSource.forAddress("nexus-download:source:PIXIV?owner=1"))
     }
+    @Test fun pixivNoticeViewShowsOnlyTheSignedInOwnersActualRunBeforeAnySavedPage(){
+        val owner="notice-fixture-owner"
+        assertNull(SyncControl.downloadNotice(owner))
+        val lease=checkNotNull(SyncControl.tryStartLease(SyncMode.BACKFILL,false,owner))
+        try{
+            val target=NexusNavigationFrame.downloadTarget(null,false,NexusNoticeSource.PIXIV)
+            assertEquals("source:PIXIV",NexusNavigationFrame.checkedFocus("Transfers",target))
+            assertTrue(NexusNoticeSource.forFilter(target)!!.matches("Pixiv",false))
+            assertNull(SyncControl.downloadNotice("other-owner"))
+            assertNull(SyncControl.downloadNotice(null))
+            assertEquals("ACTIVE",SyncControl.downloadNotice(owner)?.state)
+            SyncControl.pause()
+            assertEquals("PAUSED",SyncControl.downloadNotice(owner)?.state)
+            SyncControl.stop()
+            assertEquals("HELD",SyncControl.downloadNotice(owner)?.state)
+        }finally{SyncControl.finishLease(lease,"test done")}
+        assertNull(SyncControl.downloadNotice(owner))
+        val saving=checkNotNull(SyncControl.tryStartLease(SyncMode.CLOUD,false,owner))
+        try{assertNull(SyncControl.downloadNotice(owner))}
+        finally{SyncControl.finishLease(saving,"test done")}
+    }
+
     @Test fun projectionsDoNotAttributePublicationToAcquisition(){
         assertTrue(NexusNoticeSource.COMICS.matches("Comic ZIP",false))
         assertTrue(NexusNoticeSource.VIDEO.matches("Video engine",false))
