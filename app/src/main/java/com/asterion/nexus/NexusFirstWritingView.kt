@@ -32,7 +32,7 @@ import kotlinx.coroutines.withContext
 
 private enum class WritingConsent { INSPECT, TRAIN }
 private data class WritingReview(val selection: NexusCreatorWriting.Selection, val source: Source,
-                                 val progress: Progress?)
+                                 val progress: Progress?, val shortcutSaved: Boolean = true)
 
 /** Only the document selected for each named role may be inspected. Creating
  * a new owner-authored file verifies that write, never authorizes learning.
@@ -51,6 +51,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     var documents by draft.documents
     var composing by draft.editor
     var authored by draft.authored
+    var reopened by draft.reopened
+    var reviewedHashes by draft.reviewedHashes
     var limits by draft.limits
     var storageMiB by draft.storageMiB
     var limitsVisible by remember{mutableStateOf(false)}
@@ -86,6 +88,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 else -> {
                     documents = documents.toMutableList().apply { set(role.ordinal, uri) }
                     authored = authored - role
+                    reopened = null
+                    reviewedHashes = reviewedHashes - role
                     protect(uri)
                     error = ""
                 }
@@ -97,6 +101,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
         require(saved.size == Role.entries.size)
         documents = saved.map { it.uri }
         authored = Role.entries.associateWith { saved[it.ordinal] }
+        reopened = null
+        reviewedHashes = emptyMap()
         saved.forEach { protect(it.uri) }
         error = ""
     }
@@ -133,6 +139,33 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
         }
     }
 
+    fun reopenReview() {
+        if (active != null || consent != null || picking != null || checked != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val lookup = CancellationSignal()
+        active = lookup
+        status = "Reading the last reviewed Writing selection…"
+        error = ""
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO){NexusWritingReviewLocator.load(app,lookup)}
+                lookup.throwIfCanceled()
+                if(active===lookup&&saved!=null){
+                    val refs=saved.references.map(Uri::parse)
+                    documents=refs
+                    limits=saved.boundaries
+                    storageMiB=(saved.maximum/(1L shl 20)).toString()
+                    authored=emptyMap()
+                    reviewedHashes=Role.entries.associateWith{saved.hashes[it.ordinal]}
+                    reopened=saved
+                    refs.forEach(protect)
+                }else if(active===lookup)error="No Writing selection has been reviewed and retained yet."
+            }catch(cancel:CancellationException){lookup.cancel();throw cancel}
+            catch(_:Exception){if(active===lookup&&!lookup.isCanceled)error="The saved Writing selection is unavailable. Your current originals and checkpoints are unchanged."}
+            finally{if(active===lookup){active=null;status=""}}
+        }
+    }
+
     fun statusOf(source: Source, signal: CancellationSignal): Progress? =
         NexusCreatorTraining.fullWritingStatus(app, source.job, signal)?.let { NexusFirstWriting.read(source, it) }
 
@@ -148,6 +181,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 reviewed.selection.maximumStorageBytes != choice.maximum)) return
         val originals = documents.filterNotNull()
         val written = authored
+        val pinned = reviewedHashes
+        val locator = reopened
         val boundaries = scopeLimits
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
@@ -161,11 +196,18 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     signal.throwIfCanceled()
                     require(NexusGenesisJobs.available() && NexusCreatorTraining.fullWritingAvailable())
                     if (reviewed == null) {
-                        for (uri in originals) {
-                            signal.throwIfCanceled()
-                            NexusCreatorWriting.retainForInspection(app, uri)
+                        val selection=if(locator!=null&&locator.sameInputs(originals.map(Uri::toString),boundaries,maximum)){
+                            // A reopen is still an explicit inspection of the
+                            // four exact sources; it never offers new grants
+                            // or needs unspent storage to read old progress.
+                            NexusWritingReviewLocator.restore(app,locator,signal)
+                        }else{
+                            for(uri in originals){
+                                signal.throwIfCanceled()
+                                NexusCreatorWriting.retainForInspection(app,uri)
+                            }
+                            NexusCreatorWriting.inspect(app,originals,boundaries,signal,maximum)
                         }
-                        val selection = NexusCreatorWriting.inspect(app, originals, boundaries, signal,maximum)
                         require(selection.originals == originals && selection.boundaries == boundaries)
                         for ((role, document) in written) {
                             if (selection.originals[role.ordinal] != document.uri ||
@@ -173,8 +215,16 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                                 throw NexusCreatorWriting.Invalid("The authored " + role.title +
                                     " file changed. Reselect it explicitly to inspect the new text.")
                         }
+                        for ((role,sha) in pinned) if(selection.hashes[role.ordinal]!=sha)
+                            throw NexusCreatorWriting.Invalid("The reviewed " + role.title +
+                                " original changed. To review a different revision, select it explicitly.")
                         val source = Source(selection.job, selection.hashes.toList(), selection.records, selection.binding)
-                        WritingReview(selection, source, statusOf(source, signal))
+                        val retainedProgress=statusOf(source,signal)
+                        var saved=true
+                        if(integrated)try{NexusWritingReviewLocator.save(app,selection,signal)}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(_:Exception){signal.throwIfCanceled();saved=false}
+                        WritingReview(selection,source,retainedProgress,saved)
                     } else {
                         val selection = reviewed.selection
                         require(selection.originals == originals && selection.boundaries == boundaries &&selection.maximumStorageBytes==maximum&&
@@ -243,6 +293,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 viewed != null -> "Review writing run"
                 else -> "Full writing acquisition"
             }, style = type.headlineSmall)
+            if(viewed?.shortcutSaved==false) Text("This review is available now, but its reopen shortcut could not be saved.",
+                style=type.bodySmall)
             if (active != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = type.bodyMedium)
@@ -257,9 +309,14 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         OutlinedButton(enabled = idle && consent == null, onClick = { composing = NexusWritingDraft.Editor() }) {
                             Text("Write examples here")
                         }
+                        TextButton(enabled = idle && consent == null, onClick = ::reopenReview) {
+                            Text("Reopen last reviewed Writing run")
+                        }
                         TextButton(enabled = idle && consent == null, onClick = ::reopenAuthored) {
                             Text("Reopen saved Nexus examples")
                         }
+                        if(reopened!=null)Text("Selection restored. Review its original documents before continuing.",
+                            style=type.bodySmall)
                         Text("Save your own examples privately in Nexus or choose existing device files. Review the exact originals before approving learning.",
                             style = type.bodySmall)
                     }
