@@ -39,6 +39,7 @@ internal class GalleryTransferJournal private constructor(
     private val sealed=File(dir,"verified-original")
     private val record=AtomicFile(File(dir,"verified.json"))
     private val partialRecord=AtomicFile(File(dir,"partial.json"))
+    private val validationRecord=AtomicFile(File(dir,"validating.json"))
     private var committed=false
     data class Resume(val pin:GalleryRangePin,val chunks:MutableList<String>,
                       val digest:MessageDigest,val prefix:ByteArray,
@@ -182,6 +183,31 @@ internal class GalleryTransferJournal private constructor(
         return expected
     }
 
+    /** Forced transport bytes are not a completed book. Keep a separate
+     * receipt so a resumed validation need not open the publisher again. */
+    fun preserveForValidation(expected:Receipt){
+        require(!committed&&attributes(sealed)==null&&length(payload)==expected.bytes&&expected.bytes>0&&
+            expected.sha.matches(Regex("[0-9a-f]{64}")))
+        val proof=JSONObject().put("binding",binding).put("name",expected.name).put("mime",expected.mime)
+            .put("bytes",expected.bytes).put("sha",expected.sha)
+        atomic(validationRecord,proof)
+        if(json(validationRecord)?.let(::receipt)!=expected)
+            throw IOException("Complete book validation receipt could not be retained")
+    }
+
+    fun pendingValidation(check:()->Unit):Receipt?{
+        check()
+        val saved=json(validationRecord)?:return null
+        val expected=receipt(saved)
+        if(expected==null||!matches(payload,expected,check)){
+            // A separately verified strong range may still be useful.
+            validationRecord.delete()
+            return null
+        }
+        check()
+        return expected
+    }
+
     data class Seal(val key:String,val binding:String)
 
     fun seal(received:Receipt,route:NexusRegistry.GalleryRoute,source:String,check:()->Unit):Seal{
@@ -210,13 +236,13 @@ internal class GalleryTransferJournal private constructor(
             .put("bytes",receipt.bytes).put("sha",receipt.sha).toString().toByteArray(Charsets.UTF_8)
         atomic(record,JSONObject(data.toString(Charsets.UTF_8)))
         committed=true
-        partialRecord.delete()
+        partialRecord.delete();validationRecord.delete()
     }
     fun discardUncommitted(){
         if(committed)return
         // Cleanup is optional; do not hide the original failure or delete
         // bytes when either completed or partial evidence may still exist.
-        val absent=try{!hasRecord(record)&&!hasRecord(partialRecord)}catch(_:IOException){false}
+        val absent=try{!hasRecord(record)&&!hasRecord(partialRecord)&&!hasRecord(validationRecord)}catch(_:IOException){false}
         if(absent){record.delete();payload.delete()}
     }
     fun replacementOpened(){
@@ -225,7 +251,7 @@ internal class GalleryTransferJournal private constructor(
         partialRecord.delete()
     }
     fun complete(){
-        record.delete();partialRecord.delete()
+        record.delete();partialRecord.delete();validationRecord.delete()
         // Removing the private alias never unlinks the Registry's independent name.
         sealed.delete();payload.delete();committed=false
     }

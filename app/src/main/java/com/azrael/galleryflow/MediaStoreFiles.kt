@@ -437,7 +437,7 @@ class MediaStoreFiles @JvmOverloads constructor(
             }
             checkLease()
             val received=GalleryReceiptRecovery.resume(
-                recover={journal.recover(::checkLease)},
+                recover={recoverReceivedOriginal(media,journal,::checkLease)},
                 beforeFetch={
                     checkLease()
                     if(destination!=null)NexusCloudPublication.requireGalleryFolder(context,destination,checkNotNull(lease))
@@ -496,6 +496,43 @@ class MediaStoreFiles @JvmOverloads constructor(
                 extracted.forEach{it.staged.file.delete()}
             }
         }
+    }
+
+    private fun checkpointedBook(media:MediaRef):AdaptiveFileFormat?=
+        if(media.kind==MediaKind.FILE)AdaptiveFileFormat.fromMime(media.mimeHint)
+            ?.takeIf{it==AdaptiveFileFormat.EPUB||it==AdaptiveFileFormat.CBZ} else null
+
+    private fun recoverReceivedOriginal(media:MediaRef,journal:GalleryTransferJournal,
+                                        checkLease:()->Unit):GalleryTransferJournal.Receipt?{
+        journal.recover(checkLease)?.let{return it}
+        val format=checkpointedBook(media)?:return null
+        val saved=journal.pendingValidation(checkLease)?:return null
+        if(saved.mime!=format.mime||saved.name!=FlatStoragePolicy.filename(media,format.extension)||
+            media.expectedOriginalBytes?.let{it!=saved.bytes}==true)
+            throw java.io.IOException("Retained download does not match the selected book")
+        return validateReceivedBook(media,journal,format,saved,checkLease)
+    }
+
+    private fun validateReceivedBook(media:MediaRef,journal:GalleryTransferJournal,format:AdaptiveFileFormat,
+                                     receipt:GalleryTransferJournal.Receipt,checkLease:()->Unit):GalleryTransferJournal.Receipt{
+        checkLease()
+        try{
+            if(media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(journal.payload,media)
+            else format.verifyFile(journal.payload)
+        }catch(failure:Exception){
+            val causes=generateSequence<Throwable>(failure){it.cause}.take(8).toList()
+            val interrupted=Thread.currentThread().isInterrupted||causes.any{
+                it is SyncCancelledException||it is InterruptedException||it is java.io.InterruptedIOException||
+                    it is java.nio.channels.ClosedByInterruptException||it is java.util.concurrent.CancellationException
+            }
+            val unreadable=causes.none{it is java.util.zip.ZipException||it is java.io.EOFException}&&
+                causes.any{it is java.io.IOException||it is SecurityException}
+            if(!interrupted&&!unreadable)journal.complete()
+            throw failure
+        }
+        checkLease()
+        journal.commit(receipt)
+        return receipt
     }
 
     private fun receiveOriginal(gallery:GalleryMeta,media:MediaRef,journal:GalleryTransferJournal,
@@ -638,6 +675,24 @@ class MediaStoreFiles @JvmOverloads constructor(
                 checkLease()
                 if(bytes<=0||total>0&&bytes!=total)
                     throw java.io.IOException("Incomplete or changed original extent")
+                fun receivedReceipt():GalleryTransferJournal.Receipt {
+                    val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize),bytes)
+                        ?:throw AdapterException("Verified original MIME unavailable")
+                    val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
+                    val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
+                    val ext=specialistFormat?.extension?:extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
+                    return GalleryTransferJournal.Receipt(FlatStoragePolicy.filename(media,ext),mime,bytes,
+                        digest.digest().joinToString(""){byte->"%02x".format(byte)})
+                }
+                // A CRC/structure scan of a complete book may be interrupted
+                // after the socket has reached EOF. Only use this shortcut
+                // where no separate publisher digest still needs checking.
+                val resumableBook=checkpointedBook(media)
+                if(resumableBook!=null&&publisher?.expectedMd5==null){
+                    val receipt=receivedReceipt()
+                    journal.preserveForValidation(receipt)
+                    return@use validateReceivedBook(media,journal,resumableBook,receipt,checkLease)
+                }
                 publisher?.expectedMd5?.let{expectedMd5->
                     report("Checking TeraBox archive against publisher digest · "+gallery.title.take(65))
                     // Including every retained prefix byte is mandatory on
@@ -666,13 +721,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                         journal.complete()
                     throw e
                 }
-                val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize),bytes)
-                    ?:throw AdapterException("Verified original MIME unavailable")
-                val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
-                val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
-                val ext=specialistFormat?.extension?:extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
-                val receipt=GalleryTransferJournal.Receipt(FlatStoragePolicy.filename(media,ext),mime,bytes,
-                    digest.digest().joinToString(""){byte->"%02x".format(byte)})
+                val receipt=receivedReceipt()
                 checkLease()
                 journal.commit(receipt)
                 receipt

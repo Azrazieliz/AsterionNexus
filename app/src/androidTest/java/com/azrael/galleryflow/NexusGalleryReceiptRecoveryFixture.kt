@@ -110,8 +110,59 @@ internal object NexusGalleryReceiptRecoveryFixture {
             journal.complete()
         }
         status("GALLERY_UNREADABLE_CHECKPOINT_RETAINS_VERIFIED_AND_PARTIAL_BYTES")
+        retainedBook(c,media,encoded,::offline)
+        status("GALLERY_BOOK_VALIDATION_RESUMED_FROM_THE_SAME_COMPLETE_ARCHIVE")
         illustrated(c, ::offline, status)
         offline()
+    }
+
+    private fun retainedBook(c:Context,image:MediaRef,png:ByteArray,offline:()->Unit){
+        val url="https://neutral.example.org/exact.cbz"
+        val media=image.copy(stableId="neutral-book",url=url,normalizedUrl=url,kind=MediaKind.FILE,
+            mimeHint=AdaptiveFileFormat.CBZ.mime,publicationArea="COMICS")
+        val data=ByteArrayOutputStream().let{out->
+            ZipOutputStream(out).use{zip->
+                zip.putNextEntry(ZipEntry("001.png"));zip.write(png);zip.closeEntry()
+            }
+            out.toByteArray()
+        }
+        val proof=GalleryTransferJournal.Receipt(FlatStoragePolicy.filename(media,"cbz"),
+            AdaptiveFileFormat.CBZ.mime,data.size.toLong(),digest(data))
+        GalleryTransferJournal.open(c,media).use{journal->
+            java.io.FileOutputStream(journal.payload).use{it.write(data);it.fd.sync()}
+            journal.preserveForValidation(proof)
+            journal.discardUncommitted()
+        }
+        GalleryTransferJournal.open(c,media).use{journal->
+            check(journal.recover(offline)==null)
+            val pending=checkNotNull(journal.pendingValidation(offline))
+            check(pending==proof&&journal.payload.readBytes().contentEquals(data))
+            var checks=0
+            check(runCatching{journal.payload.inputStream().use{
+                com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(it,"ZIP",1,stop={++checks==2})
+            }}.exceptionOrNull() is java.io.InterruptedIOException)
+            journal.discardUncommitted()
+        }
+        GalleryTransferJournal.open(c,media).use{journal->
+            val result=GalleryReceiptRecovery.resume(recover={
+                val pending=journal.pendingValidation(offline)?:return@resume null
+                AdaptiveFileFormat.CBZ.verifyFile(journal.payload)
+                journal.commit(pending)
+                pending
+            },beforeFetch={error("Folder checked for a complete retained book")},
+                fetch={error("Publisher contacted for a complete retained book")})
+            check(result==proof&&journal.recover(offline)==proof)
+            journal.complete()
+        }
+        GalleryTransferJournal.open(c,media).use{journal->
+            java.io.FileOutputStream(journal.payload).use{it.write(data);it.fd.sync()}
+            journal.preserveForValidation(proof)
+            journal.payload.writeBytes(data.copyOf().apply{this[lastIndex]=(last().toInt() xor 1).toByte()})
+        }
+        GalleryTransferJournal.open(c,media).use{journal->
+            check(journal.recover(offline)==null&&journal.pendingValidation(offline)==null)
+            journal.complete()
+        }
     }
 
     private fun blockedCheckpoint(c:Context,media:MediaRef,name:String,read:(GalleryTransferJournal)->Unit) {
