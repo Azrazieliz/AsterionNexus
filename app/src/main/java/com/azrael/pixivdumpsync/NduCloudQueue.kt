@@ -478,13 +478,34 @@ class NduCloudQueue(context: Context) :
         },runnable+" AND state='VERIFY_PENDING'",worker(job))
     }
     @JvmOverloads @Synchronized fun failed(job:Job, reason:String,providerRetryAt:Long=0L) {
+        writableDatabase.update("jobs",failureValues(job,reason,providerRetryAt),runnable,worker(job))
+    }
+    private fun failureValues(job:Job,reason:String,providerRetryAt:Long):ContentValues{
         val backoff=minOf(6*60*60_000L,60_000L*(1L shl minOf(job.attempts,7)))
-        writableDatabase.update("jobs",ContentValues().apply {
+        return ContentValues().apply{
             put("attempts",job.attempts+1)
             put("retry_after",maxOf(System.currentTimeMillis()+backoff,providerRetryAt))
             put("last_error",NexusPublicationIssue.storable(reason))
             if(providerRetryAt>0L)put("provider_hold",providerRetryAt)
-        },runnable,worker(job))
+        }
+    }
+    /** Check the exact credential inside the same writer as the failure.
+     * If renewal already committed, an expired worker cannot mark the new
+     * session failed. If this writer is first, the renewal's subsequent
+     * sessionRestored write still sees the just-recorded rejection. */
+    @Synchronized internal fun failedScopedLogin(job:Job,account:NduSettings.UploadAccount,
+                                                  reason:String,oneOff:Long):Boolean{
+        if(job.accountScope!=account.scope)return false
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(!NduSettings.uploadBindingCurrent(app,account)||!isRunnable(job,oneOff))return false
+            val updated=db.update("jobs",failureValues(job,reason,0L),
+                runnable+" AND attempts=? AND state=?",worker(job)+arrayOf(job.attempts.toString(),job.state))
+            if(updated!=1)return false
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
     }
     /** Re-open only work delayed by account rejection. Never reset a provider
      * throttle, an authorization hold, a pause, cancellation, receipt or pin. */
