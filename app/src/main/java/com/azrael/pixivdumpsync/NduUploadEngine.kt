@@ -338,10 +338,13 @@ object NduUploadEngine {
                             continue
                         }
                         val reason=t.message?:t.javaClass.simpleName
-                        error=NexusPublicationIssue.explain(reason)
                         val throttle=(t as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
-                        queue.failed(job,reason,throttle?:0L)
-                        if(throttle!=null||!clients.containsKey(account.scope)||NexusPublicationIssue.needsReconnect(reason))
+                        val reconnect=NexusPublicationIssue.needsReconnect(reason)
+                        if(reconnect&&throttle==null){
+                            if(!queue.failedScopedLogin(job,account,reason,oneOff))continue
+                        }else queue.failed(job,reason,throttle?:0L)
+                        error=NexusPublicationIssue.explain(reason)
+                        if(throttle!=null||!clients.containsKey(account.scope)||reconnect)
                             failedAccounts[account.scope]=throttle?:System.currentTimeMillis()+120_000L
                     }finally{
                         if(edition?.denied==true)queue.holdEdition(job)

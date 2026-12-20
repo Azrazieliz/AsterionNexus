@@ -232,6 +232,7 @@ internal class ScopedFolderSearch(
 
     private fun catalogueReplaced(){
         pageFence.clear()
+        loading=false
         catalogueChanged=true
         hasMore=false
         refreshPending=false
@@ -337,16 +338,14 @@ internal class ScopedFolderSearch(
             hasMore = result.optBoolean("hasMore") && items.length() > 0
             // A filtered provider page can contain no visible rows even when
             // later pages match. Advance bounded empty pages without user taps.
-            if (incoming.isEmpty() && hasMore && emptyPages < 4) {
+            if(refreshPending&&!pageFence.hasContinuation){
+                emptyPages=0
+                refreshPending=false
+                request(0)
+            }else if(incoming.isEmpty()&&hasMore&&emptyPages<4){
                 emptyPages++
                 request(next)
-            } else {
-                emptyPages = 0
-                if (refreshPending && next <= 96) {
-                    refreshPending = false
-                    request(0)
-                }
-            }
+            }else emptyPages=0
         }
     }
 
@@ -371,11 +370,13 @@ internal class ScopedFolderSearch(
             observedCount = count
             unavailable=queryFailed||(problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry")))
             val replaced=revision!=catalogueGeneration||mutableVisible&&metadataRevision!=catalogueRevision
-            if(revision>0&&replaced&&(next>96||queryFailed&&next>0)){
-                catalogueChanged=true
-                hasMore=false
+            if(revision>0&&replaced&&pageFence.hasContinuation){
+                // Even the first continuation is pinned. Retire its token
+                // before an already queued page can extend the old catalogue.
+                catalogueReplaced()
+                return@post
             }
-            if (changed && term.isNotBlank() && !catalogueChanged && !queryFailed && next <= 96) {
+            if(changed&&term.isNotBlank()&&!catalogueChanged&&!queryFailed&&!pageFence.hasContinuation){
                 val now = android.os.SystemClock.elapsedRealtime()
                 // Progress events must not supersede each in-flight search token.
                 // Coalesce updates while querying and refresh at build completion.

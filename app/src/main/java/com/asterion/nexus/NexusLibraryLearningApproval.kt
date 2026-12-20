@@ -17,8 +17,10 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.io.UTFDataFormatException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.security.KeyPairGenerator
@@ -27,6 +29,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.Signature
+import java.security.SignatureException
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -567,7 +570,8 @@ internal object NexusLibraryLearningApproval {
 
     private class Saved(val manifest: Manifest, val ownerProof: ByteArray, val withdrawn: Boolean)
 
-    private fun read(row: android.database.Cursor, address: String): Saved {
+    private fun read(row: android.database.Cursor, address: String,
+                     operator:PublicKey=NexusExecutableKeys.retainedOperator()): Saved {
         pin(address)
         val raw = row.getBlob(0)
         val ownerProof = row.getBlob(1)
@@ -577,7 +581,7 @@ internal object NexusLibraryLearningApproval {
         require(row.getString(3) == manifest.profile.code && row.getString(4) == manifest.recipeVersion &&
             row.getLong(5) == manifest.approvedAtUtcMs && row.getLong(6) == manifest.expiresAtUtcMs)
         require(Signature.getInstance("SHA256withECDSA").run {
-            initVerify(NexusExecutableKeys.operator()); update(localEnvelope(raw, ownerProof)); verify(localProof)
+            initVerify(operator); update(localEnvelope(raw, ownerProof)); verify(localProof)
         }) { "Saved Library learning receipt authentication changed." }
         return Saved(manifest, ownerProof, row.getInt(7) != 0)
     }
@@ -645,27 +649,55 @@ internal object NexusLibraryLearningApproval {
         }
     }
 
+    data class SavedChoices(val verified:List<Approval>,val unverified:Int){
+        // A missing previous choice must never silently become another
+        // approved group. The UI can offer the verified groups separately.
+        fun keepSelection(current:String?):String?=current?:verified.firstOrNull()?.approvalSha256
+    }
+
+    /** These failures identify this individual record, not another slot
+     * or the availability of the vault. Key loading and SQLite reads
+     * outside a specific record still fail closed for the whole chooser. */
+    internal fun <T> chooserRecord(unverified:()->Unit,read:()->T):T?=try{read()}
+    catch(e:Exception){
+        if(e !is IllegalArgumentException&&e !is EOFException&&e !is UTFDataFormatException&&
+            e !is SignatureException&&e !is Unavailable)throw e
+        unverified()
+        null
+    }
+
     /** Saved scopes only. This confers no source rights and does not start work. */
-    fun active(c: Context, profile: String, signal: CancellationSignal): List<Approval> {
+    fun active(c: Context, profile: String, signal: CancellationSignal): SavedChoices {
         val mode = Profile.parse(profile)
         val now = System.currentTimeMillis()
-        val db = ledger(c, write = false) ?: return emptyList()
+        val db = ledger(c, write = false) ?: return SavedChoices(emptyList(),0)
         return db.use {
             db.rawQuery("SELECT $COLUMNS,s.address FROM scopes s " +
                 "WHERE profile=? AND recipe=? AND withdrawn=0 AND opened<=CAST(? AS INTEGER) AND expires>CAST(? AS INTEGER)" +
                 " ORDER BY opened DESC,address DESC", arrayOf(mode.code, RECIPE_VERSION, now.toString(), now.toString()), signal)
                 .use { rows ->
-                    buildList {
+                    var rejected=0
+                    val unverified:()->Unit={rejected++}
+                    var operator:PublicKey?=null
+                    var owner:PublicKey?=null
+                    val verified=buildList {
                         while (rows.moveToNext()) {
                             signal.throwIfCanceled()
                             val address = rows.getString(8)
-                            val saved = read(rows,address)
+                            val retainedOperator=operator?:NexusExecutableKeys.retainedOperator().also{operator=it}
+                            val saved=chooserRecord(unverified){read(rows,address,retainedOperator)}?:continue
                             // Keep historical records available to custody, not
                             // the current one-optimizer execution adapter.
-                            if (saved.manifest.batchSize == BATCH_SIZE)
-                                add(Approval.authenticated(saved.manifest,address,ownerKey(false),saved.ownerProof,now))
+                            if(saved.manifest.batchSize!=BATCH_SIZE)continue
+                            val retainedOwner=owner?:ownerKey(false).also{owner=it}
+                            chooserRecord(unverified){
+                                require(!saved.withdrawn&&saved.manifest.profile==mode)
+                                Approval.authenticated(saved.manifest,address,retainedOwner,saved.ownerProof,now)
+                            }?.let{add(it)}
                         }
                     }
+                    signal.throwIfCanceled()
+                    SavedChoices(verified,rejected)
                 }
         }
     }
