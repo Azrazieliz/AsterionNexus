@@ -318,6 +318,9 @@ class LibraryAutomationWorker(
         var generation = -1L
         try {
         return runCatching {
+            // A same-generation source Retry can replace a worker still
+            // queued behind this gate. A cancelled predecessor must not run.
+            if (isStopped) return Result.success()
             StandaloneRuntime.initialize(applicationContext)
             generation = inputData.getLong(GENERATION_KEY, -1L)
             if (generation < 0L) {
@@ -1027,29 +1030,15 @@ class LibraryAutomationWorker(
                     val saved = StandaloneRuntime.automationCheckpoint()
                     if (!AutomationSourcePolicy.mayRetry(snapshot, saved, expected, observedUpdate,
                             StandaloneRuntime.automationPauseRequested())) return@withAutomationAdmission false
-                    // Validate both cursors even when the pass was interrupted
-                    // in the first image. No resetting counts, changing scope
-                    // or acknowledging a read by requesting a retry.
-                    AutomationSourcePolicy.cursor(saved)
-                    if (!StandaloneRuntime.registerAutomationWork(expected) {
-                            ensureRecoveryScheduled(context)
-                        }) return@withAutomationAdmission false
-                    val forceAll = saved["force_all"] == true
-                    fun count(key: String) = (snapshot["automation_" + key] as Number).toInt()
-                    val generation = StandaloneRuntime.prepareAutomationRun(
-                        expectedGeneration = expected, resetCheckpoint = false,
-                        forceAll = forceAll, failedOnly = saved["failed_only"] == true,
-                        total = count("total"), processed = count("processed"),
-                        failed = count("failed"), review = count("review"), skipped = count("skipped"),
-                        message = "Rechecking source access. Saved progress retained.",
-                    ) ?: return@withAutomationAdmission false
-                    val next = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                        .setInputData(workDataOf(FORCE_ALL_KEY to forceAll, GENERATION_KEY to generation))
-                        .build()
-                    StandaloneRuntime.registerAutomationWork(generation) {
-                        WorkManager.getInstance(context).enqueueUniqueWork(
-                            UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, next).result.get()
+                    check(saved["retained_worker_scope"] == true) {
+                        "The saved Core selection is incomplete. No retry was started."
                     }
+                    // Changing Android's timing is not evidence that the source
+                    // recovered. The old delayed worker remains valid if the
+                    // immediate request is rejected or cannot be confirmed.
+                    AutomationSourcePolicy.cursor(saved)
+                    AutomationAdmission.retryHeldSource(context, expected, observedUpdate,
+                        saved["force_all"] == true) == AutomationAdmission.Outcome.QUEUED
                 } finally {
                     automationExecutionGate.unlock()
                 }

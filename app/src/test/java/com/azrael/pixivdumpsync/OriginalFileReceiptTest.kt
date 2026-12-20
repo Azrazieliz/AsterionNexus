@@ -5,6 +5,45 @@ import org.junit.Test
 
 /** DownloadManager transport success is not proof of an original file. */
 class OriginalFileReceiptTest {
+    @Test fun interruptedComicInspectionReopensTheSameSavedArchive(){
+        val artwork=java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQmGAAAAGcANmP2yD7AAAAAElFTkSuQmCC")
+        fun archive(leaf:String)=java.io.ByteArrayOutputStream().let{output->
+            java.util.zip.ZipOutputStream(output).use{zip->
+                zip.putNextEntry(java.util.zip.ZipEntry(leaf))
+                zip.write(artwork)
+                zip.closeEntry()
+            }
+            output.toByteArray()
+        }
+        val saved=archive("原画.png")
+        val header=OriginalFileReceipt.inspect("原画.cbz",saved,saved,saved.size.toLong())
+        assertTrue(header.valid)
+        var polls=0
+        val stopped=OriginalFileReceipt.verifyStructure(header){
+            ArchiveIntegrity.inspect(saved.inputStream(),"ZIP",1,stop={++polls==3})
+        }
+        assertFalse(stopped.valid)
+        assertTrue(stopped.retryRead)
+        assertEquals(saved.size.toLong(),stopped.bytes)
+        assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(stopped,0,0,1000,manual=false))
+        assertFalse(DirectRetryPolicy.shouldRetryInvalidReceipt(stopped,0,0,1000,manual=true))
+        val reopened=OriginalFileReceipt.verifyStructure(header){
+            assertEquals(1,ArchiveIntegrity.inspect(saved.inputStream(),"ZIP",1).images)
+        }
+        assertTrue(reopened.valid)
+        java.util.zip.ZipInputStream(saved.inputStream()).use{zip->
+            assertEquals("原画.png",zip.nextEntry.name)
+            assertArrayEquals(artwork,zip.readNBytes(artwork.size+1))
+        }
+        val broken=archive("not-an-image.txt")
+        val invalid=OriginalFileReceipt.verifyStructure(header){
+            ArchiveIntegrity.inspect(broken.inputStream(),"ZIP",1)
+        }
+        assertFalse(invalid.valid)
+        assertFalse(invalid.retryRead)
+    }
+
     @Test fun rejectHtmlSavedAsZipOrImage(){
         val html="<html><title>Access denied</title></html>"
             .toByteArray(Charsets.UTF_8)

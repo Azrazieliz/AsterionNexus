@@ -3,6 +3,9 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import java.io.FileInputStream
+import java.io.InterruptedIOException
+import java.nio.channels.ClosedByInterruptException
+import java.util.concurrent.CancellationException
 import java.util.Locale
 
 /**
@@ -103,6 +106,23 @@ internal object OriginalFileReceipt {
                 check.bytes)
         else check
 
+    /** Stopping an inspection says nothing about the retained file's content. */
+    internal fun verifyStructure(receipt:Check,inspect:()->Unit):Check {
+        if(!receipt.valid)return receipt
+        fun interrupted()=Check(false,"Original verification interrupted",receipt.bytes,retryRead=true)
+        if(Thread.currentThread().isInterrupted)return interrupted()
+        return try{
+            inspect()
+            if(Thread.currentThread().isInterrupted)interrupted() else receipt
+        }catch(failure:Exception){
+            if(failure is InterruptedException)Thread.currentThread().interrupt()
+            if(Thread.currentThread().isInterrupted||failure is InterruptedIOException||
+                failure is ClosedByInterruptException||failure is CancellationException)interrupted()
+            else failed("Invalid specialist original: "+
+                (failure.message?:failure.javaClass.simpleName).take(160),receipt.bytes)
+        }
+    }
+
     fun verify(context:Context,manager:DownloadManager,id:Long,
                filename:String,expectedBytes:Long=-1L):Check {
         val uri=runCatching{manager.getUriForDownloadedFile(id)}.getOrNull()
@@ -125,10 +145,7 @@ internal object OriginalFileReceipt {
             if(extent<0L)return@use unavailable("Staged specialist extent unavailable")
             if(extent!=receipt.bytes || file.length()!=receipt.bytes)
                 return@use failed("Staged original length changed",receipt.bytes)
-            runCatching{format.verifyFile(file);receipt}.getOrElse{failure->
-                failed("Invalid specialist original: "+
-                    (failure.message?:failure.javaClass.simpleName).take(160),receipt.bytes)
-            }
+            verifyStructure(receipt){format.verifyFile(file)}
         }
     }
     /** Also validate already-persisted MediaStore originals before passing

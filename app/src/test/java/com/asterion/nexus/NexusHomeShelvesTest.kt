@@ -28,6 +28,24 @@ class NexusHomeShelvesTest {
         assertTrue(NexusHomeShelves.due(now,now+1L))
     }
 
+    @Test fun tiedHomeObservationsKeepTheWholeChecksumBoundOriginal(){
+        val bare=NexusHomeShelves.MediaRevision("my-scope","/video",8L,120L,1L)
+        val proved=bare.copy(checksum="a".repeat(32))
+        val conflicting=bare.copy(checksum="b".repeat(32))
+        val other=proved.copy(scope="separate")
+        val later=conflicting.copy(at=2L)
+        val scopes=mutableListOf<String>()
+        fun visible(vararg rows:NexusHomeShelves.MediaRevision)=
+            NexusHomeShelves.recent(rows.toList(),onConflict={scopes+=it}){it}
+        assertEquals(listOf(proved),visible(bare,proved))
+        assertEquals(listOf(proved),visible(proved,bare))
+        assertEquals(listOf(other),visible(bare,proved,conflicting,bare,other))
+        assertEquals(listOf("my-scope"),scopes)
+        scopes.clear()
+        assertEquals(listOf(later,other),visible(conflicting,proved,other,later))
+        assertTrue(scopes.isEmpty())
+    }
+
     @Test fun directoryOrderCannotHideReplacementOrResurrectAnAmbiguousRevision(){
         val old=NexusHomeShelves.MediaRevision("my-scope","/video",8L,120L,1L)
         val replacement=old.copy(id=9L,at=3L)

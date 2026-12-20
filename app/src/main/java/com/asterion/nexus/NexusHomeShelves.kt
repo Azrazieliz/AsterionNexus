@@ -25,11 +25,13 @@ internal object NexusHomeShelves {
     fun due(now:Long,lastChecked:Long):Boolean=
         lastChecked<=0L||now<lastChecked||now-lastChecked>=10*60_000L
 
-    data class MediaRevision(val scope:String,val path:String,val id:Long,val size:Long,val at:Long)
+    data class MediaRevision(val scope:String,val path:String,val id:Long,val size:Long,val at:Long,
+                             val checksum:String?=null)
 
     /** A recent directory and the retained account catalogue may disagree.
      * Choose the latest observed version, never whichever query returned
-     * first. A tied clock with incompatible IDs / lengths needs a refresh. */
+     * first. At a tied clock prefer a matching checksum-bearing observation;
+     * incompatible IDs, lengths or known checksums require a folder refresh. */
     fun <T> recent(entries:List<T>,onConflict:(String)->Unit={},observe:(T)->MediaRevision?):List<T>{
         val newest=linkedMapOf<Pair<String,String>,Pair<MediaRevision,T>>()
         val conflicts=mutableSetOf<Pair<String,String>>()
@@ -40,7 +42,16 @@ internal object NexusHomeShelves {
             if(prior==null||revision.at>prior.at){
                 newest[key]=revision to entry
                 conflicts.remove(key)
-            }else if(revision.at==prior.at&&revision!=prior)conflicts.add(key)
+            }else if(revision.at==prior.at){
+                if(revision.id!=prior.id||revision.size!=prior.size||
+                    revision.checksum!=null&&prior.checksum!=null&&revision.checksum!=prior.checksum){
+                    conflicts.add(key)
+                }else if(prior.checksum==null&&revision.checksum!=null){
+                    // Retain the complete observation, not a checksum merged
+                    // into an earlier row's selection or display metadata.
+                    newest[key]=revision to entry
+                }
+            }
         }
         conflicts.map{it.first}.distinct().forEach(onConflict)
         return newest.filterKeys{it !in conflicts}.values.sortedByDescending{it.first.at}.map{it.second}

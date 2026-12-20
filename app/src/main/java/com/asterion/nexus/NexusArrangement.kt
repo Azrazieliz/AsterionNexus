@@ -15,7 +15,7 @@ import kotlin.math.*
  * binds actual committed samples to form, revision, layout and seed. */
 internal object NexusArrangement {
     private val p=NexusCorpusProtocol
-    private const val POLICY="asterion.sound-arranged-pcm/1"
+    private const val POLICY=NexusSoundWorkIdentity.POLICY
     internal fun header(frames:Int,rate:Int,channels:Int)=ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
         val stride=Math.multiplyExact(3,channels)
         val bytes=Math.multiplyExact(stride.toLong(),frames.toLong())
@@ -62,8 +62,12 @@ internal object NexusArrangement {
         route?.mark(record)
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
         require(maximumWave in (1L shl 20)..(1L shl 32))
-        val basis=NexusSoundArrangementLookup.basis(record,project,search,maximumWave)
-        NexusSoundArrangementLookup.read(c,basis)?.let{previous->
+        val inputs=p.copy(record)
+        val basis=NexusSoundWorkIdentity.lookup(inputs,project,search)
+        val legacyBasis=NexusSoundWorkIdentity.legacyLookup(inputs,project,search,maximumWave)
+        fun checkSaved(result:JSONObject,length:Long)=NexusSoundWorkIdentity.checkPublication(inputs,result,length,maximumWave)
+        val linked=NexusSoundArrangementLookup.read(c,basis)
+        (linked?:NexusSoundArrangementLookup.read(c,legacyBasis))?.let{previous->
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$previous")
             if(dir.isDirectory){
                 require(dir.canonicalFile==dir)
@@ -72,7 +76,9 @@ internal object NexusArrangement {
                 require(journal.canonicalFile==journal)
                 RandomAccessFile(journal,"rw").use{log->
                     (log.channel.tryLock()?:error("Arrangement in use")).use{
-                        if(NexusAudioPublication.recover(c,pin,dir,wave,previous,project,signal){route?.check(c)}){
+                        if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,previous,project,signal,
+                                {route?.check(c)},::checkSaved)){
+                            if(linked==null)NexusSoundArrangementLookup.retain(c,basis,previous,signal)
                             if(barMemory)NexusSoundPulse.clear(dir)
                             log.setLength(0);log.fd.sync()
                             progress("Recovered the exact retained arrangement")
@@ -120,7 +126,6 @@ internal object NexusArrangement {
             val records=allowance.records
             val peak=allowance.peak
             progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
-            if(maximumWave!=(256L shl 20))record.put("maximumWaveBytes",maximumWave)
             NexusPhoneBudget.ready(c,signal)
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
             val planned=mutableListOf<String>()
@@ -154,20 +159,33 @@ internal object NexusArrangement {
             // Project selection fences its journal; never adopt unassigned
             // work into another project as a side effect of resuming.
             if(!project.isNullOrBlank())record.put("productionProject",project)
-            // An in-flight older journal must continue with its original
-            // take-dependent seed. New takes decouple noise from producer
-            // identity, form decisions and Knowledge just like sealed review.
-            val oldKey=p.digest(record)
-            val legacy=!barMemory&&route==null&&File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
+            // A ceiling does not change the new work ID or its native
+            // stream seed. Reopen either exact historical journal name if
+            // still working at its original ceiling; never reseed a prefix.
+            fun retained(key:String):Boolean{
+                val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$key")
+                if(!dir.exists())return false
+                require(dir.canonicalFile==dir&&dir.isDirectory)
+                val log=File(dir,"windows")
+                val sealed=File(dir,"audio-publication.signed")
+                val backup=File(dir,"audio-publication.signed.bak")
+                require(listOf(log,sealed,backup).all{it.canonicalFile==it&&(!it.exists()||it.isFile)})
+                return log.length()>0L||sealed.isFile||backup.isFile
+            }
+            val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
+            val selected=NexusSoundWorkIdentity.select(candidates,!barMemory&&route==null,::retained)
+            val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
-            val key=if(legacy)oldKey else p.digest(record)
+            val key=selected.work
             val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$key")
             require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
             val wave=File(dir,"stream.wav")
             val journal=File(dir,"windows")
             RandomAccessFile(journal,"rw").use{log->
                 (log.channel.tryLock()?:error("Arrangement in use")).use lease@{
-                    if(NexusAudioPublication.recover(c,pin,dir,wave,key,project,signal){route?.check(c)}){
+                    if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,
+                            {route?.check(c)},::checkSaved)){
+                        NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         if(barMemory)NexusSoundPulse.clear(dir)
                         log.setLength(0);log.fd.sync()
                         progress("Recovered the exact retained arrangement")
@@ -269,7 +287,9 @@ internal object NexusArrangement {
                         require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+NexusIntegratedResults.PUBLICATION_RESERVE){
                             "Keep the completed journal and free space for the retained WAV"
                         }
+                        if(maximumWave!=NexusSoundWorkIdentity.DEFAULT_MAX_WAVE)record.put("maximumWaveBytes",maximumWave)
                         route?.check(c)
+                        checkSaved(record,waveBytes)
                         NexusAudioPublication.seal(c,pin,dir,wave,key,record,project,signal)
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)

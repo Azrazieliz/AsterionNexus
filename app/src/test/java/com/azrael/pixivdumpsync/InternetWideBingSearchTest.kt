@@ -84,4 +84,50 @@ class InternetWideBingSearchTest {
                 "Provider B" to 3))
         assertEquals("Bing Web",tasks.first().first)
     }
+
+    @Test fun firstVideoMayUseAWrappedHeadingButGenericDurationIsNotVideoEvidence(){
+        val first="https://independent.example/story/chosen?episode=1&episode=2"
+        val audio="https://audio.example/story/review"
+        val ambiguous="https://ambiguous.example/story/"
+        val nested="https://other.example/story/nested"
+        val html="""<main id="b_results">
+            <article class="b_algo"><a href="${first.replace("&","&amp;")}"><span>Publisher</span><h2>Rare title</h2></a>
+              <div itemtype="https://schema.org/VideoObject"><meta itemprop="thumbnailUrl" content="https://cdn.example/poster.jpg"></div>
+            </article>
+            <li class="b_algo"><h2><a href="$audio">Rare title discussion</a></h2>
+              <div itemtype="https://schema.org/AudioObject"><meta itemprop="duration" content="PT1H"></div>
+              <aside class="b_sponsored"><video src="https://advertiser.example/movie.mp4"></video></aside>
+            </li>
+            <li class="b_algo"><h2><a href="$nested">Another publisher</a></h2>
+              <div itemtype="https://custom.example/VideoObject"><meta itemprop="duration" content="PT1H"></div>
+            </li>
+            <li class="b_algo"><a href="${ambiguous}a"><h2>Possible result</h2></a>
+              <h2><a href="${ambiguous}b">Another option</a></h2></li>
+            </main>""".trimIndent()
+        val page=KeywordSources.videoIndexPage(html,"rare title",VideoSearchArea.GENERAL,1L)
+        assertEquals(listOf(first,audio,nested),page.hits.map{it.url})
+        assertEquals(listOf(true,false,false),page.hits.map{it.videoEvidence})
+        assertEquals("Rare title",page.hits.first().title)
+        assertEquals("https://cdn.example/poster.jpg",page.hits.first().thumbnail)
+        assertTrue(SearchRanking.videoDiscoveryCandidate(page.hits.first()))
+        assertFalse(SearchRanking.videoDiscoveryCandidate(page.hits[1]))
+    }
+
+    @Test fun videoResultsKeepOpaqueWrapperReplaysAndAccessWallsOutOfDiscovery(){
+        val target="https://independent.example/story/rare-title"
+        val token=java.util.Base64.getUrlEncoder().encodeToString(target.toByteArray()).replace("=","%3D")
+        val wrapper="https://www.bing.com/ck/a?u=a1$token"
+        assertEquals(target,KeywordSources.organicPublisherDestination(wrapper,"Bing Web"))
+        assertNull(KeywordSources.organicPublisherDestination(wrapper+"&%75=a1"+token,"Bing Web"))
+        assertNull(KeywordSources.organicPublisherDestination(wrapper.replace("https://","https://user@"),"Bing Web"))
+        assertNull(KeywordSources.organicPublisherDestination("$target#t=18","Bing Web"))
+        val challenge=assertThrows(PublicWebFailure::class.java){
+            KeywordSources.videoIndexPage("<form id='challenge-form'></form>","rare title",VideoSearchArea.GENERAL,1L)
+        }
+        assertEquals(PublicWebProblem.ACCESS,challenge.problem)
+        val signIn=assertThrows(PublicWebFailure::class.java){
+            KeywordSources.videoIndexPage("<form><input type='password'></form>","rare title",VideoSearchArea.GENERAL,1L)
+        }
+        assertEquals(PublicWebProblem.SIGN_IN,signIn.problem)
+    }
 }

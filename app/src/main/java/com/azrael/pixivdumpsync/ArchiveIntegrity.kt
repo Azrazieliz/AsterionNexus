@@ -1,6 +1,7 @@
 package com.azrael.pixivdumpsync
 
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.util.zip.ZipInputStream
 
 /** Inspects the actual bytes of an EPUB or comic ZIP. A successful HTTP or
@@ -10,8 +11,9 @@ import java.util.zip.ZipInputStream
 internal object ArchiveIntegrity {
     data class Result(val entries:Int,val images:Int,val xhtml:Int)
     fun inspect(input:InputStream,format:String,
-                expectedImages:Int?=null):Result {
+                expectedImages:Int?=null,stop:()->Boolean={false}):Result {
         require(format in setOf("EPUB","ZIP"))
+        fun active(){if(stop())throw InterruptedIOException("Original archive verification interrupted")}
         ZipInputStream(input.buffered()).use{zip->
             var entries=0
             var images=0
@@ -23,6 +25,7 @@ internal object ArchiveIntegrity {
             var bytes=0L
             val buffer=ByteArray(64*1024)
             while(true){
+                active()
                 val entry=zip.nextEntry?:break
                 if(entry.isDirectory){zip.closeEntry();continue}
                 val name=entry.name.replace('\\','/')
@@ -45,6 +48,7 @@ internal object ArchiveIntegrity {
                 var mimeBytes=0
                 val mimeBuf=ByteArray(20)
                 while(true){
+                    active()
                     val n=zip.read(buffer)
                     if(n<0)break
                     bytes+=n

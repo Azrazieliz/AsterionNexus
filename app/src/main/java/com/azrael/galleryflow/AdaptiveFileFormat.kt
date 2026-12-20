@@ -73,7 +73,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
             // Central-directory structure alone is insufficient: use the
             // existing streaming CRC and required-member verification.
             file.inputStream().use{com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(
-                it,if(this==EPUB)"EPUB" else "ZIP")}
+                it,if(this==EPUB)"EPUB" else "ZIP",stop={Thread.currentThread().isInterrupted})}
         }
         when(this){
             EPUB,CBZ,APK->ZipFile(file).use{archive->
