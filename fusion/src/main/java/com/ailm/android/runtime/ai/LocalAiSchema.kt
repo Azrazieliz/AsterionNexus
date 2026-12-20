@@ -83,6 +83,7 @@ object LocalAiSchema {
             CREATE TABLE ${ifNotExistsSql}$TABLE_TASK_QUEUE (
                 task_id TEXT PRIMARY KEY,
                 task_type TEXT NOT NULL,
+                dispatch_owner INTEGER NOT NULL DEFAULT 0,
                 model_id TEXT NOT NULL DEFAULT '',
                 version TEXT NOT NULL DEFAULT '',
                 runtime_hint TEXT NOT NULL DEFAULT '',
@@ -263,6 +264,7 @@ object LocalAiSchema {
     }
 
     private fun ensureTaskColumns(db: SQLiteDatabase) {
+        addColumnIfMissing(db, TABLE_TASK_QUEUE, "dispatch_owner", "INTEGER NOT NULL DEFAULT 0")
         addColumnIfMissing(db, TABLE_TASK_QUEUE, "pause_requested", "INTEGER NOT NULL DEFAULT 0")
         addColumnIfMissing(db, TABLE_TASK_QUEUE, "dependency_task_ids_json", "TEXT NOT NULL DEFAULT '[]'")
         addColumnIfMissing(db, TABLE_TASK_QUEUE, "next_run_at_ms", "INTEGER NOT NULL DEFAULT 0")

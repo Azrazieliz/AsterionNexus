@@ -94,6 +94,19 @@ internal object NexusCreatorEvidence {
         return Source(evidence, if (motion || acquire) bytes else null)
     }
 
+    /** Private E07 text uses the same evidence shape as selected device
+     * documents, without registering a provider or admitting it to any
+     * other Executable's source path. */
+    fun readPrivateWriting(c: Context, uri: Uri, role: NexusFirstWriting.Role, signal: CancellationSignal): Source {
+        val bytes = NexusPrivateWritingOriginals.read(c, uri, role, signal)
+        val sha = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        val out = JSONObject().put("sha256", sha).put("length", bytes.size.toLong())
+            .put("reference", p.digest(uri.toString())).put("library", false)
+        observe(bytes, bytes.size.toLong(), signal)?.let { out.put("measurement", it.put("inspectedBytes", bytes.size)) }
+        signal.throwIfCanceled()
+        return Source(out, bytes)
+    }
+
     private fun dimensions(data: ByteArray) = BitmapFactory.Options().also {
         it.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(data, 0, data.size, it)

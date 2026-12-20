@@ -205,6 +205,7 @@ class LocalAiRepository(
         val values = ContentValues().apply {
             put("task_id", task.taskId)
             put("task_type", task.taskType)
+            put("dispatch_owner", task.dispatchOwner)
             put("model_id", task.modelId)
             put("version", task.version)
             put("runtime_hint", task.runtimeHint)
@@ -269,6 +270,7 @@ class LocalAiRepository(
             SELECT *
             FROM ${LocalAiSchema.TABLE_TASK_QUEUE}
             WHERE status = 'pending' AND next_run_at_ms <= ?
+              AND dispatch_owner IN (${AiTaskDispatchOwner.LEGACY},${AiTaskDispatchOwner.BACKGROUND})
             ORDER BY priority DESC, next_run_at_ms ASC, created_at_ms ASC
             LIMIT ?
         """.trimIndent()
@@ -309,36 +311,73 @@ class LocalAiRepository(
         return rows
     }
 
+    /** Reconcile once before the scheduler and inline engine accept tasks.
+     * An inline task's durable journal is evidence, not a new authorization
+     * to use the previous process's staged artwork. */
     fun recoverInterruptedTasks(): Int {
-        val now = System.currentTimeMillis()
-        var updated = 0
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            retainLegacyInlineOwners(db)
+            val now = System.currentTimeMillis()
+            val inlineOwner = AiTaskDispatchOwner.INLINE_ARTWORK
+            val backgroundOwners = "${AiTaskDispatchOwner.LEGACY},${AiTaskDispatchOwner.BACKGROUND}"
+            val pausingValues = ContentValues().apply {
+                put("status", "paused")
+                put("updated_at_ms", now)
+            }
+            var updated = db.update(LocalAiSchema.TABLE_TASK_QUEUE, pausingValues,
+                "pause_requested = 1 AND status IN ('pending','running')",
+                emptyArray())
 
-        val runningValues = ContentValues().apply {
-            put("status", "pending")
-            put("next_run_at_ms", now)
-            put("updated_at_ms", now)
-            put("error_message", "Recovered after previous runtime shutdown")
-            put("session_id", "")
+            val retired = ContentValues().apply {
+                put("status", "cancelled")
+                put("finished_at_ms", now)
+                put("updated_at_ms", now)
+                put("cancellation_requested", 1)
+                put("session_id", "")
+                put("error_message", "Inline artwork stage ended. Retry from its original artwork workflow.")
+            }
+            updated += db.update(LocalAiSchema.TABLE_TASK_QUEUE, retired,
+                "dispatch_owner = $inlineOwner AND status IN ('pending','running')", emptyArray())
+
+            val runningValues = ContentValues().apply {
+                put("status", "pending")
+                put("next_run_at_ms", now)
+                put("updated_at_ms", now)
+                put("error_message", "Recovered after previous runtime shutdown")
+                put("session_id", "")
+            }
+            updated += db.update(LocalAiSchema.TABLE_TASK_QUEUE, runningValues,
+                "dispatch_owner IN ($backgroundOwners) AND status = 'running'", emptyArray())
+            db.setTransactionSuccessful()
+            return updated
+        } finally {
+            db.endTransaction()
         }
-        updated += database.writableDatabase.update(
-            LocalAiSchema.TABLE_TASK_QUEUE,
-            runningValues,
-            "status = 'running'",
-            emptyArray(),
-        )
+    }
 
-        val pausingValues = ContentValues().apply {
-            put("status", "paused")
-            put("updated_at_ms", now)
+    private fun retainLegacyInlineOwners(db: SQLiteDatabase) {
+        val legacy = AiTaskDispatchOwner.LEGACY
+        val owner = ContentValues().apply { put("dispatch_owner", AiTaskDispatchOwner.INLINE_ARTWORK) }
+        var afterId = ""
+        while (true) {
+            val page = db.rawQuery(
+                """SELECT task_id,payload_json FROM ${LocalAiSchema.TABLE_TASK_QUEUE}
+                    WHERE dispatch_owner = $legacy AND status IN ('pending','running','paused')
+                      AND task_id > ? AND instr(payload_json, ?) > 0
+                    ORDER BY task_id LIMIT 128""".trimIndent(),
+                arrayOf(afterId, "direct_automation_dispatch"),
+            ).use { rows ->
+                buildList { while (rows.moveToNext()) add(rows.getString(0) to rows.getString(1)) }
+            }
+            if (page.isEmpty()) return
+            for ((id, payload) in page) if (AiTaskDispatchOwner.legacyInline(LocalAiJson.decodeMap(payload))) {
+                db.update(LocalAiSchema.TABLE_TASK_QUEUE, owner,
+                    "task_id = ? AND dispatch_owner = $legacy", arrayOf(id))
+            }
+            afterId = page.last().first
         }
-        updated += database.writableDatabase.update(
-            LocalAiSchema.TABLE_TASK_QUEUE,
-            pausingValues,
-            "status = 'pending' AND pause_requested = 1",
-            emptyArray(),
-        )
-
-        return updated
     }
 
     fun setTaskSession(taskId: String, sessionId: String): Boolean {
@@ -355,7 +394,11 @@ class LocalAiRepository(
         return count > 0
     }
 
-    fun markTaskRunning(taskId: String): Boolean {
+    fun markTaskRunning(taskId: String, inlineArtwork: Boolean): Boolean {
+        val expected = getTask(taskId) ?: return false
+        if (inlineArtwork) {
+            if (expected.dispatchOwner != AiTaskDispatchOwner.INLINE_ARTWORK) return false
+        } else if (!AiTaskDispatchOwner.isBackground(expected)) return false
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("status", "running")
@@ -367,8 +410,8 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ? AND status = 'pending'",
-            arrayOf(taskId),
+            "task_id = ? AND status = 'pending' AND dispatch_owner = ?",
+            arrayOf(taskId, expected.dispatchOwner.toString()),
         )
         return count > 0
     }
@@ -497,6 +540,8 @@ class LocalAiRepository(
     }
 
     fun resumePausedTask(taskId: String): Boolean {
+        val task = getTask(taskId) ?: return false
+        if (!AiTaskDispatchOwner.isBackground(task)) return false
         val values = ContentValues().apply {
             put("status", "pending")
             put("pause_requested", 0)
@@ -508,8 +553,8 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ? AND status = 'paused'",
-            arrayOf(taskId),
+            "task_id = ? AND status = 'paused' AND dispatch_owner = ?",
+            arrayOf(taskId, task.dispatchOwner.toString()),
         )
         return count > 0
     }
@@ -520,7 +565,7 @@ class LocalAiRepository(
 
     fun scheduleTaskRetry(taskId: String, nextRunAtMs: Long, errorMessage: String): Boolean {
         val task = getTask(taskId) ?: return false
-        if (task.status == "running") {
+        if (task.status == "running" || !AiTaskDispatchOwner.isBackground(task)) {
             return false
         }
         val now = System.currentTimeMillis()
@@ -540,8 +585,8 @@ class LocalAiRepository(
         val count = database.writableDatabase.update(
             LocalAiSchema.TABLE_TASK_QUEUE,
             values,
-            "task_id = ?",
-            arrayOf(taskId),
+            "task_id = ? AND dispatch_owner = ?",
+            arrayOf(taskId, task.dispatchOwner.toString()),
         )
         return count > 0
     }
@@ -943,6 +988,7 @@ class LocalAiRepository(
             modelId = cursor.getString(cursor.getColumnIndexOrThrow("model_id")),
             version = cursor.getString(cursor.getColumnIndexOrThrow("version")),
             runtimeHint = cursor.getString(cursor.getColumnIndexOrThrow("runtime_hint")),
+            dispatchOwner = cursor.getIntOrDefault("dispatch_owner", AiTaskDispatchOwner.LEGACY),
             priority = cursor.getInt(cursor.getColumnIndexOrThrow("priority")),
             status = cursor.getString(cursor.getColumnIndexOrThrow("status")),
             progress = cursor.getDouble(cursor.getColumnIndexOrThrow("progress")),

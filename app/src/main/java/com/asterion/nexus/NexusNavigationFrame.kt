@@ -64,10 +64,13 @@ internal data class NexusNavigationFrame(
         // or authority to (re)start a transfer. Unknown selectors are dropped.
         private val website=Regex("[0-9a-f]{64}")
         private val job=Regex("job:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        private val indexedWebsite=Regex("Indexed sources:[A-Z]{1,20}")
+        fun websiteSection(section:String):Boolean=
+            section.startsWith("Acquire:")||indexedWebsite.matches(section)
         fun checkedFocus(section:String,value:String?):String?{
             if(value==null||value.length>64)return null
             return when{
-                section.startsWith("Acquire:") -> value.takeIf(website::matches)
+                websiteSection(section) -> value.takeIf(website::matches)
                 section=="Transfers" -> value.takeIf{it in NexusDownloadBoardPolicy.filters ||
                     NexusNoticeSource.forFilter(it)!=null || job.matches(it)}
                 else -> null

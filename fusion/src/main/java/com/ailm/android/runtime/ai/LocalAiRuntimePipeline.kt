@@ -520,6 +520,7 @@ class LocalAiExecutionQueue(
         timeoutMs: Long = settingsProvider().defaultTaskTimeoutMs,
         dependencyTaskIds: List<String> = emptyList(),
         payload: Map<String, Any> = emptyMap(),
+        inlineArtwork: Boolean = false,
     ): AiTaskRecord {
         val now = System.currentTimeMillis()
         val normalizedTaskType = AiTaskTypes.normalize(taskType.ifBlank { "custom" })
@@ -547,6 +548,7 @@ class LocalAiExecutionQueue(
             finishedAtMs = 0L,
             errorMessage = "",
             sessionId = "",
+            dispatchOwner = if (inlineArtwork) AiTaskDispatchOwner.INLINE_ARTWORK else AiTaskDispatchOwner.BACKGROUND,
         )
         repository.upsertTask(task)
         return task
@@ -572,8 +574,8 @@ class LocalAiExecutionQueue(
         return repository.recoverInterruptedTasks()
     }
 
-    fun markTaskRunning(taskId: String): Boolean {
-        return repository.markTaskRunning(taskId)
+    fun markTaskRunning(taskId: String, inlineArtwork: Boolean): Boolean {
+        return repository.markTaskRunning(taskId, inlineArtwork)
     }
 
     fun setTaskSession(taskId: String, sessionId: String): Boolean {
@@ -1845,12 +1847,12 @@ class LocalAiTaskDispatcher(
     private val runtimeHealthMonitor: LocalAiRuntimeHealthMonitor,
     private val settingsProvider: () -> AiSettings,
 ) {
-    suspend fun dispatch(task: AiTaskRecord) {
+    suspend fun dispatch(task: AiTaskRecord, inlineArtwork: Boolean = false) {
         val currentTask = queue.getTask(task.taskId) ?: return
         if (currentTask.status != "pending") {
             return
         }
-        if (!queue.markTaskRunning(currentTask.taskId)) {
+        if (!queue.markTaskRunning(currentTask.taskId, inlineArtwork)) {
             return
         }
 
@@ -2270,6 +2272,9 @@ class LocalAiExecutionScheduler(
     private var schedulerJob: Job? = null
 
     fun start() {
+        // Called once under LocalAiManager initialization, before any direct
+        // engine can publish a live inline journal that recovery could steal.
+        queue.recoverInterruptedTasks()
         resume()
     }
 
@@ -2378,7 +2383,6 @@ class LocalAiExecutionScheduler(
     private fun launchSchedulerLoop(): Job {
         return scope.launch {
             try {
-                queue.recoverInterruptedTasks()
                 while (isActive) {
                     if (schedulerPaused || automationExclusive) {
                         delay(settingsProvider().schedulerPollIntervalMs)

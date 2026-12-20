@@ -5582,10 +5582,14 @@ object StandaloneRuntime {
         require(imageId > 0 && sourceUri.isNotBlank())
         val library = libraryDatabase(context)
         val db = library.readableDatabase
-        data class Retained(val metadata:String, val source:NexusRatingSource)
+        data class Retained(val metadata:String,val source:NexusRatingSource,val reviewedOriginal:Boolean)
         fun retained(): Retained? = db.rawQuery(
             """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
-                    NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum
+                    NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum,
+                    CASE WHEN f.image_id IS NOT NULL AND f.sha256 NOT GLOB '*[^a-f0-9]*'
+                         AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+                         AND s.pipeline_complete=1 AND s.needs_review=0
+                         AND s.state IN ('complete','waiting_for_knowledge') THEN 1 ELSE 0 END
                 FROM images i
                 JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
                 LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
@@ -5603,29 +5607,32 @@ object StandaloneRuntime {
             if(!row.moveToFirst()) null else {
                 fun number(column:Int)=if(row.isNull(column)) null else row.getLong(column)
                 Retained(row.getString(0),NexusRatingSource(row.getString(1),number(2),number(3),
-                    row.getString(4),row.getString(5),row.getString(6),number(7),row.getString(8)))
+                    row.getString(4),row.getString(5),row.getString(6),number(7),row.getString(8)),row.getInt(9)==1)
             }
         }
         val record = retained() ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
         val data = JSONObject(record.metadata.ifBlank { "{}" })
-        val source = data.optString("aesthetic_model_source", "")
-        val base = ArtworkPrecisionRatingPolicy.automaticScore(data.optDouble("aesthetic_score", Double.NaN))
-            ?.takeIf { source.isNotBlank() } ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
+        val basis=ArtworkPrecisionRatingPolicy.retainedBasis(data,record.reviewedOriginal)
+            ?:return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
+        if(!basis.learnedInput){
+            check(retained()==record){"Selected artwork evidence changed. Retry from the original."}
+            return basis.fallbackLabel()
+        }
         val observations = FusionResolutionStore(library)
         val features = observations.preferenceTagIds(imageId)
         val preferences = ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
             "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
         val visual = artworkVisualFeatures(data)
         val (tags,pixels) = preferences.predictionEvidence(features,visual)
-        val predicted = ArtworkPrecisionRatingPolicy.personalizedScore(base, tags, pixels)
+        val predicted = ArtworkPrecisionRatingPolicy.personalizedScore(basis.base,tags,pixels)
         // An identical score payload is not proof that the original or its
         // visual observations remained the same while computing the rating.
         check(observations.preferenceTagIds(imageId)==features && retained()==record) {
             "Selected artwork evidence changed. Retry from the original."
         }
         return ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
-            "automatic_score" to predicted, "automatic_base_score" to base,
-            "automatic_model" to source, "preference_matching_tags" to tags.matchingTags,
+            "automatic_score" to predicted, "automatic_base_score" to basis.base,
+            "automatic_model" to basis.origin, "preference_matching_tags" to tags.matchingTags,
             "visual_model_confidence" to pixels.confidence, "visual_training_examples" to pixels.examples,
             "visual_evidence_available" to visual.isNotEmpty(),
         ))

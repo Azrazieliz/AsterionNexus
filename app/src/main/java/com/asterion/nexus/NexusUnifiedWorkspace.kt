@@ -227,8 +227,14 @@ fun NexusWorkspace(
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             val module = AcquisitionModule.forRoute(section)
-            if(section.startsWith("Indexed sources:"))key(section){
-                NexusAcquisitionCatalog(false,onLibraryRefresh,section.substringAfter(':'))
+            if(section.startsWith("Indexed sources:")){
+                val host=LocalContext.current as? NexusPremiumHomeActivity
+                val focus=host?.websiteFocus
+                key(section,focus,host?.websiteOpenVersion){
+                    val area=section.substringAfter(':')
+                    if(focus==null)NexusAcquisitionCatalog(false,onLibraryRefresh,area)
+                    else NexusFocusedIndexedCatalogue(area,focus,onLibraryRefresh)
+                }
             }else if (module != null) key(module) { NexusAcquisitionModule(module) }
             else if (section.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.any{it.name==section.substringAfter(":")}) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onCoreRoute("Modules")}){Text("Destination unavailable · Return to modules")}}
@@ -1558,6 +1564,31 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     }
 }
 
+/** Restore only the original saved registration. A removed or reassigned
+ * selection never falls back to another source on the same host. */
+@Composable
+private fun NexusFocusedIndexedCatalogue(area:String,focus:String,onLibraryRefresh:()->Unit){
+    val app=LocalContext.current.applicationContext
+    var retry by remember{mutableIntStateOf(0)}
+    val result by produceState<Result<IndexedSource?>?>(null,area,focus,retry){
+        value=null
+        value=try{
+            Result.success(runInterruptible(Dispatchers.IO){
+                NexusWebsiteOpen.exactIndexed(SourceIndex.status(app,area),area,focus)
+            })
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failure:Exception){Result.failure(failure)}
+    }
+    val site=result?.getOrNull()
+    if(site!=null){
+        NexusAcquisitionCatalog(false,onLibraryRefresh,area,site.url)
+    }else if(result==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+    else Column(Modifier.padding(16.dp)){
+        Text("The selected saved website is unavailable.",color=C_MUTED)
+        TextButton(onClick={retry++}){Text("Retry saved website")}
+    }
+}
+
 @Composable
 private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ALL",
                                     initialSource:String?=null,onRoute:((String)->Unit)?=null){
@@ -1588,7 +1619,11 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         delay(300)
         appliedQuery=catalogQuery.trim()
     }
-    var sourceFilter by rememberSaveable(initialSource){mutableStateOf(initialSource)}
+    // A focused receipt is restored by its one-way website key, not by
+    // serializing the exact registered address into the Activity bundle.
+    val sourceSelection=if(initialSource==null)rememberSaveable{mutableStateOf<String?>(null)}
+        else remember(initialSource){mutableStateOf<String?>(initialSource)}
+    var sourceFilter by sourceSelection
     var discovery by rememberSaveable{mutableStateOf(true)}
     var onlineRefresh by remember{mutableStateOf<Job?>(null)}
     var refreshingOnline by remember{mutableStateOf(false)}

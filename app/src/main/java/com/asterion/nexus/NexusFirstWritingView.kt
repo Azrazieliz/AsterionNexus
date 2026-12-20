@@ -36,8 +36,8 @@ private data class WritingReview(val selection: NexusCreatorWriting.Selection, v
 
 /** Only the document selected for each named role may be inspected. Creating
  * a new owner-authored file verifies that write, never authorizes learning.
- * A fresh inspection of the same four originals deterministically finds the
- * same enrolled job without a persisted UI copy of text or permissions. */
+ * Reopening the exact same four original files still requires inspection and
+ * the ordinary foreground approval before any native continuation. */
 @Composable
 internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritingDraft? = null,
                                    exit: (NexusGenesisJobs.Candidate?) -> Unit) {
@@ -93,18 +93,44 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
         }
     }
 
+    fun selectAuthored(saved: List<NexusWrittenOriginal>) {
+        require(saved.size == Role.entries.size)
+        documents = saved.map { it.uri }
+        authored = Role.entries.associateWith { saved[it.ordinal] }
+        saved.forEach { protect(it.uri) }
+        error = ""
+    }
+
     val editor = composing
     if (editor != null) {
         NexusWritingComposer(editor, documents.filterNotNull()) { saved ->
-            if (saved.size == Role.entries.size) {
-                documents = saved.map { it.uri }
-                authored = Role.entries.associateWith { saved[it.ordinal] }
-                saved.forEach { protect(it.uri) }
-                error = ""
-            }
+            if (saved.size == Role.entries.size) selectAuthored(saved)
             composing = null
         }
         return
+    }
+
+    fun reopenAuthored() {
+        if (active != null || consent != null || picking != null || checked != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val signal = CancellationSignal()
+        active = signal
+        status = "Checking the four saved Writing originals…"
+        error = ""
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) { NexusPrivateWritingOriginals.reopenLesson(app, signal) }
+                signal.throwIfCanceled()
+                if (active === signal) {
+                    if (saved == null) error = "No private Writing examples have been saved in Nexus yet."
+                    else selectAuthored(saved)
+                }
+            } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
+            catch (_: Exception) {
+                error = if (signal.isCanceled) "Stopped. Your current selection is unchanged."
+                    else "The exact saved examples cannot be reopened. Your current selection and learning records are unchanged."
+            } finally { if (active === signal) { active = null; status = "" } }
+        }
     }
 
     fun statusOf(source: Source, signal: CancellationSignal): Progress? =
@@ -127,7 +153,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
         if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
         val signal = CancellationSignal()
         active = signal
-        status = if (inspecting) "Checking four local originals…" else "Rechecking the approved writing run…"
+        status = if (inspecting) "Checking four original documents…" else "Rechecking the approved writing run…"
         error = ""
         scope.launch {
             try {
@@ -135,11 +161,9 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     signal.throwIfCanceled()
                     require(NexusGenesisJobs.available() && NexusCreatorTraining.fullWritingAvailable())
                     if (reviewed == null) {
-                        if (originals.any { !NexusCreatorWriting.local(app, it) })
-                            throw NexusCreatorWriting.Invalid("Choose files directly from device storage, not a cloud provider or folder shortcut.")
                         for (uri in originals) {
                             signal.throwIfCanceled()
-                            NexusRetainedRead.retain(app, uri)
+                            NexusCreatorWriting.retainForInspection(app, uri)
                         }
                         val selection = NexusCreatorWriting.inspect(app, originals, boundaries, signal,maximum)
                         require(selection.originals == originals && selection.boundaries == boundaries)
@@ -177,7 +201,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 error = when {
                     signal.isCanceled -> "Stopped. Inspect the same originals and limits again to check the last saved step."
                     failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
-                    inspecting -> "Could not verify the local documents or retained run. Check read access, file roles and record alignment."
+                    inspecting -> "Could not verify the original documents or retained run. Check read access, file roles and record alignment."
                     else -> "This exact run could not be confirmed. Reinspect the same four originals and limits before resuming."
                 }
             } finally {
@@ -233,11 +257,14 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         OutlinedButton(enabled = idle && consent == null, onClick = { composing = NexusWritingDraft.Editor() }) {
                             Text("Write examples here")
                         }
-                        Text("Create four local originals, or choose existing files below. Saving documents is separate from permission to learn.",
+                        TextButton(enabled = idle && consent == null, onClick = ::reopenAuthored) {
+                            Text("Reopen saved Nexus examples")
+                        }
+                        Text("Save your own examples privately in Nexus or choose existing device files. Review the exact originals before approving learning.",
                             style = type.bodySmall)
                     }
                     item {
-                        Text("Use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
+                        Text("When importing, use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
                         Text("Each bullet separates lines. Use 1–254 UTF-8 bytes per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
                             Modifier.padding(top = 6.dp), style = type.bodySmall)
                     }
@@ -250,8 +277,9 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                             // A label from the picker only. Do not query or open
                             // the original before explicit inspection consent.
                             val leaf = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
-                            Text(leaf?.takeIf(NexusFirstWriting::validLimits)?.take(96)
-                                ?: "Document selected", style = type.bodySmall)
+                            Text(if (NexusPrivateWritingOriginals.owns(app, uri)) "Saved privately in Nexus"
+                                else leaf?.takeIf(NexusFirstWriting::validLimits)?.take(96) ?: "Document selected",
+                                style = type.bodySmall)
                             if (role in authored) Text("Saved from the editor · exact text checked again on inspection",
                                 style = type.bodySmall)
                         }

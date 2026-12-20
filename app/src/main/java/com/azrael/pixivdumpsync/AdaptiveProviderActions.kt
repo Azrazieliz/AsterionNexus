@@ -101,7 +101,7 @@ internal object AdaptiveProviderActions {
     fun registeredWebsite(context:Context,address:String):IndexedSource? =
         registeredChoices(context,address).singleOrNull()
 
-    private fun registeredChoices(context:Context,address:String):List<IndexedSource>{
+    internal fun registeredChoices(context:Context,address:String):List<IndexedSource>{
         val candidate=websiteAddress(address)?:return emptyList()
         val normalized=candidate.toString()
         if(ProviderRetirement.isRetired(normalized))return emptyList()

@@ -171,56 +171,10 @@ internal object NexusProgressiveCanvas {
             .put("requestedTransformationStatus","requires-independent-observation").put("artisticExcellenceEstablished",false)
         return exact
     }
-    private class Journal(private val f:RandomAccessFile,val n:Int,val signal:CancellationSignal,val checkWindow:(Long)->Unit){
-        var index=0L
-        fun next(generate:()->ByteArray):ByteArray{
-            signal.throwIfCanceled()
-            checkWindow(index)
-            val offset=index*(n+32L)
-            fun hash(v:ByteArray):ByteArray{
-                val h=MessageDigest.getInstance("SHA-256")
-                h.update(index.toString().toByteArray())
-                return h.digest(v)
-            }
-            if(f.length()>=offset+n+32){
-                f.seek(offset)
-                val v=ByteArray(n);val check=ByteArray(32)
-                f.readFully(v);f.readFully(check)
-                require(hash(v).contentEquals(check)){"Corrupt canvas window. Choose a different seed to start a separate generation."}
-                index++;return v
-            }
-            val v=generate()
-            require(v.size==n)
-            f.seek(offset);f.write(v);f.write(hash(v))
-            index++
-            if(index%32L==0L)f.fd.sync()
-            return v
-        }
-    }
-
-    /** At most two parent scanlines are needed for each projected row. */
+    /** At most two touched parent scanline spans serve each native row. */
     private class Layer(val file:File,val w:Int,val h:Int){
-        fun project(data:RandomAccessFile,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,signal:CancellationSignal?=null):ByteArray{
-            val out=ByteArray(tw*th*4)
-            val a=ByteArray(w*4);val z=ByteArray(w*4)
-            for(j in 0 until th){
-                signal?.throwIfCanceled()
-                val v=(((y+j+0.5)*h/ch)-0.5).coerceIn(0.0,h-1.0)
-                val top=v.toInt();val fy=v-top
-                data.seek(top.toLong()*w*4);data.readFully(a)
-                if(top+1<h)data.readFully(z) else a.copyInto(z)
-                for(i in 0 until tw){
-                    val u=(((x+i+0.5)*w/cw)-0.5).coerceIn(0.0,w-1.0)
-                    val l=u.toInt();val r=min(w-1,l+1);val fx=u-l
-                    for(k in 0..3){
-                        val f=(a[4*l+k].toInt() and 255)*(1-fx)+(a[4*r+k].toInt() and 255)*fx
-                        val g=(z[4*l+k].toInt() and 255)*(1-fx)+(z[4*r+k].toInt() and 255)*fx
-                        out[(j*tw+i)*4+k]=(f*(1-fy)+g*fy).roundToInt().toByte()
-                    }
-                }
-            }
-            return out
-        }
+        fun project(data:RandomAccessFile,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,signal:CancellationSignal?=null):ByteArray=
+            NexusCanvasProjection.project(data,w,h,x,y,tw,th,cw,ch){signal?.throwIfCanceled()}
     }
     private fun repair(parent:Layer,next:Layer,dest:Layer,old:JSONObject,delta:JSONObject,signal:CancellationSignal):Boolean{
         val loss=delta.getJSONArray("losses")
@@ -283,7 +237,7 @@ internal object NexusProgressiveCanvas {
         }
     }
 
-    private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:Journal,edit:Rect?,
+    private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
                        progress:(String)->Unit,generate:(Int,Int,ByteArray)->ByteArray):Int{
         val xs=origins(next.w,tw);val ys=origins(next.h,th)
         val sums=FloatArray(next.w*th*4);val mass=FloatArray(next.w*th)
@@ -302,10 +256,10 @@ internal object NexusProgressiveCanvas {
         RandomAccessFile(parent.file,"r").use{input->
             next.file.outputStream().buffered(131072).use{output->
                 for((iy,y) in ys.withIndex()){
-                    journal.signal.throwIfCanceled()
+                    signal.throwIfCanceled()
                     for(x in xs){
                         if(edit!=null&&!Rect.intersects(edit,Rect(x,y,x+tw,y+th)))continue
-                        val data=journal.next{generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h))}
+                        val data=generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h,signal))
                         for(j in 0 until min(th,next.h-y))for(i in 0 until min(tw,next.w-x)){
                             val at=((y+j)%th)*next.w+x+i
                             val from=(j*tw+i)*4
@@ -487,7 +441,10 @@ internal object NexusProgressiveCanvas {
             (lock.channel.tryLock()?:error("This canvas is already running")).use{
                 val publish=AtomicFile(File(dir,"canvas-publication.signed"))
                 val output=File(dir,"output.png")
-                val windows=File(dir,"windows")
+                val windows=File(dir,NexusCanvasWindowJournal.FILE)
+                val legacyWindows=File(dir,NexusCanvasWindowJournal.LEGACY_FILE)
+                require(windows.canonicalFile==windows.absoluteFile&&
+                    (!windows.exists()||windows.isFile&&android.system.Os.lstat(windows.path).st_nlink.toLong()==1L))
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
@@ -496,13 +453,16 @@ internal object NexusProgressiveCanvas {
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
                 }
-                if(measurement==null)NexusPhoneReview.load(publish)?.let{sealed->
+                val previousPublication=if(measurement==null)NexusPhoneReview.load(publish)else null
+                previousPublication?.let{sealed->
                     require(sealed.getString("schema")=="nexus.canvas-publication/1"&&sealed.getString("work")==workId)
                     val retained=sealed.getJSONObject("record")
                     require(retained.getString("canvasWork")==workId)
                     val extent=sealed.getLong("bytes")
                     val finished=output.isFile&&output.canonicalFile==output&&output.length()==extent
-                    val resumable=windows.isFile&&windows.canonicalFile==windows&&windows.length()>0
+                    val resumable=listOf(windows,legacyWindows).any{
+                        it.isFile&&it.canonicalFile==it.absoluteFile&&it.length()>0
+                    }
                     route?.check(c)
                     val recovered=NexusIntegratedResults.recoverCanvasResult(c,pin,retained,extent,
                         finished||resumable,signal,project)
@@ -516,8 +476,9 @@ internal object NexusProgressiveCanvas {
                     }
                     if(output.exists())require(resumable&&output.canonicalFile==output&&output.isFile&&
                         output.length()<extent&&output.delete()){"The private Canvas draft changed"}
-                    // If a crash lost disposable encoded bytes, the exact
-                    // recorded window journal remains the source of a new PNG.
+                    // A legacy ordinal-only draft is kept but never used as
+                    // evidence for a new native request. Any regenerated
+                    // PNG must still match the original signed publication.
                 }
                 if(measurement!=null&&approved!=null){
                     // This private arm has no owner originals, publication
@@ -594,7 +555,7 @@ internal object NexusProgressiveCanvas {
                     }
                     var layoutSeed=record.getString("seed")
                     var anchor:JSONObject?=null
-                    fun generate(mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?):ByteArray{
+                    fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
                             .put("seed",layoutSeed).put("instruction",scene.getString("text"))
@@ -604,13 +565,15 @@ internal object NexusProgressiveCanvas {
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
                         }
-                        val r=JSONObject(native.request(q.toString()))
-                        require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
-                        if(src!=null)NexusCanvasRefinement.requireNative(r)
-                        return rgba(r.getString("rgba"))
+                        return journal.next(q.toString()){wire->
+                            val r=JSONObject(native.request(wire))
+                            require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
+                            if(src!=null)NexusCanvasRefinement.requireNative(r)
+                            rgba(r.getString("rgba"))
+                        }
                     }
                     RandomAccessFile(windows,"rw").use{f->
-                        val journal=Journal(f,tw*th*4,signal){index->
+                        val journal=NexusCanvasWindowJournal(f,tw*th*4,workId,signal::throwIfCanceled){index->
                             if(livePlan!=null){
                                 require(index<livePlan.windows){"Canvas window allowance exhausted"}
                                 if(index%32L==0L){
@@ -624,7 +587,7 @@ internal object NexusProgressiveCanvas {
                         }
                         var layer=if(source==null){
                             progress("Constructing the global composition")
-                            base.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
+                            base.writeBytes(generate(journal,"layout",width,height,0,0,null))
                             Layer(base,tw,th)
                         }else Layer(base,width,height).also{
                             if(lossless)straightOriginal(c,source,it,checkNotNull(retainedEdit).sha,signal)
@@ -642,7 +605,7 @@ internal object NexusProgressiveCanvas {
                                 signal.throwIfCanceled()
                                 layoutSeed=p.digest(record.getString("seed")+"/layout/"+attempt)
                                 progress("Comparing materialized layout "+(attempt+1))
-                                alternate.file.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
+                                alternate.file.writeBytes(generate(journal,"layout",width,height,0,0,null))
                                 val measured=observe(alternate,observation)
                                 val change=NexusSceneGoals.changes(observation,measured)
                                 solutions.put(JSONObject().put("seed",layoutSeed).put("against",winner)
@@ -670,8 +633,8 @@ internal object NexusProgressiveCanvas {
                         }
                         for((level,size) in sizes.reversed().withIndex()){
                             val next=Layer(File(dir,"level-${level%2}.rgba"),size.first,size.second)
-                            val changes=refine(layer,next,tw,th,journal,rect,progress){x,y,data->
-                                generate("refine",next.w,next.h,x,y,data)
+                            val changes=refine(layer,next,tw,th,journal,rect,signal,progress){x,y,data->
+                                generate(journal,"refine",next.w,next.h,x,y,data)
                             }
                             if(rect!=null)require(changes>0){"No decoded changes inside this selection"}
                             val measured=observe(next)
@@ -703,26 +666,36 @@ internal object NexusProgressiveCanvas {
                             require(journal.index in (approved.windows-2L)..approved.windows)
                             observation.put("windowsObserved",journal.index)
                         }
-                        review?.invoke(observation)
+                        if(previousPublication==null)review?.invoke(observation)
                         record.put("review",observation)
                         if(measurement!=null)measurement(layer.file,observation)else{
                             if(source!=null)require(observation.getJSONObject("regime").getLong("changedProtectedPixels")==0L){
                                 "The observed output changed protected source pixels"
                             }
-                            val target=output
-                            val raw=MessageDigest.getInstance("SHA-256")
-                            val sha=png(layer,target,signal,approved?.output?:NexusCanvasCapacity.encoded(width,height),raw)
-                            record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,p.hex(raw.digest()),sha,signal))
-                            val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                            BitmapFactory.decodeFile(target.path,bounds)
-                            require(bounds.outWidth==width&&bounds.outHeight==height)
-                            signal.throwIfCanceled()
-                            route?.check(c)
-                            record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
-                            NexusPhoneReview.save(publish,JSONObject().put("schema","nexus.canvas-publication/1")
-                                .put("work",workId).put("bytes",target.length()).put("record",record))
-                            val exact=NexusIntegratedResults.retainProgressiveCanvas(c,pin,target,record,signal,project)
-                            onSaved?.invoke(exact)
+                            val target=if(previousPublication==null)output else File.createTempFile("canvas-rebuild-",null,dir)
+                            try{
+                                val raw=MessageDigest.getInstance("SHA-256")
+                                val sha=png(layer,target,signal,approved?.output?:NexusCanvasCapacity.encoded(width,height),raw)
+                                record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,p.hex(raw.digest()),sha,signal))
+                                val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                                BitmapFactory.decodeFile(target.path,bounds)
+                                require(bounds.outWidth==width&&bounds.outHeight==height)
+                                signal.throwIfCanceled()
+                                route?.check(c)
+                                record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
+                                val retained=if(previousPublication==null){
+                                    NexusPhoneReview.save(publish,JSONObject().put("schema","nexus.canvas-publication/1")
+                                        .put("work",workId).put("bytes",target.length()).put("record",record))
+                                    record
+                                }else{
+                                    val original=NexusCanvasWindowJournal.originalPublication(previousPublication,record,target.length())
+                                    require(!output.exists()&&target.renameTo(output))
+                                    original
+                                }
+                                val exact=NexusIntegratedResults.retainProgressiveCanvas(c,pin,output,retained,signal,project)
+                                if(previousPublication!=null)retained.optJSONObject("review")?.let{review?.invoke(it)}
+                                onSaved?.invoke(exact)
+                            }finally{if(target!=output)target.delete()}
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)

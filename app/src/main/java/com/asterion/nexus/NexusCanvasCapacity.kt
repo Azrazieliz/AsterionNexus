@@ -51,7 +51,7 @@ internal object NexusCanvasCapacity {
                 w=(w+1)/2;h=(h+1)/2
             }
             windows=count
-            val journal=count*(grid.w*grid.h*4L+32)
+            val journal=count*(grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             // Two alternating rasters, possible repair, base, temporary PNG
             // and retained copy, plus metadata and the initial layout tiles.
             peak=journal+16*area+2*output+(12L shl 20)
@@ -68,11 +68,11 @@ internal object NexusCanvasCapacity {
          * Recovery still rehashes each record before using any samples. */
         private fun journalAllocated(dir:File):Long{
             require(dir.canonicalFile==dir.absoluteFile)
-            val journal=File(dir,"windows")
+            val journal=File(dir,NexusCanvasWindowJournal.FILE)
             require(journal.canonicalFile==journal.absoluteFile)
             if(!journal.exists())return 0L
             val stat=android.system.Os.lstat(journal.path)
-            val capacity=Math.multiplyExact(windows,grid.w*grid.h*4L+32)
+            val capacity=Math.multiplyExact(windows,grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             require(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink.toLong()==1L&&
                 stat.st_size in 0L..capacity&&stat.st_blocks>=0)
             return minOf(stat.st_size,Math.multiplyExact(stat.st_blocks,512L))
