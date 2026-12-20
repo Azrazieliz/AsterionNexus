@@ -31,7 +31,8 @@ internal object DirectRetryVault {
     private const val ALIAS="asterion-download-retry-aes-gcm-v1"
     data class Request(val id:Long,val url:String,val folder:String,val name:String,
         val referer:String?,val attempts:Int,val after:Long,val staged:Boolean=false,
-        val uploadScope:String?=null,val selection:String?=null,val destination:String?=null){
+        val uploadScope:String?=null,val selection:String?=null,val destination:String?=null,
+        val interAppBook:Boolean=false){
         /** New Android transfer IDs never change the selected source. */
         fun origin():String{
             val key=checkNotNull(selection)
@@ -78,6 +79,7 @@ internal object DirectRetryVault {
             if(request.uploadScope!=null)put("upload_scope",request.uploadScope)
             if(request.selection!=null)put("selection",request.selection)
             if(request.destination!=null)put("destination",request.destination)
+            if(request.interAppBook)put("inter_app_book",true)
         }
         return encrypt(obj.toString())
     }
@@ -100,7 +102,7 @@ internal object DirectRetryVault {
             obj.optInt("attempts"),obj.optLong("after"),obj.optBoolean("staged"),
             obj.optString("upload_scope").takeIf{it.isNotBlank()},
             obj.optString("selection").takeIf{it.isNotBlank()},
-            obj.optString("destination").takeIf{it.isNotBlank()})
+            obj.optString("destination").takeIf{it.isNotBlank()},obj.optBoolean("inter_app_book"))
     }.getOrNull()
     fun all(ctx:Context):List<Request>{
         val prefs=ctx.getSharedPreferences(PREF,0)

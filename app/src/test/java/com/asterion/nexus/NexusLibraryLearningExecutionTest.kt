@@ -131,20 +131,36 @@ class NexusLibraryLearningExecutionTest {
         val another=NexusLibraryLearningExecution.identity("E01",scope).first
         val request="3".repeat(64)
         val result="4".repeat(64)
-        val exact=NexusLibraryLearningExecution.Checkpoint(job,request,result,8,16)
+        val exact=NexusCreatorTraining.LibraryCursor(job,8,request,result)
         exact.requireResume(job,8,request,result)
         for(pins in listOf(
             exact.copy(job=another),exact.copy(step=0),exact.copy(step=4),
-            exact.copy(step=16),exact.copy(steps=64),exact.copy(requestSha256=result),
-            exact.copy(checkpointSha256=request)
+            exact.copy(step=16),exact.copy(request=result),exact.copy(checkpoint=request)
         )){
             assertThrows(IllegalArgumentException::class.java){pins.requireResume(job,8,request,result)}
         }
-        // Even self-consistent step zero, noncadence and terminal cursors
-        // cannot enter a native continuation through this route.
-        for(step in listOf(0,7,16)){
+        // Noncadence and terminal cursors cannot advance through this route.
+        for(step in listOf(7,16)){
             assertThrows(IllegalArgumentException::class.java){exact.copy(step=step).requireResume(job,step,request,result)}
         }
+    }
+
+    @Test fun onlyWitnessedExactStepZeroCanReusePreparedSamplesWithoutClaimingProgress() {
+        val request="5".repeat(64)
+        val job=NexusLibraryLearningExecution.identity("E01",request).first
+        val prepared=NexusCreatorTraining.LibraryCursor(job,0,request,null)
+        prepared.requireResume(job,0,request,null)
+        for(liveStep in listOf(null,4)){
+            assertThrows(IllegalArgumentException::class.java){prepared.requireResume(job,liveStep,request,null)}
+        }
+        for(wrong in listOf(
+            prepared.copy(request="1".repeat(64)),
+            prepared.copy(checkpoint=request),
+            prepared.copy(step=4)
+        )){
+            assertThrows(IllegalArgumentException::class.java){wrong.requireResume(job,0,request,null)}
+        }
+        assertThrows(IllegalArgumentException::class.java){prepared.requireResume(job,0,request,"3".repeat(64))}
     }
 
     @Test fun completeOnlyWhenWitnessedStepReachesPlan() {

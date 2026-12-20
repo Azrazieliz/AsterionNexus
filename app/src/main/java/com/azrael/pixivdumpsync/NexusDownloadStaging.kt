@@ -34,6 +34,17 @@ internal object NexusDownloadStaging {
                 cookie: String? = null, userAgent: String = HttpClient.USER_AGENT,
                 uploadScope: String? = NexusCloudPublication.directDestination(context)): Long? {
         val power=com.asterion.nexus.NexusDownloadRecovery.power(context)
+        return submitPrepared(context,prepare(context,url,folder,filename,referer,uploadScope),
+            cookie,userAgent){
+            if(!AppPower.current(context,power))
+                throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.POWER)
+        }
+    }
+
+    /** Create the same immutable Android selection before any OS call.
+     * IPC records it durably before invoking submitPrepared. */
+    internal fun prepare(context:Context,url:String,folder:String,filename:String,referer:String?,
+                         uploadScope:String?=NexusCloudPublication.directDestination(context)):DirectRetryVault.Request{
         val scope=uploadScope?.takeIf{selected->NduSettings.uploadAccounts(context).any{it.scope==selected}}
             ?:throw com.asterion.nexus.GalleryDestinationDeferred("Choose the TeraBox upload account before starting this download")
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
@@ -41,12 +52,19 @@ internal object NexusDownloadStaging {
         NexusBookOutputPolicy.requireInputName(folder,name)
         val destination=com.asterion.nexus.NexusPublicationFolders.configuredForJob(context,scope,
             CloudOriginalRouting.category(folder))
-        val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==scope}
-            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Selected account is unavailable")
-        val request=DirectRetryVault.Request(0L,url,folder,name,referer?.takeIf{it.isNotBlank()},0,0L,true,
+        return DirectRetryVault.Request(0L,url,folder,name,referer?.takeIf{it.isNotBlank()},0,0L,true,
             scope,UUID.randomUUID().toString(),destination)
+    }
+
+    internal fun submitPrepared(context:Context,request:DirectRetryVault.Request,
+                                cookie:String?=null,userAgent:String=HttpClient.USER_AGENT,
+                                current:()->Unit):Long?{
+        val power=com.asterion.nexus.NexusDownloadRecovery.power(context)
+        val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==request.uploadScope}
+            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Selected account is unavailable")
         return AndroidTransferAdmission.submit(context.applicationContext,request,
             cookie=cookie,userAgent=userAgent){
+            current()
             if(!AppPower.current(context,power))
                 throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.POWER)
             if(!NduSettings.stillAuthorized(context,account))

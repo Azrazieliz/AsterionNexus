@@ -43,17 +43,9 @@ internal object NexusLibraryLearningExecution {
     data class Checkpoint(val job: String, val requestSha256: String, val checkpointSha256: String,
                           val step: Int, val steps: Int) {
         val complete get() = step == steps
-
-        /** Only a nonzero, incomplete committed native step can reuse signed
-         * samples. A staged zero request still follows the first-entry path. */
-        internal fun requireResume(id:String,cursor:Int,request:String,checkpoint:String) {
-            require(steps==NexusCreatorCurriculum.STEPS && step in NexusCreatorCurriculum.CHECKPOINT until steps &&
-                step%NexusCreatorCurriculum.CHECKPOINT==0 && job==id && step==cursor &&
-                requestSha256==request && checkpointSha256==checkpoint) {
-                "The saved Library checkpoint changed. Reopen this exact study."
-            }
-        }
     }
+
+    private data class Readback(val cursor:NexusCreatorTraining.LibraryCursor,val progress:Checkpoint?)
 
     fun supports(profile: String): Boolean = approvals.supports(profile) && try {
         NexusCreatorTraining.availableLibraryComponent()
@@ -99,25 +91,30 @@ internal object NexusLibraryLearningExecution {
     }
 
     /** Do not use the advisory native result: verify exact signed, committed lineage. */
-    private fun checkpoint(c: Context, approval: NexusLibraryLearningApproval.Approval,
-                           id: String, binding: String, signal: CancellationSignal): Checkpoint? {
+    private fun readback(c: Context, approval: NexusLibraryLearningApproval.Approval,
+                         id: String, binding: String, signal: CancellationSignal): Readback? {
         val expected = approval.sources.map { it.sha256 }
-        val row = NexusCreatorTraining.committedLibraryComponent(c, id, signal) { request->
+        val stored = NexusCreatorTraining.committedLibraryComponent(c, id, signal) { request->
             checkEnrollment(request,id,approval.profile,binding,approval.batchStorageBytes(0),expected)
         } ?: return null
+        val cursor=stored.cursor
+        val row=stored.progress ?: return Readback(cursor,null).also {
+            check(cursor.job==id && cursor.step==0 && cursor.checkpoint==null)
+        }
         val roots = row.getJSONArray("originalDigests")
         val steps = row.getInt("steps")
         val step = row.getInt("step")
         val request = row.getString("requestSha256")
         val digest = row.getString("digest")
-        require(row.getString("profile") == approval.profile && row.getString("approvalBinding") == binding &&
+        require(cursor.job==id && cursor.step==step && cursor.request==request && cursor.checkpoint==digest &&
+            row.getString("profile") == approval.profile && row.getString("approvalBinding") == binding &&
             row.getLong("maximumStorageBytes") == approval.batchStorageBytes(0) &&
             roots.length() == expected.size && expected.indices.all { roots.getString(it) == expected[it] } &&
             !row.getBoolean("historical") && p.sha.matches(request) && p.sha.matches(digest) &&
             steps == NexusCreatorCurriculum.STEPS && step in 1..steps &&
             step % NexusCreatorCurriculum.CHECKPOINT == 0 && row.getBoolean("complete") == (step == steps))
         signal.throwIfCanceled()
-        return Checkpoint(id, request, digest, step, steps)
+        return Readback(cursor,Checkpoint(id,request,digest,step,steps))
     }
 
     /** Shows last witnessed progress only. No original read or native optimizer dispatch. */
@@ -130,7 +127,7 @@ internal object NexusLibraryLearningExecution {
                 return@learningLease null
             }
             NexusCreatorDrafts(c, id).exclusive {
-                val result = checkpoint(c, active, id, binding, signal)
+                val result = readback(c,active,id,binding,signal)?.progress
                 scope(c, approvalSha256, signal)
                 result
             }
@@ -175,7 +172,8 @@ internal object NexusLibraryLearningExecution {
         return NexusIntegratedExecutables.learningLease(c, approved.profile) {
             NexusPhoneBudget.exclusive(c, signal) {
                 NexusCreatorDrafts(c, id).exclusive draft@{
-                    val previous = checkpoint(c, approved, id, binding, signal)
+                    val stored=readback(c,approved,id,binding,signal)
+                    val previous=stored?.progress
                     if (previous?.complete == true) {
                         scope(c, approvalSha256, signal)
                         return@draft previous
@@ -185,7 +183,7 @@ internal object NexusLibraryLearningExecution {
                         current()
                     }
                     val stamps = sourceStamps(c, items, signal)
-                    val course = if(previous==null)NexusCreatorCurriculum(id,approved.profile,binding,items.size) else null
+                    val course=if(stored==null)NexusCreatorCurriculum(id,approved.profile,binding,items.size) else null
                     fun <T> readOriginal(i:Int, original:NexusRegistry.Item,use:(java.io.FileDescriptor)->T):T {
                         // A different screen can withdraw the scope while we’re checking.
                         scope(c,approvalSha256,signal)
@@ -247,13 +245,13 @@ internal object NexusLibraryLearningExecution {
                         stillApproved()
                         NexusNativeHost.initialize(c)
                         fun reserveSlice()=NexusPhoneBudget.beforeSlice(c,signal,id,maximum)
-                        if(previous==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),signal,
+                        if(stored==null)NexusCreatorTraining.advanceLibraryComponent(c,checkNotNull(request),signal,
                             ::stillApproved,::reserveSlice,progress)
-                        else NexusCreatorTraining.continueLibraryComponent(c,previous,signal,::stillApproved,::reserveSlice,
+                        else NexusCreatorTraining.continueLibraryComponent(c,stored.cursor,signal,::stillApproved,::reserveSlice,
                             {enrolled->checkEnrollment(enrolled,id,approved.profile,binding,maximum,approved.sources.map{it.sha256})},progress)
-                        val result = checkNotNull(checkpoint(c, approved, id, binding, signal))
-                        require(result.step == (previous?.step ?: 0) + NexusCreatorCurriculum.CHECKPOINT &&
-                            (previous == null || result.requestSha256 == previous.requestSha256))
+                        val result=checkNotNull(readback(c,approved,id,binding,signal)?.progress)
+                        require(result.step==(stored?.cursor?.step ?: 0)+NexusCreatorCurriculum.CHECKPOINT &&
+                            (stored==null || result.requestSha256==stored.cursor.request))
                         result
                     }
                 }

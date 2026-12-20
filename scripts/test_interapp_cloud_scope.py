@@ -18,7 +18,7 @@ def statement(subject):
 
 
 new_ddl = define(ipc, "requests")
-v4_ddl = new_ddl.replace(",cloud_account_scope TEXT", "")
+v4_ddl = new_ddl.replace(",cloud_account_scope TEXT", "").replace(",\n            managed_selection TEXT,managed_plan TEXT", "")
 migration = re.search(r'"(ALTER TABLE requests ADD COLUMN cloud_account_scope TEXT)"', ipc)[1]
 scope_fence = statement(ipc.split('put("cloud_account_scope",accountScope)\n        },', 1)[1]
                         .split(",arrayOf(id,originalId,accountScope)", 1)[0])
@@ -37,6 +37,11 @@ db.execute(v4_ddl)
 db.execute("INSERT INTO requests(id,secret,category,name,sender,last_update,state,cloud_original_id) "
            "VALUES('legacy','sealed','ARTWORK','old','peer',7,'QUEUED',?)", ("a" * 64,))
 db.execute(migration)
+for change in re.findall(r'"(ALTER TABLE requests ADD COLUMN managed_[^"]+)"', ipc):
+    db.execute(change)
+managed_index = statement(ipc.split("private fun createManagedSelectionIndex", 1)[1]
+                          .split("override fun onUpgrade", 1)[0])
+db.execute(managed_index)
 db.execute(define(remote, "remote_originals"))
 original = "a" * 64
 for account, state, fs_id in [("A", "SUBMITTED", None), ("B", "VERIFIED", 22)]:
@@ -91,4 +96,49 @@ assert db.execute(reject, ("unbound-legacy", "peer")).rowcount == 0
 assert db.execute("SELECT id,state,download_id,cloud_original_id FROM requests "
                   "WHERE category IN ('BOOKS','COMICS') ORDER BY id").fetchall() == [
     ("book", "ERROR", 0, None), ("comic", "ERROR", 0, None), ("unbound-legacy", "QUEUED", 0, None)]
-print("Inter-app receipt migration, restart, exact account/destination and admission rejection: passed")
+# Modern book requests bind their one encrypted selection only after the
+# exact Android offer is durable; the old URL is not a migration witness.
+admission = (SOURCE / "AndroidTransferAdmission.kt").read_text()
+publish = admission.split("private fun publish(", 1)[1].split("private fun findAndroid", 1)[0]
+assert publish.index("DirectRetryVault.remember") < publish.index("publishManagedBookAdmission") < publish.index('db.delete("android_admission"')
+assert "plan.request==request.copy(id=0L)" in ipc
+assert "it!=route.destination" in ipc and "route.accountScope!=account" in ipc
+assert "Reservation(account,category,route.destination)" in ipc
+assert "bound.previous==null&&request.interAppBook" in publish
+assert "preferLocal=false).state==NexusSavedOriginal.State.CLOUD_RECEIPT" in ipc
+assert "download_id>0 AND managed_plan IS NULL" in ipc
+book_pin = re.search(r'put\("managed_plan",saved\).*?"(id=\? AND sender=\? AND state IN .*?managed_plan IS NULL)"', ipc, re.S)[1]
+accept_book = re.search(r'val bound=writableDatabase.update.*?"(id=\? AND sender=\? AND state IN .*?managed_plan=\?)"', ipc, re.S)[1]
+complete_book = re.search(r'internal fun completeManagedBook.*?"(id=\? AND sender=\? AND state=\'QUEUED\' AND managed_plan=\?)"', ipc, re.S)[1]
+db.execute("INSERT INTO requests(id,secret,category,name,sender,last_update,state) VALUES(?,?,?,?,?,?,?)",
+    ("modern", "sealed", "BOOKS", "exact", "peer", 9, "PENDING"))
+pin_book = "UPDATE requests SET managed_selection=?,managed_plan=? WHERE " + book_pin
+assert db.execute(pin_book, ("selection-1", "cipher-1", "modern", "peer")).rowcount == 1
+assert db.execute(pin_book, ("selection-2", "cipher-2", "modern", "peer")).rowcount == 0
+try:
+    db.execute(pin_book, ("selection-1", "cipher-copy", "book", "peer"))
+except sqlite3.IntegrityError:
+    raise AssertionError("Terminal historical request should not be rebound")
+new_book = "INSERT INTO requests(id,secret,category,name,sender,last_update,state) VALUES(?,?,?,?,?,?,?)"
+db.execute(new_book, ("sibling", "sealed", "BOOKS", "other", "peer", 9, "PENDING"))
+try:
+    db.execute(pin_book, ("selection-1", "cipher-copy", "sibling", "peer"))
+    raise AssertionError("One exact Android selection cannot own two IPC rows")
+except sqlite3.IntegrityError:
+    pass
+assert db.execute(pin_book, ("selection-3", "cipher-3", "unbound-legacy", "peer")).rowcount == 0
+db.commit()
+reopened = sqlite3.connect(":memory:")
+db.backup(reopened)
+db.close()
+db = reopened
+accept = "UPDATE requests SET download_id=42,state='QUEUED' WHERE " + accept_book
+done = "UPDATE requests SET state='COMPLETED' WHERE " + complete_book
+assert db.execute(accept, ("modern", "peer", "cipher-2")).rowcount == 0
+assert db.execute(accept, ("modern", "peer", "cipher-1")).rowcount == 1
+assert db.execute(accept, ("modern", "peer", "cipher-1")).rowcount == 0
+assert db.execute(done, ("modern", "other-peer", "cipher-1")).rowcount == 0
+assert db.execute(done, ("modern", "peer", "cipher-2")).rowcount == 0
+assert db.execute(done, ("modern", "peer", "cipher-1")).rowcount == 1
+assert db.execute(done, ("unbound-legacy", "peer", "cipher-1")).rowcount == 0
+print("Inter-app imports, admission, exact managed book custody and restart: passed")

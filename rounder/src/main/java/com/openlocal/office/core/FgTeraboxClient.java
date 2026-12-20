@@ -537,13 +537,8 @@ public final class FgTeraboxClient {
         if(low.endsWith(".tif")||low.endsWith(".tiff"))return "image/tiff";
         if(low.endsWith(".jpg")||low.endsWith(".jpeg"))return "image/jpeg";
         if(low.endsWith(".pdf"))return "application/pdf";
-        if(low.endsWith(".mp4"))return "video/mp4";
-        if(low.endsWith(".webm"))return "video/webm";
-        if(low.endsWith(".mkv"))return "video/x-matroska";
-        if(low.endsWith(".mov"))return "video/quicktime";
-        if(low.endsWith(".m4v"))return "video/mp4";
-        if(low.endsWith(".avi"))return "video/x-msvideo";
-        if(low.endsWith(".mpg")||low.endsWith(".mpeg"))return "video/mpeg";
+        String video=FgTeraboxVideoFormats.mime(low);
+        if(video!=null)return video;
         if(low.endsWith(".mp3"))return "audio/mpeg";
         if(low.endsWith(".flac"))return "audio/flac";
         if(low.endsWith(".wav"))return "audio/wav";
