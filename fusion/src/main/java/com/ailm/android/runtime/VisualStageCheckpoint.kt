@@ -2,6 +2,8 @@ package com.ailm.android.runtime
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+import androidx.core.database.sqlite.transaction
 import com.ailm.android.runtime.ai.LocalAiJson
 import java.security.MessageDigest
 
@@ -9,10 +11,13 @@ import java.security.MessageDigest
  * live Fusion rules, owner corrections and identity matching on every read. */
 internal class VisualStageCheckpoint private constructor(
     private val db: LocalDatabase, private val imageId: Int, private val revision: String,
+    private val sourceCurrent: () -> Boolean,
+    private val mutateOwned: (() -> Unit) -> Unit,
 ) {
     companion object {
         fun open(db: LocalDatabase, imageId: Int, source: String?, modelHash: String,
-                 modelId: String, version: String, candidateLabels: List<String>): VisualStageCheckpoint? {
+                 modelId: String, version: String, candidateLabels: List<String>,
+                 sourceCurrent: () -> Boolean, mutateOwned: (() -> Unit) -> Unit): VisualStageCheckpoint? {
             val sha = Regex("[0-9a-fA-F]{64}")
             if (source == null || !sha.matches(source) || !sha.matches(modelHash)) return null
             val digest = MessageDigest.getInstance("SHA-256")
@@ -21,7 +26,7 @@ internal class VisualStageCheckpoint private constructor(
                 digest.update(0.toByte())
             }
             val key = digest.digest().joinToString("") { "%02x".format(it) }
-            return VisualStageCheckpoint(db, imageId, key)
+            return VisualStageCheckpoint(db, imageId, key, sourceCurrent, mutateOwned)
         }
     }
 
@@ -45,16 +50,29 @@ internal class VisualStageCheckpoint private constructor(
         }
         val json = payload.toString()
         if (json.toByteArray(Charsets.UTF_8).size > 512 * 1024) return
-        db.writableDatabase.insertWithOnConflict("fusion_visual_checkpoints", null, ContentValues().apply {
-            put("image_id", imageId)
-            put("stage", stage)
-            put("revision", revision)
-            put("scores_json", json)
-        }, SQLiteDatabase.CONFLICT_REPLACE)
+        // Native inference and JSON serialization stay outside the owner
+        // lock. A late stage must not repopulate the Force All reset or
+        // publish under a source revision replaced during its inference.
+        mutateOwned {
+            db.writableDatabase.transaction(exclusive = false) {
+                if (!sourceCurrent()) return@transaction
+                val inserted = insertWithOnConflict("fusion_visual_checkpoints", null, ContentValues().apply {
+                    put("image_id", imageId)
+                    put("stage", stage)
+                    put("revision", revision)
+                    put("scores_json", json)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+                if (inserted == -1L) throw SQLiteException("Could not save an owned Core visual checkpoint.")
+            }
+        }
     }
 
     fun finish() {
-        db.writableDatabase.delete("fusion_visual_checkpoints", "image_id=? AND revision=?",
-            arrayOf(imageId.toString(), revision))
+        mutateOwned {
+            // A successful original can have been moved; delete only the
+            // completed revision, even if its old source path changed.
+            db.writableDatabase.delete("fusion_visual_checkpoints", "image_id=? AND revision=?",
+                arrayOf(imageId.toString(), revision))
+        }
     }
 }

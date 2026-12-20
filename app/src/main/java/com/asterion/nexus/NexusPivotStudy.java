@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Iterator;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -172,10 +173,28 @@ final class NexusPivotStudy {
         return shade(root,access,original,bin,offset,length,indices,png,vertices,sets,parents,pivots,residual,rotated,turn);
     }
 
-    /** Rz · Ry · Rx on a column vector, following the E04 object-axis convention. */
+    private static double sin(int degrees){
+        return switch(degrees){
+            case -180,0,180->0;
+            case -90->-1;
+            case 90->1;
+            default->Math.sin(Math.toRadians(degrees));
+        };
+    }
+
+    private static double cos(int degrees){
+        return switch(degrees){
+            case -180,180->-1;
+            case -90,90->0;
+            case 0->1;
+            default->Math.cos(Math.toRadians(degrees));
+        };
+    }
+
+    /** Rz · Ry · Rx on a column vector, following the E04 object-axis convention.
+     * Cardinal turns are exactly representable; avoid spurious tiny faces. */
     private static double[] rotation(Turn input){
-        double x=Math.toRadians(input.x()),y=Math.toRadians(input.y()),z=Math.toRadians(input.z());
-        double cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);
+        double cx=cos(input.x()),sx=sin(input.x()),cy=cos(input.y()),sy=sin(input.y()),cz=cos(input.z()),sz=sin(input.z());
         return new double[]{
             cz*cy,cz*sy*sx-sz*cx,cz*sy*cx+sz*sx,
             sz*cy,sz*sy*sx+cz*cx,sz*sy*cx-cz*sx,
@@ -185,6 +204,53 @@ final class NexusPivotStudy {
     private static long padded(long n){return (n+3)&~3L;}
     private static JSONObject view(int offset,int length)throws Exception{
         return new JSONObject().put("buffer",0).put("byteOffset",offset).put("byteLength",length);
+    }
+
+    /** Repair only singular normal blends using the actual posed faces.
+     * Preserve every valid transformed vertex normal. Accumulate unit face
+     * normals directly into the unused output slots so no working mesh copy
+     * or learned-stream mutation is needed. A collapsed face supplies none. */
+    private static void posedNormals(ByteBuffer display,int positions,int normals,int vertices,
+                                     ByteBuffer source,int indices,int extent,BitSet singular)throws IOException{
+        check(extent>0&&extent%12==0);
+        for(int byteAt=0;byteAt<extent;byteAt+=12){
+            if(((byteAt/12)&255)==0)active();
+            int a=source.getInt(indices+byteAt),b=source.getInt(indices+byteAt+4),c=source.getInt(indices+byteAt+8);
+            check(a>=0&&a<vertices&&b>=0&&b<vertices&&c>=0&&c<vertices);
+            if(!singular.get(a)&&!singular.get(b)&&!singular.get(c))continue;
+            int p=positions+12*a,q=positions+12*b,r=positions+12*c;
+            double ux=(double)display.getFloat(q)-display.getFloat(p);
+            double uy=(double)display.getFloat(q+4)-display.getFloat(p+4);
+            double uz=(double)display.getFloat(q+8)-display.getFloat(p+8);
+            double vx=(double)display.getFloat(r)-display.getFloat(p);
+            double vy=(double)display.getFloat(r+4)-display.getFloat(p+4);
+            double vz=(double)display.getFloat(r+8)-display.getFloat(p+8);
+            double x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
+            double area=Math.sqrt(x*x+y*y+z*z);
+            check(Double.isFinite(area));
+            if(area==0)continue;
+            float nx=(float)(x/area),ny=(float)(y/area),nz=(float)(z/area);
+            if(singular.get(a))addNormal(display,normals+12*a,nx,ny,nz);
+            if(singular.get(b))addNormal(display,normals+12*b,nx,ny,nz);
+            if(singular.get(c))addNormal(display,normals+12*c,nx,ny,nz);
+        }
+        for(int v=singular.nextSetBit(0);v>=0;v=singular.nextSetBit(v+1)){
+            active();
+            int at=normals+12*v;
+            double x=display.getFloat(at),y=display.getFloat(at+4),z=display.getFloat(at+8);
+            double length=Math.sqrt(x*x+y*y+z*z);
+            if(!Double.isFinite(length)||length<=1e-10)
+                throw new IOException("The pose has no consistent incident surface normal");
+            display.putFloat(at,(float)(x/length));
+            display.putFloat(at+4,(float)(y/length));
+            display.putFloat(at+8,(float)(z/length));
+        }
+    }
+
+    private static void addNormal(ByteBuffer display,int at,float x,float y,float z){
+        display.putFloat(at,display.getFloat(at)+x);
+        display.putFloat(at+4,display.getFloat(at+4)+y);
+        display.putFloat(at+8,display.getFloat(at+8)+z);
     }
 
     private static Projection shade(JSONObject source,JSONArray access,byte[] original,ByteBuffer bin,
@@ -238,6 +304,7 @@ final class NexusPivotStudy {
         double[] hi={Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY};
         double[] rawLo=lo.clone(),rawHi=hi.clone();
         int pivot=turn.joint()*3;
+        BitSet singular=null;
         for(int v=0;v<vertices;v++){
             if((v&255)==0)active();
             int xyz=v*12;
@@ -274,7 +341,12 @@ final class NexusPivotStudy {
             double uy=fixed*ny+moved*(R[3]*nx+R[4]*ny+R[5]*nz);
             double uz=fixed*nz+moved*(R[6]*nx+R[7]*ny+R[8]*nz);
             double norm=Math.sqrt(ux*ux+uy*uy+uz*uz);
-            check(norm>1e-10&&Double.isFinite(norm));
+            check(Double.isFinite(norm));
+            boolean singularBlend=norm<=1e-10;
+            if(singularBlend){
+                if(singular==null)singular=new BitSet(vertices);
+                singular.set(v);
+            }
             for(int axis=0;axis<3;axis++){
                 double before=axis==0?x:axis==1?y:z;
                 rawLo[axis]=Math.min(rawLo[axis],before);rawHi[axis]=Math.max(rawHi[axis],before);
@@ -282,13 +354,14 @@ final class NexusPivotStudy {
                 int q=axis*3;
                 double after=turn.atRest()?before:(fixed*before+stationary+moved*pivots[pivot+axis]+
                     R[q]*rx+R[q+1]*ry+R[q+2]*rz)/total;
-                float p=(float)after,n=(float)((axis==0?ux:axis==1?uy:uz)/norm);
+                float p=(float)after,n=singularBlend?0:(float)((axis==0?ux:axis==1?uy:uz)/norm);
                 check(Float.isFinite(p)&&Float.isFinite(n));
                 lo[axis]=Math.min(lo[axis],p);hi[axis]=Math.max(hi[axis],p);
                 display.putFloat(start+xyz+axis*4,p);
                 display.putFloat(start+lengths[0]+xyz+axis*4,n);
             }
         }
+        if(singular!=null)posedNormals(display,start,start+lengths[0],vertices,bin,offsets[indices],lengths[indices],singular);
         JSONArray min=new JSONArray(),max=new JSONArray();
         JSONObject position=access.getJSONObject(0);
         for(int axis=0;axis<3;axis++){
