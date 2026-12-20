@@ -42,7 +42,29 @@ internal object NexusVisualKnowledge {
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
 
-    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false,sealedPlan:JSONObject?=null,raster:java.io.OutputStream?=null,isolated:Boolean=false):JSONObject{
+    fun projection(c:Context,uri:Uri,signal:CancellationSignal,detail:Boolean=false,review:Boolean=false,sealedPlan:JSONObject?=null,raster:java.io.OutputStream?=null,isolated:Boolean=false):JSONObject=
+        studyOriginal(c,uri,signal,isolated){file,digest->sample(file,digest,signal,detail,review,sealedPlan,raster,c)}
+
+    internal data class MotionRegionFrame(val sha:String,val rgba:String,val preview:Bitmap?)
+
+    /** Both the view and the unchanged tracking projection must come from
+     * the same staged bytes; a second provider read could show another file. */
+    internal fun motionRegionFrame(c:Context,uri:Uri,viewport:Int,signal:CancellationSignal):MotionRegionFrame{
+        var preview:Bitmap?=null
+        try{
+            return studyOriginal(c,uri,signal,false){file,digest->
+                val tracking=sample(file,digest,signal,false,false,null,null,c).getString("rgba")
+                val heap=Runtime.getRuntime()
+                val allowance=(heap.maxMemory()-(heap.totalMemory()-heap.freeMemory())).coerceAtLeast(0L)/16L
+                val detail=NexusMotionViewport.detail(file,viewport,allowance,signal::throwIfCanceled)
+                preview=detail
+                MotionRegionFrame(digest,tracking,detail)
+            }
+        }catch(failure:Throwable){preview?.recycle();throw failure}
+    }
+
+    private fun <T> studyOriginal(c:Context,uri:Uri,signal:CancellationSignal,isolated:Boolean,
+                                  use:(File,String)->T):T{
         val tmp=File.createTempFile("study-",null,if(isolated)NexusRasterSurvey.isolated(c)else c.cacheDir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
@@ -63,7 +85,8 @@ internal object NexusVisualKnowledge {
                     }
                 }
             }
-            return sample(tmp,p.hex(digest.digest()),signal,detail,review,sealedPlan,raster,c)
+            signal.throwIfCanceled()
+            return use(tmp,p.hex(digest.digest()))
         }finally{tmp.delete()}
     }
 

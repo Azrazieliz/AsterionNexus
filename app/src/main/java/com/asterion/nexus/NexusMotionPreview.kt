@@ -188,15 +188,17 @@ internal fun MotionPreviewPane(c:Context,row:JSONObject,paths:JSONObject,enabled
     if(source!=null)Button(enabled=enabled,onClick={preview(null)}){Text("Show this pose")}
     if(message.isNotBlank())Text(message)
     result?.let{frame->
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            Image(frame.before.asImageBitmap(),"Original target",Modifier.weight(1f).aspectRatio(1f))
-            Image(frame.after.asImageBitmap(),"Retargeted pose",Modifier.weight(1f).aspectRatio(1f))
-        }
         val details=frame.report
-        Text(String.format("Original and pose at %.3f s · %.1f%% of the measured shift",
-            details.getDouble("time"),100*details.getDouble("gain")))
         val view=details.getJSONObject("observation")
-        if(view.getString("kind")=="surface"){
+        val surface=view.getString("kind")=="surface"
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            Image(frame.before.asImageBitmap(),if(surface)"Starting surface preview" else "Starting 64 × 64 image preview",
+                Modifier.weight(1f).aspectRatio(1f))
+            Image(frame.after.asImageBitmap(),"Retargeted pose preview",Modifier.weight(1f).aspectRatio(1f))
+        }
+        Text(String.format("Previewed pose at %.3f s · %.1f%% of the measured shift",
+            details.getDouble("time"),100*details.getDouble("gain")))
+        if(surface){
             Text("${view.getInt("changedVertices")} of ${view.getInt("positions")} positions moved · ${view.getInt("faces")} triangles")
             Text("Violet edges moved. Both sides are visible. Depth stayed fixed and triangle orientation was checked along the path. No rig, contact or collision check.")
         }else Text("${view.getInt("changedPixels")} pixels changed within the selected area. Outside pixels stay fixed.")
