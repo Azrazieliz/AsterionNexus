@@ -569,7 +569,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                 val dispositionName=filenameFromDisposition(response.contentDisposition)
                 val digest=prior?.digest?:MessageDigest.getInstance("SHA-256")
                 var bytes=prior?.pin?.offset?:0L
-                val signature=prior?.prefix?:ByteArray(40)
+                val signature=prior?.prefix?:ByteArray(OriginalPayloadVerifier.PREFIX_BYTES)
                 var signatureSize=minOf(bytes,signature.size.toLong()).toInt()
                 val chunks=prior?.chunks?:ArrayList()
                 var chunk=prior?.tailDigest?:MessageDigest.getInstance("SHA-256")
@@ -666,7 +666,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                         journal.complete()
                     throw e
                 }
-                val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
+                val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize),bytes)
                     ?:throw AdapterException("Verified original MIME unavailable")
                 val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
                 val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
@@ -975,9 +975,9 @@ class MediaStoreFiles @JvmOverloads constructor(
                         throw AdapterException("Free storage before unpacking this archive; the original is retained")
                     val proof=session.stageOne(member,context.cacheDir,::stop)
                     val file=proof.file;staged+=file
-                    val prefix=file.inputStream().use{it.readNBytes(40)}
+                    val prefix=file.inputStream().use{it.readNBytes(OriginalPayloadVerifier.PREFIX_BYTES)}
                     OriginalPayloadVerifier.verify(kind,member.length,prefix,prefix.size)
-                    val observedMime=OriginalPayloadVerifier.detectedMime(prefix)
+                    val observedMime=OriginalPayloadVerifier.detectedMime(prefix,member.length)
                     require(observedMime==null||observedMime==mime||
                         mime in setOf("video/mp4","video/quicktime")&&observedMime in setOf("video/mp4","video/quicktime")){
                         "Indexed archive member content disagrees with its selected file type"
@@ -1004,7 +1004,7 @@ class MediaStoreFiles @JvmOverloads constructor(
 
     private fun writeVerifiedMember(input:java.io.InputStream,file:File,
                                     kind:MediaKind,declared:Long,digest:MessageDigest):Long {
-        val signature=ByteArray(40)
+        val signature=ByteArray(OriginalPayloadVerifier.PREFIX_BYTES)
         var signatureSize=0
         var bytes=0L
         val reserve=512L*1024*1024
@@ -1111,7 +1111,7 @@ class MediaStoreFiles @JvmOverloads constructor(
             throw AdapterException("4KHD official archive contained no original photos")
         SelectedAlbumScope.verifyAdvertisedCount(expected, images.size)
         for(image in images){
-            val first=image.staged.file.inputStream().use{it.readNBytes(40)}
+            val first=image.staged.file.inputStream().use{it.readNBytes(OriginalPayloadVerifier.PREFIX_BYTES)}
             OriginalPayloadVerifier.verify(MediaKind.IMAGE,image.staged.bytes,first,first.size)
         }
     }

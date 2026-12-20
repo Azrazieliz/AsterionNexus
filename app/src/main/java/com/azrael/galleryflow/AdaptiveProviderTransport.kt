@@ -209,9 +209,9 @@ internal class AdaptiveProviderTransport(
                 return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total,observedTag=tag)
             }
             if (!runCatching {
-                    OriginalPayloadVerifier.verify(candidate.kind, size, bytes, bytes.size)
+                    OriginalPayloadVerifier.verify(candidate.kind,total?:size,bytes,bytes.size)
                 }.isSuccess) return null
-            val detected = OriginalPayloadVerifier.detectedMime(bytes) ?: return null
+            val detected = OriginalPayloadVerifier.detectedMime(bytes,total?:size) ?: return null
             val declaredFamily = type.substringBefore('/')
             if (declaredFamily in setOf("image", "video") && declaredFamily != detected.substringBefore('/')) return null
             if (candidate.kind == MediaKind.IMAGE) {

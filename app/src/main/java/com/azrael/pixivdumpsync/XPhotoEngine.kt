@@ -354,12 +354,14 @@ object XPhotoEngine {
                     require(declaredMime.startsWith("image/")){"X server returned an invalid image response"}
                     val length=connection.contentLengthLong
                     connection.inputStream.buffered().use{input->
-                        input.mark(129)
-                        val header=input.readNBytes(129)
+                        val window=com.azrael.galleryflow.OriginalPayloadVerifier.PREFIX_BYTES
+                        input.mark(window+1)
+                        val header=input.readNBytes(window)
                         input.reset()
                         com.azrael.galleryflow.OriginalPayloadVerifier.verify(com.azrael.galleryflow.MediaKind.IMAGE,
                             length.takeIf{it>0}?:header.size.toLong(),header,header.size)
-                        val mime=checkNotNull(com.azrael.galleryflow.OriginalPayloadVerifier.detectedMime(header))
+                        val mime=checkNotNull(com.azrael.galleryflow.OriginalPayloadVerifier.detectedMime(
+                            header,length.takeIf{it>0}?:header.size.toLong()))
                         require(declaredMime==mime&&(expectedMime==null||mime==expectedMime)){"X original response format differs from the selected photo"}
                         val ext=XOriginalPhotoSelection.extension(mime)
                         val checked=object:java.io.FilterInputStream(input){
