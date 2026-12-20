@@ -145,6 +145,17 @@ class InterAppDownloadDb(context:Context):
             "id=? AND sender=? AND state='QUEUED' AND download_id=?",
             arrayOf(transfer.requestId,transfer.sender,transfer.downloadId.toString()))==1
     }
+    internal fun rejectUnaccepted(request:InterAppRequest):Boolean{
+        val values=ContentValues().apply{
+            put("state","ERROR")
+            put("message","No new download was accepted for this selected original")
+            put("last_update",System.currentTimeMillis())
+        }
+        // Never attach another selection just because the Android dedup
+        // claim matches its source. Existing queued requests are untouched.
+        return writableDatabase.update("requests",values,
+            "id=? AND sender=? AND state IN ('PENDING','RETRY')",arrayOf(request.id,request.sender))==1
+    }
     @Synchronized fun enqueue(url:String,category:String,name:String,sender:String,
                               approved:Boolean=true):String{
         require(AsterionDownloadIPC.categories.contains(category)){"Unknown content category"}
@@ -461,8 +472,12 @@ object AsterionDownloadWorker {
                         require(accepted){"VideoFlow did not accept the download request"}
                         db.attachVideo(item.id,original.url)
                     }else{
-                        CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename){originalId,account->
+                        val accepted=CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename){originalId,account->
                             db.pinCloud(item.id,originalId,account)
+                        }
+                        if(!accepted){
+                            if(db.rejectUnaccepted(item))report(context,item,"ERROR")
+                            continue
                         }
                     }
                     db.status(item.id,"QUEUED","Accepted by native download engine")

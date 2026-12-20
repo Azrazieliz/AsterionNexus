@@ -11,11 +11,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -26,6 +28,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 internal const val NEXUS_HOME_SHELVES = "Home:Shelves"
+
+internal object NexusHomeStartScroll {
+    fun awaitingContent(historyChecking:Boolean,showRecent:Boolean,historyEmpty:Boolean,recentPending:Boolean)=
+        historyChecking||(showRecent&&historyEmpty&&recentPending)
+
+    // Save geometry only. The previous permission epoch's filenames, panes
+    // and tap targets are never held while replacement content is checked.
+    fun minimumHeight(settledDp:Float,awaitingContent:Boolean)=if(awaitingContent)settledDp else 0f
+    fun measuredHeight(settledDp:Float,measuredDp:Float,awaitingContent:Boolean,opening:Boolean)=
+        if(awaitingContent||opening)settledDp else measuredDp
+}
 
 /** Daily starting point, not another dashboard. All entries use the existing
  * Library, link review, and exact reading/playback continuation paths. */
@@ -47,7 +60,19 @@ internal fun NexusHomeStart(
     openRecent: (NexusRegistry.Item, NexusCopyChoice) -> Unit,
 ) {
     var expandContinue by rememberSaveable { mutableStateOf(false) }
-    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+    var settledHeight by rememberSaveable { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val awaitingContent = NexusHomeStartScroll.awaitingContent(checking,showRecent,continuing.isEmpty(),recent==null)
+    val minHeight = NexusHomeStartScroll.minimumHeight(settledHeight,awaitingContent)
+    // verticalScroll clamps its position during measurement. Keep the floor
+    // on its content (not on the viewport), then allow a genuinely shorter
+    // refreshed history to determine its own scroll range.
+    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)
+        .heightIn(min = minHeight.dp)
+        .onSizeChanged { size ->
+            settledHeight = NexusHomeStartScroll.measuredHeight(
+                settledHeight,with(density){size.height.toDp().value},awaitingContent,opening)
+        }) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Nexus", Modifier.weight(1f).semantics { heading() },
                 style = MaterialTheme.typography.headlineMedium)

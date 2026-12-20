@@ -179,40 +179,8 @@ private fun LibraryHit.orderValue()=NexusSearchOrder.Value(name,bytes,modified,f
 private data class SearchFrontier(val id:String,val group:String,val label:String,val rows:List<LibraryHit>,val more:Boolean,
     val busy:Boolean,val pending:Boolean,val problem:String,val page:()->Unit,val retry:()->Unit,
     val orderedPage:NexusSearchOrder.Stream<LibraryHit> =
-        if(problem.isBlank()) NexusSearchOrder.Stream(rows,more) else NexusSearchOrder.Stream(emptyList(),false))
-
-private class LocalSearchPages(private val taskScope:CoroutineScope,private val stamp:()->String,
-    private val load:(Int)->Pair<List<LibraryHit>,Int?>){
-    var rows by mutableStateOf<List<LibraryHit>>(emptyList());private set
-    var next by mutableStateOf<Int?>(0);private set
-    var busy by mutableStateOf(false);private set
-    var problem by mutableStateOf("");private set
-    private var work:Job?=null
-    private var revision:String?=null
-    fun page(reset:Boolean=false){
-        if(busy)return
-        val offset=if(reset)0 else next?:return
-        busy=true;problem=""
-        if(reset){rows=emptyList();revision=null;next=0}
-        work=taskScope.launch{
-            try{
-                val (result,pin)=runInterruptible(Dispatchers.IO){
-                    val before=stamp()
-                    check(offset==0||before==revision){"Catalogue changed · refresh results"}
-                    val loaded=load(offset)
-                    check(stamp()==before){"Catalogue changed during search · refresh results"}
-                    loaded to before
-                }
-                val (incoming,following)=result
-                rows=(if(reset)incoming else rows+incoming).distinctBy{it.key}
-                next=following;revision=pin
-            }catch(e:CancellationException){throw e}
-            catch(e:Exception){rows=emptyList();revision=null;next=null;problem=e.message?:"Search unavailable"}
-            finally{busy=false}
-        }
-    }
-    fun close(){work?.cancel()}
-}
+        if(problem.isBlank()) NexusSearchOrder.Stream(rows,more) else NexusSearchOrder.Stream(emptyList(),false),
+    val retryOnly:Boolean=false,val refresh:()->Unit=retry)
 
 private class DeviceSearchPages(private val context:Context,val root:Uri,private val epoch:String,
     private val query:String,private val order:String,private val filter:NexusFolderMetadataFilter,
@@ -472,9 +440,9 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer);opening.cancel()}
     }
-    val local:LocalSearchPages?=remember(query,order,metadata,routes.registered){
+    val local:NexusLocalSearchPages<LibraryHit>?=remember(query,order,metadata,routes.registered){
         if(!routes.registered)return@remember null
-        LocalSearchPages(tasks,{NexusRegistry(context).searchViewStamp()}){offset->
+        NexusLocalSearchPages(tasks,{NexusRegistry(context).searchViewStamp()},LibraryHit::key){offset->
             val items=NexusRegistry(context).searchDevicePage(query,offset,64,"All",order,metadata.name,metadata.minimum,metadata.maximum)
             items.map{item->
                 LibraryHit("registry:"+item.locationId+":"+item.sha256,item.displayName,item.mime,item.length,0,"Registered original",
@@ -491,9 +459,9 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             } to NexusFederationPolicy.nextOffset(offset,items.size,items.size==64)
         }
     }
-    val texts:LocalSearchPages?=remember(query,order,metadata,routes.text){
+    val texts:NexusLocalSearchPages<LibraryHit>?=remember(query,order,metadata,routes.text){
         if(!routes.text)return@remember null
-        LocalSearchPages(tasks,{NexusBookIndex(context).searchViewStamp()}){offset->
+        NexusLocalSearchPages(tasks,{NexusBookIndex(context).searchViewStamp()},LibraryHit::key){offset->
             val matches=NexusBookIndex(context).searchPage(query,offset,64,order,metadata.name,metadata.minimum,metadata.maximum)
             val registry=NexusRegistry(context)
             matches.mapNotNull{hit->hit.displayedItem(registry)?.let{item->
@@ -552,9 +520,9 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     }}
     val frontiers=buildList{
         if(local!=null)add(SearchFrontier("registry","Registered originals","Registered originals",local.rows,local.next!=null,
-            local.busy,false,local.problem,{local.page()},{local.page(true)}))
+            local.busy,false,local.problem,{local.page()},local::retry,local.orderedPage(),local.retryOnly,local::refresh))
         if(texts!=null)add(SearchFrontier("text","Book text","Book text",texts.rows,texts.next!=null,
-            texts.busy,false,texts.problem,{texts.page()},{texts.page(true)}))
+            texts.busy,false,texts.problem,{texts.page()},texts::retry,texts.orderedPage(),texts.retryOnly,texts::refresh))
         visibleDevices.forEach{d->add(SearchFrontier("device:"+d.root,"Device folders",d.label,d.rows,d.next!=null,
             d.busy,d.building,d.problem,{d.page()},{d.refresh()}))}
         clouds.forEachIndexed{index,c->
@@ -583,7 +551,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     LaunchedEffect(query,order,metadata,sourceFilter,requested,sourcesReady,
         frontiers.map{listOf(it.id,it.orderedPage.rows.size,it.orderedPage.more,it.busy,it.problem)}){
         if(order!="Relevance"&&sourcesReady)prefix?.hungry?.forEach{index->
-            frontiers[index].let{if(!it.busy&&it.orderedPage.more)it.page()}
+            frontiers[index].let{if(!it.busy&&!it.retryOnly&&it.orderedPage.more)it.page()}
         }
     }
     if(filterDialog)NexusFolderMetadataFilterDialog(metadata,{filterDialog=false},"Filter results"){metadata=it}
@@ -616,7 +584,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             NexusFloatingAction("Refresh","Refresh displayed sources"){
                 opening.cancel()
                 epoch++
-                frontiers.filterNot{it.busy}.forEach{it.retry()}
+                frontiers.filterNot{it.busy}.forEach{it.refresh()}
                 if((sourceFilter=="TeraBox"||sourceFilter=="All sources")&&clouds.size!=selectedAccounts.size)cloudRetry++
             }
         }
@@ -703,7 +671,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                     Text(NexusFederationPolicy.emptyMessage(!searching,blocked,incomplete,frontiers.any{it.more}),
                         modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
                 }
-                frontiers.filter{it.more&&!it.busy}.forEach{f->item(key="more:"+f.id){
+                frontiers.filter{it.more&&!it.busy&&!it.retryOnly}.forEach{f->item(key="more:"+f.id){
                     TextButton(onClick=f.page){Text("More "+f.label+" results")}
                 }}
             }else{
@@ -716,7 +684,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 prefix?.let{result->
                     items(result.rows,key={it.key}){hit->LibraryResultRow(hit){choose(hit)}}
                     if(result.more)item(key="ordered-more"){
-                        TextButton(enabled=frontiers.none{it.busy},onClick={requested=Math.addExact(requested,64)}){Text("More ordered results")}
+                        TextButton(enabled=frontiers.none{it.busy}&&result.hungry.none{frontiers[it].retryOnly},
+                            onClick={requested=Math.addExact(requested,64)}){Text("More ordered results")}
                     }
                     if(result.rows.isEmpty()&&frontiers.isNotEmpty())item{
                         Text(NexusFederationPolicy.emptyMessage(!searching,blocked,incomplete,result.more),
