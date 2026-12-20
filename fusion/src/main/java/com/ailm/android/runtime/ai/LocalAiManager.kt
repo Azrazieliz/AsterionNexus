@@ -8,10 +8,12 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.workers.ModelDownloadWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -23,6 +25,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 class LocalAiManager(
@@ -813,24 +816,33 @@ class LocalAiManager(
                 )
             }
 
-            repository.upsertModel(descriptor)
-            registerModelCapabilities(descriptor, inspection)
-            repository.updateInstallRun(
-                installId = installId,
-                status = "succeeded",
-                actualHash = computedHash,
-                details = mapOf(
-                    "source_path" to sourcePath,
-                    "artifact_path" to primary.absolutePath,
-                    "size_bytes" to sizeBytes,
-                    "package" to inspection.toMap(),
-                    "imported_at_ms" to System.currentTimeMillis(),
-                ),
-                errorMessage = "",
-                retryCount = 0,
-                startedAtMs = now,
-                finishedAtMs = System.currentTimeMillis(),
-            )
+            fun publishReceipt(): Boolean {
+                registerModelCapabilities(descriptor, inspection)
+                return repository.updateInstallRun(
+                    installId = installId,
+                    status = "succeeded",
+                    actualHash = computedHash,
+                    details = mapOf(
+                        "source_path" to sourcePath,
+                        "artifact_path" to primary.absolutePath,
+                        "size_bytes" to sizeBytes,
+                        "package" to inspection.toMap(),
+                        "imported_at_ms" to System.currentTimeMillis(),
+                    ),
+                    errorMessage = "",
+                    retryCount = 0,
+                    startedAtMs = now,
+                    finishedAtMs = System.currentTimeMillis(),
+                )
+            }
+            if (installAction == "download" && payload[LocalModelEligibility.REGISTERED_DOWNLOAD_ID] == installId) {
+                check(repository.publishRegisteredModelInstall(installId, descriptor, ::publishReceipt)) {
+                    "The model download selection changed before installation."
+                }
+            } else {
+                repository.upsertModel(descriptor)
+                publishReceipt()
+            }
 
             // Local import is storage + registration only. Do not enqueue model work here:
             // execution/benchmarking must happen only after explicit readiness verification/activation.
@@ -879,8 +891,13 @@ class LocalAiManager(
             return mapOf("ok" to false, "message" to "hash_sha256 must be the expected 64-character SHA-256 for the package")
         }
 
+        val installId = UUID.randomUUID().toString()
+        val binding = LocalModelEligibility.REGISTERED_DOWNLOAD_ID
         val descriptor = payloadToModelDescriptor(
-            payload = payload + mapOf("version" to version),
+            payload = payload + mapOf(
+                "version" to version,
+                "metadata" to (payload["metadata"].toStringMap() + (binding to installId)),
+            ),
             installed = false,
             installState = "queued",
             installPath = "",
@@ -894,53 +911,100 @@ class LocalAiManager(
                 "validation" to validation.toMap(),
             )
         }
-        repository.upsertModel(descriptor)
 
-        val installId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        repository.upsertInstallRun(
-            AiInstallRunRecord(
-                installId = installId,
-                modelId = modelId,
-                version = version,
-                action = "download",
-                sourceUri = sourceUri,
-                expectedHash = expectedHash,
-                actualHash = "",
-                status = "registered",
-                details = payload,
-                retryCount = 0,
-                createdAtMs = now,
-                startedAtMs = 0L,
-                finishedAtMs = 0L,
-                errorMessage = "",
-            ),
+        val run = AiInstallRunRecord(
+            installId = installId, modelId = modelId, version = version, action = "download",
+            sourceUri = sourceUri, expectedHash = expectedHash, actualHash = "", status = "registered",
+            details = payload + (binding to installId), retryCount = 0, createdAtMs = now,
+            startedAtMs = 0L, finishedAtMs = 0L, errorMessage = "",
         )
-        enqueueModelDownload(installId)
-
+        repository.registerModelDownload(descriptor, run)
+        val admission = scheduleRegisteredModelDownload(run)
+        if (admission == DownloadSchedule.UNCONFIRMED) {
+            // Recover on this process without waiting for another launch;
+            // the deferred setup worker also covers process death here.
+            runtimeScope.launch(Dispatchers.IO) {
+                for (waitMs in listOf(1_000L, 3_000L, 10_000L)) {
+                    delay(waitMs)
+                    val current = repository.getInstallRun(installId)
+                    if (current?.status != "registered" ||
+                        !LocalModelEligibility.currentDownloadRequest(repository.getModel(modelId, version), current)) break
+                    if (scheduleRegisteredModelDownload(current) != DownloadSchedule.UNCONFIRMED) break
+                }
+            }
+        }
         return mapOf(
-            "ok" to true,
+            "ok" to (admission != DownloadSchedule.SUPERSEDED),
             "install_id" to installId,
-            "status" to "queued",
+            "status" to when (admission) {
+                DownloadSchedule.QUEUED -> "queued"
+                DownloadSchedule.UNCONFIRMED -> "registered"
+                DownloadSchedule.SUPERSEDED -> "registration_superseded"
+            },
+            "message" to when (admission) {
+                DownloadSchedule.QUEUED -> "Android confirmed the model download."
+                DownloadSchedule.UNCONFIRMED -> "Model download recorded. Android has not confirmed scheduling yet."
+                DownloadSchedule.SUPERSEDED -> "The model download selection changed."
+            },
             "model" to descriptor.toMap(),
         )
     }
 
-    private fun enqueueModelDownload(installId: String) {
-        val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build(),
-            )
-            .setInputData(workDataOf(ModelDownloadWorker.INSTALL_ID_KEY to installId))
-            .addTag("ailm_model_download")
-            .build()
-        WorkManager.getInstance(appContext).enqueueUniqueWork(
-            "ailm.model.download.$installId",
-            ExistingWorkPolicy.KEEP,
-            request,
-        )
+    internal fun recoverRegisteredModelDownloads(): Boolean {
+        ensureInitialized()
+        var allScheduled = true
+        for (run in repository.registeredModelDownloads()) {
+            if (scheduleRegisteredModelDownload(run) == DownloadSchedule.UNCONFIRMED) allScheduled = false
+        }
+        return allScheduled
+    }
+
+    private enum class DownloadSchedule { QUEUED, UNCONFIRMED, SUPERSEDED }
+
+    private fun scheduleRegisteredModelDownload(run: AiInstallRunRecord): DownloadSchedule {
+        fun stillRegistered(): Boolean {
+            val current = repository.getInstallRun(run.installId) ?: return false
+            return current.status == "registered" &&
+                LocalModelEligibility.currentDownloadRequest(repository.getModel(run.modelId, run.version), current)
+        }
+        if (!stillRegistered()) return DownloadSchedule.SUPERSEDED
+        try {
+            val manager = WorkManager.getInstance(appContext)
+            val name = "ailm.model.download.${run.installId}"
+            val exactTag = "ailm_model_download:${run.installId}"
+            fun confirmed(includeFinished: Boolean = false) =
+                manager.getWorkInfosForUniqueWork(name).get(5L, TimeUnit.SECONDS).any {
+                    exactTag in it.tags && (it.state in setOf(
+                        WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED) ||
+                        (includeFinished && it.state == WorkInfo.State.SUCCEEDED))
+                }
+            if (confirmed()) return DownloadSchedule.QUEUED
+            if (!stillRegistered()) return DownloadSchedule.SUPERSEDED
+            val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setInputData(workDataOf(ModelDownloadWorker.INSTALL_ID_KEY to run.installId))
+                .addTag("ailm_model_download")
+                .addTag(exactTag)
+                .build()
+            manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request).result.get(5L, TimeUnit.SECONDS)
+            // KEEP may have retained a concurrent scheduler's exact request.
+            // Neither a failed read nor the enqueue acknowledgment alone is proof.
+            return when {
+                confirmed(includeFinished = true) -> DownloadSchedule.QUEUED
+                !stillRegistered() -> DownloadSchedule.SUPERSEDED
+                else -> DownloadSchedule.UNCONFIRMED
+            }
+        } catch (failure: Exception) {
+            val cause = (failure as? java.util.concurrent.ExecutionException)?.cause ?: failure
+            if (cause is CancellationException) throw cause
+            if (cause is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("Model download scheduling interrupted").apply { initCause(cause) }
+            }
+            Log.w(TAG, "Registered model download scheduling remains unconfirmed: ${failure.javaClass.simpleName}")
+            return DownloadSchedule.UNCONFIRMED
+        }
     }
 
     private fun downloadPackage(run: AiInstallRunRecord): File {
@@ -1027,8 +1091,26 @@ class LocalAiManager(
             "message" to "The installed files were retained. Check the exact model in Models before retrying.",
         )
 
+        // Old Android requests already enqueued before this binding was
+        // introduced retain their existing behavior. Newly admitted requests
+        // cannot download into a replacement registration with the same label.
+        val binding = run.details[LocalModelEligibility.REGISTERED_DOWNLOAD_ID]
+        fun superseded() = mapOf("ok" to false, "status" to "registration_superseded", "retryable" to false,
+            "message" to "The model download selection changed. The previous request was not installed.")
+        fun stillSelected(): Boolean {
+            val model = repository.getModel(run.modelId, run.version)
+            if (binding != null)
+                return binding == run.installId && LocalModelEligibility.currentDownloadRequest(model, run)
+            // Legacy jobs may still run only while their unbound queued
+            // selection is current. They cannot overwrite a newer bound one.
+            return model != null && !model.installed && model.installState == "queued" &&
+                model.metadata[LocalModelEligibility.REGISTERED_DOWNLOAD_ID] == null &&
+                model.sourceUri == run.sourceUri && model.hashSha256 == run.expectedHash
+        }
+        if (!stillSelected()) return superseded()
         return runCatching {
             val downloaded = downloadPackage(run)
+            if (!stillSelected()) return@runCatching superseded()
             importLocalModel(
                 run.details + mapOf(
                     "install_id" to run.installId,

@@ -43,6 +43,12 @@ internal object NexusWritingSequence {
                     if(earlier.isNotEmpty())put("earlierContinuity",JSONArray(earlier))}
         }
     }
+    /** The caller already verified the retained parent and its selected
+     * passage. Form controls cannot redirect this exact edit or propagate it. */
+    class ExactPassage(val parent:Parent,private val previous:Plan,val section:Int){
+        init{require(section in 1..previous.directions.size+1)}
+        fun revision(correction:String)=previous.copy(section=section,correction=correction,through=null,parent=parent)
+    }
     private fun location(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):File{
         require(pin.profile=="E07"&&pin.kind=="integrated")
         val dir=File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(pin.sha+"/"+project))

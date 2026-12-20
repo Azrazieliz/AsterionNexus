@@ -57,7 +57,8 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var through by remember{mutableStateOf("")}
         var earlier by remember{mutableStateOf("")}
         var parent by remember{mutableStateOf<NexusWritingSequence.Parent?>(null)}
-        var signedSection by remember{mutableStateOf<Int?>(null)}
+        var exactPassage by remember{mutableStateOf<NexusWritingSequence.ExactPassage?>(null)}
+        val selectedSection=exactPassage?.section
         var allowCarry by remember{mutableStateOf(false)}
         var allowRecall by remember{mutableStateOf(false)}
         var recall by remember{mutableStateOf(false)}
@@ -69,28 +70,32 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         DisposableEffect(Unit){onDispose{job?.cancel()}}
         suspend fun restore(key:String?,base:NexusWritingSequence.Parent?=null,target:Int?=null,requested:String?=null){
             ready=false
+            var restored=false
             try{
                 val last=withContext(Dispatchers.IO){
                     if(key==null)NexusWritingSequence.latest(applicationContext,pin,project)
                     else NexusWritingSequence.plan(applicationContext,pin,project,key)
                 }
+                require(last!=null||target==null)
                 if(last!=null){
+                    val selected=target?.let{NexusWritingSequence.ExactPassage(checkNotNull(base),last,it)}
                     brief=last.brief;sections=last.directions.joinToString("\n")
-                    require(target==null||target in 1..last.directions.size+1)
-                    parent=base?:last.parent;signedSection=target
+                    parent=base?:last.parent;exactPassage=selected
                     earlier=last.earlier.joinToString(", ")
                     recall=allowRecall&&NexusWritingContinuity.supports(last)
                     revise=if(base==null)last.section?.toString().orEmpty() else target?.toString().orEmpty()
                     correction=if(base==null)last.correction else requested.orEmpty()
                     through=if(permit==null&&base==null)last.through?.toString().orEmpty() else ""
-                    carryToEnd=allowCarry&&last.through==last.directions.size+1&&
+                    carryToEnd=selected==null&&allowCarry&&last.through==last.directions.size+1&&
                         last.section!=null&&last.section<last.directions.size
                     status=if(key==null)"Last plan restored. Matching completed sections will be reused."
                         else "The exact previous document is selected. Review the proposed edit. Unselected passages will be copied from the earlier output."
                 }
+                restored=true
             }catch(cancel:CancellationException){throw cancel}
-            catch(_:Exception){status="The previous writing plan could not be verified."}
-            finally{ready=true}
+            catch(_:Exception){status=if(target==null)"The previous writing plan could not be verified."
+                else "This document is not available for exact revision. Return to Results."}
+            finally{ready=target==null||restored}
         }
         LaunchedEffect(pin.sha,project,permit){
             if(permit!=null)try{
@@ -115,8 +120,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                         require(NexusControlAssetWork.general(applicationContext,"E07")==pin)
                         checkRevision(applicationContext,item,pin,target,checking)
                     }
-                    restore(digest,ref)
-                    revise=target.toString()
+                    restore(digest,ref,target)
                 }catch(cancel:CancellationException){throw cancel}
                 catch(_:Exception){status="This document is not available for exact revision. Return to Results."}
                 finally{checking.cancel()}
@@ -153,7 +157,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 val ordered=if(earlier.isBlank())emptyList()else earlier.split(',').mapNotNull{it.trim().toIntOrNull()}
                 val validEarlier=earlier.isBlank()||ordered.size==earlier.split(',').size&&ordered==ordered.distinct().sorted()&&
                     ordered.all{it in 2 until sections.lineSequence().count{line->line.isNotBlank()}}
-                if(showDetails&&permit==null&&signedSection==null){
+                if(showDetails&&permit==null&&selectedSection==null){
                     OutlinedTextField(earlier,{if(it.all{c->c.isDigit()||c==','||c==' '})earlier=it},
                         enabled=idle,label={Text("Earlier passages to remember, optional")},
                         isError=!validEarlier,supportingText={Text("Use ascending section numbers, such as 2, 4. A passage is used only when it is earlier than the previous section. The opening and previous passage are already included.")})
@@ -169,11 +173,12 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 if(showDetails) {
                     HorizontalDivider()
                     Text("Revise a section",style=MaterialTheme.typography.titleMedium)
-                    Text("The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
+                    Text(if(selectedSection!=null)"Only section $selectedSection will change in the new draft. All other passages stay byte-for-byte."
+                        else "The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
                     OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank()){through="";carryToEnd=false}}},
-                        enabled=idle&&!recall&&signedSection==null,label={Text("Section number")},singleLine=true)
+                        enabled=idle&&!recall&&selectedSection==null,label={Text("Section number")},singleLine=true)
                     OutlinedTextField(correction,{correction=it},enabled=idle&&!recall,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
-                    if(permit==null&&signedSection==null){
+                    if(permit==null&&selectedSection==null){
                         OutlinedTextField(through,{if(it.all(Char::isDigit))through=it},enabled=idle&&revise.isNotBlank(),
                             label={Text("Carry into later sections through (optional)")},singleLine=true)
                         if(through.isNotBlank())Text("Writing will revisit the intervening sections using the actual revised passage. This is a new draft, not verified continuity.")
@@ -188,11 +193,12 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
                 else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(permit!=null||validEarlier)&&(!recall||continuations>=3)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
                     val signal=CancellationSignal()
-                    val plan=NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
-                        if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
-                        if(permit!=null&&allowCarry&&carryToEnd)sections.lineSequence().count{it.isNotBlank()}+1
-                        else if(permit!=null||signedSection!=null||through.isBlank())null else through.toIntOrNull()?:0,parent,
-                        if(permit==null)ordered else if(allowRecall&&recall)listOf(continuations-1) else emptyList())
+                    val plan=exactPassage?.revision(correction.trim())?:
+                        NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
+                            if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
+                            if(permit!=null&&allowCarry&&carryToEnd)sections.lineSequence().count{it.isNotBlank()}+1
+                            else if(permit!=null||through.isBlank())null else through.toIntOrNull()?:0,parent,
+                            if(permit==null)ordered else if(allowRecall&&recall)listOf(continuations-1) else emptyList())
                     job=signal
                     scope.launch{
                         try{

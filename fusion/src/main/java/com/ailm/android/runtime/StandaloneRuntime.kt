@@ -1896,6 +1896,11 @@ object StandaloneRuntime {
         return localAiManager.registerModelDownload(payload)
     }
 
+    internal fun recoverRegisteredAiModelDownloads(): Boolean {
+        ensureInitialized()
+        return localAiManager.recoverRegisteredModelDownloads()
+    }
+
     fun downloadAiModel(installId: String): Map<String, Any> {
         ensureInitialized()
         return localAiManager.downloadRegisteredModel(installId)
