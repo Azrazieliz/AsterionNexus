@@ -29,7 +29,7 @@ internal object NexusSignedIdentification {
                 val row=files.metadata(c,pin)
                 require(files.requireStudySelection(c,row)==pin && row.optString("project","").let{it.isEmpty() || it==project})
             }
-            "first"->require(NexusFirstFiles.binding(NexusFirstFiles.receipt(c,pin.key))==pin)
+            "first"->require(!files.hasOperationalSelection(c,pin.namespace) && NexusFirstFiles.binding(NexusFirstFiles.receipt(c,pin.key))==pin)
             else->error("Unsupported Knowledge source.")
         }
     }
@@ -76,7 +76,7 @@ internal object NexusSignedIdentification {
         var unavailable=0
         val rows=files.entries(c,s){unavailable++}
         val pins=rows.filter{it.optString("profile")=="K01" && it.optString("project","").let{p->p.isEmpty() || p==project}}.map(files::binding)+
-            NexusFirstFiles.entries(c).filter{!it.optBoolean("incomplete") && it.optString("profile")=="K01"}.map(NexusFirstFiles::binding)
+            NexusFirstFiles.entries(c).filter{!it.optBoolean("incomplete") && it.optString("profile")=="K01" && !files.hasOperationalSelection(c,it.getString("namespace"))}.map(NexusFirstFiles::binding)
         val tasks=mutableListOf<Task>()
         for(pin in pins){
             s.throwIfCanceled()

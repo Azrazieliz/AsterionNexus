@@ -844,6 +844,19 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 if(g!=null)runCatching{NexusNativeCreator.inspectPublished(this@NexusNativeAcquisitionActivity,g,review,dependencies,actual)}
                                     .onFailure{error=it.message?:"Published file unavailable"}
                             }){Text("Inspect constructed file")}
+                            val useInNexus=remember(review,actual){
+                                NexusNativeCreator.canAdoptSuccessor(review,actual)
+                            }
+                            if(actual.optString("selectedKnowledge")==actual.optString("publishedSha256")){
+                                Text("This exact reviewed revision is selected for later runs.")
+                            }else if(useInNexus)OutlinedButton(enabled=!busy&&g!=null,onClick={
+                                if(g!=null)run{signal->
+                                    val row=withContext(Dispatchers.IO){
+                                        NexusNativeCreator.adoptSuccessor(applicationContext,g,review,dependencies,actual,signal)
+                                    }
+                                    creatorReceipt=JSONObject(actual.toString()).put("selectedKnowledge",row.getString("sha256"))
+                                }
+                            }){Text("Use this reviewed Knowledge in later runs")}
                             TextButton(enabled=!busy,onClick={
                                 creatorExportReceipt=actual
                                 creatorExportPicker.launch(review.profile+"-"+actual.getString("revision").take(16)+".asterion")
