@@ -26,4 +26,26 @@ class NexusCloudFilenameQueryTest {
         assertFalse(edited.accepts(""))
         assertFalse(NexusCloudFilenameQuery(" ").accepts(""))
     }
+    @Test fun folderAndNewPlaybackContinuationUseTheSameUnicodeNamePredicate(){
+        val query="  épisode 07  "
+        val original="Ｅ́pisode_０７.mp4"
+        val different="Ｅ́pisode_０８.mp4"
+        val current=NexusCloudFilenameQuery(query)
+        assertTrue(current.matches(original))
+        assertFalse(current.matches(different))
+        val old=NexusCloudPlaybackCursor("selected","/Library",query,"video",2,3,
+            "/Library/edge.mp4","",folderId=9007199254740993L)
+        val new=old.copy(foldedFilenameQuery=true)
+        val restored=NexusCloudPlaybackCursor.decode(new.encode())
+        assertEquals(new,restored)
+        assertEquals(old.folderId,restored.folderId)
+        assertEquals(current.matches(original),restored.matchesFilename(original))
+        assertFalse(restored.matchesFilename(different))
+
+        val legacy=org.json.JSONObject(old.encode()).apply{remove("foldedFilenameQuery")}
+        val legacyRestored=NexusCloudPlaybackCursor.decode(legacy.toString())
+        assertEquals(old,legacyRestored)
+        assertFalse(legacyRestored.matchesFilename(original))
+        assertFalse(runCatching{NexusCloudPlaybackCursor.decode(legacy.put("foldedFilenameQuery","true").toString())}.isSuccess)
+    }
 }

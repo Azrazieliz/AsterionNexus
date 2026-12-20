@@ -11,4 +11,5 @@ internal class NexusCloudFilenameQuery(raw:String) {
 
     fun accepts(issued:String):Boolean=eligible&&term==issued
     fun rank(name:String):Int=filename.rank(name)
+    fun matches(name:String):Boolean=rank(name)>=0
 }
