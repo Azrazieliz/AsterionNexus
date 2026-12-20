@@ -5591,10 +5591,7 @@ object StandaloneRuntime {
         fun retained(): Retained? = db.rawQuery(
             """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
                     NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum,
-                    CASE WHEN f.image_id IS NOT NULL AND f.sha256 NOT GLOB '*[^a-f0-9]*'
-                         AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
-                         AND s.pipeline_complete=1 AND s.needs_review=0
-                         AND s.state IN ('complete','waiting_for_knowledge') THEN 1 ELSE 0 END
+                    ${FusionArtworkOrder.reviewedOriginal}
                 FROM images i
                 JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
                 LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id

@@ -20,15 +20,25 @@ object FusionPreferenceReviewFixture {
                         image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
                         rating_source TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100))""")
                     execSQL("INSERT INTO library_folders(folder_uri,enabled,added_at_ms) VALUES('disabled',0,1)")
-                    for(id in 1..9) {
+                    for(id in 1..13) {
                         val root=if(id==3)"disabled" else "enabled"
                         val uri=if(id==9)"content://com.asterion.nexus.terabox.documents/x" else "content://fixture/$id"
                         execSQL("""INSERT INTO images(image_id,uri,filename,folder_uri,active,
                             size_bytes,modified_at_ms,imported_order,scanned_at_ms) VALUES(?,?,?,?,?,99,10,?,10)""",
                             arrayOf(id,uri,"image $id.jpg",root,if(id==2)0 else 1,id))
-                        if(id==5 || id==8) {
-                            execSQL("""UPDATE fusion_image_profiles SET metadata_json=
-                                '{"aesthetic_score":1.5,"aesthetic_model_source":"fixture"}' WHERE image_id=?""",arrayOf(id))
+                        if(id==5 || id==8 || id>=10) {
+                            val source=when(id) {
+                                10 -> "verified_cached_technical_preview"
+                                12 -> "unknown_previous_producer"
+                                else -> "asterion_art_technical_v1"
+                            }
+                            if(id!=11) {
+                                check(FusionResolutionStore(fixture).upsertImageFingerprint(id,
+                                    (if(id==13)"x" else "a").repeat(64),"",10,10,99L,10L){true})
+                                FusionResolutionStore(fixture).markAutomationState(id,"complete",true,true,false)
+                            }
+                            execSQL("""UPDATE fusion_image_profiles SET metadata_json=? WHERE image_id=?""",
+                                arrayOf("""{"aesthetic_score":1.5,"aesthetic_model_source":"$source"}""",id))
                             execSQL("""INSERT INTO fusion_image_canonical_tags(image_id,tag_id,tag_scope,
                                 confidence,source,added_at_ms) VALUES(?,'ZZ99',?,0.97,'ai',10)""",
                                 arrayOf(id,if(id==5)"character_reference" else "character_observed"))
@@ -37,7 +47,7 @@ object FusionPreferenceReviewFixture {
                             arrayOf(if(id==1)0 else 20,id))
                     }
                     execSQL("INSERT INTO fusion_low_rating_kept VALUES(6,'manual',12),(7,'unknown',20)")
-                    FusionResolutionStore(fixture).upsertImageFingerprint(4,"a".repeat(64),"",10,10,99L,9L)
+                    check(FusionResolutionStore(fixture).upsertImageFingerprint(4,"a".repeat(64),"",10,10,99L,9L){true})
                 }
             }
             LocalDatabase(context,name).use { fixture ->
@@ -47,6 +57,12 @@ object FusionPreferenceReviewFixture {
                 fun rows(kept:Boolean=false,after:Int=0,limit:Int=12)=
                     review.page(25,after,limit,kept,null)["suggestions"] as List<Map<String,Any>>
                 check(rows().map{it["image_id"]}==listOf(1,6,8))
+                val learned=rows().last()
+                check(learned["rating_source"]=="automatic")
+                db.execSQL("UPDATE fusion_automation_state SET needs_review=1 WHERE image_id=8")
+                check(runCatching { review.decide(learned) }.isFailure)
+                check(rows().map{it["image_id"]}==listOf(1,6))
+                db.execSQL("UPDATE fusion_automation_state SET needs_review=0 WHERE image_id=8")
                 check(rows(limit=1).single()["effective_score"]==0)
                 check(rows(after=1,limit=1).single()["image_id"]==6)
                 check(rows(true).isEmpty())
@@ -70,7 +86,7 @@ object FusionPreferenceReviewFixture {
                     source_key IS NULL AND rating_source='manual' AND score=12""",null).use { it.moveToFirst() })
                 check(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=7 AND rating_source='unknown'",
                     null).use { it.moveToFirst() })
-                check(db.rawQuery("SELECT count(*) FROM images",null).use { it.moveToFirst() && it.getInt(0)==9 })
+                check(db.rawQuery("SELECT count(*) FROM images",null).use { it.moveToFirst() && it.getInt(0)==13 })
             }
         } finally {
             context.deleteDatabase(name)

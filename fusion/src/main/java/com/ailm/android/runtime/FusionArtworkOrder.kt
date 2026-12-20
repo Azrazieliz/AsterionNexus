@@ -11,6 +11,13 @@ internal object FusionArtworkOrder {
      * i → image. Legacy null clocks never outrank a newer scan. */
     const val currentFingerprint="""length(f.sha256)=64 AND f.source_size_bytes>0 AND f.source_size_bytes=i.size_bytes
         AND (f.source_modified_ms=$observed OR (f.source_modified_ms IS NULL AND f.updated_at_ms>=i.scanned_at_ms))"""
+    /** A personalized rating is not original-based merely because it has
+     * numbers. Require completed, reviewed analysis and a digest bound to
+     * the same current bytes. In rating queries s is the automation state. */
+    const val reviewedOriginal="""CASE WHEN ($currentFingerprint) AND f.sha256 NOT GLOB '*[^a-f0-9]*'
+        AND s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+        AND s.pipeline_complete=1 AND s.needs_review=0
+        AND s.state IN ('complete','waiting_for_knowledge') THEN 1 ELSE 0 END"""
     const val join=" LEFT JOIN fusion_image_fingerprints dimensions ON dimensions.image_id=i.image_id "+
         "AND length(dimensions.sha256)=64 AND dimensions.source_size_bytes>0 "+
         "AND (i.size_bytes IS NULL OR i.size_bytes<=0 OR dimensions.source_size_bytes=i.size_bytes) "+

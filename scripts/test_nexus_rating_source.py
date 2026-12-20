@@ -16,10 +16,16 @@ RUNTIME = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/StandaloneRunti
 ORDER = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/FusionArtworkOrder.kt").read_text()
 OBSERVED = re.search(r'const val observed="(.*?)"', ORDER).group(1)
 CURRENT = re.search(r'const val currentFingerprint="""(.*?)"""', ORDER, re.S).group(1).replace("$observed", OBSERVED)
+REVIEWED = re.search(r'const val reviewedOriginal="""(.*?)"""', ORDER, re.S).group(1).replace(
+    "$currentFingerprint", CURRENT)
+def rating_sql(statement):
+    return statement.replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE).replace(
+        "${FusionArtworkOrder.currentFingerprint}", CURRENT).replace(
+        "${FusionArtworkOrder.reviewedOriginal}", REVIEWED)
+
 def runtime_query(name):
     body = RUNTIME.split("fun " + name + "(", 1)[1]
-    return body.split('"""', 2)[1].replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE).replace(
-        "${FusionArtworkOrder.currentFingerprint}", CURRENT)
+    return rating_sql(body.split('"""', 2)[1])
 
 PIN = runtime_query("nexusRatingSource")
 MANUAL = runtime_query("manualArtworkRating")
@@ -159,6 +165,50 @@ class RatingSourceTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT rating FROM fusion_image_profiles").fetchone(), (99,))
         self.assertNotIn("writableDatabase", body)
         self.assertNotIn("ensureArtworkRatingProfile", body)
+
+    def test_low_rating_review_proof_is_current_and_does_not_remove_manual_rows(self):
+        self.rating_revision()
+        self.db.executescript("""
+            ALTER TABLE images ADD COLUMN filename TEXT DEFAULT 'reviewable.jpg';
+            UPDATE images SET modified_at_ms=41;
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER,
+                state TEXT,pipeline_complete INTEGER,needs_review INTEGER);
+            INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
+            CREATE TABLE fusion_low_rating_kept(image_id INTEGER PRIMARY KEY,rating_source TEXT,
+                score INTEGER,source_key TEXT);
+        """)
+        source = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/FusionPreferenceReview.kt").read_text()
+        authority = re.search(r'const val AUTHORITY = "(.*?)"', SRC).group(1)
+        visual = re.search(r'const val VISUAL_BINDING = """(.*?)"""', SRC, re.S).group(1).replace(
+            "$AUTHORITY", authority)
+        sql = rating_sql(source.split("db.rawQuery(", 1)[1].split('"""', 2)[1]).replace(
+            "${NexusArtworkCatalogStore.VISUAL_BINDING}", visual).replace("$selection","i.image_id=?").replace(
+            "$retained","")
+        # A local Library original does not require independent cloud proof.
+        self.db.execute("DELETE FROM nexus_artwork_catalog_bindings")
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,0,?,?)",
+                        ('{"precision_overall_set":true}', CANON))
+        def row():
+            return self.db.execute(sql, ("7","2")).fetchone()
+        self.assertEqual(row()[-1],1)
+        self.db.execute("UPDATE fusion_automation_state SET state='waiting_for_knowledge'")
+        self.assertEqual(row()[-1],1)
+        for incomplete in ("UPDATE fusion_automation_state SET needs_review=1",
+                           "UPDATE fusion_automation_state SET pipeline_complete=0",
+                           "UPDATE fusion_automation_state SET state='review_pending'",
+                           "UPDATE fusion_automation_state SET source_modified_at_ms=40",
+                           "DELETE FROM fusion_automation_state",
+                           "DELETE FROM fusion_image_fingerprints",
+                           "UPDATE fusion_image_fingerprints SET sha256='"+"x"*64+"'"):
+            self.db.execute("SAVEPOINT proof")
+            self.db.execute(incomplete)
+            fallback=row()
+            self.assertEqual(fallback[4],0)   # owner's zero remains eligible for manual review
+            self.assertEqual(fallback[-1],0)  # cannot use as automatic evidence
+            self.db.execute("ROLLBACK TO proof")
+            self.db.execute("RELEASE proof")
+        self.db.execute("UPDATE fusion_image_fingerprints SET source_modified_ms=40")
+        self.assertIsNone(row())  # existing stale-fingerprint guard is stronger
 
     def test_suggestion_terms_cannot_read_owner_rating_from_a_different_profile_source(self):
         self.rating_revision()
