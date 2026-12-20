@@ -1280,47 +1280,41 @@ class AppViewModel : ViewModel() {
         _uiState.update { it.copy(aiOverview = AutomationSnapshotPolicy.merge(it.aiOverview, status)) }
     }
 
-    fun pauseLibraryAutomation(context: Context) {
-        val appContext = context.applicationContext
-        runIoAction {
-            StandaloneRuntime.initialize(appContext)
-            val generation = StandaloneRuntime.requestAutomationPause()
-            val manager = WorkManager.getInstance(appContext)
-            if (!StandaloneRuntime.finishAutomationControl(generation) {
-                val current = StandaloneRuntime.automationProgress()
-                com.ailm.android.workers.AutomationNotificationReceiver.showPausedNotification(appContext,
-                    (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                    (current["automation_total"] as? Number)?.toInt() ?: 0, generation)
-                manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
-                manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
-            }) return@runIoAction
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(lastActionMessage = "Automation paused; checkpoint retained.")
-            }
-            publishAutomationProgress()
-        }
-    }
+    fun pauseLibraryAutomation(context: Context, expectedGeneration: Long) =
+        interruptLibraryAutomation(context, expectedGeneration, paused = true)
 
     fun resumeLibraryAutomation(context: Context) {
         startLibraryAutomation(context, pausedOnly = true)
     }
 
-    fun stopLibraryAutomation(context: Context) {
+    fun stopLibraryAutomation(context: Context, expectedGeneration: Long) =
+        interruptLibraryAutomation(context, expectedGeneration, paused = false)
+
+    private fun interruptLibraryAutomation(context: Context, expectedGeneration: Long, paused: Boolean) {
         val appContext = context.applicationContext
         runIoAction {
             StandaloneRuntime.initialize(appContext)
-            // Durable epoch changes before WorkManager cancellation. A late
-            // result cannot publish counters, cursor, or a running status.
-            val generation = StandaloneRuntime.stopAutomationRun()
-            val manager = WorkManager.getInstance(appContext)
-            if (!StandaloneRuntime.finishAutomationControl(generation) {
-                com.ailm.android.workers.AutomationNotificationReceiver.dismissPausedNotification(appContext)
+            // A displayed control owns the run it named, not whichever
+            // automatic pass became current while a dialog or dispatch waited.
+            val generation = StandaloneRuntime.interruptDisplayedAutomation(expectedGeneration, paused)
+            val sent = generation != null && StandaloneRuntime.finishAutomationControl(generation) {
+                val manager = WorkManager.getInstance(appContext)
+                if (paused) {
+                    val current = StandaloneRuntime.automationProgress()
+                    com.ailm.android.workers.AutomationNotificationReceiver.showPausedNotification(appContext,
+                        (current["automation_processed"] as? Number)?.toInt() ?: 0,
+                        (current["automation_total"] as? Number)?.toInt() ?: 0, generation)
+                } else {
+                    com.ailm.android.workers.AutomationNotificationReceiver.dismissPausedNotification(appContext)
+                }
                 manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                 manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
-            }) return@runIoAction
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(lastActionMessage = "Automation stopped; checkpoint retained.", errorMessage = null)
             }
+            _uiState.update { it.copy(lastActionMessage = when {
+                !sent -> "Artwork controls changed. Showing the current run."
+                paused -> "Automation paused; checkpoint retained."
+                else -> "Automation stopped; checkpoint retained."
+            }, errorMessage = if (sent && !paused) null else it.errorMessage) }
             publishAutomationProgress()
         }
     }

@@ -172,9 +172,9 @@ internal object NexusProgressiveCanvas {
         return exact
     }
     /** At most two touched parent scanline spans serve each native row. */
-    private class Layer(val file:File,val w:Int,val h:Int){
+    private class Layer(val file:File,val w:Int,val h:Int,private val coverage:Boolean=false){
         fun project(data:RandomAccessFile,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,signal:CancellationSignal?=null):ByteArray=
-            NexusCanvasProjection.project(data,w,h,x,y,tw,th,cw,ch){signal?.throwIfCanceled()}
+            NexusCanvasProjection.project(data,w,h,x,y,tw,th,cw,ch,coverage){signal?.throwIfCanceled()}
     }
     private fun repair(parent:Layer,next:Layer,dest:Layer,old:JSONObject,delta:JSONObject,signal:CancellationSignal):Boolean{
         val loss=delta.getJSONArray("losses")
@@ -480,6 +480,11 @@ internal object NexusProgressiveCanvas {
                     // evidence for a new native request. Any regenerated
                     // PNG must still match the original signed publication.
                 }
+                // Keep the address of sealed and unfinished work. Exact
+                // request-bound windows can reuse unchanged bytes; a changed
+                // parent window is re-run, never relabelled as matching.
+                val coverage=NexusCanvasProjection.coverage(route==null&&measurement==null,previousPublication?.getJSONObject("record"))
+                if(coverage)record.put(NexusCanvasProjection.FIELD,NexusCanvasProjection.COVERAGE)
                 if(measurement!=null&&approved!=null){
                     // This private arm has no owner originals, publication
                     // or gallery lease. Only the metered window journal is
@@ -515,8 +520,9 @@ internal object NexusProgressiveCanvas {
                         NexusCanvasCapacity.Grid(pin.revision,tw,th),width,height,source!=null)
                     if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     val base=File(dir,"base.rgba")
+                    fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage)
                     val resources=ReviewResources(spec.getJSONObject("reviewResources"))
-                    val reference=source?.let{Layer(base,width,height)}
+                    val reference=source?.let{coverLayer(base,width,height)}
                     var referenceSha:String?=null
                     fun observe(layer:Layer,compare:JSONObject?=null):JSONObject{
                         val q=request("review").put("scene",scene).put("knowledge",rules)
@@ -588,8 +594,8 @@ internal object NexusProgressiveCanvas {
                         var layer=if(source==null){
                             progress("Constructing the global composition")
                             base.writeBytes(generate(journal,"layout",width,height,0,0,null))
-                            Layer(base,tw,th)
-                        }else Layer(base,width,height).also{
+                            coverLayer(base,tw,th)
+                        }else coverLayer(base,width,height).also{
                             if(lossless)straightOriginal(c,source,it,checkNotNull(retainedEdit).sha,signal)
                             else original(source,it,signal,route!=null)
                         }
@@ -597,7 +603,7 @@ internal object NexusProgressiveCanvas {
                         val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation))
                         record.put("options",solutions)
                         if(route==null&&source==null&&observation.getJSONObject("errors").length()>0){
-                            val alternate=Layer(File(dir,"alternative.rgba"),tw,th)
+                            val alternate=coverLayer(File(dir,"alternative.rgba"),tw,th)
                             var winner=layoutSeed
                             for(attempt in 1..2){
                                 val errors=observation.getJSONObject("errors")
@@ -632,7 +638,7 @@ internal object NexusProgressiveCanvas {
                             }
                         }
                         for((level,size) in sizes.reversed().withIndex()){
-                            val next=Layer(File(dir,"level-${level%2}.rgba"),size.first,size.second)
+                            val next=coverLayer(File(dir,"level-${level%2}.rgba"),size.first,size.second)
                             val changes=refine(layer,next,tw,th,journal,rect,signal,progress){x,y,data->
                                 generate(journal,"refine",next.w,next.h,x,y,data)
                             }
@@ -644,7 +650,7 @@ internal object NexusProgressiveCanvas {
                             // One selective repair pass. Revert only damaged supports
                             // to their parent projection and feather inside each box.
                             if(route==null&&rect==null&&delta.getJSONArray("losses").length()>0){
-                                val repaired=Layer(File(dir,"repair.rgba"),next.w,next.h)
+                                val repaired=coverLayer(File(dir,"repair.rgba"),next.w,next.h)
                                 if(repair(layer,next,repaired,observation,delta,signal)){
                                     val trial=observe(repaired)
                                     val diff=NexusSceneGoals.changes(measured,trial)

@@ -1,14 +1,33 @@
 package com.asterion.nexus
 
+import org.json.JSONObject
 import java.io.RandomAccessFile
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Preserve the established pixel-centre bilinear/half-up rule, but read
- * only the parent scanline columns that can affect this native window. */
+/** Read just the parent scanline columns affecting the native window.
+ * Keep historical and full-resolution sampling bit-for-bit reproducible. */
 internal object NexusCanvasProjection{
+    const val FIELD="parentProjection"
+    const val COVERAGE="nexus.canvas-coverage-projection/1"
+
+    /** New ordinary results use coverage at resampled boundaries. A sealed
+     * historical PNG can only be rebuilt with its own former projection;
+     * independent measured work keeps its existing renderer contract. */
+    fun coverage(ordinary:Boolean,retained:JSONObject?):Boolean{
+        if(retained==null)return ordinary
+        if(!retained.has(FIELD))return false
+        require(ordinary&&retained.get(FIELD)==COVERAGE){"The saved canvas projection is unavailable."}
+        return true
+    }
+
+    private fun mix(a:Double,b:Double,z:Double,q:Double,fx:Double,fy:Double):Double=
+        (a*(1-fx)+b*fx)*(1-fy)+(z*(1-fx)+q*fx)*fy
+
+    private fun code(bytes:ByteArray,at:Int)=bytes[at].toInt() and 255
+
     fun project(data:RandomAccessFile,w:Int,h:Int,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,
-                cancel:()->Unit={}):ByteArray{
+                coverage:Boolean=false,cancel:()->Unit={}):ByteArray{
         require(w>0&&h>0&&cw>0&&ch>0&&tw>0&&th>0&&x>=0&&y>=0)
         val out=ByteArray(Math.multiplyExact(Math.multiplyExact(tw,th),4))
         fun column(i:Int)=(((x+i+0.5)*w/cw)-0.5).coerceIn(0.0,w-1.0)
@@ -27,11 +46,27 @@ internal object NexusCanvasProjection{
             if(top+1<h)read(top+1,z) else a.copyInto(z)
             for(i in 0 until tw){
                 val u=column(i);val l=u.toInt();val r=min(w-1,l+1);val fx=u-l
-                for(k in 0..3){
-                    val f=(a[4*(l-start)+k].toInt() and 255)*(1-fx)+(a[4*(r-start)+k].toInt() and 255)*fx
-                    val g=(z[4*(l-start)+k].toInt() and 255)*(1-fx)+(z[4*(r-start)+k].toInt() and 255)*fx
-                    out[(j*tw+i)*4+k]=(f*(1-fy)+g*fy).roundToInt().toByte()
+                val left=4*(l-start);val right=4*(r-start);val dst=(j*tw+i)*4
+                if(coverage&&(fx!=0.0||fy!=0.0)){
+                    val ap=code(a,left+3);val ar=code(a,right+3);val zp=code(z,left+3);val zr=code(z,right+3)
+                    val visible=mix(ap.toDouble(),ar.toDouble(),zp.toDouble(),zr.toDouble(),fx,fy)
+                    if(visible>0.0&&(ap!=ar||ap!=zp||ap!=zr)){
+                        out[dst+3]=visible.roundToInt().toByte()
+                        for(k in 0..2){
+                            // Associate RGB with actual coverage before
+                            // interpolation, then return straight RGBA.
+                            // Hidden source colors never reach visible texels.
+                            val value=mix((code(a,left+k)*ap).toDouble(),(code(a,right+k)*ar).toDouble(),
+                                (code(z,left+k)*zp).toDouble(),(code(z,right+k)*zr).toDouble(),fx,fy)/visible
+                            out[dst+k]=value.roundToInt().coerceIn(0,255).toByte()
+                        }
+                        continue
+                    }
                 }
+                // Opaque/equal-coverage and original-pixel reads reuse
+                // the old order of arithmetic, including hidden bytes.
+                for(k in 0..3)out[dst+k]=mix(code(a,left+k).toDouble(),code(a,right+k).toDouble(),
+                    code(z,left+k).toDouble(),code(z,right+k).toDouble(),fx,fy).roundToInt().toByte()
             }
         }
         return out
