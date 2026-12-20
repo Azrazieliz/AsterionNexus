@@ -96,8 +96,28 @@ internal object NexusIntegratedResults {
         try{retainChecked(c,pin,native,raw,signal,delivery)}catch(failure:IOException){throw failure}
         catch(failure:Exception){throw IOException("The output was generated, but could not be retained: "+failure.message,failure)}
     }
+    /** Return only the materialized GLB for this exact signed native call. */
+    fun retainMeasuredGeometry(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,output:JSONObject,
+                               signal:CancellationSignal,delivery:Delivery):Saved{
+        require(pin.kind=="integrated"&&pin.profile=="E03")
+        val proof=NexusGeometryRetained.proof(output,pin.namespace,pin.revision,pin.sha)
+        val raw=output.toString()
+        retainChecked(c,pin,native,raw,signal,delivery,proof)
+        val directory=File(root(c),delivery.outputId)
+        val saved=receiptRows(directory).single()
+        proof.checkSaved(saved,delivery.outputId,delivery.project)
+        val receipt=File(directory,"receipt.json")
+        val retained=JSONObject(receipt.readText())
+        require(NexusGeometryRetained.proof(retained.getJSONObject("nativeResult"),pin.namespace,pin.revision,pin.sha)==proof)
+        val (item,file)=resolve(c,uri(c,saved))
+        require(item==saved)
+        verify(file,saved,signal)
+        signal.throwIfCanceled()
+        return saved
+    }
+
     private fun retainChecked(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,signal:CancellationSignal,
-                              delivery:Delivery){
+                              delivery:Delivery,geometry:NexusGeometryRetained.Proof?=null){
         signal.throwIfCanceled()
         require(pin.kind=="integrated"&&pin.profile in NexusIntegratedExecutables.profiles&&raw.length<=METADATA&&p.utf8(raw).size<=METADATA)
         val output=JSONObject(raw)
@@ -242,6 +262,13 @@ internal object NexusIntegratedResults {
                     }
                     emit(p.utf8("]}"))
                 }.put("recordSpans",spans).apply{observedOriginal?.let{put("observedInputSha256",it)}}
+            }
+            if(geometry!=null){
+                require(files.length()==1)
+                val model=files.getJSONObject(0)
+                require(model.get("file")==NexusGeometryRetained.FILE&&model.get("mime")==NexusGeometryRetained.MIME&&
+                    model.getLong("bytes")==geometry.bytes&&model.get("sha256")==geometry.sha)
+                NexusGeometryRetained.checkGlb(File(directory,NexusGeometryRetained.FILE),geometry.bytes,signal::throwIfCanceled)
             }
             if(files.length()==0)return
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)

@@ -29,9 +29,9 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
     }
 
     private fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?,brief:String,
-                        construction:String,project:String?,prepare:Boolean,signal:CancellationSignal){
+                        construction:String,project:String?,prepare:Boolean,signal:CancellationSignal):NexusIntegratedResults.Saved{
         val protocol=NexusCorpusProtocol
-        NexusIntegratedExecutables.learningLease(c,pin.profile){
+        return NexusIntegratedExecutables.learningLease(c,pin.profile){
             val route=NexusMeasuredProduction.current(c,pin,permit)
             fun general():JSONObject?{
                 require(NexusControlAssetWork.general(c,"E03")==pin){"The general edition changed. Reopen Geometry."}
@@ -71,7 +71,7 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
                 if(prepare)NexusCreativeRig.seal(answer,pin,delivery,controls)
                 else answer.remove("geometryExchange")
                 signal.throwIfCanceled()
-                NexusIntegratedResults.retain(c,pin,native,answer.toString(),signal,delivery)
+                NexusIntegratedResults.retainMeasuredGeometry(c,pin,native,answer,signal,delivery)
             }
         }
     }
@@ -84,6 +84,7 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
         var construction by remember{mutableStateOf("")}
         var active by remember{mutableStateOf<CancellationSignal?>(null)}
         var feedback by remember{mutableStateOf("")}
+        var saved by remember(pin.sha,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
         DisposableEffect(pin.sha){onDispose{active?.cancel()}}
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
@@ -111,7 +112,7 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
                 val transfer=prepare
                 scope.launch{
                     try{
-                        withContext(Dispatchers.IO){produce(applicationContext,pin,permit,request,structure,project,transfer,signal)}
+                        saved=withContext(Dispatchers.IO){produce(applicationContext,pin,permit,request,structure,project,transfer,signal)}
                         feedback=if(transfer)"Rig saved to Results. Review the model before any separate delivery."
                             else "Model saved to Results. Inspect the surface and movement before using it."
                     }catch(e:CancellationException){throw e}
@@ -121,6 +122,15 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
             }){Text("Create GLB")}
             else TextButton(onClick={active?.cancel()}){Text("Stop")}
             if(feedback.isNotBlank())Text(feedback)
+            saved?.let{model->
+                TextButton(enabled=active==null,onClick={
+                    try{
+                        val owner=this@NexusMeasuredGeometryActivity
+                        val uri=NexusIntegratedResults.uri(owner,model)
+                        check(NexusFileOpen.openNative(owner,uri,model.mime,model.name+".glb",-1L))
+                    }catch(_:Exception){feedback="The exact saved model could not be opened. Check Results."}
+                }){Text("Inspect saved model in 3D")}
+            }
             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusMeasuredGeometryActivity,pin.profile,project.orEmpty()))}){
                 Text("View and export results")
             }
