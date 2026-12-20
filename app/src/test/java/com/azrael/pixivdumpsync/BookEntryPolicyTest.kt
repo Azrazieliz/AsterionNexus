@@ -27,6 +27,28 @@ class BookEntryPolicyTest {
         assertFalse(BookEntryPolicy.series("https://sushiscan.net:8443/catalogue/example/"))
     }
 
+    @Test fun exactPublisherPdfIsANamedManualInputNotAnAutomaticEdition() {
+        val base="https://publisher.example.org/series"
+        val file="https://publisher.example.org/Volume%20One.PDF?edition=2&edition=1"
+        for(area in listOf("BOOKS","COMICS")){
+            val row=IndexedItem(file,"Volume",null,base,area,"pdf",5L,false)
+            val picked=checkNotNull(BookEntryPolicy.selectedPublisherPdf(row))
+            assertTrue(BookEntryPolicy.listedEdition(row))
+            assertFalse(SourceIndexParser.autoOriginal(row))
+            assertEquals(file,picked.url)
+            assertEquals(base,picked.referer)
+            assertEquals("Volume_One.PDF",picked.filename)
+            assertEquals(area,SelectedOriginalDestination.areaForName(picked.filename,area))
+            assertTrue(NexusBookOutputPolicy.pdfInput(ModuleOriginalAgents.folder(area),"application/pdf"))
+            assertNull(BookEntryPolicy.selectedPublisherPdf(row.copy(reviewCurrentPost=true)))
+            assertNull(BookEntryPolicy.selectedPublisherPdf(row.copy(url=file+"#page=1")))
+            assertNull(BookEntryPolicy.selectedPublisherPdf(row.copy(url=file+"&token=temporary")))
+            assertNull(BookEntryPolicy.selectedPublisherPdf(row.copy(url=file.replace("Volume%20One","volume-preview"))))
+            assertNull(BookEntryPolicy.selectedPublisherPdf(row.copy(url="https://different.example.net/volume.pdf")))
+            assertNull(BookEntryPolicy.selectedPublisherPdf(row.copy(kind="books")))
+        }
+    }
+
     @Test fun localSessionIsNotProofOfLoginOrEditionAccess() {
         assertEquals("No saved session", BookEntryPolicy.session(false, false))
         assertEquals("Disconnected", BookEntryPolicy.session(true, true))

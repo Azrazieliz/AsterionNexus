@@ -1190,8 +1190,30 @@ class SourceIndexDb(context:Context):
                 put("source",item.source);put("area",item.area);put("kind",item.kind);put("discovery_only",0)
             }
             db.update("entries",native,"url=? AND discovery_only=1",arrayOf(item.url))
+            // A previously indexed PDF was stored as a page. An exact new
+            // publisher file control may repair that card after refresh,
+            // not reassign the source, age, publication or dispatch.
+            if(SourceIndexParser.selectablePublisherPdf(item)){
+                db.update("entries",ContentValues().apply{
+                    put("kind","pdf");put("detail_checked",1);put("detail_attempts",0)
+                    put("detail_retry_after",0L);putNull("detail_error")
+                },"url=? AND source=? AND area=? AND kind=? AND discovery_only=0 AND queued=0 "+
+                    "AND publisher_file IS NULL AND dispatch_claim IS NULL AND EXISTS (SELECT 1 FROM sources s "+
+                    "WHERE s.url=entries.source AND s.area=entries.area AND s.adapter='generic')",
+                    arrayOf(item.url,item.source,item.area,item.area.lowercase(Locale.ROOT)))
+            }
         }
         return inserted
+    }
+
+    internal fun retainedPublisherPdf(item:IndexedItem):Boolean{
+        if(!SourceIndexParser.selectablePublisherPdf(item))return false
+        return readableDatabase.rawQuery(
+            "SELECT 1 FROM entries WHERE url=? AND source=? AND area=? AND kind='pdf' AND discovered_at=? "+
+                "AND discovery_only=0 AND queued=0 AND detail_checked<>2 AND publisher_file IS NULL "+
+                "AND EXISTS (SELECT 1 FROM sources s "+
+                "WHERE s.url=entries.source AND s.area=entries.area AND s.adapter='generic')",
+            arrayOf(item.url,item.source,item.area,item.discoveredAt.toString())).use{it.moveToFirst()}
     }
 
     internal fun visitedListing(source:String,page:String):Boolean=readableDatabase.rawQuery(
