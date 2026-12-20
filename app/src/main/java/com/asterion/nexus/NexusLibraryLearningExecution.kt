@@ -24,7 +24,7 @@ internal object NexusLibraryLearningExecution {
     private val approvals = NexusLibraryLearningApproval
     private val p = NexusCorpusProtocol
     private const val VERSION = "nexus-library-native-component/1"
-    private const val SIDE = 8
+    private const val SIDE = NexusVisualStill.LIBRARY_COMPONENT_SIDE
     private const val MAX_IMAGE_PIXELS = 128_000_000L
 
     private class ImageProblem(val explanation: String) : IllegalArgumentException(explanation)
@@ -184,7 +184,9 @@ internal object NexusLibraryLearningExecution {
                         course.add(pin.sha256) { count, emit ->
                             val uri = NexusLibraryProvider.uriForLocalReceipt(c, original)
                             val samples = try {
-                                NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.PICTURE) { fd, receipt ->
+                                // A Library study needs an actual 8×8 encoded pixel
+                                // window, not the larger guided/reserve image minimum.
+                                NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.LIBRARY_COMPONENT) { fd, receipt ->
                                     require(receipt.location == pin.locationId && receipt.sha == pin.sha256 &&
                                         receipt.length == pin.length && receipt.mime == pin.mime &&
                                         receipt.source == original.sourceKind && receipt.account == original.accountKey)
@@ -198,7 +200,7 @@ internal object NexusLibraryLearningExecution {
                                 // Report allowlisted reasons only. A raw provider/decoder exception
                                 // can contain a path or other details outside the reviewed roster.
                                 val reason = when (problem.message) {
-                                    "Choose a PNG at least 16 pixels per side within the supported canvas size." ->
+                                    NexusVisualStill.pngExtentMessage(SIDE) ->
                                         "has dimensions outside the supported PNG range"
                                     "Choose a still picture, not an animation." -> "is animated, not a still image"
                                     else -> "couldn’t be read as an unchanged supported still PNG or JPEG"

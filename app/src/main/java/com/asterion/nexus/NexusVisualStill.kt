@@ -14,7 +14,14 @@ import java.util.zip.CRC32
  * complete, static PNG container, not merely its first header. Never
  * inflate or observe the pixels of an independent reference here. */
 internal object NexusVisualStill {
-    enum class Purpose { PICTURE, RESERVE, RECHECK }
+    const val LIBRARY_COMPONENT_SIDE = 8
+
+    enum class Purpose(val minimumPngSide:Int) {
+        PICTURE(16), RESERVE(16), RECHECK(16), LIBRARY_COMPONENT(LIBRARY_COMPONENT_SIDE)
+    }
+
+    internal fun pngExtentMessage(minimumSide:Int) =
+        "Choose a PNG at least $minimumSide pixels per side within the supported canvas size."
 
     private fun invalid(): Nothing =
         throw Problem("Choose a complete still PNG with no extra data after the picture.")
@@ -48,10 +55,10 @@ internal object NexusVisualStill {
                 val scratch = ByteArray(32 * 1024)
                 val signature = input.readLong()
                 if (purpose != Purpose.RECHECK && signature == 0x89504e470d0a1a0aUL.toLong()) {
-                    png(input, size, scratch, check)
+                    png(input, size, scratch, purpose.minimumPngSide, check)
                 } else {
                     if (purpose == Purpose.RESERVE) throw Problem("Reserve only still PNG originals.")
-                    if (purpose == Purpose.PICTURE && signature ushr 40 != 0xffd8ffL)
+                    if (purpose != Purpose.RECHECK && signature ushr 40 != 0xffd8ffL)
                         throw Problem("Choose a local PNG or JPEG picture.")
                     while (input.read(scratch) != -1) check()
                 }
@@ -62,7 +69,7 @@ internal object NexusVisualStill {
         return NexusCorpusProtocol.hex(hash.digest())
     }
 
-    private fun png(input: DataInputStream, size: Long, scratch: ByteArray, check: () -> Unit) {
+    private fun png(input: DataInputStream, size: Long, scratch: ByteArray, minimumSide:Int, check: () -> Unit) {
         val crc = CRC32()
         val type = ByteArray(4)
         val header = ByteBuffer.wrap(type)
@@ -100,8 +107,8 @@ internal object NexusVisualStill {
                     val fields = ByteBuffer.wrap(scratch)
                     val width = fields.int
                     val height = fields.int
-                    if (width < 16 || height < 16 || width.toLong() * height > Int.MAX_VALUE / 4)
-                        throw Problem("Choose a PNG at least 16 pixels per side within the supported canvas size.")
+                    if (width < minimumSide || height < minimumSide || width.toLong() * height > Int.MAX_VALUE / 4)
+                        throw Problem(pngExtentMessage(minimumSide))
                     depth = fields.get().toInt()
                     color = fields.get().toInt()
                     val valid = when (color) {
