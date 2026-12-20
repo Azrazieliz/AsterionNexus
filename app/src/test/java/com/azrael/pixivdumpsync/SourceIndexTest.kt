@@ -181,6 +181,46 @@ class SourceIndexTest {
         assertTrue(video.isEmpty())
     }
 
+    @Test fun registeredBooksAndComicsExposeOnlyAnExactSelectablePdfConversionInput(){
+        val base="https://publisher.example.org/"
+        val page=base+"post/edition"
+        val exact=base+"Volume%20One.PDF?edition=2&edition=1"
+        val doc=Jsoup.parse("""<main><article>
+            <a download href="/Volume%20One.PDF?edition=2&amp;edition=1">Full edition</a>
+            <a download href="/edition-preview.pdf">Preview PDF</a>
+            <a download href="/Volume%20One%20preview.PDF">Another preview</a>
+            <a download href="/volume.pdf#page=5">Page excerpt</a>
+            <a download href="/wiki/File:Volume.pdf">Description only</a>
+            <a download href="https://different.example.net/volume.pdf">Foreign file</a>
+            <a href="/conditions.pdf">No file control</a>
+            <a download="Opaque.pdf" href="/api/file">Opaque file</a>
+            <aside><a download href="/related.pdf">Other volume</a></aside>
+        </article></main>""",page)
+        for(area in listOf("BOOKS","COMICS")){
+            val parent=IndexedItem(page,"Volume One",null,base,area,area.lowercase(),1L,false)
+            val listing=SourceIndexParser.entries(doc,base,area,2L).single{it.kind=="pdf"}
+            val detail=SourceIndexParser.detailOriginals(doc,parent,2L).single()
+            assertEquals(exact,listing.url)
+            assertEquals(exact,detail.url)
+            assertEquals("pdf",detail.kind)
+            assertEquals(area,detail.area)
+            assertNull(detail.publisherBook)
+            assertNotNull(SourceIndexParser.publicCard(detail))
+            assertTrue(SourceIndexParser.selectablePublisherPdf(detail))
+            assertFalse(SourceIndexParser.autoOriginal(detail))
+            assertFalse(SourceIndexParser.autoOriginal(listing))
+            assertEquals(com.asterion.nexus.NexusProviderDispatch.Route.PUBLIC_FILE,
+                com.asterion.nexus.NexusProviderDispatch.route(detail.url,area,detail.kind,null,false))
+            assertEquals(area,SelectedOriginalDestination.areaForUrl(detail.url,area))
+            val folder=ModuleOriginalAgents.folder(area)
+            assertTrue(NexusBookOutputPolicy.pdfInput(folder,"application/pdf"))
+            assertThrows(IllegalArgumentException::class.java){
+                NexusBookOutputPolicy.requireName(folder,"Volume One.PDF")
+            }
+        }
+        assertTrue(SourceIndexParser.entries(doc,base,"VIDEOS",2L).none{it.kind=="pdf"})
+    }
+
     @Test fun exactQueueFormatsAllowEpubAndIndividuallySelectedComicArchives(){
         fun eligible(area:String,kind:String,filename:String):Boolean =
             SourceIndexParser.autoOriginal(IndexedItem(
