@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import kotlin.math.*
 
@@ -21,6 +22,8 @@ internal object NexusStereoSurface {
     private val p=NexusCorpusProtocol
     private fun stream(file:File)=DataOutputStream(file.outputStream().buffered(131072))
     private fun DataOutputStream.le(value:Int)=writeInt(Integer.reverseBytes(value))
+
+    private data class StagedGlb(val file:File,val sha:String)
 
     private class Mesh(val cols:Int,val rows:Int,val directory:File){
         // Rectified subcharts visit at most 17 grid rows, left to right.
@@ -94,7 +97,7 @@ internal object NexusStereoSurface {
             }
         }
 
-        fun glb(texture:File,record:JSONObject,signal:CancellationSignal):File{
+        fun glb(texture:File,record:JSONObject,signal:CancellationSignal):StagedGlb{
             require(points.length()==20L*vertices&&faces.length()==12L*triangles&&triangles>0)
             val buffer=points.length()+faces.length()+texture.length()
             val maximum=record.getLong("maximumGlbBytes")
@@ -122,24 +125,31 @@ internal object NexusStereoSurface {
                 "Free space for the completed GLB and retained copy, then resume."
             }
             val result=File(directory,"surface.glb")
-            stream(result).use{out->
-                out.le(0x46546c67);out.le(2);out.le(total.toInt())
-                out.le(length);out.le(0x4e4f534a);out.write(document)
-                repeat(length-document.size){out.write(32)}
-                out.le(bin.toInt());out.le(0x004e4942)
-                val block=ByteArray(131072)
-                for(file in listOf(points,faces,texture))file.inputStream().use{input->
-                    while(true){
-                        signal.throwIfCanceled()
-                        val size=input.read(block)
-                        if(size<0)break
-                        out.write(block,0,size)
+            require(result.canonicalFile==result&&(!result.exists()||result.isFile&&
+                android.system.Os.stat(result.path).st_nlink.toLong()==1L))
+            val digest=MessageDigest.getInstance("SHA-256")
+            FileOutputStream(result).use{file->
+                DataOutputStream(DigestOutputStream(file,digest).buffered(131072)).use{out->
+                    out.le(0x46546c67);out.le(2);out.le(total.toInt())
+                    out.le(length);out.le(0x4e4f534a);out.write(document)
+                    repeat(length-document.size){out.write(32)}
+                    out.le(bin.toInt());out.le(0x004e4942)
+                    val block=ByteArray(131072)
+                    for(file in listOf(points,faces,texture))file.inputStream().use{input->
+                        while(true){
+                            signal.throwIfCanceled()
+                            val size=input.read(block)
+                            if(size<0)break
+                            out.write(block,0,size)
+                        }
                     }
+                    repeat((bin-buffer).toInt()){out.write(0)}
+                    out.flush()
+                    file.fd.sync()
                 }
-                repeat((bin-buffer).toInt()){out.write(0)}
             }
             require(result.length()==total)
-            return result
+            return StagedGlb(result,p.hex(digest.digest()))
         }
     }
 
@@ -161,6 +171,15 @@ internal object NexusStereoSurface {
         require(data.size in 1..1048576)
         journal.seek(start);journal.writeInt(data.size);journal.write(digest(data));journal.write(data)
         return JSONObject(data.toString(Charsets.UTF_8))
+    }
+
+    private fun retireSurfaceWork(directory:File,journal:RandomAccessFile){
+        journal.setLength(0)
+        journal.fd.sync()
+        for(name in listOf("surface.glb","left.png","faces","points")){
+            val scratch=File(directory,name)
+            if(scratch.canonicalFile==scratch&&scratch.isFile)scratch.delete()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -193,7 +212,6 @@ internal object NexusStereoSurface {
             val runtime=Runtime.getRuntime()
             val available=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
             val band=if(fraction==null)cols*minOf(rows,17)*4L else w*49L*8L+w*32L*4L
-            require(band+(12L shl 20)<available/3){"Not enough free app memory for this scanline band"}
             val geometry=cols.toLong()*rows*20+24L*(cols-1)*(rows-1)
             val output=if(fraction==null)minOf(maximumBytes,0xffff_ffffL,geometry+image+(1L shl 20))
                 else minOf(maximumBytes,image)
@@ -207,13 +225,21 @@ internal object NexusStereoSurface {
             if(fraction!=null)record.put("schema","nexus.stereo-projection/2").put("fraction",fraction)
                 .put("width",w).put("height",h).put("texture","linear-light reprojection of two rectified display images")
             if(!project.isNullOrBlank())record.put("productionProject",project)
-            val revision=p.digest(record)
-            val dir=File(c.noBackupFilesDir,"nexus-stereo/$revision")
-            require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
-            val mesh=Mesh(if(fraction==null)cols else 1,if(fraction==null)rows else 1,dir)
-            val projection=fraction?.let{NexusStereoProjection(w,h,signal)}
-            RandomAccessFile(File(dir,"observations"),"rw").use{journal->
+            val work=if(fraction==null)NexusSurfacePublication.work(pin.namespace,pin.revision,pin.sha,project,record)else null
+            val revision=work?.digest?:p.digest(record)
+            val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-stereo/$revision")
+            require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
+            val observations=File(dir,"observations")
+            require(observations.canonicalFile==observations)
+            RandomAccessFile(observations,"rw").use{journal->
                 (journal.channel.tryLock()?:error("Already reconstructing this pair")).use{
+                    if(work!=null&&NexusIntegratedResults.recoverSurface(c,pin,work,output,signal)!=null){
+                        retireSurfaceWork(dir,journal)
+                        return "The exact saved surface is ready in Results and export."
+                    }
+                    require(band+(12L shl 20)<available/3){"Not enough free app memory for this scanline band"}
+                    val mesh=Mesh(if(fraction==null)cols else 1,if(fraction==null)rows else 1,dir)
+                    val projection=fraction?.let{NexusStereoProjection(w,h,signal)}
                     val pad=ceil(f*b/near).toInt()+6
                     val dx=minOf(32,128/spacing)
                     val dy=minOf(16,maxOf(1,48/spacing))
@@ -288,14 +314,14 @@ internal object NexusStereoSurface {
                     NexusProgressiveCanvas.texture(files[0],texture,w,h,signal,textureLimit)
                     // The save ceiling is not an input to geometry or the
                     // journal key. Raising it need not repeat native matches.
-                    record.put("maximumGlbBytes",output)
+                    val origin=checkNotNull(work)
+                    record.put("surfaceWork",origin.digest).put("maximumGlbBytes",output)
                     record.put("vertices",mesh.vertices).put("triangles",mesh.triangles).put("gridSites",cols*rows)
                         .put("minimumVertexCorrelation",mesh.minimumCorrelation)
                     val result=mesh.glb(texture,record,signal)
                     signal.throwIfCanceled()
-                    NexusIntegratedResults.retainSurface(c,pin,result,record,signal,project)
-                    journal.setLength(0)
-                    listOf(result,texture,mesh.faces,mesh.points).forEach{it.delete()}
+                    NexusIntegratedResults.retainSurface(c,pin,origin,result.file,result.sha,record,output,signal)
+                    retireSurfaceWork(dir,journal)
                     return "Saved ${mesh.vertices} vertices and ${mesh.triangles} faces. Unobserved regions remain open."
                 }
             }
