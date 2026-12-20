@@ -12,7 +12,11 @@ internal object NexusSignedTaskReader {
     private val p=NexusCorpusProtocol
     data class Choices<T>(val tasks:List<T>,val unavailable:Int)
     fun <T:Any> read(c:Context,pin:NexusPrivateReviewSource.Binding,tool:String,project:String,s:CancellationSignal,
-                     roles:Set<String>,parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):T?{
+                     roles:Set<String>,parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):T?=
+        readNative(c,pin,tool,project,s,roles){data,t,binding,_->parse(data,t,binding)}
+
+    fun <T:Any> readNative(c:Context,pin:NexusPrivateReviewSource.Binding,tool:String,project:String,s:CancellationSignal,
+                     roles:Set<String>,parse:(JSONObject,String,NexusPrivateReviewSource.Binding,NativePackage)->T?):T?{
         require(tool in setOf("E01","E02","E03","E05","E06","E07") && pin.profile in roles)
         s.throwIfCanceled()
         val row=when(pin.kind){
@@ -53,12 +57,16 @@ internal object NexusSignedTaskReader {
                 // Never discard signed dependency instructions or substitute a local dependency.
                 if(signed.opt("tool")==tool)require(meta.getJSONArray("dependencies").length()==0){"This task requires signed dependencies that are not bound here."}
                 s.throwIfCanceled()
-                parse(signed,tool,pin)
+                parse(signed,tool,pin,n)
             }finally{s.setOnCancelListener(null)}
         }
     }
     fun <T:Any> choices(c:Context,tool:String,project:String,s:CancellationSignal,roles:Set<String>,
-                        parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):Choices<T>{
+                        parse:(JSONObject,String,NexusPrivateReviewSource.Binding)->T?):Choices<T>=
+        choicesNative(c,tool,project,s,roles){data,t,binding,_->parse(data,t,binding)}
+
+    fun <T:Any> choicesNative(c:Context,tool:String,project:String,s:CancellationSignal,roles:Set<String>,
+                        parse:(JSONObject,String,NexusPrivateReviewSource.Binding,NativePackage)->T?):Choices<T>{
         var unavailable=0
         val rows=files.entries(c,s){unavailable++}
         val first=NexusFirstFiles.entries(c)
@@ -66,7 +74,7 @@ internal object NexusSignedTaskReader {
             first.filter{!it.optBoolean("incomplete") && it.optString("profile") in roles}.map(NexusFirstFiles::binding)
         val result=mutableListOf<T>()
         for(pin in pins){
-            try{read(c,pin,tool,project,s,roles,parse)?.let(result::add)}
+            try{readNative(c,pin,tool,project,s,roles,parse)?.let(result::add)}
             catch(stop:OperationCanceledException){throw stop}
             catch(stop:java.io.InterruptedIOException){throw stop}
             catch(_:Exception){s.throwIfCanceled();unavailable++}

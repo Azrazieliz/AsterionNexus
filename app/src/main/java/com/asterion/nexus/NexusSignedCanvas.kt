@@ -13,7 +13,7 @@ internal object NexusSignedCanvas {
     private val files=NexusKnowledgeFiles
     private val p=NexusCorpusProtocol
     data class Task(val pin:NexusPrivateReviewSource.Binding,val title:String,val direction:String,
-                    val width:Int,val height:Int,val seed:String)
+                    val width:Int,val height:Int,val seed:String,val edit:NexusSignedCanvasEdit.Source?=null)
     data class Choices(val tasks:List<Task>,val unavailable:Int)
     private val roles=setOf("K01","K02","K03","K04")
     private val fields=setOf("schema","tool","title","text","instruction","width","height","seed","learnedDefaults","originals")
@@ -48,22 +48,62 @@ internal object NexusSignedCanvas {
         val title=(data.opt("title") as? String)?.trim()?.takeIf{it.isNotEmpty()}?.take(100) ?: pin.profile+" image task"
         return Task(pin,title,directions.first() as String,width,height,seed)
     }
-    private fun read(c:Context,pin:NexusPrivateReviewSource.Binding,tool:String,project:String,s:CancellationSignal)=
-        NexusSignedTaskReader.read(c,pin,tool,project,s,roles,::task)
+    private fun resolve(data:JSONObject,tool:String,pin:NexusPrivateReviewSource.Binding,native:NativePackage):Task?{
+        if(data.opt("schema")!="asterion.knowledge-run/1"||data.opt("tool")!=tool)return null
+        // Never reinterpret an embedded edit as an ordinary image.
+        if(data.has("edit")||data.optJSONArray("originals")?.length()?.let{it>0}==true)
+            return NexusSignedCanvasEdit.plan(native,data,tool,pin)
+        return task(data,tool,pin)
+    }
+
     fun choices(c:Context,tool:String,project:String,s:CancellationSignal):Choices{
-        val all=NexusSignedTaskReader.choices(c,tool,project,s,roles,::task)
+        val all=NexusSignedTaskReader.choicesNative(c,tool,project,s,roles,::resolve)
         return Choices(all.tasks,all.unavailable)
     }
+
     fun run(c:Context,producer:NexusPrivateReviewSource.Binding,project:String,chosen:Task,s:CancellationSignal):NexusIntegratedResults.Saved{
         require(producer.kind=="integrated" && NexusImageEntry.applies(producer.profile))
-        require(read(c,chosen.pin,producer.profile,project,s)==chosen){"The selected image task changed. Choose it again."}
-        val plan=if(chosen.width>4096||chosen.height>4096)NexusCanvasCapacity.Plan(
-            NexusCanvasCapacity.inspect(c,producer,s),chosen.width,chosen.height,false) else null
+        fun guard(){
+            s.throwIfCanceled()
+            if(chosen.pin.kind=="knowledge"){
+                val row=files.metadata(c,chosen.pin)
+                require(files.requireStudySelection(c,row)==chosen.pin&&row.optString("project","").let{it.isEmpty()||it==project})
+            }else require(NexusFirstFiles.binding(NexusFirstFiles.receipt(c,chosen.pin.key))==chosen.pin)
+        }
         val row=if(chosen.pin.kind=="knowledge")files.metadata(c,chosen.pin)else null
-        val conditions=if(row!=null && NexusVisualKnowledge.accepts(row,producer.profile))listOf(row)else emptyList()
-        var saved:NexusIntegratedResults.Saved?=null
-        NexusProgressiveCanvas.run(c,producer,chosen.direction,chosen.width,chosen.height,chosen.seed,conditions,null,null,s,
-            approved=plan,project=project,signedSource=chosen.pin,onSaved={saved=it}){}
-        return checkNotNull(saved){"The canvas did not reopen its saved PNG."}
+        val conditions=if(row!=null && NexusVisualKnowledge.accepts(row,producer.profile)){
+            require(NexusCanvasKnowledgeScope.applies(chosen.pin.profile,chosen.edit!=null)){
+                "The task includes a visual condition that the regional renderer cannot apply."
+            }
+            listOf(row)
+        }else emptyList()
+        val approved=if(chosen.width>4096||chosen.height>4096)NexusCanvasCapacity.Plan(
+            NexusCanvasCapacity.inspect(c,producer,s),chosen.width,chosen.height,chosen.edit!=null) else null
+        fun render(source:NexusCanvasOriginal?):NexusIntegratedResults.Saved{
+            guard()
+            val rect=chosen.edit?.crop?.let{android.graphics.Rect(it.left,it.top,it.right,it.bottom)}
+            require((source==null)==(rect==null))
+            var saved:NexusIntegratedResults.Saved?=null
+            NexusProgressiveCanvas.run(c,producer,chosen.direction,chosen.width,chosen.height,chosen.seed,conditions,null,rect,s,
+                approved=approved,project=project,signedSource=chosen.pin,retainedEdit=source,
+                beforeSignedSave=::guard,onSaved={saved=it}){}
+            return checkNotNull(saved){"The canvas did not reopen its saved PNG."}
+        }
+        if(chosen.edit==null){
+            require(NexusSignedTaskReader.readNative(c,chosen.pin,producer.profile,project,s,roles,::resolve)==chosen){
+                "The selected image task changed. Choose it again."
+            }
+            return render(null)
+        }
+        val root=java.io.File(c.cacheDir.canonicalFile,NexusSignedCanvasEdit.STAGE).also{
+            require(it.canonicalFile==it&&(it.isDirectory||it.mkdir()||it.isDirectory))
+        }
+        return NexusPortableStage.open(root,s::throwIfCanceled).use{stage->
+            val source=checkNotNull(NexusSignedTaskReader.readNative(c,chosen.pin,producer.profile,project,s,roles){data,t,p,n->
+                require(resolve(data,t,p,n)==chosen){"The signed edit changed. Choose it again."}
+                NexusSignedCanvasEdit.original(c,n,chosen,stage.directory,s)
+            })
+            render(source)
+        }
     }
 }

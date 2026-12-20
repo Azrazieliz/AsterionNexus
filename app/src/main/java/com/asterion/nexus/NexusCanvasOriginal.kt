@@ -15,7 +15,7 @@ import java.io.File
 internal class NexusCanvasOriginal private constructor(
     val sha:String,val width:Int,val height:Int,val bytes:Long,
     private val path:File,private val device:Long,private val inode:Long,private val stamp:Long,
-    val straightRgba:Boolean
+    val straightRgba:Boolean,private val ephemeralSigned:Boolean=false
 ){
     fun current():File{
         require(path.isFile&&path.canonicalFile==path&&path.lastModified()==stamp)
@@ -28,6 +28,7 @@ internal class NexusCanvasOriginal private constructor(
      * complete ordinary receipt again before resolving or resuming a job. */
     fun verified(c:Context,w:Int,h:Int,signal:CancellationSignal):File{
         require(width==w&&height==h)
+        if(ephemeralSigned)return current().also{file->verifiedSignedPng(file,sha,w,h,signal);current()}
         val file=NexusRasterSurvey.original(c,sha,signal)
         require(file==current())
         return file
@@ -59,6 +60,32 @@ internal class NexusCanvasOriginal private constructor(
             return NexusCanvasOriginal(file.nameWithoutExtension,size.first,size.second,stat.st_size,
                 file,stat.st_dev,stat.st_ino,file.lastModified(),policy!=null).also{it.current()}
         }
+        private fun verifiedSignedPng(file:File,sha:String,w:Int,h:Int,signal:CancellationSignal){
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            try{
+                java.io.DataInputStream(java.security.DigestInputStream(file.inputStream().buffered(65536),digest)).use{input->
+                    NexusCanvasPngProof.decode(input,w,h,signal::throwIfCanceled)
+                    require(input.read()==-1){"Trailing bytes after the exact source PNG"}
+                }
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(failure:Exception){
+                throw java.io.IOException("The signed edit needs an exact Canvas straight-RGBA PNG.",failure)
+            }
+            require(NexusCorpusProtocol.hex(digest.digest())==sha){"The embedded original changed before editing."}
+        }
+
+        /** Only the actively held private stage; never look up another copy by digest. */
+        fun signedStage(c:Context,file:File,sha:String,bytes:Long,w:Int,h:Int,signal:CancellationSignal):NexusCanvasOriginal{
+            signal.throwIfCanceled()
+            require(NexusCorpusProtocol.sha.matches(sha)&&file.name=="$sha.source"&&
+                file.parentFile?.parentFile==File(c.cacheDir.canonicalFile,NexusSignedCanvasEdit.STAGE)&&
+                file.canonicalFile==file&&file.isFile&&bytes>0&&file.length()==bytes)
+            NexusCanvasCapacity.pixels(w,h)
+            val stat=Os.stat(file.path)
+            return NexusCanvasOriginal(sha,w,h,stat.st_size,file,stat.st_dev,stat.st_ino,file.lastModified(),
+                straightRgba=true,ephemeralSigned=true).also{it.current()}
+        }
+
         fun retain(c:Context,uri:Uri,limit:Long,signal:CancellationSignal):NexusCanvasOriginal{
             require(uri.scheme=="content"&&limit>0)
             var checked:Pair<Int,Int>?=null

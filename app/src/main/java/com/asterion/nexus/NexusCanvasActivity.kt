@@ -78,9 +78,9 @@ class NexusCanvasActivity:ComponentActivity(){
             val listing=choices
             if(listing==null&&status.isBlank())Text("Checking signed Knowledge…")
             else if(listing!=null && listing.tasks.isEmpty())Text("No compatible signed creation instruction for this edition was found.")
-            if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. An embedded edit or structured scene cannot be run as a new image.")
+            if((listing?.unavailable?:0)>0)Text("Some retained files could not be used. Check the original, edit region and approval for the selected task.")
             for(task in listing?.tasks.orEmpty()){
-                val label=task.title+" · "+task.pin.revision.take(10)+" · "+task.width+" × "+task.height
+                val label=task.title+(if(task.edit==null)" · New image" else " · Edit exact original")+" · "+task.pin.revision.take(10)+" · "+task.width+" × "+task.height
                 OutlinedButton(enabled=active==null,onClick={selection=task;saved=null;status=""}){
                     Text(if(selection==task)"Selected: "+label else label)
                 }
