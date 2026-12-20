@@ -27,18 +27,79 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         val route=NexusIdentificationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),permit!=null)
         setContent{NexusSkin{
             when(route){
-                NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE->SignedInputsUnavailable(project)
+                NexusIdentificationEntry.SIGNED_TASK->SignedTask(pin,project)
+                NexusIdentificationEntry.INVALID->LaunchedEffect(Unit){finish()}
                 NexusIdentificationEntry.ADVANCED->Evidence(pin,project,null)
                 NexusIdentificationEntry.REVIEWED->Evidence(pin,project,permit)
             }
         }}
     }
-    @Composable private fun SignedInputsUnavailable(project:String){
-        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
+    @Composable private fun SignedTask(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        val app=applicationContext
+        var options by remember(pin,project){mutableStateOf<NexusSignedIdentification.Options?>(null)}
+        var selected by remember(pin,project){mutableStateOf<NexusSignedIdentification.Task?>(null)}
+        var epoch by remember{mutableIntStateOf(0)}
+        var status by remember{mutableStateOf("")}
+        var active by remember{mutableStateOf<CancellationSignal?>(null)}
+        var saved by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
+        val browsing=remember(pin,project,epoch){CancellationSignal()}
+        DisposableEffect(browsing){onDispose{browsing.cancel()}}
+        DisposableEffect(Unit){onDispose{active?.cancel()}}
+        LaunchedEffect(browsing){
+            options=null;selected=null;status=""
+            try{options=withContext(Dispatchers.IO){NexusSignedIdentification.options(app,project,browsing)}}
+            catch(stop:CancellationException){throw stop}
+            catch(e:Exception){status=e.message?:"Could not check the signed tasks."}
+            catch(_:LinkageError){status="The required native Identification runtime is unavailable."}
+        }
+        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Identification")}
-            Text("Identification from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
-            Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE)
+            Text("Identification",style=MaterialTheme.typography.headlineSmall)
+            val choices=options
+            if(choices==null && status.isEmpty())LinearProgressIndicator()
+            if(choices!=null){
+                if(choices.tasks.isEmpty())Text("No compatible signed task was found. This project needs an approved K01 with an E08 instruction and one embedded original.")
+                if(choices.unavailable>0)Text("Some retained editions could not be verified and were not used.")
+                for(task in choices.tasks){
+                    OutlinedButton(enabled=active==null,onClick={selected=task;status="";saved=null}){
+                        Text(task.brief.take(100)+" · "+task.pin.revision.take(10))
+                    }
+                }
+            }
+            selected?.let{task->
+                Text(task.brief)
+                Text("Original: "+task.size+" bytes · "+task.sha.take(12))
+                Button(enabled=active==null,onClick={
+                    val s=CancellationSignal()
+                    active=s;saved=null;status="Examining the signed original…"
+                    scope.launch{
+                        try{
+                            val item=withContext(Dispatchers.IO){
+                                val result=NexusSignedIdentification.run(app,pin,project,task,s)
+                                NexusResultReference.save(app,result.output) to result.message
+                            }
+                            saved=item.first;status=item.second
+                        }catch(stop:CancellationException){throw stop}
+                        catch(e:Exception){status=if(s.isCanceled)"Observation interrupted." else e.message?:"Could not run the signed task."}
+                        catch(_:LinkageError){status="The required native Identification runtime is unavailable."}
+                        finally{active=null}
+                    }
+                }){Text("Run")}
+            }
+            if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop observation")}
+            else TextButton(onClick={epoch++}){Text("Refresh compatible Knowledge")}
+            if(status.isNotBlank())Text(status)
+            saved?.let{token->TextButton(enabled=active==null,onClick={
+                scope.launch{
+                    try{
+                        val result=readResultWindow{NexusResultReference.reopen(app,"E08",token)}
+                        startActivity(NexusExecutableResultsActivity.focus(this@NexusIdentificationEvidenceActivity,NexusResultIndex.media(result)))
+                    }catch(stop:CancellationException){throw stop}
+                    catch(_:Exception){status="The exact saved result is unavailable. No substitute was opened."}
+                }
+            }){Text("Open saved result")}}
             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusIdentificationEvidenceActivity,"E08",project))}){
                 Text("Saved evidence")
             }
