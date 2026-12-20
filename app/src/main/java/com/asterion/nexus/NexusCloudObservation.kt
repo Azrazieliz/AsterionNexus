@@ -48,6 +48,18 @@ internal object NexusCloudObservation {
         return FgCloudRevision.Selection(path,fsId,bytes,milliseconds,md5)
     }
 
+    /** Don't publish a cached block until its exact selection and original
+     * grant have survived both sides of the bounded provider read. */
+    fun readRetainedRange(revision:FgCloudRevision.Selection,offset:Long,count:Int,
+                          check:(FgCloudRevision.Selection)->Unit,
+                          read:(String,Long,Int,Long,FgCloudRevision.Selection)->ByteArray):ByteArray{
+        check(revision)
+        val bytes=read(revision.path,offset,count,revision.size,revision)
+        P.require(bytes.size==count,"INTEGRITY","Cloud original range incomplete")
+        check(revision)
+        return bytes
+    }
+
     /** Metadata may still be inspected without an observed clock, but cannot
      * grant a path-only byte read. An authorized open pins the actual clock
      * and any checksum already observed, even for an older metadata token. */

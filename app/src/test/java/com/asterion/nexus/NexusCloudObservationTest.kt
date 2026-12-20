@@ -82,6 +82,63 @@ class NexusCloudObservationTest {
         }
     }
 
+    @Test fun evictedCorpusSeeksUseTheSameConcreteProviderObjectAndClock(){
+        val fsId=9_007_199_254_740_993L
+        fun row()=metadata().put("fs_id",fsId.toString())
+        val pinned=NexusCloudObservation.retainedRevision(entry.path,fsId,entry.bytes,sha,row())!!
+        val events=mutableListOf<String>()
+        for(offset in listOf(5L,0L,8L)){
+            val bytes=NexusCloudObservation.readRetainedRange(pinned,offset,2,{selection->
+                assertSame(pinned,NexusCloudObservation.retainedRevision(entry.path,fsId,entry.bytes,sha,row(),selection))
+                events.add("checked")
+            }){path,position,count,length,selection->
+                assertEquals(entry.path,path)
+                assertEquals(offset,position)
+                assertEquals(2,count)
+                assertEquals(entry.bytes,length)
+                assertSame(pinned,selection)
+                events.add("read")
+                byteArrayOf(1,2)
+            }
+            assertArrayEquals(byteArrayOf(1,2),bytes)
+        }
+        assertEquals(List(3){listOf("checked","read","checked")}.flatten(),events)
+    }
+
+    @Test fun evictedCorpusDoesNotReturnACompleteBlockAfterTheLiveClockChanges(){
+        var actual=metadata()
+        val pinned=NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,actual)!!
+        fun verify(selection:com.openlocal.office.core.FgCloudRevision.Selection){
+            NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,actual,selection)
+        }
+        val failure=assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusCloudObservation.readRetainedRange(pinned,4L,2,::verify){_,_,_,_,_->
+                actual=actual.put("server_mtime",1235)
+                byteArrayOf(1,2)
+            }
+        }
+        assertEquals("STALE",failure.code)
+        assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusCloudObservation.readRetainedRange(pinned,4L,2,::verify){_,_,_,_,_->
+                error("a stale receipt must not open another response")
+            }
+        }
+    }
+
+    @Test fun evictedCorpusDiscardsTruncationOrRevocationBeforePublishingABlock(){
+        val pinned=NexusCloudObservation.retainedRevision(entry.path,entry.fsId,entry.bytes,sha,metadata())!!
+        val shortRange=assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusCloudObservation.readRetainedRange(pinned,4L,2,{}){_,_,_,_,_->byteArrayOf(1)}
+        }
+        assertEquals("INTEGRITY",shortRange.code)
+        var allowed=true
+        assertThrows(SecurityException::class.java){
+            NexusCloudObservation.readRetainedRange(pinned,4L,2,{if(!allowed)throw SecurityException("revoked")}){
+                _,_,_,_,_->allowed=false;byteArrayOf(1,2)
+            }
+        }
+    }
+
     @Test fun ordinaryUnknownChecksumDoesNotBecomeVerified(){
         val unknown=entry.copy(md5="")
         NexusCloudObservation.requireExact(unknown,metadata(),false)

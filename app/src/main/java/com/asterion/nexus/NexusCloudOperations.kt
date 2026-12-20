@@ -37,10 +37,15 @@ object NexusCloudOperations {
         val folder=directory.trimEnd('/')
         return path(folder+"/"+name)
     }
-    private fun inspect(client:FgTeraboxClient,account:String,location:String,
-        revision:com.openlocal.office.core.FgCloudRevision.Selection?=null):Remote{
+    internal fun exactFileDetails(client:FgTeraboxClient,account:String,location:String):JSONObject{
         client.requireScope(account)
         val data=client.selectedFileDetails(path(location))
+        client.requireScope(account)
+        return data
+    }
+    private fun inspect(client:FgTeraboxClient,account:String,location:String,
+        revision:com.openlocal.office.core.FgCloudRevision.Selection?=null):Remote{
+        val data=exactFileDetails(client,account,location)
         revision?.requireDetails(data)
         val remote=observed(account,location,data)
         client.requireScope(account)
