@@ -129,9 +129,13 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertLess(frame.index("if (!sourceStillCurrent) return interruptedAutomationResult()"),
                         frame.index("if (sourceStage != null && (stagedRemote == null || digestMismatch))"))
         self.assertIn("if (digestMismatch) AutomationSourcePolicy.INTEGRITY", frame)
-        exact_receipt = frame.split("commitOwnedResult", 1)[1]
-        self.assertLess(exact_receipt.index("nexusRatingSource(imageId) != admission"),
+        self.assertIn("recordAutomationSourceUnavailable(imageId, admission, provider, errorCode)",
+                      frame.split("commitOwnedResult", 1)[1])
+        exact_receipt = SOURCE.split("private fun recordAutomationSourceUnavailable(", 1)[1].split(
+            "private fun applyAutomationImageInspection(", 1)[0]
+        self.assertLess(exact_receipt.index("nexusRatingSource(imageId) != expected"),
                         exact_receipt.index("resolutionStore.markAutomationState("))
+        self.assertIn("hasSourceConflict(imageId)", exact_receipt)
         self.assertIn('"automation_state" to "retry_required", "automation_skipped" to 1', exact_receipt)
         self.assertNotIn('"status" to "source_identity_conflict"', frame)
 
