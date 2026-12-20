@@ -69,7 +69,7 @@ internal object NexusVoiceRetake {
         val channels=record.getInt("channels");val rate=record.getInt("sampleRate")
         require(channels in 1..8&&rate in 1..384000)
         val total=record.getInt("frames");val stride=3L*channels
-        require(total>0&&f.bytes==44L+stride*total)
+        NexusSoundWaveContainer.requireSavedExtent(total.toLong(),channels,f.bytes,record.opt("wavePadBytes"))
         var end=0
         var chain=record.getString("audioWork").also{require(p.sha.matches(it))}
         val rows=record.getJSONArray("phrases");require(rows.length() in 1..1024)
@@ -85,8 +85,8 @@ internal object NexusVoiceRetake {
         }
         require(end==total&&record.getString("chain")==chain)
         RandomAccessFile(path,"r").use{
-            val head=NexusArrangement.header(total,rate,channels)
-            require(ByteArray(head.size).also(it::readFully).contentEquals(head))
+            NexusSoundWaveContainer.verify(it,total.toLong(),channels,record.opt("wavePadBytes"),
+                NexusArrangement.header(total,rate,channels))
         }
         return Take(f,path,record,rate,channels,phrases,total)
     }
@@ -160,9 +160,15 @@ internal object NexusVoiceRetake {
         current()
         val removed=a.phrases[targetIndex];val added=b.phrases[donorIndex]
         val frames=countAfter(a.frames,removed.frames,added.frames)
-        val header=NexusArrangement.header(frames,a.rate,a.channels)
         val stride=3L*a.channels
-        val length=44L+frames*stride
+        if(removed.frames==added.frames&&!NexusVoicePhraseAudio.differs(
+                a.wave,removed.offset+removed.pause*stride,b.wave,added.offset+added.pause*stride,
+                removed.frames*stride,signal::throwIfCanceled))throw NoChange()
+        val pad=NexusSoundWaveContainer.pad(frames.toLong(),a.channels)
+        val legacyHeader=NexusArrangement.header(frames,a.rate,a.channels)
+        val header=NexusSoundWaveContainer.expectedHeader(legacyHeader,pad)
+        val pcmEnd=44L+frames*stride
+        val length=NexusSoundWaveContainer.alignedBytes(frames.toLong(),a.channels)
         val origin=JSONObject().put("base",a.saved.sha).put("basePhrase",targetIndex+1)
             .put("replacement",b.saved.sha).put("replacementPhrase",donorIndex+1)
             .put("deltaFrames",added.frames-removed.frames)
@@ -175,7 +181,8 @@ internal object NexusVoiceRetake {
         val binding=p.digest(JSONObject().put("work",work).put("base",a.saved.locator).put("baseChain",a.data.getString("chain"))
             .put("replacement",b.saved.locator).put("replacementChain",b.data.getString("chain")))
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,work,a.saved.project,signal,::current){record,extent->
-                require(extent==length&&record.getInt("frames")==frames&&p.same(record.getJSONObject("nativeRetakeSources"),origin))
+                require(record.getInt("frames")==frames&&p.same(record.getJSONObject("nativeRetakeSources"),origin))
+                NexusSoundWaveContainer.requireSavedExtent(frames.toLong(),a.channels,extent,record.opt("wavePadBytes"))
                 if(record.has("editBinding"))require(record.getString("editBinding")==binding)
             }){
             prefix.delete()
@@ -188,7 +195,9 @@ internal object NexusVoiceRetake {
         val receiptBytes=p.utf8(a.data.toString()).size.toLong()+p.utf8(added.row.toString()).size+
             65536L+NexusIntegratedResults.PUBLICATION_RESERVE
         val cap=NexusPhoneBudget.privateAudioPeak(length,receiptBytes,oneCopy)
-        val verified=committedPrefix(NexusPhoneReview.load(prefix),binding,length,wave.length())
+        val retainedPrefix=NexusPhoneReview.load(prefix)
+        val legacyPrefix=pad!=0&&retainedPrefix?.optLong("extent")==pcmEnd
+        val verified=committedPrefix(retainedPrefix,binding,if(legacyPrefix)pcmEnd else length,wave.length())
         val rows=JSONArray();var chain=work
         val fileHash=MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(65536)
@@ -215,10 +224,7 @@ internal object NexusVoiceRetake {
             }
             if(verified>0){
                 status("Rechecking the existing edit against both Voice takes.")
-                out.readFully(retained,0,header.size)
-                require(java.util.Arrays.equals(header,0,header.size,retained,0,header.size)){
-                    "The saved Voice edit has a different WAV clock."
-                }
+                NexusVoicePhraseAudio.resumeHeader(out,header,legacyHeader.takeIf{legacyPrefix},::current)
             }else out.write(header)
             fileHash.update(header)
             RandomAccessFile(a.wave,"r").use{first->
@@ -275,17 +281,21 @@ internal object NexusVoiceRetake {
                     }
                 }
             }
-            require(outFrame==frames&&out.length()==length&&out.filePointer==length)
+            require(outFrame==frames&&out.filePointer==pcmEnd)
+            if(pad!=0){
+                current()
+                if(verified>pcmEnd)require(out.readUnsignedByte()==0){"The saved Voice edit pad changed."}
+                else out.write(0)
+                fileHash.update(0.toByte())
+            }
+            require(out.length()==length&&out.filePointer==length)
             if(committed<length)mark()
         }
         val digest=p.hex(fileHash.digest())
-        if(digest==a.saved.sha){
-            prefix.delete()
-            NexusAudioPublication.releaseWorkAlias(wave)
-            throw NoChange()
-        }
         val record=p.copy(a.data)
         record.remove("listeningReference")
+        record.remove("wavePadBytes")
+        if(pad!=0)record.put("wavePadBytes",pad)
         record.put("audioWork",work).put("scriptDigest",p.digest(origin)).put("waveSha256",digest).put("editBinding",binding)
             .put("phrases",rows).put("frames",frames).put("chain",chain).put("nativeRetakeSources",origin)
             .put("maximumWaveBytes",maxOf(1L shl 20,length)).put("intelligibility","unverified")

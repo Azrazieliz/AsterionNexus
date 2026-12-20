@@ -156,6 +156,13 @@ internal object NexusDirectBookReceiptFixture {
             val reused=checkNotNull(NexusCloudPublication.retainedGalleryEvidence(context,"comics",request.origin(),route))
             check(reused.item.locationId==item.locationId&&reused.verifiedLocal==null)
             check(NexusCloudPublication.galleryReceiptRecorded(context,request.origin(),item.sha256,size)==true)
+            check(handoff.verifyRetained(context,request).locationId==item.locationId)
+            val sameLengthWrongBytes=payload.copyOf().apply{this[0]=(this[0].toInt() xor 1).toByte()}
+            privateFile.writeBytes(sameLengthWrongBytes)
+            check(registry.localPresent(item)&&!registry.verifyOriginal(item))
+            check(handoff.verifyRetained(context,request).locationId==item.locationId)
+            check(privateFile.readBytes().contentEquals(sameLengthWrongBytes))
+            privateFile.writeBytes(partial)
             check(runCatching{NexusSavedOriginal.registered(context,registry,item,item.sha256,size,
                 NexusSavedOriginal.Reservation(browser,"comics",folder))}.isFailure)
             check(privateFile.readBytes().contentEquals(partial))
@@ -163,6 +170,8 @@ internal object NexusDirectBookReceiptFixture {
             check(!NexusDirectOriginal.evidence(context,row).openable)
             check(runCatching{NexusCloudPublication.retainedGalleryEvidence(context,"comics",request.origin(),route)}.isFailure)
             check(NexusCloudPublication.galleryReceiptRecorded(context,request.origin(),item.sha256,size)==false)
+            check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
+            check(privateFile.readBytes().contentEquals(partial)&&temporary.readBytes().contentEquals(payload))
         }finally{check(privateFile.delete())}
         check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
         check(!NexusDirectOriginal.evidence(context,row).openable)

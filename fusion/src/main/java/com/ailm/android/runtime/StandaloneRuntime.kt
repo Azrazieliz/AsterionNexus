@@ -2,6 +2,7 @@ package com.ailm.android.runtime
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -2269,17 +2270,19 @@ object StandaloneRuntime {
             stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
         }
         val stagedRemote = sourceStage?.file
-        val digestMismatch=admission.sha256!=null && stagedRemote!=null && sourceStage?.sha256!=admission.sha256
-        if (!runCurrent() || digestMismatch) {
-            if (stagedRemote != null) cleanupPreparedRemoteImage(
-                mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
-            if(digestMismatch)return mapOf("ok" to false,"status" to "source_identity_conflict",
-                "message" to "Original fingerprint changed. Reopen metadata before analysing.")
-            return interruptedAutomationResult()
+        val digestMismatch = admission.sha256 != null && stagedRemote != null && sourceStage?.sha256 != admission.sha256
+        val sourceStillCurrent = runCurrent()
+        if ((!sourceStillCurrent || digestMismatch) && stagedRemote != null) {
+            cleanupPreparedRemoteImage(mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
         }
-        if (sourceStage != null && stagedRemote == null) {
+        if (!sourceStillCurrent) return interruptedAutomationResult()
+        if (sourceStage != null && (stagedRemote == null || digestMismatch)) {
             val provider = Uri.parse(source?.uri.orEmpty()).authority.orEmpty().ifBlank { "local_file" }
-            val errorCode = sourceStage.errorCode.ifBlank { "source_staging_failed" }
+            // The provider may prove the same remote object even though
+            // Fusion has a different saved original digest. Retain the exact
+            // row for retry instead of counting an unwritten failure.
+            val errorCode = if (digestMismatch) AutomationSourcePolicy.INTEGRITY
+                else sourceStage.errorCode.ifBlank { "source_staging_failed" }
             // A confirmed network outage says nothing about this artwork.
             // Keep the exact original pending, without inserting a bogus Review
             // decision or altering any prior recognition / approval.
@@ -4793,6 +4796,8 @@ object StandaloneRuntime {
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
+                    } catch (storage: SQLiteException) {
+                        throw storage
                     } catch (failure: Exception) {
                         cropError = failure.javaClass.simpleName
                         cropFailures[index] = cropError
@@ -4912,7 +4917,8 @@ object StandaloneRuntime {
                                 focused.delete()
                             }
                         }.onFailure { error ->
-                            if (error is kotlinx.coroutines.CancellationException || error is Error) throw error
+                            if (error is kotlinx.coroutines.CancellationException || error is SQLiteException ||
+                                error is Error) throw error
                             Log.w("AsterionSubjects",
                                 "Optional bounded upper-subject recovery unavailable", error)
                         }
@@ -4967,6 +4973,8 @@ object StandaloneRuntime {
                                 }
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled
+                            } catch (storage: SQLiteException) {
+                                throw storage
                             } catch (error: Exception) {
                                 Log.w("AsterionSubjects", "Identity embedding unavailable for subject $index", error)
                                 emptyList()
@@ -5037,7 +5045,8 @@ object StandaloneRuntime {
                 )
             }
         }.getOrElse { error ->
-            if (error is kotlinx.coroutines.CancellationException || error is Error) throw error
+            if (error is kotlinx.coroutines.CancellationException || error is SQLiteException ||
+                error is Error) throw error
             Log.w("AsterionSubjects",
                 "subject_detection_failed type=${error.javaClass.simpleName}")
             mapOf("subjects" to emptyList<Map<String, Any>>(),

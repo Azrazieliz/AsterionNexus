@@ -136,14 +136,14 @@ internal object NexusVoicePhrases {
                     val words=Math.multiplyExact(channels,n)
                     val silence=pause.toLong()*channels
                     val next=44L+3L*channels*lastFrame
-                    require(next<=0xffff_ffffL+8L){"This performance exceeds one WAV. Split the script into separate takes."}
-                    require(next<=maximumWave){
+                    val physical=NexusSoundWaveContainer.alignedBytes(lastFrame.toLong(),channels)
+                    require(physical<=maximumWave){
                         "WAV exceeds the approved allowance. Increase the WAV limit and resume with the same settings."
                     }
                     // Only charge bytes missing from the working file; the
                     // Fallback retained copy, timelines and recovery reserve coexist.
-                    val additional=maxOf(0L,next-out.length())
-                    require(NexusPhoneBudget.spendable(dir)>=additional+(if(oneCopy)0L else next)+(16L shl 20)){
+                    val additional=maxOf(0L,physical-out.length())
+                    require(NexusPhoneBudget.spendable(dir)>=additional+(if(oneCopy)0L else physical)+(16L shl 20)){
                         "Keep this phrase journal and free space for both WAVs and the recovery reserve."
                     }
                     fun separate(rendered:JSONObject):JSONArray {
@@ -188,15 +188,15 @@ internal object NexusVoicePhrases {
                     chain=p.digest(record);records.put(record)
                     offset=next;frames=lastFrame
                 }
-                signal.throwIfCanceled()
-                out.setLength(offset);out.seek(0)
-                out.write(NexusArrangement.header(frames,rate,channels));out.fd.sync()
+                val pad=NexusSoundWaveContainer.finalizePcm(out,frames.toLong(),channels,
+                    NexusArrangement.header(frames,rate,channels),signal::throwIfCanceled)
+                if(pad!=0)identity.put("wavePadBytes",pad)
             }
             signal.throwIfCanceled()
             // The grant is for this explicit render, not part of the seeded
             // synthesis. A larger approved retry can reuse the exact prefix.
             identity.put("maximumWaveBytes",maximumWave)
-            val expectedExtent=Math.addExact(44L,Math.multiplyExact(3L*channels,frames.toLong()))
+            val expectedExtent=NexusSoundWaveContainer.alignedBytes(frames.toLong(),channels)
             val finalWaveDigest=MessageDigest.getInstance("SHA-256")
             wave.inputStream().use{input->
                 val block=ByteArray(65536)

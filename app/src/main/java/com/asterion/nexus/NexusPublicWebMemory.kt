@@ -35,7 +35,7 @@ internal class NexusPublicWebMemory:ViewModel(){
     private var retained:Snapshot?=null
 
     fun save(snapshot:Snapshot){
-        require(AsterionSearchHub.watchable(snapshot.query)&&
+        require(AsterionSearchHub.publicWebQuery(snapshot.query)&&
             (snapshot.next==null||snapshot.next.query==snapshot.query)&&
             snapshot.rows.all{it.area=="WEB"&&it.kind=="public_web"&&it.web!=null})
         retained=snapshot.copy(rows=snapshot.rows.toList())

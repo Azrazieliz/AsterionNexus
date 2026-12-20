@@ -640,7 +640,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     }
     fun loadPublicWeb(request:NexusPublicWebAction){
         fun current()=request==webAction&&request.matches(term,onlineMode,generation.get())
-        if(loading||!current()||!AsterionSearchHub.watchable(request.query))return
+        if(loading||!current()||!AsterionSearchHub.publicWebQuery(request.query))return
         loading=true;nextPageFailed=false;publicWebProblem=null
         status=when{
             request.retry->"Retrying this web page"
@@ -830,13 +830,9 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             reviewVideo=true
             return
         }
-        if(!AsterionSearchHub.isDirectAddress(query)&&!AsterionSearchHub.publicDraft(query)){
-            status="Use 2–180 characters of search text. Paste a link by itself in Add a link."
-            return
-        }
         if(onlineMode==8){
-            if(!AsterionSearchHub.watchable(query)){
-                status="Enter 2–180 characters of search text, not a private or signed URL";return
+            if(!AsterionSearchHub.publicWebQuery(query)){
+                status="Enter a search term up to 180 characters. Paste a link by itself in Add a link.";return
             }
             val token=generation.incrementAndGet()
             activeSearch?.cancel()
@@ -847,6 +843,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
             val request=NexusPublicWebAction(query,token)
             webAction=request
             loadPublicWeb(request)
+            return
+        }
+        if(!AsterionSearchHub.isDirectAddress(query)&&!AsterionSearchHub.publicDraft(query)){
+            status="Use 2–180 characters of search text. Paste a link by itself in Add a link."
             return
         }
         if(com.asterion.videoflow.NexusDirectAcquisition.admissionProblem(query)==null&&

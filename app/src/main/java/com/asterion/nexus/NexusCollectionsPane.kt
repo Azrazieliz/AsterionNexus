@@ -670,11 +670,24 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             try{
                 val exact=collectionQuery{
                     requireCollectionView(ctx,expectedCore,expectedLocal,continued)
-                    val uri=requireCurrentCollectionItem(ctx,item)
+                    val itemRead=try{Result.success(requireCurrentCollectionItem(ctx,item))}
+                    catch(cancelled:CancellationException){throw cancelled}
+                    catch(interrupted:InterruptedException){throw interrupted}
+                    catch(interrupted:java.io.InterruptedIOException){throw interrupted}
+                    catch(database:SQLiteException){throw database}
+                    catch(unavailable:Exception){Result.failure(unavailable)}
+                    // Only a changed collection invalidates the visible window.
+                    // An unavailable member is independent of its usable neighbors.
                     requireCollectionView(ctx,expectedCore,expectedLocal,continued)
-                    uri
+                    itemRead
                 }
-                if(current())action(exact)
+                if(current()){
+                    val uri=exact.getOrNull()
+                    if(uri==null)android.widget.Toast.makeText(ctx,
+                        "This original is unavailable. Reconnect its source or refresh this collection.",
+                        android.widget.Toast.LENGTH_LONG).show()
+                    else action(uri)
+                }
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){if(current())expireSelection()}
             finally{busy=false}
@@ -811,11 +824,16 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 HorizontalPager(state=pager,contentPadding=PaddingValues(0.dp),pageSpacing=2.dp,modifier=Modifier.fillMaxSize(),key={entries[it].key}){index->
                     val media=entries[index]
-                    val preview by key(media.key,coreStamp,localStamp,previewEpoch){produceState<Bitmap?>(null,media.key,previewEpoch){
-                        try{value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}
-                        catch(cancelled:CancellationException){throw cancelled}
-                        catch(e:Exception){if(selected?.id==chosen.id&&media in entries)expireSelection()}
-                    }}
+                    var previewAttempt by remember(media,coreStamp,localStamp,previewEpoch){mutableIntStateOf(0)}
+                    val preview by key(media,coreStamp,localStamp,previewEpoch,previewAttempt){
+                        produceState<Result<Bitmap?>?>(null){
+                            try{value=Result.success(runInterruptible(Dispatchers.IO){collectionCover(ctx,media)})}
+                            catch(cancelled:CancellationException){throw cancelled}
+                            // An adjacent item can be offline or removed.
+                            // Its preview must not clear the owner's current page.
+                            catch(unavailable:Exception){value=Result.failure(unavailable)}
+                        }
+                    }
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
                         val continuation=media.continuation
                         if(continuation!=null&&media.mime.startsWith("video/"))resumeVideo(media,continuation)
@@ -826,8 +844,15 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                             else NexusFileOpen.resumeReading(ctx as Activity,continuation)
                         }
                     },contentAlignment=Alignment.Center){
-                        if(preview!=null)Image(preview!!.asImageBitmap(),media.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                        else Text(NexusDeviceRootLabel.literal(media.title),modifier=Modifier.padding(12.dp),maxLines=4,overflow=TextOverflow.Ellipsis)
+                        val bitmap=preview?.getOrNull()
+                        if(bitmap!=null)Image(bitmap.asImageBitmap(),media.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                        else Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Text(NexusDeviceRootLabel.literal(media.title),maxLines=4,overflow=TextOverflow.Ellipsis)
+                            if(preview?.isFailure==true){
+                                Text("Preview unavailable",style=MaterialTheme.typography.bodySmall)
+                                TextButton(enabled=!busy&&onPage(media),onClick={previewAttempt++}){Text("Retry preview")}
+                            }
+                        }
                     }
                 }
                 }

@@ -32,6 +32,21 @@ class NexusPublicWebMemoryTest {
         assertNull(memory.restore(query,8,9))
     }
 
+    @Test fun oneCharacterPublicResultsCanReturnButOnlyForTheExactQueryAndMode(){
+        val memory=NexusPublicWebMemory()
+        val query="猫"
+        val action=NexusPublicWebAction(query,4,11L,true)
+        val results=action.merge(emptyList(),
+            KeywordSources.GeneralWebPage(listOf(hit("https://publisher.example/cats")),null,true))
+        memory.save(NexusPublicWebMemory.Snapshot(query,results,action,
+            PublicWebProblem.INCOMPLETE_CONTINUATION,"One result retained",1,true))
+        val exact=checkNotNull(memory.restore(" $query ",8,10))
+        assertEquals(results,exact.rows)
+        assertEquals(action.copy(generation=10),exact.next)
+        assertNull(memory.restore("犬",8,10))
+        assertNull(memory.restore(query,0,10))
+    }
+
     @Test fun completedSearchDoesNotInventAReplayAndPrivateRowsCannotBeRetained() {
         val memory=NexusPublicWebMemory()
         val row=NexusUnifiedEntry("Retained publisher article","","Public web index",area="WEB",kind="public_web",

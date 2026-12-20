@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import org.json.JSONArray
 import java.io.EOFException
+import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
@@ -59,6 +60,43 @@ internal object NexusVoicePhraseAudio {
         file.seek(start)
         return encoded(start,end,silence,samples,block,check){file.write(block,0,it)}
             .also{require(file.filePointer==end)}
+    }
+
+    /** A legacy signed prefix can be interrupted while replacing its
+     * unchanged sample-clock header; both exact representations still
+     * identify the same PCM. No other header can adopt that journal. */
+    fun resumeHeader(file:RandomAccessFile,header:ByteArray,legacy:ByteArray?,check:()->Unit){
+        require(header.size==44&&(legacy==null||legacy.size==44))
+        file.seek(0)
+        val found=ByteArray(header.size).also(file::readFully)
+        if(found.contentEquals(header))return
+        require(legacy!=null&&found.contentEquals(legacy)){"The saved Voice edit has a different WAV clock."}
+        check()
+        file.seek(0);file.write(header)
+    }
+
+    /** A RIFF header change is not a changed performance. Compare only
+     * the admitted sample ranges, excluding both takes' pauses and pad. */
+    fun differs(a:File,at:Long,b:File,bt:Long,count:Long,check:()->Unit):Boolean{
+        require(at>=44L&&bt>=44L&&count>0L)
+        val left=ByteArray(32768)
+        val right=ByteArray(left.size)
+        RandomAccessFile(a,"r").use{first->
+            RandomAccessFile(b,"r").use{second->
+                require(at<=first.length()-count&&bt<=second.length()-count)
+                first.seek(at);second.seek(bt)
+                var remaining=count
+                while(remaining>0){
+                    check()
+                    val n=minOf(remaining,left.size.toLong()).toInt()
+                    first.readFully(left,0,n);second.readFully(right,0,n)
+                    check()
+                    if(!java.util.Arrays.equals(left,0,n,right,0,n))return true
+                    remaining-=n
+                }
+            }
+        }
+        return false
     }
 
     fun restore(file:RandomAccessFile,start:Long,end:Long,silence:Long,samples:JSONArray,block:ByteArray,

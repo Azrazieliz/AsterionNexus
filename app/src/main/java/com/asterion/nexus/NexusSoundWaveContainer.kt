@@ -1,9 +1,10 @@
 package com.asterion.nexus
 
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Physical RIFF framing for retained E05 PCM24. A pad is not an
+/** Physical RIFF framing for retained native PCM24. A pad is not an
  * extra sample and must never be hashed into a native PCM window. */
 internal object NexusSoundWaveContainer {
     private fun payload(frames:Long,channels:Int):Long {
@@ -20,18 +21,45 @@ internal object NexusSoundWaveContainer {
     }
 
     /** Legacy receipts have exactly the original unpadded extent. Only a
-     * sealed E05 pad marker can admit the new aligned odd extent. */
+     * sealed pad marker can admit the new aligned odd extent. */
     fun requireSavedExtent(frames:Long,channels:Int,bytes:Long,marker:Any?):Int {
         val data=payload(frames,channels)
         require(data<=0xffff_ffffL-36L)
         val padding=if(marker==null)0 else {
-            require(marker==1&&(data and 1L)==1L){"The Sound WAV pad receipt differs."}
+            require(marker==1&&(data and 1L)==1L){"The retained WAV pad receipt differs."}
             1
         }
         require(bytes==if(padding==0)44L+data else alignedBytes(frames,channels)){
-            "The Sound WAV length differs from its retained sample count and container receipt."
+            "The retained WAV length differs from its retained sample count and container receipt."
         }
         return padding
+    }
+
+    fun verify(file:RandomAccessFile,frames:Long,channels:Int,marker:Any?,legacyHeader:ByteArray){
+        val padding=requireSavedExtent(frames,channels,file.length(),marker)
+        file.seek(0)
+        val actual=ByteArray(44).also(file::readFully)
+        require(actual.contentEquals(expectedHeader(legacyHeader,padding))){"The retained WAV header changed."}
+        if(padding!=0){
+            file.seek(file.length()-1L)
+            require(file.readUnsignedByte()==0){"The retained WAV pad changed."}
+        }
+    }
+
+    /** Finalize Voice from its already checked PCM. The extra byte does
+     * not belong to the payload, phrase hashes, or frame count. */
+    fun finalizePcm(file:RandomAccessFile,frames:Long,channels:Int,legacyHeader:ByteArray,check:()->Unit):Int{
+        val pad=pad(frames,channels)
+        val pcmEnd=alignedBytes(frames,channels)-pad
+        require(file.length()>=pcmEnd){"The complete native samples must exist before WAV finalization."}
+        val head=expectedHeader(legacyHeader,pad)
+        check()
+        file.setLength(pcmEnd);file.seek(0);file.write(head)
+        if(pad!=0){file.seek(pcmEnd);file.write(0)}
+        file.fd.sync()
+        check()
+        verify(file,frames,channels,pad.takeIf{it!=0},legacyHeader)
+        return pad
     }
 
     fun expectedHeader(old:ByteArray,pad:Int):ByteArray {

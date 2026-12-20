@@ -1,5 +1,7 @@
 package com.ailm.android.runtime
 
+import android.database.sqlite.SQLiteException
+
 /** File transfer time must not consume the required content-classifier budget. */
 internal object AutomationInferenceBudget {
     private const val REQUIRED_STAGE_MS = 8_000L
@@ -62,6 +64,7 @@ internal object AutomationEnrichmentRunner {
             val response = try { execute(stage, timeout) }
             catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
             catch (interrupted: InterruptedException) { throw interrupted }
+            catch (storage: SQLiteException) { throw storage }
             catch (failure: Exception) {
                 mapOf("ok" to false, "status" to "failed",
                     "message" to (failure.message ?: failure.javaClass.simpleName))

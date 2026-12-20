@@ -1,6 +1,7 @@
 package com.ailm.android.runtime.ai
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.util.Log
 import androidx.work.Constraints
@@ -1952,6 +1953,7 @@ class LocalAiManager(
                 val directError = runCatching {
                     runBlocking { taskDispatcher.dispatch(task, inlineArtwork = true) }
                 }.exceptionOrNull()
+                if (directError is SQLiteException) throw directError
                 if (directError != null) {
                     executionScheduler.cancelTask(task.taskId)
                     val message = "Direct model runtime failed: " +

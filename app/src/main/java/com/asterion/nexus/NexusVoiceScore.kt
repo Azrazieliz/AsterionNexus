@@ -90,7 +90,7 @@ internal object NexusVoiceScore {
         require(low<=minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
             "Even the shortest possible performance exceeds one WAV. Split the script into separate takes."
         }
-        val bytes=44L+low*stride
+        val bytes=NexusSoundWaveContainer.alignedBytes(low,if(measured)2 else 1)
         return Bounds(gap,low,high,sung,bytes,(bytes+1048575) shr 20)
     }
     private fun valueCheck(index:Int,check:()->Unit){if(index%256==0)check()}
