@@ -156,6 +156,76 @@ internal object NexusControlAnimation {
         return key
     }
 
+
+    data class OrdinaryChoice(val approval:String,val plan:String,val name:String,val project:String,
+                              val workspace:String,val shots:Int,val fps:Int,val timed:Boolean)
+    data class OrdinaryPage(val rows:List<OrdinaryChoice>,val more:Boolean,val damaged:Boolean)
+
+    /** Only the app-private acceptance ledger (not an intent, reference file,
+     * recent activity, project title or delivery promise) may nominate work. */
+    fun approvedTasks(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
+                      after:String?,check:()->Unit):OrdinaryPage{
+        if(after!=null)require(p.sha.matches(after))
+        val parent=File(c.noBackupFilesDir.canonicalFile,"nexus-control-projects/briefs")
+        if(!parent.exists())return OrdinaryPage(emptyList(),false,false)
+        require(parent.canonicalFile==parent&&parent.isDirectory)
+        val workspaces=projects(c).toMap()
+        val limit=12
+        val rows=java.util.TreeMap<String,OrdinaryChoice>()
+        var damaged=false
+        java.nio.file.Files.newDirectoryStream(parent.toPath()).use{files->
+            for(path in files){
+                check()
+                val approval=path.fileName.toString()
+                if(!p.sha.matches(approval)||after!=null&&approval<=after)continue
+                if(rows.size>limit&&approval>rows.lastKey())continue
+                val choice=try{
+                    val record=load(path.toFile())
+                    if(record.getString("producer")!=pin.sha)continue
+                    val plan=record.getString("plan")
+                    require(p.sha.matches(plan))
+                    val request=contract.parse(NexusControlGrants.OWNER,record.getString("wire"))
+                    require(request.digest==approval)
+                    val mapping=load(scopeFile(c,request))
+                    require(p.same(mapping.getJSONObject("scope"),request.scope()))
+                    val local=mapping.getString("local")
+                    if(project.isNotBlank()&&local!=project)continue
+                    val owner=load(claim(c,request))
+                    require(owner.getString("brief")==approval&&owner.getString("producer")==pin.sha)
+                    OrdinaryChoice(approval,plan,request.body.getString("name"),
+                        local,workspaces.getValue(local),request.shots.size,request.body.getInt("fps"),request.timed)
+                }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
+                catch(_:Exception){damaged=true;continue}
+                rows[approval]=choice
+                if(rows.size>limit+1)rows.pollLastEntry()
+            }
+        }
+        check()
+        return OrdinaryPage(rows.values.take(limit),rows.size>limit,damaged)
+    }
+
+    /** Re-resolve the exact signed brief and its original files from the
+     * accepted ledger. No call here can create an approval or a grant. */
+    fun openApprovedTask(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
+                         choice:OrdinaryChoice,signal:CancellationSignal):E04Take{
+        require(project.isBlank()||project==choice.project)
+        val record=load(at(c,"briefs",choice.approval))
+        val wire=record.getString("wire")
+        val review=inspect(c,NexusControlGrants.OWNER,wire,false,signal)
+        require(review.accepted&&review.edition==pin&&review.request.digest==choice.approval&&
+            review.local.single().first==choice.project&&record.getString("plan")==choice.plan){
+            "The exact approved Animation task changed."
+        }
+        val take=review.take(choice.project)
+        require(p.digest(take.json())==choice.plan&&take.brief==choice.approval&&
+            take.fps==choice.fps&&take.name==choice.name){"The approved Animation plan changed."}
+        if(review.request.timed)require(take.cues.isNotEmpty()){
+            "The signed soundtrack is unavailable."
+        }
+        signal.throwIfCanceled()
+        return take
+    }
+
     /** Reject a hidden extra parent even if it is valid for local projects. */
     fun validateClosure(c:Context,take:E04Take,pin:NexusPrivateReviewSource.Binding,closure:JSONArray,signal:CancellationSignal){
         val digest=take.brief?:return
