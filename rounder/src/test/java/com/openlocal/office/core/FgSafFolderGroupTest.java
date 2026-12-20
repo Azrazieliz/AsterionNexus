@@ -6,16 +6,17 @@ import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 
 public class FgSafFolderGroupTest {
-    private static JSONArray page(String... names){
+    private static JSONArray page(String... names) throws JSONException{
         JSONArray rows=new JSONArray();
         for(String name:names)rows.put(new JSONObject().put("path",name).put("isdir",0).put("size",5));
         return rows;
     }
-    private static List<String> paths(List<JSONObject> rows){
+    private static List<String> paths(List<JSONObject> rows) throws JSONException{
         List<String> result=new ArrayList<>();
         for(JSONObject row:rows)result.add(row.getString("path"));
         return result;
