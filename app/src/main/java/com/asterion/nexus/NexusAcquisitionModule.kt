@@ -62,7 +62,7 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     val indexedArea:String? get()=when(this){
         AdultVideo->"ADULT";AnimatedVideo->"HENTAI";Cosplay->"COSPLAY";Pixiv->"ARTWORK"
         Social->"X";Books->"BOOKS";Torrents->"GAMES";Assets->"ASSETS"
-        Audio->"AUDIO";Sources->null
+        Audio->"AUDIO";Models,Sources->null
     }
 
     companion object {
