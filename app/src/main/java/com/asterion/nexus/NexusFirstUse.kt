@@ -169,14 +169,13 @@ internal fun NexusFirstUsePanel(
         onDispose { lifecycle.removeObserver(observer); active?.cancel() }
     }
     LaunchedEffect(profile, epoch, completed, imageManualOptions, NexusPhoneBudget.version(profile), NexusPhoneBudget.version("E07")) {
-        // The signed-input notice and history never open or prepare an image edition.
-        if (imageTool && !imageManualOptions) return@LaunchedEffect
+        // A passive lookup locates approved editions; only an explicit open uses one.
         try {
             val (state,canLearn,imageEdition) = withContext(Dispatchers.IO) {
                 val known=NexusIntegratedExecutables.firstUse(app,profile)
                 // The integrated roster alone misses retained signed packs
                 // and first editions. This hint never installs or trusts one.
-                val existing=if(!known.edition && (imageManualOptions || ordinary && !inLearning && profile in setOf("E08","E09")))
+                val existing=if(!known.edition && (imageTool || ordinary && !inLearning && profile in setOf("E08","E09")))
                     NexusAstraExecutables.index(app,profile).files.isNotEmpty()
                 else false
                 Triple(known,NexusFirstUse.canLearn(profile),existing)
@@ -247,6 +246,13 @@ internal fun NexusFirstUsePanel(
     if (ordinary && !inLearning && imageTool) {
         Text("Create from signed Knowledge", style = MaterialTheme.typography.bodyMedium)
         Text(NexusImageEntry.SIGNED_INPUT_NOTICE, style = MaterialTheme.typography.bodySmall)
+        if(observed==null && !unavailable)Text("Checking saved editions…")
+        else if(observed?.edition==true || savedImageEdition)Button(enabled=free,onClick={
+            verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.SAVED_EDITION)
+        }){Text("Choose signed Knowledge")}
+        else Text("No approved general image edition was found for this tool.")
+        if(problem.isNotBlank())Text(problem,style=MaterialTheme.typography.bodySmall)
+        if(active!=null)TextButton(onClick={active?.cancel()}){Text("Cancel opening")}
         TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))},
             enabled=free){Text("Saved images")}
         TextButton(onClick={expertOpen=!expertOpen},enabled=free){

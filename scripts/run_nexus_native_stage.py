@@ -288,23 +288,47 @@ def publish(out, objects, pins, key, record):
     atomic(pins / (key + ".json"), {"fingerprint": key, **pinned})
 
 
+def stage_locations(repo, out):
+    home_state = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/state")
+    home_cache = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+    default_state = (home_state / "Asterion/NexusRelease").resolve()
+    default_objects = (home_cache / "Asterion/NexusNativeObjects").resolve()
+
+    def location(name, default):
+        raw = os.environ.get(name)
+        if not raw:
+            return default
+        path = Path(raw)
+        if not path.is_absolute():
+            raise ValueError(name + " must be an absolute path")
+        return path.resolve()
+
+    state = location("ASTERION_NATIVE_STATE_ROOT", default_state)
+    objects = location("ASTERION_NATIVE_CACHE_ROOT", default_objects)
+    # This small lock stays at its established per-Windows-user host path
+    # even when different checkouts/volumes select different state roots.
+    lock = (default_state / "native-build.lock").resolve()
+    repo, out = repo.resolve(), out.resolve()
+    pairs = [(state, objects), (state, repo), (objects, repo), (state, out), (objects, out),
+             (lock, objects), (lock, repo), (lock, out)]
+    if lock.parent != default_state or state != default_state:
+        pairs.append((lock, state))
+    for left, right in pairs:
+        if left.is_relative_to(right) or right.is_relative_to(left):
+            raise ValueError("native cache, retained pins, host lock and checkout/output must be independent")
+    return state, objects, lock
+
+
 def main(repo, out):
     profile = os.environ.get("ASTERION_ANDROID_HOST", "")
     if profile not in ("ndk", "ndk-arm64") or os.environ.get("ASTERION_QAIRT_LOCAL_LICENSE_ACK") != "1":
         raise ValueError("explicit licensed desktop NDK release profile required")
     # Keep mutable cache objects separate from the independently retained
     # identity ledger. Neither is in an input checkout, the AAR or its bundle.
-    home_state = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/state")
-    home_cache = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
-    state = (home_state / "Asterion/NexusRelease").resolve()
-    objects = (home_cache / "Asterion/NexusNativeObjects").resolve()
-    for left, right in ((state, objects), (state, repo), (objects, repo),
-                        (state, out), (objects, out)):
-        if left.is_relative_to(right) or right.is_relative_to(left):
-            raise ValueError("native cache, retained pins and checkout/output must be independent")
+    state, objects, lock = stage_locations(repo, out)
     pins = state / "pins"
     out.mkdir(parents=True, exist_ok=True)
-    with exclusive(state / "native-build.lock"):
+    with exclusive(lock):
         attempt = state / "attempts" / (uuid.uuid4().hex + ".json")
         events = []
         key = None
