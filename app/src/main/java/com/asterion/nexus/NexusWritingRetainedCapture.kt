@@ -3,6 +3,7 @@ package com.asterion.nexus
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
 
 /** The existing assembly seal binds final bytes to the exact full native
  * result. It can rejoin an already visible result without section scratch. */
@@ -33,10 +34,12 @@ internal object NexusWritingRetainedCapture {
         return true
     }
 
-    /** Only classify unsealed private output. A short file may be retried
-     * from known section bytes, but a full stage still needs SHA readback. */
-    fun fullPayload(stage:File,extent:Long,checkPrivate:(File)->Unit):File?{
-        require(extent>0&&stage.canonicalFile==stage&&!Files.isSymbolicLink(stage.toPath()))
+    /** Only classify an unsealed private copy. A short or damaged payload
+     * stays untouched until exact section assembly reproduces the signed result. */
+    fun fullPayload(stage:File,extent:Long,sha:String,checkCanceled:()->Unit,
+                    checkPrivate:(File)->Unit):File?{
+        require(extent>0&&p.sha.matches(sha)&&stage.canonicalFile==stage&&!Files.isSymbolicLink(stage.toPath()))
+        checkCanceled()
         if(!stage.exists())return null
         require(stage.isDirectory)
         val entries=checkNotNull(stage.listFiles())
@@ -48,6 +51,24 @@ internal object NexusWritingRetainedCapture {
         val payload=entries.singleOrNull{it.name=="output-0.txt"}?:return null
         val bytes=payload.length()
         require(bytes<=extent){"The private Writing stage exceeds its signed assembly length."}
-        return payload.takeIf{bytes==extent}
+        if(bytes!=extent)return null
+        val digest=MessageDigest.getInstance("SHA-256")
+        payload.inputStream().use{input->
+            val block=ByteArray(65536)
+            var remaining=extent
+            while(remaining>0){
+                checkCanceled()
+                val count=input.read(block,0,minOf(remaining,block.size.toLong()).toInt())
+                require(count>0){"The private Writing stage changed during readback."}
+                remaining-=count
+                digest.update(block,0,count)
+            }
+            require(input.read()==-1){"The private Writing stage changed during readback."}
+        }
+        checkCanceled()
+        require(!Files.isSymbolicLink(payload.toPath())&&payload.canonicalFile==payload&&
+            payload.isFile&&payload.length()==extent&&!File(stage,"receipt.json").exists())
+        checkPrivate(payload)
+        return payload.takeIf{p.hex(digest.digest())==sha}
     }
 }
