@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.net.Uri
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -87,7 +86,10 @@ internal data class NexusJoinClip private constructor(
         val remote=item.sourceKind=="cloud-verified"
         val file=if(!remote)registry.original(item) else null
         val stamp=file?.let{NexusPrivateFileStamp(android.system.Os.lstat(it.path))}
-        val uri=if(file!=null)Uri.fromFile(file) else NexusCloudRetention.exactPreviewUri(app,item)
+        // The metadata probe and later VideoView open independently. Give
+        // both the same verified row URI, not an unchecked private path.
+        val uri=if(file!=null)NexusLibraryProvider.uriForJoinPreview(app,item)
+            else NexusCloudRetention.exactPreviewUri(app,item)
         val audio=mutableListOf<NexusVideoExport.AudioTrack>()
         var duration:Long?=null
         val extractor=MediaExtractor()

@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.FileNotFoundException;
@@ -43,10 +44,11 @@ public final class NexusLibraryProvider extends ContentProvider {
             catch(NumberFormatException invalid){throw new IllegalArgumentException("Invalid selected location",invalid);}
         }else item=registry.find(sha);
         if(item==null)throw new IllegalArgumentException("Unknown verified original");
-        if(uri.getQueryParameter("localReceipt")!=null){
-            // A receipt that was verified on the phone cannot later fall
-            // through to any cloud copy that happens to share its digest.
-            if(location==null||!uri.equals(uriForLocalReceipt(context,item))||
+        boolean joinPreview=uri.getQueryParameter("joinPreview")!=null;
+        if(joinPreview||uri.getQueryParameter("localReceipt")!=null){
+            // Both local-only addresses are canonical. Join review additionally
+            // carries the exact selected row witness into the eventual player.
+            if(location==null||!uri.equals(joinPreview?uriForJoinPreview(context,item):uriForLocalReceipt(context,item))||
                     "cloud-verified".equals(item.sourceKind)||!registry.localPresent(item))
                 throw new IllegalArgumentException("The selected local receipt is no longer available");
         }
@@ -73,6 +75,9 @@ public final class NexusLibraryProvider extends ContentProvider {
         cursor.addRow(row);return cursor;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{
+        return openFile(uri,mode,null);
+    }
+    @Override public ParcelFileDescriptor openFile(Uri uri,String mode,CancellationSignal signal)throws FileNotFoundException{
         if(!"r".equals(mode))throw new FileNotFoundException("Originals are read-only");
         NexusRegistry.Item item;
         try{item=find(uri);}
@@ -100,6 +105,8 @@ public final class NexusLibraryProvider extends ContentProvider {
             // These explicit local-only selections never fall through to another
             // account, a hash-equivalent cloud object or a network request.
             if(localOnly(getContext(),uri)){
+                if(uri.getQueryParameter("joinPreview")!=null)
+                    return NexusVerifiedJoinPlayback.open(getContext(),registry,item,uri,signal);
                 ParcelFileDescriptor opened=ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
                 try{
                     NexusRegistry.Item confirmed=selectedOriginal(getContext(),uri);
@@ -156,6 +163,11 @@ public final class NexusLibraryProvider extends ContentProvider {
     static Uri uriForLocalReceipt(android.content.Context context,NexusRegistry.Item item){
         if(item==null||item.locationId<=0)throw new IllegalArgumentException("Selected location required");
         return uriForContinuation(context,item.sha256,item.locationId,2);
+    }
+    static Uri uriForJoinPreview(android.content.Context context,NexusRegistry.Item item){
+        if(!item.mime.startsWith("video/"))throw new IllegalArgumentException("Video selection required");
+        return uriForLocalReceipt(context,item).buildUpon()
+            .appendQueryParameter("joinPreview",item.registeredSelectionKey()).build();
     }
     static Uri uriForContinuation(android.content.Context context,String sha,long location,int mode){
         return switch(mode){
