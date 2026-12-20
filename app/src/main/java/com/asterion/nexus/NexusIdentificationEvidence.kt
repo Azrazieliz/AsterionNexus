@@ -62,11 +62,13 @@ internal object NexusIdentificationEvidence {
     data class CoreObservation(val producerSha:String,val sourceSha:String,val taskSha:String,
                                val observation:SavedObservation,val receiptSha:String)
 
-    fun verifyCoreProducer(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,current:()->Unit){
+    fun verifyCoreProducer(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,current:()->Unit):Long{
         signal.throwIfCanceled();current()
         require(NexusControlAssetWork.general(c,"E08")==pin){"The approved general Identification edition changed."}
-        NexusVisualKnowledge.read(c,pin,signal){native->layout(native,pin)}
+        val maximumBytes=NexusVisualKnowledge.read(c,pin,signal){native->layout(native,pin).getLong("maximumBytes")}
         signal.throwIfCanceled();current()
+        require(NexusControlAssetWork.general(c,"E08")==pin){"The approved general Identification edition changed."}
+        return maximumBytes
     }
 
     /** Core supplies only the original it has already resolved and scoped.
