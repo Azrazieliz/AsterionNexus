@@ -1,5 +1,6 @@
 package com.ailm.android.runtime
 
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -45,6 +46,25 @@ class ArtworkPrecisionRatingPolicyTest {
         assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("read_state" to "checking")))
         assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("read_state" to "unavailable")))
         assertFalse("72/100" in ArtworkPrecisionRatingPolicy.suggestionLabel(noMatch + ("automatic_model" to "")))
+    }
+
+    @Test fun retainedReviewNeverUsesPreviewOrUnreviewedEvidenceAsLearnerInput(){
+        fun basis(source:Any,value:Any,reviewed:Boolean) = ArtworkPrecisionRatingPolicy.retainedBasis(
+            JSONObject().put("aesthetic_model_source",source).put("aesthetic_score",value),reviewed)
+        val native=basis("asterion_art_technical_v1",7.8,true)!!
+        assertTrue(native.learnedInput)
+        assertEquals(78,native.base)
+        val pending=basis("asterion_art_technical_v1",7.8,false)!!
+        assertFalse(pending.learnedInput)
+        assertEquals("Automatic base: 78/100 · current original analysis not verified",pending.fallbackLabel())
+        val cached=basis("verified_cached_technical_preview",7.8,true)!!
+        assertFalse(cached.learnedInput)
+        assertEquals("Preview estimate: 78/100 · not a learned rating",cached.fallbackLabel())
+        assertFalse(basis("legacy_unknown_producer",78,true)!!.learnedInput)
+        assertNull(basis("asterion_art_technical_v1","7.8",true))
+        assertNull(basis(42,7.8,true))
+        assertNull(basis("asterion_art_technical_v1",78,true))
+        assertEquals(0,basis("asterion_art_technical_v1",0.0,true)!!.base)
     }
 
     @Test fun facetCatalogIsDistinctFromContentRating() {

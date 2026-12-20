@@ -99,15 +99,30 @@ class RatingSourceTest(unittest.TestCase):
         self.rating_revision()
         self.db.executescript("""
             UPDATE images SET modified_at_ms=41;
-            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER, state TEXT);
-            INSERT INTO fusion_automation_state VALUES (7,41,'complete');
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER,
+                state TEXT,pipeline_complete INTEGER,needs_review INTEGER);
+            INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
         """)
         record = '{"precision_overall_set":true,"aesthetic_score":7.8,"aesthetic_model_source":"source"}'
         self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?,?)", (record,CANON))
         def read(uri=CANON):
             return self.db.execute(sql, ("7", uri)).fetchone()
-        original = (record,CANON,128,41,"cd"*32,"a","/image",44,CHECKSUM)
+        original = (record,CANON,128,41,"cd"*32,"a","/image",44,CHECKSUM,1)
         self.assertEqual(read(), original)
+        for incomplete in ("UPDATE fusion_automation_state SET needs_review=1",
+                           "UPDATE fusion_automation_state SET pipeline_complete=0",
+                           "UPDATE fusion_automation_state SET state='review_pending'",
+                           "DELETE FROM fusion_automation_state",
+                           "DELETE FROM fusion_image_fingerprints",
+                           "UPDATE fusion_image_fingerprints SET sha256='"+"x"*64+"'"):
+            self.db.execute("SAVEPOINT proof")
+            self.db.execute(incomplete)
+            fallback=read()
+            self.assertEqual(fallback[0],record)  # retained metadata is not erased
+            self.assertEqual(fallback[-1],0)       # no learned authority from these observations
+            self.db.execute("ROLLBACK TO proof")
+            self.db.execute("RELEASE proof")
+        self.assertEqual(read(),original)
         self.assertIsNone(read(GALLERY))  # only a separately verified binding can resolve the alias
         for change in ("UPDATE nexus_artwork_catalog_accounts SET authorized=0",
                        "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",

@@ -1,5 +1,6 @@
 package com.ailm.android.runtime
 
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /** Independent 0..100 quality scale; -1 clears user rating, 0 is valid. */
@@ -16,6 +17,25 @@ internal object ArtworkPrecisionRatingPolicy {
         return (if (source <= 10.0) source * 10.0 else source)
             .roundToInt().coerceIn(0, 100)
     }
+    private const val ORIGINAL_TECHNICAL="asterion_art_technical_v1"
+    private const val CACHED_PREVIEW="verified_cached_technical_preview"
+
+    data class RetainedBasis(val base:Int,val origin:String,val learnedInput:Boolean){
+        fun fallbackLabel():String=if(origin==CACHED_PREVIEW)
+            "Preview estimate: $base/100 · not a learned rating"
+        else "Automatic base: $base/100 · current original analysis not verified"
+    }
+
+    /** Existing preview/legacy observations can be displayed honestly
+     * without implicitly authorizing them as input to either learner. */
+    fun retainedBasis(metadata:JSONObject,currentReviewedOriginal:Boolean):RetainedBasis?{
+        val origin=(metadata.opt("aesthetic_model_source") as? String)?.takeIf{it.isNotBlank()}?:return null
+        val value=(metadata.opt("aesthetic_score") as? Number)?.toDouble()?:return null
+        if(origin in setOf(ORIGINAL_TECHNICAL,CACHED_PREVIEW)&&value !in 0.0..10.0)return null
+        val base=automaticScore(value)?:return null
+        return RetainedBasis(base,origin,currentReviewedOriginal&&origin==ORIGINAL_TECHNICAL)
+    }
+
     /** Both channels estimate the same owner-minus-baseline residual. */
     fun personalizedScore(
         base: Int,
