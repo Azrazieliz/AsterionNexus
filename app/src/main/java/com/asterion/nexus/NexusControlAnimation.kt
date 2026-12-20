@@ -299,9 +299,12 @@ internal object NexusControlAnimation {
     }
 
     @Synchronized fun share(c:Context,review:Proposal,signal:CancellationSignal):List<ControlItem>{
-        val response=body(review)
         val output=checkNotNull(review.result)
         val q=review.request
+        // Track claims are included in the existing signed delivery. Verify
+        // those exact ranges before signing, not just the container's SHA.
+        if(q.timed)NexusAnimationMovie.verified(store.base(c,review.edition),output,signal)
+        val response=body(review)
         val index=at(c,"responses",q.digest)
         val key=if(exists(index))load(index).getString("delivery") else{
             val signed=prepareDelivery(c,"prepared-animation-deliveries",q.digest,contract.RETURN,response,signal)

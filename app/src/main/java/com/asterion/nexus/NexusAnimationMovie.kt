@@ -40,13 +40,12 @@ internal object NexusAnimationMovie{
         val take=saved.take;val rate=take.mixRate
         require(movie.getString("format")=="quicktime-png-sowt/1"&&movie.getInt("rate")==rate&&
             movie.getLong("audioFrames")==E04Cue.tick(take.check(),take.fps,rate)&&
-            movie.getLong("bytes")==path.length()&&path.isFile&&movie.getLong("audioOffset")>=36)
+            movie.getLong("bytes")==path.length()&&path.isFile)
         val placements=JSONArray(take.cues.map{it.place(saved.codec.count,saved.codec.fps,rate).json()})
         require(take.cues.isNotEmpty()&&p.canonical(placements)==p.canonical(movie.getJSONArray("placements")))
-        RandomAccessFile(path,"r").use{input->
-            require(hash(input,0,path.length()){signal.throwIfCanceled()}==key){"The timed movie has changed"}
-            require(hash(input,movie.getLong("audioOffset"),4L*movie.getLong("audioFrames")){signal.throwIfCanceled()}==
-                movie.getString("pcmSha256"))
+        require(NexusAnimationMovieTracks.verify(path,movie,saved.record.getString("encodedApngSha256"),
+            saved.record.getString("orderedRgbaSha256"),signal::throwIfCanceled)){
+            "The saved movie, its source pictures, or one of its tracks changed."
         }
         return path
     }
@@ -65,7 +64,7 @@ internal object NexusAnimationMovie{
     }
 
     private fun recovered(base:File,receipt:AtomicFile,basis:String,rate:Int,frames:Long,placements:JSONArray,
-                          allowance:Long,check:()->Unit):JSONObject?{
+                          allowance:Long,picture:String,rgba:String,check:()->Unit):JSONObject?{
         val signed=NexusPhoneReview.load(receipt)?:return null
         if(signed.optString("schema")!="nexus.timed-movie-recovery/1"||signed.optString("basis")!=basis)return null
         val saved=signed.optJSONObject("movie")?:return null
@@ -76,16 +75,14 @@ internal object NexusAnimationMovie{
         val location=file(base,digest)
         val length=saved.getLong("bytes")
         if(length !in 1L..allowance||!location.isFile||location.length()!=length)return null
-        val offset=saved.getLong("audioOffset")
-        if(offset<36||offset>length-Math.multiplyExact(4L,frames))return null
-        val actual=RandomAccessFile(location,"r").use{hash(it,0,length,check)}
-        return saved.takeIf{actual==digest}
+        return saved.takeIf{NexusAnimationMovieTracks.verify(location,it,picture,rgba,check)}
     }
 
     /** Caller holds the phone reservation. Both outputs count toward one
      * allowance. Image and audio extents come from observed media, not names. */
     fun render(c:Context,base:File,take:E04Take,apng:File,codec:NexusAnimationFrames,proof:ByteArray,
-               allowance:Long,signal:CancellationSignal,invoke:(JSONObject)->JSONObject,report:(String)->Unit):JSONObject{
+               expectedApng:String,allowance:Long,signal:CancellationSignal,
+               invoke:(JSONObject)->JSONObject,report:(String)->Unit):JSONObject{
         val rate=take.mixRate
         val placements=take.cues.map{it.place(codec.count,take.fps,rate)}
         val samples=E04Cue.tick(codec.count,take.fps,rate)
@@ -104,12 +101,14 @@ internal object NexusAnimationMovie{
             if(now>=nextCheck){check();nextCheck=now+750L}
         }
         val exactPicture=RandomAccessFile(apng,"r").use{hash(it,0,it.length(),::scan)}
+        require(exactPicture==expectedApng){"The exact finished picture has changed."}
+        val orderedRgba=p.hex(proof)
         val placementsWire=JSONArray(placements.map{it.json()})
         val basis=p.digest(JSONObject().put("schema","nexus.timed-movie-basis/1").put("take",take.json())
-            .put("pictureSha256",exactPicture).put("orderedRgbaSha256",p.hex(proof))
+            .put("pictureSha256",exactPicture).put("orderedRgbaSha256",orderedRgba)
             .put("frames",codec.count).put("fps",take.fps).put("rate",rate).put("placements",placementsWire))
         val journal=receipt(base,basis)
-        val prior=try{recovered(base,journal,basis,rate,samples,placementsWire,allowance,::scan)}
+        val prior=try{recovered(base,journal,basis,rate,samples,placementsWire,allowance,exactPicture,orderedRgba,::scan)}
             catch(e:android.os.OperationCanceledException){throw e}
             catch(e:NexusPhoneBudget.NotReady){throw e}
             catch(_:Exception){null}
@@ -183,6 +182,7 @@ internal object NexusAnimationMovie{
                     .put("audioOffset",start).put("audioFrames",samples).put("rate",rate).put("channels",2)
                     .put("pcmSha256",pcm).put("pictureSamplesSha256",pictureHash).put("indexSha256",sequence.sha(tail))
                     .put("placements",placementsWire).put("externalPlaybackVerified",false)
+                NexusAnimationMovieTracks.bind(movie,exactPicture,orderedRgba,tail.size.toLong())
                 signal.throwIfCanceled()
                 // The signed intent only becomes recoverable when its
                 // exact file exists and rehashes. A lost reply after the
@@ -192,7 +192,7 @@ internal object NexusAnimationMovie{
                 signal.throwIfCanceled()
                 store.publishStage(staging,output){
                     require(output.isFile&&output.length()==total)
-                    RandomAccessFile(output,"r").use{require(hash(it,0,total,::scan)==digest)}
+                    require(NexusAnimationMovieTracks.verify(output,movie,exactPicture,orderedRgba,::scan))
                 }
                 return movie
             }
