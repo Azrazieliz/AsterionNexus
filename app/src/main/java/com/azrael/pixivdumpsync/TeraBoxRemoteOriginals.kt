@@ -623,6 +623,13 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     }
                     break
                 }catch(e:Exception){
+                    if(lease!=null&&e is NduTeraboxClient.SessionRejected){
+                        // This came from a read-only login recheck after an
+                        // operation failed. Never POST again to test access.
+                        if(!cancelled()&&NduSettings.holdRemoteImports(ctx,lease,e))
+                            DownloadStateSignals.changed(ctx)
+                        break
+                    }
                     if(lease!=null&&e is FgTeraboxClient.MetadataFailure&&e.sessionExpired&&
                         e.operation in setOf("directory listing","file metadata")){
                         // The selected account can expire after bootstrap,

@@ -31,11 +31,11 @@ internal object NexusLibraryInventory {
         NexusLibraryInventoryJob.schedule(c)
         NexusLibraryInventoryJob.scheduleContinuation(c)
     }
-    /** Called only by a selected saved-search source's metadata action.
+    /** Used by a selected saved-search or Library Train metadata action.
      * Recheck the same connection before and after any provider work. No
      * sibling traversal, original fetch, semantic request or upload change. */
     internal fun observeForSearch(c:Context,target:NexusRetainedLibraryQuery.Source,
-            retainedOnly:Boolean=false):String{
+            retainedOnly:Boolean=false,maintainCatalogue:Boolean=true):String{
         if(retainedOnly&&(target.kind!="terabox"||target.state!="NOT_CAPTURED"))return ""
         val owner=NexusPartnerBridge.embeddedOwner(c)
         fun authorized():NexusCorpusConsent.Scope{
@@ -50,6 +50,8 @@ internal object NexusLibraryInventory {
         NexusCorpusInventory.validateRetainedQuerySources(c,owner,listOf(target))
         val existing=NexusCorpusInventory.latestRetainedObservation(c,owner,source.id)
         if(existing!=null){
+            if(!maintainCatalogue&&target.inventory.isNotBlank()&&existing.id!=target.inventory)
+                return "This account’s saved catalogue changed. Open Train again."
             if(existing.state=="READY")return "Saved observations are available."
             if(!retainedOnly)NexusCorpusInventory.status(c,owner,existing.id)
             return "Updating saved metadata."
@@ -87,10 +89,15 @@ internal object NexusLibraryInventory {
             val selected=(0 until rows.length()).map{rows.getJSONObject(it)}.first{it.getString("collectionId")==current.id}
             // Persist the operation key before admission so an interrupted
             // dispatch cannot create a second independent observation.
-            run.put("maintainRetainedCatalogues",true);save(c,run)
+            // An explicit one-source training preparation does not opt other
+            // Library connections into recurring indexing or disable earlier consent.
+            if(maintainCatalogue)run.put("maintainRetainedCatalogues",true)
+            save(c,run)
             val key=selected.getString("key")
             val adopted=NexusCorpusInventory.latestRetainedObservation(c,owner,current.id)
                 ?:NexusCorpusInventory.findObservationByKey(c,owner,current.id,key)
+            if(!maintainCatalogue&&target.inventory.isNotBlank()&&adopted!=null&&adopted.id!=target.inventory)
+                return@synchronized "This account’s saved catalogue changed. Open Train again."
             val prior=adopted?.id?:target.inventory.ifBlank{selected.optString("inventoryId")}
             val actual=if(prior.isNotBlank()){
                 val state=NexusCorpusInventory.status(c,owner,prior).getJSONObject("inventory")

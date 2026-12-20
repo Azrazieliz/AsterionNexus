@@ -67,7 +67,7 @@ internal object NexusIdentificationEvidence {
             NexusPhoneBudget.ready(c,signal)
             if (signed!=null) {
                 check(permit==null && brief==signed.brief)
-                check(NexusKnowledgeFiles.requireStudySelection(c,NexusKnowledgeFiles.metadata(c,signed.pin))==signed.pin)
+                NexusSignedIdentification.requireSelected(c,signed.pin,project)
             }
             route?.check(c)
             require(p.same(pins?:JSONObject(),store.productionKnowledge(c,pin)?:JSONObject())){
