@@ -4,7 +4,7 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 
-/** One bounded, exact handoff between Fusion's completed image and its
+/** One bounded, exact handoff between Fusion's completed or referred image and its
  * separate SharedPreferences checkpoint. The existing generation column
  * carries the durable pass owner, not the current cancellation generation.
  * It stores no URI or original bytes. */
@@ -13,8 +13,12 @@ internal object CoreAutomationCompletionStore {
      * to the exact approved edition and approval revision. A resumed worker
      * has a different cancellation generation, which is not part of this key.
      * Legacy receipts without the binding must not inherit current approval. */
-    fun bindRevision(sourceRevision: String, ticket: CoreArtworkFallbackPolicy.Ticket): String {
-        val fields = listOf("core-completion-v2", sourceRevision, ticket.pin.encode(), ticket.revision.toString())
+    fun bindRevision(sourceRevision: String, ticket: CoreArtworkFallbackPolicy.Ticket,
+                     reviewed: Boolean = false): String {
+        // Preserve the established completion binding; a Review receipt
+        // cannot be reinterpreted as completion (or vice versa).
+        val purpose = if (reviewed) "core-referral-v1" else "core-completion-v2"
+        val fields = listOf(purpose, sourceRevision, ticket.pin.encode(), ticket.revision.toString())
         return java.security.MessageDigest.getInstance("SHA-256")
             .digest(fields.joinToString(":").toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -55,12 +59,12 @@ internal object CoreAutomationCompletionStore {
             throw SQLiteException("Could not retain the completed Core image receipt.")
     }
 
-    data class Receipt(val step: AutomationSourcePolicy.CompletionStep, val revision: String)
+    data class Receipt(val step: AutomationSourcePolicy.CompletionStep, val revision: String, val reviewed: Boolean)
 
     fun pending(db: SQLiteDatabase, passOwner: Long, before: AutomationSourcePolicy.Cursor): Receipt? =
         db.rawQuery("""
             SELECT r.image_id, r.revision, r.after_main_order, r.after_main_id,
-                   r.after_independent_order, r.after_independent_id
+                   r.after_independent_order, r.after_independent_id, s.state
             FROM fusion_core_completion_receipt r
             JOIN fusion_automation_state s ON s.image_id = r.image_id
             JOIN images i ON i.image_id = r.image_id
@@ -70,7 +74,8 @@ internal object CoreAutomationCompletionStore {
               AND r.slot = 1 AND r.generation = ?
               AND r.before_main_order = ? AND r.before_main_id = ?
               AND r.before_independent_order = ? AND r.before_independent_id = ?
-              AND s.state = 'complete' AND s.pipeline_complete = 1 AND s.organization_complete = 1 AND s.needs_review = 0
+              AND ((s.state = 'complete' AND s.pipeline_complete = 1 AND s.organization_complete = 1 AND s.needs_review = 0)
+                   OR (s.state = 'review_pending' AND s.needs_review = 1))
         """.trimIndent(), arrayOf(passOwner.toString(), before.main.order.toString(), before.main.id.toString(),
             before.independent.order.toString(), before.independent.id.toString())).use { row ->
             if (!row.moveToFirst()) return@use null
@@ -83,6 +88,6 @@ internal object CoreAutomationCompletionStore {
                 return@use null
             }
             if (step.imageId <= 0 || step.imageId != row.getInt(0)) return@use null
-            Receipt(step, row.getString(1))
+            Receipt(step, row.getString(1), row.getString(6) == "review_pending")
         }
 }

@@ -2961,7 +2961,11 @@ object StandaloneRuntime {
                     payload = mapOf("organization" to organization, "workflow" to workflow),
                 )
             }
-            val completionOwner = if (state == "complete" && completionStep != null &&
+            // A successful explicit Review referral is durable activity,
+            // not completed organization. Its exact cursor/counter handoff
+            // also has to survive death before the worker preference write.
+            val referred = state == "review_pending" && workflow["queued_for_review"] == true
+            val completionOwner = if ((state == "complete" || referred) && completionStep != null &&
                 generation != null && input.sha256 != null) completionPassOwner(generation, remember = true) else null
             database.writableDatabase.transaction(exclusive = false) {
                 resolutionStore.markAutomationState(
@@ -2978,8 +2982,8 @@ object StandaloneRuntime {
                         else -> ""
                     },
                 )
-                if (state == "complete") {
-                    resolutionStore.resolveAutomationReviews(imageId)
+                if (state == "complete") resolutionStore.resolveAutomationReviews(imageId)
+                if (state == "complete" || referred) {
                     if (completionStep != null && completionOwner != null) {
                         val published = nexusRatingSource(imageId)
                         val receiptUri = (organization["uri"] as? String)?.takeIf(String::isNotBlank) ?: input.uri
@@ -2991,7 +2995,8 @@ object StandaloneRuntime {
                             (!AutomationSourcePolicy.isCloud(input.uri) || !input.account.isNullOrBlank())) {
                             val revision = ReviewProcessing.revision(imageId, published)
                             if (revision != null) CoreAutomationCompletionStore.save(
-                                this, completionOwner, completionStep, CoreAutomationCompletionStore.bindRevision(revision, ticket),
+                                this, completionOwner, completionStep,
+                                CoreAutomationCompletionStore.bindRevision(revision, ticket, reviewed = referred),
                             )
                         }
                     }
@@ -4809,8 +4814,9 @@ object StandaloneRuntime {
                 val published = nexusRatingSource(image) ?: return@transaction
                 if (published.sha256 == null) return@transaction
                 val revision = ReviewProcessing.revision(image, published) ?: return@transaction
-                if (receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket)) return@transaction
-                publishRecoveredCoreStep(generation,receipt.step,reviewed = false)
+                if (receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket, reviewed = receipt.reviewed))
+                    return@transaction
+                publishRecoveredCoreStep(generation,receipt.step,reviewed = receipt.reviewed)
             }
         }
     }

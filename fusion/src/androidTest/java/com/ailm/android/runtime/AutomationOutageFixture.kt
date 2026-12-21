@@ -76,6 +76,29 @@ object AutomationOutageFixture {
                 store.markAutomationState(3,"retry_required",false,false,true)
                 check(!store.hasChangedCheckedPrefix(cursor,mask))
                 check(1 in page(0,null))
+                // Interruption after the independent SQLite Review save,
+                // before progressing the separate preferences cursor.
+                val before=AutomationSourcePolicy.Cursor(AutomationSourcePolicy.Key(7L,2))
+                val after=before.advance(AutomationSourcePolicy.Key(7L,3),independentOnly=false,cloud=true)
+                val step=AutomationSourcePolicy.CompletionStep(before,after)
+                val ticket=CoreArtworkFallbackPolicy.Ticket(
+                    CoreArtworkFallbackPolicy.Pin("a".repeat(64),"b".repeat(64)),revision=3L,generation=11L)
+                val observedRevision="c".repeat(64)
+                val referred=CoreAutomationCompletionStore.bindRevision(observedRevision,ticket,reviewed=true)
+                check(referred!=CoreAutomationCompletionStore.bindRevision(observedRevision,ticket))
+                check(referred!=CoreAutomationCompletionStore.bindRevision(observedRevision,ticket.copy(revision=4L),reviewed=true))
+                check(referred==CoreAutomationCompletionStore.bindRevision(observedRevision,ticket.copy(generation=12L),reviewed=true))
+                store.markAutomationState(3,"review_pending",true,false,true)
+                CoreAutomationCompletionStore.save(db,11L,step,referred)
+                val recovered=checkNotNull(CoreAutomationCompletionStore.pending(db,11L,before))
+                check(recovered.reviewed && recovered.revision==referred && recovered.step==step)
+                check(CoreAutomationCompletionStore.pending(db,12L,before)==null)
+                check(CoreAutomationCompletionStore.pending(db,11L,after)==null)
+                store.markAutomationState(3,"complete",true,true,false)
+                val mislabeled=checkNotNull(CoreAutomationCompletionStore.pending(db,11L,before))
+                check(!mislabeled.reviewed)
+                check(mislabeled.revision!=CoreAutomationCompletionStore.bindRevision(observedRevision,ticket,mislabeled.reviewed))
+
             }
         } finally {
             context.deleteDatabase(name)
