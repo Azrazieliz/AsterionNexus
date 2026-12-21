@@ -44,9 +44,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Source-only fixture, deliberately not wired into the live instrumentation
- * runner. A later authorized verification phase may call run() in a newly
- * provisioned, offline phonepilot AVD. Never point it at the owner's app.
+ * Selected by the isolated phonepilot instrumentation dispatcher. Requires
+ * a newly provisioned offline AVD. Never point it at the owner's app.
  *
  * Accessibility locates visible rectangles; every activation and scroll is
  * an injected finger event. No ACTION_CLICK / ACTION_SCROLL action can make
@@ -110,17 +109,41 @@ internal object NexusOfflineNavigationIntegrationFixture {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as NexusPremiumHomeActivity
             try {
                 surface.await("Search Library")
-                surface.tap("Library")
-                surface.twoEntryLibraryMenu()
-                surface.back()
-                surface.await("Search Library")
-                surface.tap("Library")
-                surface.twoEntryLibraryMenu()
+                surface.await("Home")
                 surface.tap("Library")
                 surface.awaitSection(context, "Library")
                 surface.back()
+                surface.awaitSection(context, "Home")
                 surface.await("Search Library")
                 status("COORDINATE_HOME_LIBRARY_AND_BACK_OBSERVED")
+
+                // Use the ordinary Home route, not a deep link or a direct
+                // launch of a specialist Activity. Opening the contextual menu
+                // must not add an extra section for Back to traverse.
+                surface.tap("More", scroll = true)
+                surface.tap("Astra", scroll = true)
+                surface.awaitSection(context, "Home")
+                surface.await("Art", scroll = true)
+                surface.back()
+                surface.await("Search Library")
+                for ((choice, heading) in listOf(
+                    "Art" to "Artwork",
+                    "Sound" to "Music and sound effects",
+                    "Writer" to "Writing",
+                    "Foundry" to "3D construction",
+                    "Executables" to "Choose an integrated intelligence to use or train."
+                )) {
+                    surface.tap("More", scroll = true)
+                    surface.tap("Astra", scroll = true)
+                    surface.awaitSection(context, "Home")
+                    surface.tap(choice, scroll = true)
+                    surface.awaitSection(context, "Astra:$choice")
+                    surface.await(heading)
+                    surface.back()
+                    surface.awaitSection(context, "Home")
+                    surface.await("Search Library")
+                }
+                status("COORDINATE_ASTRA_SPECIALISTS_EXECUTABLES_AND_BACK_OBSERVED")
 
                 // A local original opens without a cloud connection. Closing
                 // the real sheet must not mutate bytes or choose another row.
@@ -321,25 +344,6 @@ internal object NexusOfflineNavigationIntegrationFixture {
                 SystemClock.sleep(60L)
             }
             error("IME clipping was not exercised; no keyboard remained visible")
-        }
-        fun twoEntryLibraryMenu() {
-            val home = await("Home")
-            val library = await("Library")
-            val menu = checkNotNull(root())
-            val actions = ArrayList<AccessibilityNodeInfo>()
-            fun walk(node: AccessibilityNodeInfo) {
-                if (node.isVisibleToUser && node.isClickable && node.isEnabled) actions.add(node)
-                for (index in 0 until node.childCount) node.getChild(index)?.let(::walk)
-            }
-            walk(menu)
-            check(actions.size == 2) { "Destination menu did not contain exactly Home and Library" }
-            val homeBounds = bounds(home)
-            val libraryBounds = bounds(library)
-            val frame = bounds(menu)
-            check(frame.contains(homeBounds) && frame.contains(libraryBounds) && homeBounds.bottom <= libraryBounds.top)
-            for (removed in listOf("TeraBox folders", "On this phone", "Collections", "Assemble episodes", "Search Library")) {
-                check(find(menu, removed) == null) { "Context command leaked into the two-entry destination menu" }
-            }
         }
     }
 }
