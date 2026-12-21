@@ -50,8 +50,8 @@ internal class NexusAsterionShelf(
     init{
         orientation=VERTICAL
         val more=UI.chip(host,"More"){}
-        more.setOnClickListener{anchor->
-            android.widget.PopupMenu(host,anchor).apply{
+        more.setOnClickListener{menuButton->
+            android.widget.PopupMenu(host,menuButton).apply{
                 fun entry(name:String,action:()->Unit){
                     menu.add(name).setOnMenuItemClickListener{action();true}
                 }
