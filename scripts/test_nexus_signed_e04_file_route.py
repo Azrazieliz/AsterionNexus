@@ -9,7 +9,9 @@ view, auth, engine, results = (read("NexusSignedE04FileView"), read("NexusSigned
                                read("NexusAnimationSequence"), read("NexusIntegratedResults"))
 assert "else NexusSignedE04FileView(pin,project,::openSignedResult)" in activity
 assert "if(retainedPlans)NexusSignedAnimationTask(pin,project,::openSignedResult)" in activity
-assert "NexusDirectorResultOpen.Target(pin,project,plan).intent(this)" in activity
+assert "private fun openSignedResult(target:NexusDirectorResultOpen.Target)" in activity
+assert "startActivity(target.intent(this))" in activity
+assert "NexusDirectorResultOpen.capture(pin,key,retained)" in view
 assert "ActivityResultContracts.OpenDocument" in view and "exact.run(app,signal)" in view
 assert "OutlinedTextField" not in view and "NexusDirectorReview" not in auth
 assert 'put("method","nexusSignedTask")' in auth and "requireStudySelection" in auth

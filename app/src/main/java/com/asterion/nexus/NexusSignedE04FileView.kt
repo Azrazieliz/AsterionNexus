@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
  * starts Animation, creates an approval, or opens Advanced automatically. */
 @Composable
 internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project:String,
-                                    open:(NexusPrivateReviewSource.Binding,String,String)->Unit){
+                                    open:(NexusDirectorResultOpen.Target)->Unit){
     val app=LocalContext.current.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -23,7 +23,7 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
     val pending=remember(pin,project){AtomicReference<NexusSignedE04File.Ready?>(null)}
     var selected by remember(pin,project){mutableStateOf<NexusSignedE04File.Ready?>(null)}
     var busy by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
-    var saved by remember(pin,project){mutableStateOf<String?>(null)}
+    var saved by remember(pin,project){mutableStateOf<NexusDirectorResultOpen.Target?>(null)}
     var savedFrom by remember(pin,project){mutableStateOf<NexusSignedE04File.Ready?>(null)}
     var status by remember(pin,project){mutableStateOf("")}
     val running by rememberUpdatedState(busy)
@@ -75,9 +75,14 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
         scope.launch{
             try{
                 val plan=withContext(Dispatchers.IO){
-                    exact.run(app,signal){step->
+                    val key=exact.run(app,signal){step->
                         scope.launch{if(busy===signal&&!signal.isCanceled)status=step}
                     }
+                    signal.throwIfCanceled()
+                    val retained=NexusIntegratedResults.sequence(app,pin,key)
+                    check(retained.take.project==project)
+                    NexusIntegratedResults.verify(retained.file,retained.saved,signal)
+                    NexusDirectorResultOpen.capture(pin,key,retained)
                 }
                 signal.throwIfCanceled()
                 saved=plan;savedFrom=exact;status="Animation saved."
@@ -92,7 +97,7 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
     if(busy!=null)TextButton(onClick={busy?.cancel()}){Text("Stop")}
     if(status.isNotBlank())Text(status)
     saved?.let{result->
-        Button(onClick={open(pin,project,result)}){
+        Button(onClick={open(result)}){
             Text(if(savedFrom===selected)"Open saved animation" else "Open previous saved animation")
         }
     }

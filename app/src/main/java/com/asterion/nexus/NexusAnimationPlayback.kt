@@ -20,18 +20,19 @@ import kotlinx.coroutines.*
 @Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
         draft:NexusAnimationDraft.Saved?=null,repeatCut:NexusAnimationLoop.Artifact?=null,
         soundExpected:Boolean=false,expectedSaved:NexusIntegratedResults.Saved?=null,
+        expectedSelection:NexusDirectorResultOpen.Selection?=null,
         onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
     // Changing the selected cut can leave the plan unchanged. Dispose the old
     // audio session, decoder, observer, displayed frame and completion message
     // together, without auto-playing the newly selected source.
-    key(pin,plan,shot,draft?.receipt,repeatCut?.edit,repeatCut?.sha,expectedSaved){
-        BoundAnimationPlayback(pin,plan,shot,enabled,draft,repeatCut,soundExpected,expectedSaved,onVerifiedShot)
+    key(pin,plan,shot,draft?.receipt,repeatCut?.edit,repeatCut?.sha,expectedSaved,expectedSelection){
+        BoundAnimationPlayback(pin,plan,shot,enabled,draft,repeatCut,soundExpected,expectedSaved,expectedSelection,onVerifiedShot)
     }
 }
 
 @Composable private fun BoundAnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
         draft:NexusAnimationDraft.Saved?,repeatCut:NexusAnimationLoop.Artifact?,soundExpected:Boolean,
-        expectedSaved:NexusIntegratedResults.Saved?,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?){
+        expectedSaved:NexusIntegratedResults.Saved?,expectedSelection:NexusDirectorResultOpen.Selection?,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?){
     val app=LocalContext.current.applicationContext
     var playback by remember(plan){mutableIntStateOf(0)}
     var running by remember(plan){mutableStateOf(false)}
@@ -77,6 +78,7 @@ import kotlinx.coroutines.*
                     check(expectedSaved==null||result.saved==expectedSaved){
                         "This saved animation changed. Reopen it from Saved results."
                     }
+                    expectedSelection?.requireExact(result)
                     NexusIntegratedResults.verify(result.file,result.saved,signal)
                     result
                 }else{
