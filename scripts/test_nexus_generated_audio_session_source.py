@@ -22,4 +22,14 @@ provider = (src / "NexusGeneratedContentProvider.kt").read_text()
 assert 'NexusGeneratedAudioPlayback.selected(checkNotNull(context),uri)' in provider
 assert 'require(selected(uri)==(saved to file))' in provider
 assert 'bytes==saved.bytes&&NexusCorpusProtocol.hex(digest.digest())==saved.sha' in provider
-print("Retained audio session admits exact WAV; continues do not enter Library history")
+results = (src / "NexusExecutableResultsActivity.kt").read_text()
+opening = results.split("fun openRetained(", 1)[1].split("LaunchedEffect(filter", 1)[0]
+assert opening.index("require(current==file)") < opening.index("NexusGeneratedAudioPlayback.openUri(applicationContext,current)")
+assert 'NexusFileOpen.PlaybackItem(uri,resolved,title,uri.toString())' in opening
+assert 'NexusFileOpen.open(this@NexusExecutableResultsActivity,uri,mime,title)' in opening
+compare = (src / "NexusResultPreview.kt").read_text().split("fun NexusResultComparison(", 1)[1]
+assert compare.index("require(NexusResultReference.reopen(host,profile,token)==file)") < compare.index("NexusGeneratedAudioPlayback.openUri(host,file)")
+assert 'if(saved.mime=="audio/wav"&&saved.profile in setOf("E05","E06"))pin(context,saved)' in pin
+assert 'NexusIntegratedResults.uri(context,saved).buildUpon().appendQueryParameter(REVISION,identity).build()' in pin
+assert 'val expected=pin(context,result.first)' in pin
+print("Results and A/B audition carry the selected WAV identity; no continuation enters Library history")

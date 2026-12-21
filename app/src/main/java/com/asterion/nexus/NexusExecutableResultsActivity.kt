@@ -126,7 +126,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             val exact=NexusIntegratedResults.uri(applicationContext,file)
                             val (current,source)=NexusIntegratedResults.resolve(applicationContext,exact)
                             require(current==file)
-                            exact to NexusDirectorResultOpen.resolve(applicationContext,file,source)
+                            NexusGeneratedAudioPlayback.openUri(applicationContext,current) to
+                                NexusDirectorResultOpen.resolve(applicationContext,file,source)
                         }
                         if(!canOpenRetained())return@launch
                         if(director!=null){

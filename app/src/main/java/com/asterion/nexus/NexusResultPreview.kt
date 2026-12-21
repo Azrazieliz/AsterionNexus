@@ -363,7 +363,7 @@ internal fun NexusResultComparison(
                                 scope.launch{
                                     try{
                                         runInterruptible(Dispatchers.IO){require(NexusResultReference.reopen(host,profile,token)==file)}
-                                        NexusFileOpen.open(host,NexusIntegratedResults.uri(host,file),
+                                        NexusFileOpen.open(host,NexusGeneratedAudioPlayback.openUri(host,file),
                                             if(file.mime=="application/json")"text/plain" else file.mime,
                                             file.name+"."+file.file.substringAfterLast('.'))
                                     }catch(e:CancellationException){throw e}
