@@ -2845,7 +2845,7 @@ object StandaloneRuntime {
             if(!input.matchesRevision(nexusRatingSource(imageId)))return@commitOwnedResult null
             aiWorkflowCoordinator.applyImageWorkflow(imageId,combinedResponse,attempt){
                 input.matchesRevision(nexusRatingSource(imageId))
-            }?.also { refreshArtworkPreference(imageId) }
+            }
         } ?: return interruptedAutomationResult()
         if (!runCurrent()) return interruptedAutomationResult()
 
@@ -2980,6 +2980,18 @@ object StandaloneRuntime {
                 }
             }
         } ?: return interruptedAutomationResult()
+        if(state in setOf("complete","waiting_for_knowledge")&&input.sha256!=null&&runCurrent()){
+            // A completed organization may have moved the same verified
+            // original. A different target or digest is not a teaching input.
+            val published=nexusRatingSource(imageId)
+            val receiptUri=(organization["uri"] as? String)?.takeIf(String::isNotBlank)?:input.uri
+            if(published!=null&&published.uri==receiptUri&&
+                (receiptUri!=input.uri||input.matchesRevision(published))&&published.sha256==input.sha256&&
+                published.bytes==input.bytes&&published.account==input.account&&published.remoteId==input.remoteId&&
+                published.checksum==input.checksum){
+                refreshArtworkPreference(imageId,expected=published,stillCurrent=::runCurrent)
+            }
+        }
         val finalCanonicalIds = (workflow["canonical_tag_ids"] as? List<*>)
             ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
         val subjectCount = (subjectAnalysis["subject_count"] as? Number)?.toInt() ?: 0
@@ -6353,23 +6365,47 @@ object StandaloneRuntime {
 
     private val ratingEditLock = Any()
 
-    private fun refreshArtworkPreference(imageId: Int) = synchronized(ratingEditLock) {
-        val metadata = database.readableDatabase.rawQuery(
-            "SELECT metadata_json FROM fusion_image_profiles WHERE image_id=?",
-            arrayOf(imageId.toString()),
-        ).use { if (it.moveToFirst()) it.getString(0) else null }
-        val json = metadata?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-            ?: return@synchronized
-        if (!json.optBoolean("precision_overall_set", false) ||
-            json.optBoolean(ArtworkAutomaticEvidence.REAPPROVAL,false)) return@synchronized
-        val manual = json.optInt("precision_overall_score", -1)
-        val baseline = ArtworkPrecisionRatingPolicy.automaticScore(
-            json.optDouble("aesthetic_score", Double.NaN)) ?: return@synchronized
-        if (manual !in 0..100) return@synchronized
-        val features = resolutionStore.preferenceTagIds(imageId)
-        ArtworkPreferenceLearning(appContext.getSharedPreferences(
-            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE
-        )).revise(imageId, manual, baseline, features, artworkVisualFeatures(json))
+    private data class PreferenceEdit(val score:Int,val sourceReplaced:Boolean,val selected:NexusRatingSource?)
+
+    private fun refreshArtworkPreference(imageId:Int,edit:PreferenceEdit?=null,expected:NexusRatingSource?=null,
+                                         stillCurrent:()->Boolean={true}) = synchronized(ratingEditLock){
+        try {
+            // The committed manual score is independent of preference
+            // learning. Keep the profile, fingerprint, tags and current
+            // original in one readback epoch while updating the tiny model.
+            database.writableDatabase.transaction(exclusive=false){
+                val original=readNexusRatingSource(this,imageId)
+                val revision=ReviewProcessing.revision(imageId,original)
+                val learning by lazy { ArtworkPreferenceLearning(appContext.getSharedPreferences(
+                    "asterion_art_preference_precision_v2",Context.MODE_PRIVATE)) }
+                fun defer(){
+                    if(edit!=null)learning.retractSupersededEdit(imageId,edit.score,edit.sourceReplaced,revision)
+                }
+                if(edit?.score==-1){defer();return@transaction}
+                fun legacyCurrent()=stillCurrent()&&!Thread.currentThread().isInterrupted&&
+                    ownerArtworkAnalysisSelection(includeHeldPass=false)==CoreOwnerArtworkAnalysis.Selection.Unselected
+                if(!legacyCurrent()||revision==null||original==null||
+                    (expected!=null&&expected!=original)||(edit!=null&&edit.selected!=original)){
+                    defer();return@transaction
+                }
+                val record=rawQuery(ArtworkPreferenceTraining.REVIEWED_LABEL_SQL,arrayOf(imageId.toString())).use{row->
+                    if(row.moveToFirst()) row.getInt(0) to row.getString(1) else null
+                }
+                if(record==null){defer();return@transaction}
+                // Never alter a later manual score or contribution to it.
+                if(edit!=null&&record.first!=edit.score)return@transaction
+                val metadata=JSONObject(record.second.ifBlank{"{}"})
+                val label=ArtworkPreferenceTraining.label(metadata,record.first,reviewedOriginal=true)
+                if(label==null){defer();return@transaction}
+                val features=resolutionStore.preferenceTagIds(imageId)
+                if(!legacyCurrent()||readNexusRatingSource(this,imageId)!=original)return@transaction
+                ArtworkPreferenceTraining.teach(learning,imageId,label,revision,features,artworkVisualFeatures(metadata))
+            }
+        } catch(failure:Exception) {
+            // The original, manual score and new automation receipt are
+            // already retained even if this optional model update is deferred.
+            Log.w("AsterionFusionLearning","Personal artwork evidence could not be updated",failure)
+        }
     }
 
     /** 0 is a real rating. -1 clears the manual overall override. */
@@ -6428,6 +6464,7 @@ object StandaloneRuntime {
             json.put("precision_overall_updated_at_ms", System.currentTimeMillis())
             if (score >= 0) json.put("precision_overall_score", score)
             else json.remove("precision_overall_score")
+            val editedOriginal=if(score<0)null else try{readNexusRatingSource(db,imageId)}catch(_:Exception){null}
             db.beginTransaction()
             val ok = try {
                 if(sourceCheck!=null&&!sourceCheck())return@synchronized false
@@ -6446,15 +6483,7 @@ object StandaloneRuntime {
                 if (a && b) db.setTransactionSuccessful()
                 a && b
             } finally { db.endTransaction() }
-            if (ok) {
-                val features = resolutionStore.preferenceTagIds(imageId)
-                val base = ArtworkPrecisionRatingPolicy.automaticScore(
-                    json.optDouble("aesthetic_score", Double.NaN))
-                ArtworkPreferenceLearning(appContext.getSharedPreferences(
-                    "asterion_art_preference_precision_v2", Context.MODE_PRIVATE
-                )).revise(imageId, score, base, features,
-                    artworkVisualFeatures(json),reusePriorVisual=!previousSource)
-            }
+            if(ok)refreshArtworkPreference(imageId,edit=PreferenceEdit(score,previousSource,editedOriginal))
             ok
         }
     }

@@ -203,6 +203,65 @@ class RatingSourceTest(unittest.TestCase):
             self.db.execute("ROLLBACK TO binding")
             self.db.execute("RELEASE binding")
 
+    def test_preference_writes_require_current_reviewed_scope_not_just_a_rating_profile(self):
+        self.rating_revision()
+        self.db.executescript("""
+            UPDATE images SET modified_at_ms=41;
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER,
+                state TEXT,pipeline_complete INTEGER,needs_review INTEGER);
+            INSERT INTO fusion_automation_state VALUES (7,41,'complete',1,0);
+        """)
+        source = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/ArtworkPreferenceTraining.kt").read_text()
+        authority = re.search(r'const val AUTHORITY = "(.*?)"', SRC).group(1)
+        binding = re.search(r'const val VISUAL_BINDING = """(.*?)"""', SRC, re.S).group(1).replace("$AUTHORITY", authority)
+        sql = rating_sql(re.search(r'const val REVIEWED_LABEL_SQL="""(.*?)"""', source, re.S).group(1)).replace(
+            "${NexusArtworkCatalogStore.VISUAL_BINDING}", binding)
+        cloud = f"content://{authority}/document/approved"
+        saved = '{"precision_overall_set":true,"precision_overall_score":0,"aesthetic_score":5.2,"aesthetic_model_source":"asterion_art_technical_v1"}'
+        self.db.execute("UPDATE images SET uri=? WHERE image_id=7", (cloud,))
+        self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,0,?,?)", (saved,cloud))
+        sample = lambda: self.db.execute(sql, ("7",)).fetchone()
+        self.assertEqual(sample(), (0,saved))
+        self.db.execute("UPDATE fusion_automation_state SET state='waiting_for_knowledge'")
+        self.assertEqual(sample(), (0,saved))
+        for mutation in (
+                "UPDATE images SET modified_at_ms=42", "UPDATE images SET size_bytes=129",
+                "UPDATE fusion_image_fingerprints SET source_modified_ms=NULL",
+                "UPDATE fusion_image_fingerprints SET source_modified_ms=40",
+                "UPDATE fusion_image_fingerprints SET sha256='"+"x"*64+"'",
+                "UPDATE fusion_automation_state SET needs_review=1",
+                "UPDATE fusion_automation_state SET pipeline_complete=0",
+                "UPDATE fusion_automation_state SET state='review_pending'",
+                "UPDATE fusion_automation_state SET source_modified_at_ms=40",
+                "UPDATE fusion_image_profiles SET source_uri='content://provider/document/replaced'",
+                "UPDATE fusion_image_profiles SET rating=13.7",
+                "UPDATE nexus_artwork_catalog_accounts SET authorized=0",
+                "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                "UPDATE nexus_artwork_catalog_bindings SET remote_id=0",
+                "DELETE FROM nexus_artwork_catalog_bindings",
+                "INSERT INTO library_folders VALUES('root',0)"):
+            self.db.execute("SAVEPOINT reviewed_guard")
+            self.db.execute(mutation)
+            self.assertIsNone(sample(), mutation)
+            self.db.execute("ROLLBACK TO reviewed_guard")
+            self.db.execute("RELEASE reviewed_guard")
+        self.assertEqual(sample(), (0,saved))
+
+    def test_preference_training_can_only_consume_the_committed_reviewed_manual_revision(self):
+        writer = RUNTIME.split("private fun refreshArtworkPreference(", 1)[1].split("fun setArtworkRating(", 1)[0]
+        self.assertLess(writer.index("database.writableDatabase.transaction"), writer.index("REVIEWED_LABEL_SQL"))
+        self.assertLess(writer.index("REVIEWED_LABEL_SQL"), writer.index("ArtworkPreferenceTraining.teach("))
+        self.assertIn("ownerArtworkAnalysisSelection(includeHeldPass=false)==CoreOwnerArtworkAnalysis.Selection.Unselected", writer)
+        self.assertIn("if(!legacyCurrent()||readNexusRatingSource(this,imageId)!=original)", writer)
+        self.assertNotIn('automaticScore(', writer)
+        edit = RUNTIME.split("private fun setArtworkRatingChecked(", 1)[1].split("private fun updateRatingMetadata(", 1)[0]
+        self.assertLess(edit.index('db.endTransaction()'), edit.index('refreshArtworkPreference('))
+        self.assertNotIn(".revise(", edit)
+        workflow = RUNTIME.split('val sourceCleanupPending = organization["source_cleanup_pending"]',1)[1].split(
+            "val finalCanonicalIds",1)[0]
+        self.assertLess(workflow.index("markAutomationState("),
+                        workflow.index("refreshArtworkPreference(imageId,expected=published,stillCurrent=::runCurrent)"))
+
     def test_low_rating_review_proof_is_current_and_does_not_remove_manual_rows(self):
         self.rating_revision()
         self.db.executescript("""

@@ -101,6 +101,20 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
             .put("coefficients", JSONArray(state.coefficients.toList()))
             .toString()
 
+    /** A saved manual edit can retract its own now-invalid contribution
+     * even if another model is selected or current observations are absent.
+     * An unchanged historical sample is not deleted merely for being old. */
+    fun retractSupersededEdit(imageId:Int,newScore:Int,sourceReplaced:Boolean,currentRevision:String?)=synchronized(prefs){
+        require(imageId>0&&newScore in -1..100)
+        val old=prefs.getString("image_$imageId",null)?.let{runCatching{JSONObject(it)}.getOrNull()}
+            ?:return@synchronized
+        val revision=old.optString("sourceRevision").takeIf{it.isNotBlank()}
+        if(newScore<0||sourceReplaced||old.optInt("stars",-1)!=newScore||
+            (revision!=null&&currentRevision!=null&&revision!=currentRevision)){
+            revise(imageId,-1,null,emptyList(),reusePriorVisual=false)
+        }
+    }
+
     /**
      * Every image has exactly one retractable contribution: updating a rating,
      * clearing it or correcting its tags cannot double-count manual evidence.
@@ -113,8 +127,10 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
         features: Collection<String>,
         visualFeatures: List<Double> = emptyList(),
         reusePriorVisual:Boolean = true,
+        sourceRevision:String?=null,
     ) = synchronized(prefs) {
-        require(imageId > 0 && stars in -1..100)
+        require(imageId > 0 && stars in -1..100 &&
+            (sourceRevision==null||sourceRevision.matches(Regex("[a-f0-9]{64}"))))
         val key = "image_$imageId"
         val old = prefs.getString(key, null)?.let {
             runCatching { JSONObject(it) }.getOrNull()
@@ -142,13 +158,15 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
         val currentTags = features.filter(canonical::matches).distinct().sorted()
         val currentVisual = when {
             ArtworkVisualPreferenceModel.valid(visualFeatures) -> visualFeatures
-            reusePriorVisual && ArtworkVisualPreferenceModel.valid(oldVisual) -> oldVisual
+            reusePriorVisual&&sourceRevision!=null&&old?.optString("sourceRevision")==sourceRevision&&
+                baseline==oldBase&&ArtworkVisualPreferenceModel.valid(oldVisual)->oldVisual
             else -> emptyList()
         }
         val tagValid = validLabel && currentTags.isNotEmpty()
         val visualValid = validLabel && ArtworkVisualPreferenceModel.valid(currentVisual)
         if (old != null && validLabel && stars == oldManual && baseline == oldBase &&
-            oldTags == currentTags && oldVisual == currentVisual) return@synchronized
+            oldTags == currentTags && oldVisual == currentVisual&&
+            (sourceRevision==null||old.optString("sourceRevision")==sourceRevision)) return@synchronized
         if (old == null && !tagValid && !visualValid) return@synchronized
         if (tagValid) change(currentTags, 1, (stars - baseline!!).toDouble())
 
@@ -175,6 +193,7 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
                 .put("baseline", baseline)
                 .put("features", JSONArray(if (tagValid) currentTags else emptyList<String>()))
                 .put("visual", JSONArray(if (visualValid) currentVisual else emptyList<Double>()))
+                .apply{if(sourceRevision!=null)put("sourceRevision",sourceRevision)}
                 .toString())
         } else edit.remove(key)
         edit.putString(modelKey, visualModelJson(model))
