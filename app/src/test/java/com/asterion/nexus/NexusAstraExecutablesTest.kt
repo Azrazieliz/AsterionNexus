@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusAstraExecutablesTest {
+    @Test fun ordinaryInputsMatchEachNativeTaskAndExcludeInternalTaxonomy() {
+        val expected=listOf("1234","1234","234","12346","5","1","1234","1","123456")
+        expected.forEachIndexed { index, codes ->
+            assertEquals(codes.map { "K0$it" }.toSet(),NexusFirstUse.inputProfiles("E0${index+1}"))
+        }
+        assertTrue(runCatching { NexusFirstUse.inputProfiles("K07") }.isFailure)
+    }
+
     @Test fun firstUseCoversRealSpecialistsWithoutOfferingKnowledgeAsAnotherProducer() {
         val guides = NexusExecutableStream.roles.map(NexusFirstUse::guide)
         assertEquals(9, guides.map { it.inputs }.distinct().size)
