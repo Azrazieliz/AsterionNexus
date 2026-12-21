@@ -18,7 +18,7 @@ internal object NexusCreatorSuccession {
     fun enabled(state: JSONObject): Boolean {
         if (!state.has(FIELD)) return false
         require(state.getString("profile") == "E09" && state.get("follow") == true &&
-            state.getString(FIELD) == POLICY && state.has("maximumTrials"))
+            state.getString(FIELD) == POLICY && (state.has("maximumTrials") || state.has(NexusCreatorRoundLimit.FIELD)))
         return NexusImprovementCampaign.trialsRemaining(state) > 0
     }
 

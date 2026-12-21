@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * the exact monitored parent. Only the evaluator can release qualification.
  */
 internal object NexusImprovementCampaign {
-    internal const val MAX_TRIALS=8
+    internal const val MAX_TRIALS=NexusCreatorRoundLimit.LEGACY_MAX
     private val store=NexusIntegratedExecutables
     private val p=NexusCorpusProtocol
     private class Busy:IllegalStateException("An improvement action is running. Stop it or wait for the next checkpoint.")
@@ -171,12 +171,13 @@ internal object NexusImprovementCampaign {
         }
     }
     fun begin(c:Context,profile:String,follow:Boolean,settings:JSONObject,signal:CancellationSignal,
-              background:Boolean=false,preparationLimit:Long?=null,maximumTrials:Int=if(follow)2 else 1,
+              background:Boolean=false,preparationLimit:Long?=null,maximumTrials:Int?=if(follow)2 else 1,
               continueRetained:Boolean=false,measurements:NexusCampaignReceipt.Grant,advanceCreator:Boolean=false):String {
         require(!advanceCreator||profile=="E09"&&follow)
         require(measurements==NexusCampaignReceipt.offer(c)){"The phone's recovery allowance changed. Reopen this campaign."}
         require(!continueRetained||background&&profile in NexusRetainedTrainingIntake.supported)
-        require(if(follow)maximumTrials in 2..MAX_TRIALS else maximumTrials==1)
+        if(maximumTrials==null)require(advanceCreator&&profile=="E09"&&follow)
+        else require(if(follow)maximumTrials in 2..MAX_TRIALS else maximumTrials==1)
         preparationLimit?.let{NexusCreatorSpans.range(it)}
         var nextId=""
         val result=store.learningLease(c,profile){
@@ -192,10 +193,10 @@ internal object NexusImprovementCampaign {
                 val state=NexusCampaignTiming.newState(System.currentTimeMillis())
                     .put("profile",profile).put("id",UUID.randomUUID().toString())
                     .put("origin",origin).put("settings",p.copy(settings))
-                    .put("follow",follow).put("maximumTrials",maximumTrials).put("round",1)
                     .put("background",background)
                 measurements.bind(state)
                 if(advanceCreator)state.put(NexusCreatorSuccession.FIELD,NexusCreatorSuccession.POLICY)
+                NexusCreatorRoundLimit.bindNew(state,follow,maximumTrials,advanceCreator)
                 if(continueRetained)state.put("continueRetained",true)
                 if(preparationLimit!=null)state.put("preparationPeakBytes",preparationLimit)
                 nextId=state.getString("id")
@@ -266,13 +267,7 @@ internal object NexusImprovementCampaign {
     }
     fun ownsBackground(c:Context,profile:String,id:String):Boolean=backgroundId(c,profile)==id
 
-    internal fun trialsRemaining(row:JSONObject):Int{
-        val follow=row.getBoolean("follow")
-        val limit=if(row.has("maximumTrials"))row.getInt("maximumTrials")else if(follow)2 else 1
-        val round=row.getInt("round")
-        require((if(follow)limit in 2..MAX_TRIALS else limit==1)&&round in 1..limit)
-        return limit-round
-    }
+    internal fun trialsRemaining(row:JSONObject)=NexusCreatorRoundLimit.remaining(row)
 
     /** No display cache, claim or withdrawal: a busy or active campaign
      * must not turn a foreground-only personal lesson into a campaign. */
@@ -1025,9 +1020,10 @@ internal fun NexusImprovementCampaignUi(profile:String){
         if(follow&&profile=="E09"){
             Text("Continue from an accepted File Creator")
             Switch(checked=advanceCreator,onCheckedChange={advanceCreator=it})
-            Text("Allow the monitored successor to become the next learning parent within the same trial limit. Freeze a fresh workload with activation and Illustration controls before every acquisition. In Results require all seven proposals, production history and “Repeat the original controls too”. A partial review, changed control, regression or missing permission cannot start the next round.")
+            Text("Continue from an accepted Creator result until you end the campaign. Each new round still needs fresh approved lessons, an independent review and a replay of the original controls. A partial review, changed control, regression or missing permission cannot start it.")
         }
-        if(follow)OutlinedTextField(trials,{trials=it.take(2)},label={Text("Maximum trials including the first")},singleLine=true,
+        val continueReviewed=follow&&profile=="E09"&&advanceCreator
+        if(follow&&!continueReviewed)OutlinedTextField(trials,{trials=it.take(2)},label={Text("Maximum trials including the first")},singleLine=true,
             supportingText={Text("Choose 2–${NexusImprovementCampaign.MAX_TRIALS}. This never approves another teaching dataset or independent review.")})
         Switch(checked=background,onCheckedChange={background=it;if(!it)continueRetained=false})
         Text("Continue signed preparation, comparison and monitoring while charging. Nexus will never choose originals or act as your independent reviewer.")
@@ -1039,14 +1035,14 @@ internal fun NexusImprovementCampaignUi(profile:String){
         OutlinedTextField(prepMiB,{prepMiB=it.take(10)},label={Text("Optional edition preparation limit (MiB)")},
             supportingText={Text("Authorize this campaign to estimate and prepare one candidate at a time within this storage limit. Learned bytes, the current edition and Writing are checked again before use. Leave blank for standard preparation.")})
         val prepLimit=NexusCreatorSpans.fromMiB(prepMiB)
-        val trialLimit=if(follow)trials.toIntOrNull()?.takeIf{it in 2..NexusImprovementCampaign.MAX_TRIALS}else 1
-        Button(enabled=(prepMiB.isBlank()||prepLimit!=null)&&trialLimit!=null&&recovery!=null,onClick={
+        val trialLimit=if(continueReviewed)null else if(follow)trials.toIntOrNull()?.takeIf{it in 2..NexusImprovementCampaign.MAX_TRIALS}else 1
+        Button(enabled=(prepMiB.isBlank()||prepLimit!=null)&&(continueReviewed||trialLimit!=null)&&recovery!=null,onClick={
             val options=NexusLearningExperiment.campaignSettings(profile)
             val retry=follow
             val unattended=background
             val resumeApproved=unattended&&continueRetained
             val succession=advanceCreator&&retry&&profile=="E09"
-            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved,checkNotNull(recovery),succession)}
+            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,trialLimit,resumeApproved,checkNotNull(recovery),succession)}
         }){Text("Approve optional improvement")}
     }
     if(message.isNotEmpty()&&message!=current?.message)Text(message)
