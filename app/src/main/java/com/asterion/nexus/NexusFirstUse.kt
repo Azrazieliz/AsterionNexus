@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.CancellationSignal
 import androidx.compose.foundation.layout.*
