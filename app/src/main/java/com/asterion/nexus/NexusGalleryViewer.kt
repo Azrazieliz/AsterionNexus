@@ -99,6 +99,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 
 import kotlin.math.min
 import kotlin.math.max
@@ -114,6 +115,18 @@ internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,
  * address stays in the admitting directory; never open by the witness. */
 internal fun galleryWitness(value:String):String=
     if(value.length<=512)value else "gallery-revision:"+NexusOriginalStore.sourceKey(value)
+
+private data class NexusGalleryFocusLink(val witness:String,
+    val read:()->NexusGalleryFocus.Anchor?,val write:(NexusGalleryFocus.Anchor?)->Unit)
+
+private val galleryFocusSaver=Saver<NexusGalleryFocus.Anchor?,Bundle>(
+    save={anchor->anchor?.let{value->Bundle().apply{
+        putString("w",value.witness());putFloat("zoom",value.zoom())
+        putFloat("x",value.x());putFloat("y",value.y())
+    }}},
+    restore={state->NexusGalleryFocus.Anchor(state.getString("w").orEmpty(),
+        state.getFloat("zoom"),state.getFloat("x"),state.getFloat("y")).takeIf{it.valid()}}
+)
 
 private fun LazyListLayoutInfo.priority(entry:LazyListItemInfo,tapped:String?)=
     NexusReaderPagePolicy.galleryPriority(entry.key==tapped,entry.offset,entry.size,
@@ -134,6 +147,10 @@ internal fun NexusGalleryDialog(
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
     var chrome by rememberSaveable { mutableStateOf(false) }
     var mode by rememberSaveable { mutableStateOf("Pages") }
+    // Keep visual state above asynchronous re-pagination and both lazy layouts.
+    var retainedFocus by rememberSaveable(initialKey,stateSaver=galleryFocusSaver){
+        mutableStateOf<NexusGalleryFocus.Anchor?>(null)
+    }
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
     var scrolling by remember { mutableStateOf(false) }
@@ -192,6 +209,21 @@ internal fun NexusGalleryDialog(
     fun admitted(slot:NexusGalleryItem)=if(checkReceipt==null)slot else current?.takeIf{it.key==slot.key}
     fun witness(item:NexusGalleryItem)=if(checkReceipt==null)galleryWitness(item.uri.toString())
         else NexusOriginalStore.sourceKey(item.uri.toString())
+    val focusKey=remember(current?.key,current?.uri,current?.geometryKey){
+        current?.let{row->NexusOriginalStore.sourceKey(
+            org.json.JSONArray().put(row.key).put(row.uri.toString()).put(row.geometryKey).toString())}
+    }
+    val latestFocusKey by rememberUpdatedState(focusKey)
+    LaunchedEffect(focusKey){
+        if(focusKey!=null&&latestFocusKey==focusKey&&retainedFocus?.witness()!=focusKey)retainedFocus=null
+    }
+    val retainedLink=remember(focusKey,current){
+        val slot=current
+        if(focusKey==null||slot==null)null else NexusGalleryFocusLink(focusKey,
+            read={retainedFocus?.takeIf{it.witness()==focusKey&&selectedKey==slot.key&&sameSlot(latestTarget,slot)}},
+            write={anchor->if(selectedKey==slot.key&&latestFocusKey==focusKey&&sameSlot(latestTarget,slot))retainedFocus=anchor})
+    }
+    fun focusLink(slot:NexusGalleryItem)=retainedLink.takeIf{sameSlot(current,slot)}
     fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
         if(scrolling||selectedKey!=item.key||current==null||current.key!=item.key||current.uri!=item.uri)return
         selectedKey=item.key;metadataKey=item.key;metadataUri=witness(item)
@@ -279,8 +311,8 @@ internal fun NexusGalleryDialog(
                         // mode change), without reopening the current decode
                         // merely because it just published its own pin.
                         val source=remember(item.key,item.uri){cloudOriginalFor(item)?:item.uri}
-                        NexusImageSurface(item.copy(uri=source),Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
-                            feedbackVisible=feedbackVisible,onCloudOriginal=cloudHandoff(item),
+                        NexusFocusedImageSurface(item.copy(uri=source),Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
+                            feedbackVisible=feedbackVisible,onCloudOriginal=cloudHandoff(item),retainedFocus=focusLink(item),
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onPageTap={fraction->
                                 if(metadataKey!=null)metadataKey=null
@@ -388,8 +420,8 @@ internal fun NexusGalleryDialog(
                                 info.viewportStartOffset,info.viewportEndOffset)
                         }}
                         val source=remember(item.key,item.uri){cloudOriginalFor(item)?:item.uri}
-                        NexusImageSurface(item.copy(uri=source),dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
-                            onCloudOriginal=cloudHandoff(item),
+                        NexusFocusedImageSurface(item.copy(uri=source),dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
+                            onCloudOriginal=cloudHandoff(item),retainedFocus=focusLink(item),
                             visibleSlice=if(item.key==target.key)visible else NexusImageRegion.hidden,
                             onTap=select,
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
@@ -677,10 +709,19 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,
 @Composable
 internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean=true,
                               visibleSlice:NexusImageRegion.Slice?=null,onCloudOriginal:((Uri)->Unit)?=null){
+    NexusFocusedImageSurface(item,modifier,preview,onTap,onZoom,onLongPress,onPageTap,
+        feedbackVisible,visibleSlice,onCloudOriginal,null)
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun NexusFocusedImageSurface(item:NexusGalleryItem,modifier:Modifier,preview:Bitmap?,onTap:()->Unit,
+    onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean,
+    visibleSlice:NexusImageRegion.Slice?=null,onCloudOriginal:((Uri)->Unit)?,retainedFocus:NexusGalleryFocusLink?){
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
         val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
         NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap,
-            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice,onCloudOriginal)
+            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice,onCloudOriginal,retainedFocus)
     }
 }
 
@@ -688,7 +729,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
 @Composable
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
     preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,
-    feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?,onCloudOriginal:((Uri)->Unit)?){
+    feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?,onCloudOriginal:((Uri)->Unit)?,
+    retainedFocus:NexusGalleryFocusLink?){
     val context=LocalContext.current.applicationContext
     var reload by remember(item.key,item.uri){mutableIntStateOf(0)}
     var recovery by remember(item.key,item.uri){mutableStateOf(false)}
@@ -744,9 +786,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val moving=drawable as? AnimatedImageDrawable
     val bitmap=(drawable as? BitmapDrawable)?.bitmap
     val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)
-    var scale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
-    var pan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
-    LaunchedEffect(scale>1.01f){onZoom(scale>1.01f)}
+    var localScale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
+    var localPan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
     DisposableEffect(item.key){onDispose{onZoom(false)}}
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center){
         val width=constraints.maxWidth.toFloat()
@@ -756,16 +797,40 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val fit=min(width.coerceAtLeast(1f)/intrinsicW,height.coerceAtLeast(1f)/intrinsicH)
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
+        val maxZoom=max(6f,1f/fit)
+        // Do not infer the original's coordinate system from a thumbnail.
+        val focusFrame=if(decoded==null||visibleSlice?.matches(width,height)==false)null else {
+            val x=visibleSlice?.takeIf{it.horizontal}
+            val y=visibleSlice?.takeUnless{it.horizontal}
+            NexusGalleryFocus.Frame(fittedW,fittedH,x?.pixels?.toFloat()?:width,y?.pixels?.toFloat()?:height,
+                x?.centerShift?:0f,y?.centerShift?:0f)
+        }
+        fun currentTransform():NexusImageTransform.Value{
+            val focus=retainedFocus
+            val restored=if(focus!=null&&focusFrame!=null)
+                NexusGalleryFocus.restore(focus.read(),focus.witness,focusFrame,maxZoom) else null
+            return if(restored!=null)NexusImageTransform.Value(restored.zoom(),restored.x(),restored.y())
+                else NexusImageTransform.Value(localScale,localPan.x,localPan.y)
+        }
+        val position=currentTransform()
+        val scale=position.scale
+        val pan=Offset(position.x,position.y)
+        val currentScale by rememberUpdatedState(newValue={currentTransform().scale})
+        LaunchedEffect(scale>1.01f){onZoom(scale>1.01f)}
         LaunchedEffect(viewport,intrinsicW,intrinsicH,visibleSlice){
-            val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
-                1f,0f,0f,width/2,height/2,width,height,fittedW,fittedH,max(6f,1f/fit),visibleSlice)
-            scale=next.scale;pan=Offset(next.x,next.y)
+            val next=NexusImageTransform.apply(NexusImageTransform.Value(localScale,localPan.x,localPan.y),
+                1f,0f,0f,width/2,height/2,width,height,fittedW,fittedH,maxZoom,visibleSlice)
+            localScale=next.scale;localPan=Offset(next.x,next.y)
         }
         val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset,anchor:Offset->
-            val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
-                zoom,delta.x,delta.y,anchor.x,anchor.y,width,height,fittedW,fittedH,max(6f,1f/fit),visibleSlice)
-            scale=next.scale
-            pan=Offset(next.x,next.y)
+            val previous=currentTransform()
+            val next=NexusImageTransform.apply(previous,
+                zoom,delta.x,delta.y,anchor.x,anchor.y,width,height,fittedW,fittedH,maxZoom,visibleSlice)
+            if(next!=previous){
+                localScale=next.scale;localPan=Offset(next.x,next.y)
+                if(retainedFocus!=null&&focusFrame!=null)
+                    retainedFocus.write(NexusGalleryFocus.capture(retainedFocus.witness,focusFrame,next.scale,next.x,next.y))
+            }
         })
         val latestTap by rememberUpdatedState(onTap)
         val latestPageTap by rememberUpdatedState(onPageTap)
@@ -782,7 +847,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                         val pressed=event.changes.count{it.pressed}
                         val deltaFromDown=event.changes.firstOrNull{it.id==down.id}
                             ?.let{it.position-down.position}?:Offset.Zero
-                        if(contact.ownsMotion(pressed,scale,deltaFromDown.x,deltaFromDown.y)){
+                        if(contact.ownsMotion(pressed,currentScale(),deltaFromDown.x,deltaFromDown.y)){
                             if(pressed>=1){
                                 val zoom=if(pressed>=2)event.calculateZoom() else 1f
                                 val delta=event.calculatePan()
@@ -798,11 +863,12 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             }
             .pointerInput(item.key){detectTapGestures(onTap={point->
                 val pageTap=latestPageTap
-                if(scale<=1.01f&&pageTap!=null)pageTap(point.x/size.width.coerceAtLeast(1)) else latestTap()
+                if(currentScale()<=1.01f&&pageTap!=null)pageTap(point.x/size.width.coerceAtLeast(1)) else latestTap()
             },
                 onLongPress=if(onLongPress!=null){{latestLongPress?.invoke()}}else null,
                 onDoubleTap={anchor->
-                applyTransform(if(scale>1.01f)1f/scale else readingZoom/scale,Offset.Zero,anchor)
+                val zoom=currentScale()
+                applyTransform(if(zoom>1.01f)1f/zoom else readingZoom/zoom,Offset.Zero,anchor)
             })}
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
         when{
