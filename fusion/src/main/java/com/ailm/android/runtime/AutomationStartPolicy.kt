@@ -49,6 +49,13 @@ internal object AutomationStartPolicy {
         "no_work", "completed", "completed_with_errors", "more_pending", "review_pending",
     )
 
+    /** Between jobs there is no selection to resume. Never replay a completed
+     * force-all/failed-only cursor when the owner turns discovery back on. */
+    fun betweenPasses(status: String?): Boolean = status == "idle" || status in discoveryAfterPass
+
+    fun allowsDisplayedPause(status: String?): Boolean =
+        betweenPasses(status) || status in setOf("queued", "running", "blocked", "failed", "interrupted")
+
     /** Explicit in-app Resume can reopen these exact saved passes. This
      * is not a background eligibility rule, notably for owner Stop. */
     fun allowsDisplayedResume(status: String?): Boolean =
@@ -61,8 +68,8 @@ internal object AutomationStartPolicy {
 
     /** Stop from a still-displayed notification also stops the next daily
      * pass if this exact generation finished while the tap was dispatched. */
-    fun allowsDisplayedStop(status: String): Boolean =
-        status == "pausing" || retainsExistingPage(status) || status in discoveryAfterPass
+    fun allowsDisplayedStop(status: String?): Boolean =
+        betweenPasses(status) || status == "pausing" || (status != null && retainsExistingPage(status))
 
     /** Old epoch-zero work can bootstrap only a proven pristine pass whose
      * request agrees with both retained scope flags. Defaults are not proof. */

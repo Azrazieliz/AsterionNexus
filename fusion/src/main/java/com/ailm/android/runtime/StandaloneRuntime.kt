@@ -148,6 +148,7 @@ object StandaloneRuntime {
     private const val AUTOMATION_LAST_TIMED_IMAGE = "last_timed_image_id"
     private const val AUTOMATION_UPDATED_AT_KEY = "updated_at_ms"
     private const val AUTOMATION_PAUSE_REQUESTED_KEY = "pause_requested"
+    private const val AUTOMATION_DISCOVERY_HELD = "held_between_passes_v1"
     private const val AUTOMATION_LEGACY_REVIEW_REPAIR_V1_KEY = "legacy_review_repair_v1_done"
     private const val AUTOMATION_CURSOR_ORDER_KEY = "cursor_imported_order"
     private const val AUTOMATION_CURSOR_IMAGE_KEY = "cursor_image_id"
@@ -171,7 +172,8 @@ object StandaloneRuntime {
                 val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
                 AutomationRunController.State(prefs.getLong(AUTOMATION_GENERATION_KEY, 0L),
                     prefs.getString(AUTOMATION_STATUS_KEY, "idle").orEmpty(),
-                    prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false))
+                    prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false),
+                    prefs.getBoolean(AUTOMATION_DISCOVERY_HELD, false))
             },
             write = { state ->
                 check(automationControlEditor(state).commit()) {
@@ -4588,7 +4590,10 @@ object StandaloneRuntime {
             .remove(AUTOMATION_SOURCE_WAKE_STREAK_KEY)
             .remove(AUTOMATION_MODEL_WAIT_KEY)
             .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
-            .putString(AUTOMATION_MESSAGE_KEY, message ?: when (state.status) {
+            .putBoolean(AUTOMATION_DISCOVERY_HELD, state.heldBetweenPasses)
+            .putString(AUTOMATION_MESSAGE_KEY, message ?: if (state.heldBetweenPasses)
+                "Automatic discovery is off. Resume to check new or changed originals."
+                else when (state.status) {
                 "paused" -> "Paused; current image checkpoint retained."
                 "stopped" -> "Stopped by user; current image checkpoint retained."
                 else -> "Automation queued."
@@ -4702,6 +4707,7 @@ object StandaloneRuntime {
         fun string(key: String) = snapshot[key] as? String ?: ""
         return mapOf(
             "automation_generation" to long(AUTOMATION_GENERATION_KEY),
+            "automation_held_between_passes" to (snapshot[AUTOMATION_DISCOVERY_HELD] == true),
             "automation_status" to string(AUTOMATION_STATUS_KEY).ifBlank { "idle" },
             "automation_total" to integer(AUTOMATION_TOTAL_KEY),
             "automation_processed" to integer(AUTOMATION_PROCESSED_KEY),

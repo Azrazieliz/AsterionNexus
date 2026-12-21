@@ -4760,10 +4760,10 @@ private fun AiAutomationScreen(
                             else -> "Start analysis"
                         })
                     }
-                    if (status == "running" && generation != null) {
+                    if (AutomationStartPolicy.allowsDisplayedPause(status) && generation != null) {
                         TextButton(onClick = { onPauseAutomation(generation) }) { Text("Pause") }
                     }
-                    if ((active || paused) && generation != null) {
+                    if (AutomationStartPolicy.allowsDisplayedStop(status) && generation != null) {
                         TextButton(onClick = { onStopAutomation(generation) }) { Text("Stop") }
                     }
                 }

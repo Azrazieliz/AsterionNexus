@@ -94,7 +94,12 @@ internal object AutomationAdmission {
             if (state != "paused") StandaloneRuntime.holdUnverifiedAutomationScope(expected)
             return@withAutomationAdmission Outcome.DISABLED
         }
-        if (displayedResumeStatus != null) check(exact) {
+        // Only a positively recorded hold taken between passes may restart
+        // ordinary discovery without an exact saved worker selection.
+        val resumeDiscovery = state in setOf("paused", "stopped") &&
+            previous["automation_held_between_passes"] == true &&
+            !automatic && !forceAll && !failedOnly && !restart
+        if (displayedResumeStatus != null && !resumeDiscovery) check(exact) {
             "The saved Core selection is incomplete. No new pass was started."
         }
         // A missing Android job is not a new Library pass. Recreating the
@@ -104,14 +109,16 @@ internal object AutomationAdmission {
             if (active) return@withAutomationAdmission Outcome.ACTIVE
             return@withAutomationAdmission restoreLostWorker(app, expected, previous, saved)
         }
-        val policy = if (automatic) {
+        val policy = if (resumeDiscovery) {
+            AutomationStartPolicy.BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)
+        } else if (automatic) {
             AutomationStartPolicy.backgroundPlan(state, StandaloneRuntime.automationPauseRequested(), saved)
                 ?: return@withAutomationAdmission Outcome.DISABLED
         } else {
             val plan = AutomationStartPolicy.resumePlan(state, saved, forceAll, resume, restart, failedOnly)
             AutomationStartPolicy.BackgroundPlan(!plan.resume || plan.retryPending, plan.forceAll, plan.failedOnly)
         }
-        if (displayedResumeStatus != null) check(!policy.resetCheckpoint) {
+        if (displayedResumeStatus != null && !resumeDiscovery) check(!policy.resetCheckpoint) {
             "The saved Core selection cannot be resumed."
         }
         if (!policy.resetCheckpoint) check(exact) {

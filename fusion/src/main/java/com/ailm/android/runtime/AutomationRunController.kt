@@ -10,7 +10,8 @@ internal class AutomationRunController(
     private val read: () -> State,
     private val write: (State) -> Unit,
 ) {
-    data class State(val generation: Long, val status: String, val paused: Boolean) {
+    data class State(val generation: Long, val status: String, val paused: Boolean,
+                     val heldBetweenPasses: Boolean = false) {
         fun isCurrent(expected: Long): Boolean =
             generation == expected && !paused && status !in setOf("paused", "pausing", "stopped")
     }
@@ -47,14 +48,15 @@ internal class AutomationRunController(
     fun interruptDisplayed(expected: Long, paused: Boolean): State? = synchronized(lock) {
         val old = read()
         if (old.generation != expected) return null
-        val allowed = if (paused) old.status in setOf("queued", "running")
+        val allowed = if (paused) AutomationStartPolicy.allowsDisplayedPause(old.status)
             else AutomationStartPolicy.allowsDisplayedStop(old.status)
         if (!allowed) return null
         interrupt(old, paused)
     }
 
     private fun interrupt(old: State, paused: Boolean): State {
-        val next = State(Math.addExact(old.generation, 1L), if (paused) "paused" else "stopped", paused)
+        val next = State(Math.addExact(old.generation, 1L), if (paused) "paused" else "stopped", paused,
+            old.heldBetweenPasses || AutomationStartPolicy.betweenPasses(old.status))
         write(next)
         return next
     }

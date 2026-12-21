@@ -234,15 +234,13 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                             "Catalogue reconciliation pending" else "Processing interrupted"
                         else->"Automatic organisation"
                     },style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Medium)
-                    if(total>0)Text("$processed of $total attempted",style=MaterialTheme.typography.bodySmall,
+                    if(total>0)Text(if(processed in 0..total) "$processed of $total attempted · ${total-processed} remaining in this pass"
+                        else "Checking pass counts",style=MaterialTheme.typography.bodySmall,
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box{
                     TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                        if(running&&generation!=null)DropdownMenuItem(text={Text("Stop processing")},onClick={
-                            menu=false;stopConfirmGeneration=generation
-                        })
                         if(!running&&!paused&&(failed>0||deferred>0))
                             DropdownMenuItem(text={Text("Retry failed or unavailable files")},onClick={menu=false;start(true)})
                         DropdownMenuItem(text={Text("Artwork folders")},onClick={menu=false;onRoute("Core:FolderBrowser")})
@@ -265,11 +263,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 style=MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
                 if(restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
-                else if(running)Button(onClick={generation?.let{vm.pauseLibraryAutomation(context,it)}},
-                    enabled=status!="pausing"&&generation!=null){Text("Pause")}
                 else if(status==null || (paused&&generation==null))
                     TextButton(onClick={vm.refreshAutomationHeartbeat()}){Text("Refresh status")}
-                else Button(onClick={
+                else if(!running)Button(onClick={
                     if(paused&&generation!=null) {
                         if(status=="paused")vm.resumeDisplayedLibraryAutomation(context,generation,status)
                         else resumeConfirm=generation to status
@@ -277,6 +273,14 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 }){Text(if(paused)"Resume" else "Start")}
                 TextButton(onClick={onRoute("Review")}){
                     Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
+                }
+            }
+            if(generation!=null && (AutomationStartPolicy.allowsDisplayedPause(status) || AutomationStartPolicy.allowsDisplayedStop(status))){
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(AutomationStartPolicy.allowsDisplayedPause(status))
+                        OutlinedButton(onClick={vm.pauseLibraryAutomation(context,generation)}){Text("Pause")}
+                    if(AutomationStartPolicy.allowsDisplayedStop(status))
+                        OutlinedButton(onClick={stopConfirmGeneration=generation}){Text("Stop")}
                 }
             }
             if(AutomationSourcePolicy.ownerRetryAvailable(info)&&!restoreWorker&&generation!=null&&observedUpdate!=null){
@@ -354,7 +358,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     }
     resumeConfirm?.let{(expected,heldStatus)->
         AlertDialog(onDismissRequest={resumeConfirm=null},title={Text("Resume saved processing?")},
-            text={Text(if(heldStatus=="stopped")
+            text={Text(if(info["automation_held_between_passes"]==true)
+                "Turn automatic discovery back on for new or changed originals?"
+                else if(heldStatus=="stopped")
                 "Processing was stopped. Resume the same artwork selection from its saved progress?"
                 else "Resume the same artwork selection from its saved progress?")},
             confirmButton={TextButton(onClick={
