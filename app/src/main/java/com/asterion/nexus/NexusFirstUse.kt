@@ -339,7 +339,7 @@ internal fun NexusFirstUsePanel(
                     verify(directTarget, simpleTask = true)
                 }
             }
-        ) { Text(if(profile=="E09")"Choose Knowledge type" else "Choose Knowledge") }
+        ) { Text(if(browseCreator)"Review first Creator files" else "Choose Knowledge") }
         if (observed!=null&&!canOpen&&!browseCreator&&active==null)TextButton(onClick={
             activity.startActivity(Intent(activity,NexusExecutablePackActivity::class.java))
         },enabled=free){Text("Open approved executable packs")}

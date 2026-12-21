@@ -75,7 +75,7 @@ internal object NexusRasterSurvey {
     }
 
     fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false,
-                beforeRetain:((File)->Unit)?=null):File{
+                expectedOriginalSha:String?=null,beforeRetain:((File)->Unit)?=null):File{
         require(!review||beforeRetain==null)
         val dir=root(c,review)
         val tmp=File.createTempFile("capture-",".partial",dir)
@@ -109,6 +109,7 @@ internal object NexusRasterSurvey {
                 p.hex(digest.digest())
             }
             signal.throwIfCanceled()
+            require(expectedOriginalSha==null||key==expectedOriginalSha){"An approved Creator original changed."}
             beforeRetain?.invoke(tmp)
             signal.throwIfCanceled()
             val target=File(dir,"$key.source")

@@ -65,7 +65,14 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         val project = intent.getStringExtra("project")
         val simpleTask = !measured && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
         if (requested == null) {
-            setContent { NexusSkin { NexusKnowledgeChoices(this, project, incoming, simpleTask) { finish() } } }
+            setContent { NexusSkin {
+                var studies by rememberSaveable { mutableStateOf(false) }
+                if(simpleTask&&incoming!=null&&!studies){
+                    NexusSignedCreatorScreen(this,incoming,project.orEmpty(),openStudies={studies=true})
+                }else NexusKnowledgeChoices(this,project,incoming,simpleTask){
+                    if(studies)studies=false else finish()
+                }
+            } }
             return
         }
         val type = requested

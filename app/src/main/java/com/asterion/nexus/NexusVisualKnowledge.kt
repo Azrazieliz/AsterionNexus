@@ -656,7 +656,8 @@ internal object NexusVisualKnowledge {
      * projection and K03 study source lowering in production and review.
      * No independent target passes through this function. */
     internal fun surveyInputs(c:Context,pin:NexusPrivateReviewSource.Binding,type:String,originals:JSONArray,bank:JSONArray,
-                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,progress:(String)->Unit){
+                              uris:List<Uri>,signal:CancellationSignal,review:Boolean,signedDigests:List<String>?=null,progress:(String)->Unit){
+        require(signedDigests==null||signedDigests.size==uris.size)
         require(pin.profile=="E09"&&pin.kind=="integrated"&&type in setOf("K01","K02","K03","K04"))
         if(review)require(type=="K03"&&originals.length()==0&&bank.length()==0&&uris.size>=3)
         val first=bank.length()
@@ -669,7 +670,7 @@ internal object NexusVisualKnowledge {
             for((i,uri) in uris.withIndex()){
                 NexusPhoneBudget.ready(c,signal)
                 progress("Preserving original ${i+1} of ${uris.size}")
-                val file=NexusRasterSurvey.capture(c,uri,signal,review=review)
+                val file=NexusRasterSurvey.capture(c,uri,signal,review=review,expectedOriginalSha=signedDigests?.get(i))
                 require(known.add(file.nameWithoutExtension)){"Repeated original at position ${i+1}"}
                 val survey=NexusRasterSurvey.collect(c,file,session,pin.revision,signal,type=="K01",review){step->
                     progress("Original ${i+1} of ${uris.size} · $step")
@@ -696,7 +697,8 @@ internal object NexusVisualKnowledge {
     private fun originalMotion(c:Context,creator:NexusPrivateReviewSource.Binding,admission:NexusNativeTaskOptions.Admission,
                                launch:NexusPrivateReviewSource.Binding,project:String?,brief:String,uris:List<Uri>,
                                prior:JSONObject?,studyBase:NexusPrivateReviewSource.Binding?,previous:JSONObject?,model:JSONObject?,
-                               fps:Int,motion:NexusMotionAreas?,signal:CancellationSignal,progress:(String)->Unit):JSONObject {
+                               fps:Int,motion:NexusMotionAreas?,signal:CancellationSignal,signedCreator:NexusSignedCreatorTask.Authority?,
+                               progress:(String)->Unit):JSONObject {
         val history=previous?.getJSONArray("originals")
         val oldEvaluation=previous?.getJSONObject("evaluation")?.getJSONObject("motion")
         if(history!=null){
@@ -717,6 +719,7 @@ internal object NexusVisualKnowledge {
                 // Both the low-memory preview and the full exact frame use
                 // the same already-authorized staged Library original.
                 studyOriginal(c,uri,signal,false){file,hash->
+                    signedCreator?.let{require(hash==it.task.originals[i].sha){"An approved Motion frame changed."}}
                     val frame=sample(file,hash,signal,false,false,null,null,c)
                     if(history!=null&&i<history.length())
                         require(history.getJSONObject(i).getString("sha256")==hash){"The earlier original frame order changed."}
@@ -755,12 +758,31 @@ internal object NexusVisualKnowledge {
         if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
         progress("Signing and reopening the native Motion study")
         return files.materialize(c,creator,JsonObject(candidate),raw,signal,JSONArray(),
-            NexusIntegratedResults.Delivery(creator,project),studyBase=studyBase)
+            NexusIntegratedResults.Delivery(creator,project),studyBase=studyBase,signedCreator=signedCreator)
+    }
+
+    internal fun createSignedCreator(c:Context,authority:NexusSignedCreatorTask.Authority,originals:List<Uri>,
+                                    signal:CancellationSignal,progress:(String)->Unit):JSONObject{
+        val task=authority.task
+        require(originals.size==task.originals.size&&originals.all{it.scheme=="file"})
+        authority.verify(c,signal)
+        return create(c,task.derivative,task.instruction,originals,null,emptyList(),signal,task.fps,task.artist,
+            emptyList(),emptyList(),task.receiver,task.project,signedCreator=authority,progress={step->
+                authority.live(c,signal)
+                progress(step)
+            })
     }
 
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
-               motion:NexusMotionAreas?=null,progress:(String)->Unit):JSONObject{
+               motion:NexusMotionAreas?=null,signedCreator:NexusSignedCreatorTask.Authority?=null,
+               progress:(String)->Unit):JSONObject{
+        if(signedCreator!=null){
+            val exact=signedCreator.task
+            require(reviewed==null&&motion==null&&prior==null&&documents.isEmpty()&&shapes.isEmpty()&&reuse.isEmpty()&&
+                producer==exact.receiver&&project.orEmpty()==exact.project&&type==exact.derivative&&
+                brief==exact.instruction&&artist==exact.artist&&fps==exact.fps&&uris.size==exact.originals.size)
+        }
         require(motion==null||type=="K06"&&prior==null&&reviewed==null){"Choose regions only when starting an independent Motion study"}
         NexusKnowledgeIntake.problem(type, brief, prior, uris.size, documents.size, shapes.size, reuse.size, artist, fps)
             ?.let { throw IllegalArgumentException(it) }
@@ -782,7 +804,7 @@ internal object NexusVisualKnowledge {
         if(type=="K06"&&(previous==null||previous.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)){
             require(reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty())
             return originalMotion(c,creator.binding,creator.admission,producer,project,brief,uris,prior,studyBase,
-                previous,predecessor?.rule,fps,motion,signal,progress)
+                previous,predecessor?.rule,fps,motion,signal,signedCreator,progress)
         }
         val rebind=previous!=null&&reuse.isNotEmpty()
         if(rebind){
@@ -811,9 +833,19 @@ internal object NexusVisualKnowledge {
             if(previous!=null)require(originals.getJSONObject(1).getString("attribution")==artist.trim()){"Cannot change the attributed artist"}
             val target=prior?.getString("namespace")?:UUID.randomUUID().toString()
             return NexusArtistOriginals.withSources(c,creator.binding,target,artist.trim(),prior,previous,uris,signal,progress){sources->
+                val retained=sources.originals()
+                signedCreator?.let{signed->
+                    require(retained.length()==signed.task.originals.size)
+                    signed.task.originals.forEachIndexed{i,pin->
+                        val actual=retained.getJSONObject(i)
+                        require(actual.getString("sha256")==pin.sha&&actual.getLong("bytes")==pin.bytes&&actual.getInt("sourceOrdinal")==i){
+                            "An approved recording changed or its pair order was replaced."
+                        }
+                    }
+                }
                 val query=JSONObject().put("method","nativeVisualStudy").put("expected",creator.binding.revision)
                     .put("derivative","K05").put("target",target).put("instruction",brief.trim())
-                    .put("fps",0).put("originals",sources.originals()).put("parents",JSONArray())
+                    .put("fps",0).put("originals",retained).put("parents",JSONArray())
                 if(predecessor!=null)query.put("predecessor",predecessor.rule)
                 NexusPhoneBudget.ready(c,signal)
                 progress("Comparing complete recordings and rendering the separate control")
@@ -824,7 +856,7 @@ internal object NexusVisualKnowledge {
                 if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
                 progress("Signing and reopening the complete Artist study")
                 files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,JSONArray(),
-                    NexusIntegratedResults.Delivery(creator.binding,project),artist=sources,studyBase=studyBase)
+                    NexusIntegratedResults.Delivery(creator.binding,project),artist=sources,studyBase=studyBase,signedCreator=signedCreator)
             }
         }
         val inherited=previous?.getJSONArray("parents")?:JSONArray()
@@ -839,7 +871,8 @@ internal object NexusVisualKnowledge {
         },signal)
         if(rebind)require(parents.length()==inherited.length()){"The replacement introduces additional dependencies"}
         if(scalable&&uris.isNotEmpty()){
-            surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,progress)
+            surveyInputs(c,creator.binding,type,originals,bank,uris,signal,false,
+                signedCreator?.task?.originals?.map{it.sha},progress)
         }else for((i,uri) in uris.withIndex()){
             if(type=="K06"&&i%8==0)NexusPhoneBudget.ready(c,signal)
             progress("Reading original ${i+1} of ${uris.size}")
@@ -918,6 +951,6 @@ internal object NexusVisualKnowledge {
         }
         progress("Signing and reopening the native candidate")
         return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,
-            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase)
+            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase,signedCreator=signedCreator)
     }
 }

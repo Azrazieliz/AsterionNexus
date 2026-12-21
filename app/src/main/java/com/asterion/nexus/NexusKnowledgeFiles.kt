@@ -261,7 +261,8 @@ internal object NexusKnowledgeFiles {
                     signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null,
                     delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer),
                     proposal:ProposalSpan?=null,artist:NexusArtistOriginals?=null,
-                    studyBase:NexusPrivateReviewSource.Binding?=null):JSONObject{
+                    studyBase:NexusPrivateReviewSource.Binding?=null,
+                    signedCreator:NexusSignedCreatorTask.Authority?=null):JSONObject{
         require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         require(producer.kind=="integrated"&&producer.profile=="E09")
@@ -269,6 +270,14 @@ internal object NexusKnowledgeFiles {
         val namespace=candidate.getString("namespace");val profile=candidate.getString("derivative")
         require(p.uuid.matches(namespace)&&namespace!=producer.namespace&&profile.matches(Regex("K0[1-6]")))
         val route=delivery.reviewedStudy
+        if(signedCreator!=null){
+            val exact=signedCreator.task
+            require(route==null&&proposal==null&&studyBase==null&&parents?.length()==0&&
+                producer==exact.receiver&&delivery.project.orEmpty()==exact.project&&profile==exact.derivative&&
+                profile in setOf("K02","K03","K04","K05","K06")&&!candidate.has("expectedRevision")&&
+                candidate.getJSONArray("dependencies").length()==0)
+            signedCreator.verify(c,signal)
+        }
         if(route!=null){
             require(route.pin==producer&&profile=="K03"&&parents?.length()==0&&proposal==null&&
                 !candidate.has("expectedRevision")&&candidate.getJSONArray("dependencies").length()==0)
@@ -322,6 +331,7 @@ internal object NexusKnowledgeFiles {
                     val discovery=JSONObject().put("knowledgeProducer",JSONObject().put("namespace",producer.namespace)
                         .put("revision",producer.revision).put("sha256",producer.sha).put("resultSha256",p.digest(receipt)))
                     route?.mark(discovery)
+                    signedCreator?.let{discovery.put("signedCreator",it.task.receipt())}
                     put("discovery",discovery)
                 }
                 if(extension){
@@ -404,6 +414,7 @@ internal object NexusKnowledgeFiles {
                         .put("project",delivery.project.orEmpty())
                         .put("qualityAccepted",false).put("previousRevision",expected?:JSONObject.NULL)
                     row.put("manifestChunk",manifest).put("producerSha256",producer.sha)
+                    signedCreator?.let{row.put("signedCreator",it.task.receipt())}
                     if(route!=null){
                         route.mark(row)
                         row.put("resultSha256",p.digest(receipt))
@@ -460,15 +471,19 @@ internal object NexusKnowledgeFiles {
                     signal.throwIfCanceled()
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
                     if(route!=null)route.check(c)
-                    else if(parents!=null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
+                    else if(parents!=null&&signedCreator==null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
                     delivery.charge(c,producer,bytes)
                     // The native preserved reader checked the SHA, signed
                     // manifest, exact namespace, closure and file extent. Do
                     // not expose a new file under its stable name before that.
-                    if(checked==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
-                    save(File(directory,sha+".json"),row)
+                    fun retainExact(){
+                        if(checked==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
+                        save(File(directory,sha+".json"),row)
+                        if(old==null)save(head,row)
+                    }
+                    if(signedCreator==null)retainExact()
+                    else signedCreator.commit(c,producer,delivery.project,signal,::retainExact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
-                    if(old==null)save(head,row)
                     row.put("selected",old==null)
                     if(comparison!=null)row.put("comparison",comparison)
                     row
