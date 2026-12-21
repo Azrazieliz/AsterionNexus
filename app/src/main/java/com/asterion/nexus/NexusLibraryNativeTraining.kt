@@ -26,7 +26,7 @@ internal object NexusLibraryNativeTraining {
                        val saved:List<SavedRun> = emptyList(),
                        val prepared:List<NexusLibraryPreparedTraining.Choice> = emptyList(),val preparedNeedsReview:Boolean=false){
         init { require((choices.isEmpty()&&prepared.isEmpty())==(missing!=null)&&
-            (preparation==null||missing==Missing.CATALOGUE)&&
+            (preparation==null||missing !in setOf(Missing.ACCOUNT,Missing.REVIEWABLE_GRANT))&&
             (missing!=Missing.RETAINED_REVIEW||saved.isNotEmpty())&&
             choices.none{choice->saved.any{it.job.id==choice.job.id}}) }
     }
@@ -35,11 +35,12 @@ internal object NexusLibraryNativeTraining {
         target.collection==source.id&&target.kind==source.kind&&target.root==source.root&&
         target.connectionEpoch==source.connectionEpoch&&target.state in setOf("NOT_CAPTURED","PENDING","SCANNING","FAILED")
 
-    private fun preparation(c:Context,requested:String,source:NexusCorpusConsent.Scope):Preparation?{
-        val owner=NexusPartnerBridge.embeddedOwner(c)
-        val target=NexusCorpusInventory.retainedQuerySources(c,owner,only=source.id).singleOrNull()?:return null
-        return Preparation(requested,source,target).takeIf{canPrepare(source,target)}
-    }
+    private fun preparationTarget(c:Context,source:NexusCorpusConsent.Scope):NexusRetainedLibraryQuery.Source?=
+        NexusCorpusInventory.retainedQuerySources(c,NexusPartnerBridge.embeddedOwner(c),only=source.id).singleOrNull()
+
+    private fun preparation(requested:String,source:NexusCorpusConsent.Scope,target:NexusRetainedLibraryQuery.Source?):Preparation?=
+        target?.takeIf{exactSource(requested,listOf(source))==source&&canPrepare(source,it)}
+            ?.let{Preparation(requested,source,it)}
 
     /** Owner explicitly chose to prepare this account's metadata. Do not
      * fetch original bytes, create a teaching grant or schedule an optimizer. */
@@ -52,7 +53,7 @@ internal object NexusLibraryNativeTraining {
             }
         }
         checkSource()
-        require(preparation(c,shown.requested,shown.source)==shown){"The reviewed Library inventory changed"}
+        require(preparation(shown.requested,shown.source,preparationTarget(c,shown.source))==shown){"The reviewed Library inventory changed"}
         checkSource()
         val message=NexusLibraryInventory.observeForSearch(c,shown.target,maintainCatalogue=false)
         checkSource()
@@ -271,17 +272,30 @@ internal object NexusLibraryNativeTraining {
         }
         val prepared=currentCatalogue?.let{NexusLibraryPreparedTraining.choices(c,source,it,signal)}
             ?:NexusLibraryPreparedTraining.Available()
+        val listing=reviewListing(requested,source,currentCatalogue,choices,broken,prepared){
+            preparationTarget(c,source)
+        }
         require(exactSource(requested,NexusCorpusConsent.scopes(c,owner))==source&&latest(c,source,signal)==currentCatalogue){
             "Cloud Library changed. Review the current source again."
         }
         cancelled(signal)
+        return listing
+    }
+
+    /** Preparing current Library metadata and inspecting a prior job are
+     * independent. Neither action can retarget that job to a new capture. */
+    internal fun reviewListing(requested:String,source:NexusCorpusConsent.Scope,
+        currentCatalogue:NexusLibraryInventory.PreparedObservation?,choices:List<Review>,
+        saved:List<SavedRun>,prepared:NexusLibraryPreparedTraining.Available,
+        target:()->NexusRetainedLibraryQuery.Source?):Listing{
         val missing=when{
             choices.isNotEmpty()||prepared.ready.isNotEmpty()->null
-            broken.isNotEmpty()->Missing.RETAINED_REVIEW
+            saved.isNotEmpty()->Missing.RETAINED_REVIEW
             currentCatalogue==null->Missing.CATALOGUE
             else->Missing.REVIEWABLE_GRANT
         }
-        return Listing(choices,missing,if(missing==Missing.CATALOGUE)preparation(c,requested,source)else null,broken,prepared.ready,prepared.needsReview)
+        val preparation=if(currentCatalogue==null)preparation(requested,source,target())else null
+        return Listing(choices,missing,preparation,saved,prepared.ready,prepared.needsReview)
     }
 
     fun requireCurrent(c:Context,row:JSONObject,review:Review,signal:CancellationSignal){

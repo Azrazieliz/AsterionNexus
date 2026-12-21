@@ -149,6 +149,44 @@ class NexusLibraryNativeTrainingTest {
         assertFalse(NexusLibraryNativeTraining.sameSavedSource(source,native.copy(start=true),listOf("inventory" to observed)))
     }
 
+    @Test fun blockedProgressAndCurrentCataloguePreparationAreIndependent(){
+        val paused=row().put("receipt",JSONObject().put("checkpoint",JSONObject().put("step",16)))
+        val exact=review(paused)
+        val saved=NexusLibraryNativeTraining.SavedRun(source.account,source,exact.job,
+            NexusLibraryNativeTraining.Blocker.ORIGINAL_CATALOGUE)
+        val observed=NexusRetainedLibraryQuery.Source(source.id,"terabox","/","new-inventory",0L,
+            "SCANNING","new-key",source.connectionEpoch)
+        val retained=trainingObservation()
+        val before=paused.toString()
+        val beforeCapture=retained.toString()
+        fun listing(target:NexusRetainedLibraryQuery.Source,requested:String=source.account)=
+            NexusLibraryNativeTraining.reviewListing(requested,source,null,emptyList(),listOf(saved),
+                NexusLibraryPreparedTraining.Available()){target}
+
+        val screen=listing(observed)
+        assertEquals(NexusLibraryNativeTraining.Missing.RETAINED_REVIEW,screen.missing)
+        assertSame(saved,screen.saved.single())
+        assertEquals(observed,screen.preparation?.target)
+        assertEquals(source,screen.preparation?.source)
+        assertEquals(source.account,screen.preparation?.requested)
+        assertTrue(screen.choices.isEmpty()&&screen.prepared.isEmpty())
+        assertNull(listing(observed,other.account).preparation)
+        assertNull(listing(observed.copy(collection=other.id)).preparation)
+        assertNull(listing(observed.copy(connectionEpoch="different")).preparation)
+        assertNull(listing(observed.copy(state="READY")).preparation)
+
+        val next=NexusLibraryNativeTraining.reviewListing(source.account,source,catalogue.copy(id=observed.inventory),
+            emptyList(),listOf(saved),NexusLibraryPreparedTraining.Available()){error("No preparation lookup for a READY catalogue")}
+        assertNull(next.preparation)
+        assertSame(saved,next.saved.single())
+        assertEquals(before,paused.toString())
+        assertEquals(beforeCapture,retained.toString())
+        assertEquals(16,paused.getJSONObject("receipt").getJSONObject("checkpoint").getInt("step"))
+        NexusLibraryNativeTraining.requireSavedIdentity(saved,saved,source,paused)
+        assertEquals(cap,NexusLibraryNativeTraining.recoveredObservation(source,"inventory",retained,
+            NexusCorpusInventory.RetainedObservation("inventory","key","READY",cap)).capture)
+    }
+
     @Test fun anInvalidEarlierReviewRetainsTheExactJobAndRejectsLateNavigation(){
         val paused=row().put("receipt",JSONObject().put("checkpoint",JSONObject().put("step",16)))
         val exact=review(paused)

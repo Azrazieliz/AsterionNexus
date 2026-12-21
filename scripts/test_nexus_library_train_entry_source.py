@@ -91,3 +91,20 @@ advanced = (src / "NexusNativeAcquisitionActivity.kt").read_text()
 assert 'onClick={askRoster("prepare-library")}' in advanced
 assert 'NexusLibraryPreparedTraining.save(' in advanced and 'No training was started.' in advanced
 print("Prepared Library training saves exact references only and starts solely after a fresh owner confirmation")
+
+# Showing blocked work must not mask preparation of an independent current
+# catalogue. This path may observe metadata, but never changes a native job.
+listing = (src / "NexusLibraryNativeTraining.kt").read_text()
+available = listing.split("    fun available(", 1)[1].split("    internal fun reviewListing(", 1)[0]
+assert available.index("val listing=reviewListing(") < available.index('require(exactSource(requested') < available.index("return listing")
+choices = listing.split("    internal fun reviewListing(", 1)[1].split("    fun requireCurrent(", 1)[0]
+assert "saved.isNotEmpty()->Missing.RETAINED_REVIEW" in choices
+assert "if(currentCatalogue==null)preparation(requested,source,target())else null" in choices
+assert "missing==Missing.CATALOGUE" not in choices
+assert "Listing(choices,missing,preparation,saved,prepared.ready,prepared.needsReview)" in choices
+prepare = listing.split("    fun prepare(", 1)[1].split("    fun exactSource(", 1)[0]
+assert "maintainCatalogue=false" in prepare and prepare.count("checkSource()") >= 3
+assert all(effect not in prepare for effect in ("resume(", "dispatch(", "enqueue(", "resolveOriginal(", "grant("))
+assert "preparation=ready.preparation" in read_selection and "saved=ready.saved" in read_selection
+assert "preparation?.let{shown->" in cloud and 'Text("Open saved progress")' in cloud
+print("A blocked retained run and exact current catalogue preparation are shown independently")

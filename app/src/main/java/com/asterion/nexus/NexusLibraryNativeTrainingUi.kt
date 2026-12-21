@@ -130,7 +130,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
         }
     }
     fun resume(review:NexusLibraryNativeTraining.Review){
-        if(!active()||pending!=null||picked!==review||reviews?.any{it===review}!=true)return
+        if(!active()||pending!=null||preparing!=null||picked!==review||reviews?.any{it===review}!=true)return
         val signal=CancellationSignal()
         pending=signal
         scope.launch{
@@ -224,7 +224,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                 if(preparedNote.isNotBlank())Text(preparedNote)
                 preparation?.let{shown->
                     Text("Preparing the catalogue reads names and file details only. It does not start training.")
-                    OutlinedButton(enabled=preparing==null,onClick={prepare(shown)}){
+                    OutlinedButton(enabled=pending==null&&preparing==null,onClick={prepare(shown)}){
                         Text(if(preparing==null)"Prepare catalogue" else "Preparing catalogue…")
                     }
                 }
@@ -240,7 +240,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                             }
                         }
                         items(entries,key={it.job.id}){entry->
-                            OutlinedButton(onClick={if(active()&&pending==null)picked=entry},
+                            OutlinedButton(enabled=pending==null&&preparing==null,onClick={if(active()&&pending==null&&preparing==null)picked=entry},
                                 modifier=Modifier.fillMaxWidth()){
                                 Text(entry.job.name+" · "+entry.originals+" verified originals"+if(entry.retained)" · saved catalogue" else "")
                             }
