@@ -285,10 +285,7 @@ fun ScreenScaffold(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
-    val startAutomationWithPermission: (Boolean, Boolean) -> Unit = { forceAll, failedOnly ->
-        appViewModel.startLibraryAutomation(
-            context, forceAll = forceAll, restartFromBeginning = forceAll, failedOnly = failedOnly,
-        )
+    val requestAutomationNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
@@ -750,9 +747,18 @@ fun ScreenScaffold(
             onPollAutomation = appViewModel::refreshAutomationHeartbeat,
             onRefreshQueue = appViewModel::refreshReviewQueue,
             onClearDiagnostics = appViewModel::clearFinishedAiDiagnostics,
-            onStartAutomation = { startAutomationWithPermission(false, false) },
-            onRetryFailed = { startAutomationWithPermission(false, true) },
-            onReprocessAll = { startAutomationWithPermission(true, false) },
+            onStartAutomation = {
+                appViewModel.startLibraryAutomation(context)
+                requestAutomationNotifications()
+            },
+            onRetryFailed = {
+                appViewModel.startLibraryAutomation(context, failedOnly = true)
+                requestAutomationNotifications()
+            },
+            onReprocessAll = { expectedGeneration, expectedStatus ->
+                appViewModel.restartDisplayedLibraryAutomation(context, expectedGeneration, expectedStatus)
+                requestAutomationNotifications()
+            },
             onPauseAutomation = { expected -> appViewModel.pauseLibraryAutomation(context, expected) },
             onResumeAutomation = { appViewModel.resumeLibraryAutomation(context) },
             onStopAutomation = { expected -> appViewModel.stopLibraryAutomation(context, expected) },
@@ -4535,7 +4541,7 @@ private fun AiAutomationScreen(
     onClearDiagnostics: () -> Unit,
     onStartAutomation: () -> Unit,
     onRetryFailed: () -> Unit,
-    onReprocessAll: () -> Unit,
+    onReprocessAll: (Long, String) -> Unit,
     onPauseAutomation: (Long) -> Unit,
     onResumeAutomation: () -> Unit,
     onStopAutomation: (Long) -> Unit,
@@ -4563,24 +4569,30 @@ private fun AiAutomationScreen(
     val lastTaggingState = state.aiOverview["automation_last_tagging_state"]?.toString().orEmpty()
     val readinessMessage = state.aiOverview["automation_readiness_message"]?.toString().orEmpty()
     val progress = if (total > 0) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-    var confirmFullRestart by rememberSaveable { mutableStateOf(false) }
-    if (confirmFullRestart) {
+    var confirmRestartGeneration by rememberSaveable { mutableStateOf<Long?>(null) }
+    var confirmRestartStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    fun closeRestart() {
+        confirmRestartGeneration = null
+        confirmRestartStatus = null
+    }
+    val observedRestartGeneration = confirmRestartGeneration
+    val observedRestartStatus = confirmRestartStatus
+    if (observedRestartGeneration != null && observedRestartStatus != null) {
+        val stillShown = generation == observedRestartGeneration && status == observedRestartStatus
         AlertDialog(
-            onDismissRequest = { confirmFullRestart = false },
+            onDismissRequest = ::closeRestart,
             title = { Text("Restart all artwork analysis?") },
-            text = { Text(
-                "Reanalyze all active artwork from the first image, even if previously completed. " +
-                    "Manual tag corrections and original files are preserved. " +
-                    "Eligible files may be organized again.",
-            ) },
+            text = { Text(if (!stillShown) "Core’s run changed. Close this dialog and review the current run."
+            else "Reanalyze all active artwork from the first image, even if previously completed. " +
+                "Manual tag corrections and original files are preserved. Eligible files may be organized again.") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmFullRestart = false
-                    onReprocessAll()
+                TextButton(enabled = stillShown, onClick = {
+                    closeRestart()
+                    onReprocessAll(observedRestartGeneration, observedRestartStatus)
                 }) { Text("Restart all") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmFullRestart = false }) { Text("Cancel") }
+                TextButton(onClick = ::closeRestart) { Text("Cancel") }
             },
         )
     }
@@ -4759,8 +4771,13 @@ private fun AiAutomationScreen(
                     TextButton(onClick = onRetryFailed, enabled = ready) { Text("Retry failed and deferred images") }
                 }
                 TextButton(
-                    onClick = { confirmFullRestart = true },
-                    enabled = ready && !active && !paused,
+                    onClick = {
+                        generation?.let {
+                            confirmRestartGeneration = it
+                            confirmRestartStatus = status
+                        }
+                    },
+                    enabled = ready && generation != null && AutomationStartPolicy.allowsDisplayedRestart(status),
                 ) { Text("Restart from beginning — all artwork") }
                 if (active || paused) {
                     Text(

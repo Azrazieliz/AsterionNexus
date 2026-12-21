@@ -178,9 +178,16 @@ internal object NexusNativeAcquisitionJobs {
         }
         return failures
     }
+    /** An explicit Stop remains history, even if dispatch never began.
+     * Ordinary prepared work cannot replace or restart either family strand. */
+    @Synchronized fun hasTrainingHistory(c:Context,family:String):Boolean{
+        require(P.sha.matches(family))
+        return listOf("acquisition","creator").any{read(c,P.digest(family+":"+it))!=null}
+    }
     @Synchronized fun enqueue(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
                               creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null,startInBackground:Boolean=false,
-                              reviewed:NexusNativeRosterReview.Review,signal:CancellationSignal):String{
+                              reviewed:NexusNativeRosterReview.Review,signal:CancellationSignal,
+                              preparedLibrary:NexusLibraryPreparedTraining.Choice?=null):String{
         signal.throwIfCanceled()
         require((creatorGrantUri==null)==(creator==null))
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
@@ -190,6 +197,19 @@ internal object NexusNativeAcquisitionJobs {
         val kind=if(creator==null)"acquisition" else "creator"
         val id=P.digest(family+":"+kind)
         val previous=read(c,id)
+        fun requirePrepared(){
+            if(preparedLibrary==null)return
+            require(startInBackground&&creator==null&&id==preparedLibrary.id&&reviewed==preparedLibrary.roster&&
+                !hasTrainingHistory(c,family)&&NexusAcquisitionReceipts.retained(c,f,g,dependencies)==null){
+                "Only a never-started prepared training can start here. Existing runs remain in Jobs."
+            }
+            val saved=checkNotNull(NexusLibraryPreparedTraining.read(c,id))
+            require(P.digest(saved)==preparedLibrary.identity&&
+                NexusNativeWorkingSource.pin(c,f,g.namespace,g.revision)==saved.optString("workingSourcePin").takeIf{it.isNotBlank()})
+            NexusLibraryPreparedTraining.requireBinding(c,preparedLibrary.binding)
+            signal.throwIfCanceled()
+        }
+        requirePrepared()
         require(records(c).none{it.getString("family")==family&&it.getString("id")!=id&&
             it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
         require(previous==null||previous.optString("mode")=="advance"||previous.optString("state")=="withdrawn"){
@@ -213,6 +233,7 @@ internal object NexusNativeAcquisitionJobs {
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
             .put("mode",mode).put("startAttempted",false).put("state","queued").put("updated",System.currentTimeMillis())
         NexusNativeWorkingSource.pin(c,f,g.namespace,g.revision)?.let{j.put("workingSourcePin",it)}
+        preparedLibrary?.let{j.put("preparedLibrary",it.binding.json())}
         if(previous?.has("workingSourcePin")==true)require(j.optString("workingSourcePin")==previous.getString("workingSourcePin")){
             "Cannot replace the previous continuation's bound original"
         }
@@ -230,6 +251,7 @@ internal object NexusNativeAcquisitionJobs {
         }
         signal.throwIfCanceled()
         NexusNativeAcquisition.requireLiveGrant(g)
+        requirePrepared()
         write(c,j)
         previous?.let{cancelActivation(c,it)}
         schedule(c,j);return id
@@ -783,6 +805,14 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 if(job.has("reviewedRosterPin")){
                     val roster=NexusNativeAcquisition.reviewRoster(c,opening.grant,signal)
                     require(roster.pin==job.getString("reviewedRosterPin")){"The reviewed native roster changed before start"}
+                }
+                if(job.has("preparedLibrary")){
+                    NexusLibraryPreparedTraining.requireBinding(c,
+                        NexusLibraryPreparedTraining.Binding.read(job.getJSONObject("preparedLibrary")))
+                    if(!job.getBoolean("startAttempted"))require(
+                        NexusAcquisitionReceipts.retained(c,opening.file,opening.grant,opening.dependencies)==null){
+                        "A prior native attempt must be recovered without starting it again"
+                    }
                 }
                 if(!NexusNativeAcquisitionJobs.beginStart(c,id,generation))return Result.success()
                 val started=invoke("start")

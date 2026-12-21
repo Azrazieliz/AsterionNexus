@@ -70,8 +70,18 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var roster by remember(grant,sourceGrantUri){mutableStateOf<NexusNativeRosterReview.Review?>(null)}
         var rosterProblem by remember(grant,sourceGrantUri){mutableStateOf("")}
         var rosterRefresh by remember{mutableIntStateOf(0)}
+        var preparationNotice by remember(grant,sourceGrantUri){mutableStateOf("")}
+        data class PreparationSelection(val grant:NexusNativeAcquisition.Grant,val working:File,val approval:Uri,
+                                        val key:Uri,val dependencies:List<Uri>)
+        var confirmedPreparation by remember{mutableStateOf<PreparationSelection?>(null)}
+        fun preparationSelection():PreparationSelection?{
+            if(creatorGrant!=null)return null
+            return PreparationSelection(grant?:return null,local?:return null,sourceGrantUri?:return null,
+                key?:return null,dependencies.toList())
+        }
         fun askRoster(operation:String){
             val exact=roster?:return
+            confirmedPreparation=if(operation=="prepare-library")preparationSelection()?:return else null
             confirmedRoster=exact
             confirming=operation
         }
@@ -127,7 +137,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             targetGrant=null;targetGrantUri=null;targetKey=null
             creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null
             receipt=null;retained=null;creatorReceipt=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
-            confirming=null;confirmedRoster=null;authorized=false;error="";retainedSetupId=null;showSetup=true;pane="configure"
+            confirming=null;confirmedRoster=null;confirmedPreparation=null;authorized=false;error="";retainedSetupId=null;showSetup=true;pane="configure"
         }
         fun changeJob(action:()->Unit){
             if(batchBusy||foregroundBusy)return
@@ -139,6 +149,17 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){error=e.message?:"Background operation unavailable";jobChanges.trySend(Unit)}
                 finally{batchBusy=false}
+            }
+        }
+        fun prepareForLibrary(exact:PreparationSelection?,approved:NexusNativeRosterReview.Review?){
+            if(exact==null||exact!=preparationSelection()||approved==null||approved!=roster)return
+            preparationNotice=""
+            run{signal->
+                withContext(Dispatchers.IO){
+                    NexusLibraryPreparedTraining.save(applicationContext,exact.working,exact.grant,exact.approval,
+                        exact.key,exact.dependencies,approved,signal)
+                }
+                preparationNotice="Saved for Train in the matching TeraBox Library. No training was started."
             }
         }
         fun execute(operation:String,materialize:Boolean=false,continuous:Boolean=false,
@@ -499,11 +520,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         }
         confirming?.let{operation->
             val reviewed=confirmedRoster
-            val needsRoster=operation in setOf("start-acquisition-background","start-creator-background",
+            val needsRoster=operation in setOf("prepare-library","start-acquisition-background","start-creator-background",
                 "continue-acquisition","continue-creator","creator-start")
-            val currentReview=!needsRoster||reviewed!=null&&reviewed==roster
-            fun dismiss(){confirming=null;confirmedRoster=null}
+            val reviewedPreparation=confirmedPreparation
+            val currentReview=(!needsRoster||reviewed!=null&&reviewed==roster)&&
+                (operation!="prepare-library"||reviewedPreparation!=null&&reviewedPreparation==preparationSelection())
+            fun dismiss(){confirming=null;confirmedRoster=null;confirmedPreparation=null}
             AlertDialog(onDismissRequest=::dismiss,title={Text(when(operation){
+                "prepare-library"->"Save this setup for Library Train?"
                 "authorize"->"Authorize native E09 acquisition?"
                 "materialize"->"Materialize independent private candidate?"
                 "start-acquisition-background"->"Start authorized acquisition?"
@@ -516,6 +540,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 else->"Cancel retained native acquisition?"
             })},
                 text={Text(if(!currentReview)"The reviewed setup changed. Close this and check its saved originals again."
+                    else if(operation=="prepare-library")
+                        "Retain the selected approval, signer and source references for this exact TeraBox catalogue. No training or scheduling will occur until you review and start it in Library."
                     else if(operation=="authorize")
                     "The exact signed E09 file, separately granted learning rights, admitted evidence populations, resource ceilings and native job will be used. No training runs merely by authorizing. Advance runs a bounded native slice on this phone; all results remain unaccepted."
                     else if(operation=="start-acquisition-background")"Start the exact signed acquisition on this phone using the admitted evidence and selected authority. The background job retains its request before starting, then inspects and advances the native journal. No publication or acceptance is granted."
@@ -528,6 +554,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     else if(operation=="creator-cancel")"Cancel pending native Creator work. An already committed publication is not rolled back by cancellation."
                     else "Cancel only the selected native job. No canonical authority or Library originals will be changed.")},
                 confirmButton={TextButton(enabled=currentReview,onClick={dismiss();when(operation){
+                    "prepare-library"->prepareForLibrary(reviewedPreparation,reviewed)
                     "authorize"->authorized=true
                     "start-acquisition-background"->{authorized=true;execute("start",continuous=true,approvedRoster=reviewed)}
                     "start-creator-background"->{authorized=true;executeCreator("start",continuous=true,approvedRoster=reviewed)}
@@ -796,6 +823,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
             if(roster!=null&&local!=null&&key!=null)Text("Start confirms only this producer and the checked original populations.")
             val readyToStart=roster!=null&&local!=null&&key!=null&&sourceGrantUri!=null
+            if(readyToStart&&!busy&&creatorGrant==null&&retained==null)
+                TextButton(onClick={askRoster("prepare-library")}){Text("Save for Library Train")}
+            if(preparationNotice.isNotBlank())Text(preparationNotice)
             if(!authorized){
                 if(creatorGrant!=null&&creatorKey!=null&&reviewerFile!=null&&creatorGrantUri!=null){
                     Button(enabled=!busy&&readyToStart&&retained?.optBoolean("exactNativeStartConfirmed")==true,onClick={askRoster("start-creator-background")}){Text("Start Creator")}

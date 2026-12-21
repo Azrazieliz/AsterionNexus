@@ -666,6 +666,40 @@ internal object NexusIntegratedExecutables {
         if(NexusMeasuredProduction.domain(profile)==null)return null
         return locked(c,profile){dir->routing(dir,state(dir,profile),profile)?.limited}
     }
+    internal class OrdinaryEditionChanged:IllegalStateException("The active edition changed. Reopen the tool and choose Knowledge for that edition.")
+
+    internal fun requireOrdinaryProducer(current:NexusPrivateReviewSource.Binding?,candidate:Boolean,
+                                         expected:NexusPrivateReviewSource.Binding){
+        if(current==null||candidate||current!=expected)throw OrdinaryEditionChanged()
+    }
+
+    /** Resolve an ordinary signed task against one state snapshot. Neither a
+     * retained trial nor a measured-only head can replace its general producer. */
+    private fun ordinaryOpening(directory:File,pin:NexusPrivateReviewSource.Binding):String{
+        val selected=routing(directory,state(directory,pin.profile),pin.profile)?.general
+        requireOrdinaryProducer(selected?.binding,selected?.candidate!=false,pin)
+        val file=File(directory,pin.sha+".asterion")
+        require(file.canonicalFile==file&&file.isFile&&file.length()==pin.bytes){"The current edition must be reopened."}
+        return p.digest(opening(checkNotNull(selected).admission))
+    }
+
+    internal fun ordinaryOpening(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String=
+        locked(c,pin.profile){dir->
+            signal.throwIfCanceled()
+            ordinaryOpening(dir,pin).also{signal.throwIfCanceled()}
+        }
+
+    /** Serialize the receipt commit with promotion, revocation and rollback.
+     * Only the final durable write belongs here; never call back into the
+     * producer store or run native work while holding its identity lock. */
+    internal fun commitOrdinary(c:Context,pin:NexusPrivateReviewSource.Binding,expectedOpening:String,
+                                signal:CancellationSignal,commit:()->Unit)=locked(c,pin.profile){dir->
+        signal.throwIfCanceled()
+        if(ordinaryOpening(dir,pin)!=expectedOpening)throw OrdinaryEditionChanged()
+        signal.throwIfCanceled()
+        commit()
+    }
+
     /** Metadata only: a general Creator study must keep its exact producer
      * through the chooser, original selection and Knowledge publication. A
      * measured K03 edition is never its fallback. Native admission still

@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
-/** Ordinary cloud Library resume, not a second training engine. This screen
+/** Ordinary cloud Library review and start/resume, not a second training engine. This screen
  * never uses a browser connection to create or repair teaching authority. */
 @Composable
 internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClose:()->Unit){
@@ -45,6 +45,9 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     var problem by remember(host,account){mutableStateOf("")}
     var reviews by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.Review>?>(null)}
     var saved by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.SavedRun>>(emptyList())}
+    var prepared by remember(host,account){mutableStateOf<List<NexusLibraryPreparedTraining.Choice>>(emptyList())}
+    var preparedNeedsReview by remember(host,account){mutableStateOf(false)}
+    var pickedPrepared by remember(host,account){mutableStateOf<NexusLibraryPreparedTraining.Choice?>(null)}
     var preparation by remember(host,account){mutableStateOf<NexusLibraryNativeTraining.Preparation?>(null)}
     var preparing by remember(host,account){mutableStateOf<Job?>(null)}
     var preparedNote by remember(host,account){mutableStateOf("")}
@@ -62,7 +65,10 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     DisposableEffect(host,account,lifecycle){
         val watch=LifecycleEventObserver{_,event->
             when(event){
-                Lifecycle.Event.ON_STOP->{pending?.cancel();preparing?.cancel();preparation=null;picked=null;reviews=null;saved=emptyList()}
+                Lifecycle.Event.ON_PAUSE->{
+                    pending?.cancel();preparing?.cancel();preparation=null;picked=null;pickedPrepared=null
+                    reviews=null;saved=emptyList();prepared=emptyList();preparedNeedsReview=false
+                }
                 Lifecycle.Event.ON_RESUME->epoch++
                 else->Unit
             }
@@ -78,20 +84,25 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     LaunchedEffect(host,account,epoch){
         if(!active())return@LaunchedEffect
         val read=CancellationSignal()
+        val shownEpoch=epoch
         try{
             problem=""
             preparation=null
             saved=emptyList()
+            prepared=emptyList()
+            preparedNeedsReview=false
             val ready=runInterruptible(Dispatchers.IO){NexusLibraryNativeTraining.available(host.applicationContext,account,read)}
-            if(active()){
+            if(active()&&epoch==shownEpoch){
                 reviews=ready.choices
                 saved=ready.saved
+                prepared=ready.prepared
+                preparedNeedsReview=ready.preparedNeedsReview
                 preparation=ready.preparation
                 problem=when(ready.missing){
                     NexusLibraryNativeTraining.Missing.ACCOUNT->"The exact saved TeraBox account is unavailable. Reopen that account in Library; another account cannot be used."
                     NexusLibraryNativeTraining.Missing.CATALOGUE->"No verified, completed catalogue for this TeraBox connection is available. The saved source inventory must finish or be recovered first."
                     NexusLibraryNativeTraining.Missing.RETAINED_REVIEW->"The saved training is still here. Review what’s missing before continuing."
-                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"No paused or interrupted training request was verified for this account and catalogue. Starting a new run requires a live owner grant for the exact originals and separate evaluation populations. Library browsing permission is not a training grant."
+                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"No reviewed setup or paused training matches this catalogue. A new run needs the exact owner approval, retained signer access and separate evaluation populations. If those are already configured, save that setup for Library Train in Native work. Browsing access cannot start training."
                     null->""
                 }
             }
@@ -140,6 +151,29 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
             }finally{if(pending===signal)pending=null}
         }
     }
+    fun startPrepared(shown:NexusLibraryPreparedTraining.Choice){
+        if(!active()||pending!=null||preparing!=null||pickedPrepared!==shown||prepared.none{it===shown})return
+        val signal=CancellationSignal()
+        val shownEpoch=epoch
+        pending=signal
+        scope.launch{
+            try{
+                val id=withContext(Dispatchers.IO){
+                    NexusLibraryPreparedTraining.dispatch(host.applicationContext,shown,signal)
+                }
+                if(active()&&pending===signal&&epoch==shownEpoch&&pickedPrepared===shown){
+                    host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
+                        .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
+                    close()
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:OperationCanceledException){/* Foreground confirmation was revoked. */}
+            catch(_:Exception){if(active()&&pending===signal&&epoch==shownEpoch){
+                pickedPrepared=null
+                problem="This prepared setup could not start. Check its exact approval and Library catalogue, or open saved work if already started."
+            }}finally{if(pending===signal)pending=null}
+        }
+    }
     fun openSaved(entry:NexusLibraryNativeTraining.SavedRun){
         if(!active()||pending!=null||preparing!=null||saved.none{it===entry})return
         val signal=CancellationSignal()
@@ -161,17 +195,32 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
         }
     }
     val confirmation=picked
+    val start=pickedPrepared
+    fun dismissReview(){
+        if(start!=null)pickedPrepared=null else if(confirmation!=null)picked=null else close()
+    }
     AlertDialog(
-        onDismissRequest={if(pending==null){if(confirmation!=null)picked=null else close()}},
-        title={Text(if(confirmation==null)"Train from TeraBox" else if(confirmation.job.start)"Retry the approved start?" else "Continue this training?")},
+        onDismissRequest={if(pending==null)dismissReview()},
+        title={Text(when{
+            start!=null->"Start this prepared training?"
+            confirmation==null->"Train from TeraBox"
+            confirmation.job.start->"Retry the approved start?"
+            else->"Continue this training?"
+        })},
         text={
-            if(confirmation!=null){
+            if(start!=null){
+                Text("Train "+start.name+" on "+start.originals+" verified originals. Separate review uses "+
+                    start.roster.development+" development and "+start.roster.sealed+
+                    " held-out entries. Training runs on this phone; no result is published automatically.")
+            }else if(confirmation!=null){
                 Text((if(confirmation.job.start)"Reopen the approved start for " else "Continue ")+confirmation.job.name+" with the same "+confirmation.originals+
                     " verified originals. "+(if(confirmation.retained)"This is its previously approved catalogue, not the current Library view. " else "")+
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Continue an existing authorized run for this Library. Reviewing this list does not read or train on any originals.")
-                if(problem.isNotBlank())Text(problem)
+                Text("Start a verified preparation or continue saved training. Reviewing this list does not read or train on any originals.")
+                if(preparedNeedsReview)
+                    Text("A saved setup for this account could not be verified. Check its approval, original catalogue and document access in Native work. Nothing was started.")
+                else if(problem.isNotBlank())Text(problem)
                 if(preparedNote.isNotBlank())Text(preparedNote)
                 preparation?.let{shown->
                     Text("Preparing the catalogue reads names and file details only. It does not start training.")
@@ -182,8 +231,14 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                 val entries=reviews
                 when {
                     entries==null -> Text("Checking saved training…")
-                    entries.isEmpty() && saved.isEmpty() && problem.isEmpty() -> Text("No existing authorized training run matches this Cloud Library catalogue.")
-                    (entries.isNotEmpty()||saved.isNotEmpty()) -> LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    entries.isEmpty() && saved.isEmpty() && prepared.isEmpty() && problem.isEmpty() -> Text("No authorized training matches this Library catalogue.")
+                    (entries.isNotEmpty()||saved.isNotEmpty()||prepared.isNotEmpty()) -> LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        items(prepared,key={"prepared/"+it.id}){entry->
+                            OutlinedButton(enabled=pending==null&&preparing==null,modifier=Modifier.fillMaxWidth(),
+                                onClick={if(active()&&prepared.any{it===entry})pickedPrepared=entry}){
+                                Text("Review "+entry.name+" · "+entry.originals+" verified originals")
+                            }
+                        }
                         items(entries,key={it.job.id}){entry->
                             OutlinedButton(onClick={if(active()&&pending==null)picked=entry},
                                 modifier=Modifier.fillMaxWidth()){
@@ -209,9 +264,12 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
             }
         },
         confirmButton={
-            if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text(if(confirmation.job.start)"Retry approved start" else "Continue training")}
-            else if(problem.isNotBlank())TextButton(enabled=preparing==null,onClick={epoch++;reviews=null;saved=emptyList()}){Text("Check again")}
+            if(start!=null)TextButton(onClick={startPrepared(start)},enabled=pending==null){Text("Start training")}
+            else if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text(if(confirmation.job.start)"Retry approved start" else "Continue training")}
+            else if(problem.isNotBlank()||preparedNeedsReview)TextButton(enabled=preparing==null,onClick={
+                epoch++;reviews=null;saved=emptyList();prepared=emptyList();preparedNeedsReview=false
+            }){Text("Check again")}
         },
-        dismissButton={TextButton(enabled=pending==null,onClick={if(confirmation==null)close() else picked=null}){Text("Cancel")}}
+        dismissButton={TextButton(enabled=pending==null,onClick=::dismissReview){Text("Cancel")}}
     )
 }

@@ -6,7 +6,8 @@ import android.os.OperationCanceledException
 import org.json.JSONObject
 
 /** The normal Cloud Library can reopen an independently authorized native
- * run. A browser grant alone neither enrols new material nor starts work.
+ * run or review a separately saved prepared setup. A browser grant alone
+ * neither enrols new material nor starts work.
  * A previously started job may also reopen its own still-admitted capture,
  * but neither a fresh start nor another job can borrow that historical scope. */
 internal object NexusLibraryNativeTraining {
@@ -22,8 +23,9 @@ internal object NexusLibraryNativeTraining {
     data class SavedRun(val requested:String,val source:NexusCorpusConsent.Scope,val job:Job,val blocker:Blocker)
     data class Preparation(val requested:String,val source:NexusCorpusConsent.Scope,val target:NexusRetainedLibraryQuery.Source)
     data class Listing(val choices:List<Review>,val missing:Missing?,val preparation:Preparation?=null,
-                       val saved:List<SavedRun> = emptyList()){
-        init { require(choices.isEmpty()==(missing!=null)&&
+                       val saved:List<SavedRun> = emptyList(),
+                       val prepared:List<NexusLibraryPreparedTraining.Choice> = emptyList(),val preparedNeedsReview:Boolean=false){
+        init { require((choices.isEmpty()&&prepared.isEmpty())==(missing!=null)&&
             (preparation==null||missing==Missing.CATALOGUE)&&
             (missing!=Missing.RETAINED_REVIEW||saved.isNotEmpty())&&
             choices.none{choice->saved.any{it.job.id==choice.job.id}}) }
@@ -267,17 +269,19 @@ internal object NexusLibraryNativeTraining {
                  catch(_:Exception){cancelled(signal)}
              }
         }
+        val prepared=currentCatalogue?.let{NexusLibraryPreparedTraining.choices(c,source,it,signal)}
+            ?:NexusLibraryPreparedTraining.Available()
         require(exactSource(requested,NexusCorpusConsent.scopes(c,owner))==source&&latest(c,source,signal)==currentCatalogue){
             "Cloud Library changed. Review the current source again."
         }
         cancelled(signal)
         val missing=when{
-            choices.isNotEmpty()->null
+            choices.isNotEmpty()||prepared.ready.isNotEmpty()->null
             broken.isNotEmpty()->Missing.RETAINED_REVIEW
             currentCatalogue==null->Missing.CATALOGUE
             else->Missing.REVIEWABLE_GRANT
         }
-        return Listing(choices,missing,if(missing==Missing.CATALOGUE)preparation(c,requested,source)else null,broken)
+        return Listing(choices,missing,if(missing==Missing.CATALOGUE)preparation(c,requested,source)else null,broken,prepared.ready,prepared.needsReview)
     }
 
     fun requireCurrent(c:Context,row:JSONObject,review:Review,signal:CancellationSignal){

@@ -61,6 +61,9 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                         acquired=null
                         message="Approved task and bound original are ready."
                     }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                    catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
+                        runCatching{choice?.close()};choice=null;message="Identification has a different active edition. Go back, reopen it, and choose Knowledge approved for that edition."
+                    }
                     catch(_:LinkageError){message="Identification needs the matching native runtime."}
                     catch(_:Exception){message=if(signal.isCanceled)"Selection cancelled." else
                         "This file is not an approved task for this edition and project, or its exact revision is unavailable."}
@@ -92,6 +95,9 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                             savedToken=NexusResultReference.save(applicationContext,exact.output)
                             message=exact.message
                         }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                        catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
+                            runCatching{chosen.close()};choice=null;message="Identification has a different active edition. Go back, reopen it, and choose Knowledge approved for that edition."
+                        }
                         catch(_:LinkageError){message="Identification needs the matching native runtime."}
                         catch(_:Exception){
                             message=if(signal.isCanceled)"Observation cancelled." else

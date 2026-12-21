@@ -56,7 +56,8 @@ internal object GalleryListing {
     fun stream(adapter:PagedGallerySource,entity:SourceEntity,root:String,
                authorized:()->Boolean={true}):Sequence<GalleryRef> = sequence{
         val pages=hashSetOf<String>()
-        val seen=hashSetOf<String>()
+        val memberships=hashSetOf<String>()
+        val seen=hashMapOf<String,String>()
         var address:String?=root
         while(address!=null){
             if(!SyncControl.checkpoint())throw SyncCancelledException()
@@ -64,13 +65,21 @@ internal object GalleryListing {
             val current=requireNotNull(address)
             if(!pages.add(pageIdentity(current)))throw AdapterException("The gallery publisher repeated a page")
             val page=read(adapter,entity,root,current)
-            var discovered=false
-            for(row in page.rows)if(seen.add(row.stableId)){
-                discovered=true
+            // Like History, reject a repeated page, not an overlapping
+            // page that simply has no new albums to yield.
+            if(!memberships.add(membership(page.rows.asSequence().map{it.stableId})))
+                throw AdapterException("The gallery publisher repeated an earlier page")
+            val fresh=page.rows.filter{row->
+                val previous=seen[row.stableId]
+                if(previous!=null&&previous!=row.canonicalUrl)
+                    throw AdapterException("A gallery identity changed its publisher page")
+                previous==null
+            }
+            for(row in fresh){
+                seen[row.stableId]=row.canonicalUrl
                 yield(row)
             }
-            if(!discovered||page.blocked)
-                throw AdapterException("Gallery continuation unavailable; retry this page")
+            if(page.blocked)throw AdapterException("Gallery continuation unavailable; retry this page")
             address=page.next
         }
     }

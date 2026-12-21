@@ -58,7 +58,8 @@ internal object NexusIntegratedResults {
     class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null,
                    val reviewedStudy:NexusMeasuredProduction.Route?=null,
                    val signedIdentification:NexusSignedIdentification.Task?=null,
-                   val checkSignedIdentification:()->Unit={}){
+                   val checkSignedIdentification:()->Unit={},val commitSignedIdentification:((()->Unit)->Unit)?=null){
+        init{require((signedIdentification==null)==(commitSignedIdentification==null))}
         // Assigned before Knowledge publication; not a claim that either publication succeeded.
         val outputId:String=UUID.randomUUID().toString()
         var knowledgeBytes=0L
@@ -96,6 +97,7 @@ internal object NexusIntegratedResults {
     fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,
                signal:CancellationSignal=CancellationSignal(),delivery:Delivery=Delivery(pin)){
         try{retainChecked(c,pin,native,raw,signal,delivery)}catch(failure:IOException){throw failure}
+        catch(failure:NexusIntegratedExecutables.OrdinaryEditionChanged){throw failure}
         catch(failure:Exception){throw IOException("The output was generated, but could not be retained: "+failure.message,failure)}
     }
     /** Return only the materialized GLB for this exact signed native call. */
@@ -299,8 +301,10 @@ internal object NexusIntegratedResults {
             }
             val bytes=p.utf8(receipt.toString());require(bytes.size<=8*1024*1024)
             signal.throwIfCanceled()
-            if(delivery.signedIdentification!=null)delivery.checkSignedIdentification()
-            publish(c,directory,id,bytes)
+            if(delivery.signedIdentification!=null){
+                delivery.checkSignedIdentification()
+                checkNotNull(delivery.commitSignedIdentification).invoke{publish(c,directory,id,bytes)}
+            }else publish(c,directory,id,bytes)
         }finally{if(directory.exists()&&!File(directory,"receipt.json").exists())directory.deleteRecursively()}
     }
     /** Open the verified result once for a review, then read one bounded

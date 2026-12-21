@@ -41,6 +41,11 @@ internal object AutomationAdmission {
     suspend fun resumeDisplayed(context: Context, expected: Long, status: String): Outcome =
         admit(context, resume = true, expected = expected, displayedResumeStatus = status)
 
+    /** A full restart is a new pass, but its explicit confirmation must
+     * only replace the exact nonrunning state the owner reviewed. */
+    suspend fun restartDisplayed(context: Context, expected: Long, status: String): Outcome =
+        admit(context, forceAll = true, restart = true, expected = expected, displayedRestartStatus = status)
+
     /** Serialize the decision with discovery, Resume, and watchdog recovery.
      * Pause/Stop invalidate the epoch even while Android answers a queue read. */
     suspend fun admit(
@@ -52,13 +57,24 @@ internal object AutomationAdmission {
         resume: Boolean = false,
         expected: Long = StandaloneRuntime.automationGeneration(),
         displayedResumeStatus: String? = null,
+        displayedRestartStatus: String? = null,
     ): Outcome = StandaloneRuntime.withAutomationAdmission {
         require(!(forceAll && failedOnly))
+        require(displayedResumeStatus == null || displayedRestartStatus == null)
         if (displayedResumeStatus != null) {
             require(!automatic && resume && !forceAll && !failedOnly && !restart)
+            if (!AutomationStartPolicy.allowsDisplayedResume(displayedResumeStatus))
+                return@withAutomationAdmission Outcome.SUPERSEDED
+        }
+        if (displayedRestartStatus != null) {
+            require(!automatic && !resume && forceAll && !failedOnly && restart)
+            if (!AutomationStartPolicy.allowsDisplayedRestart(displayedRestartStatus))
+                return@withAutomationAdmission Outcome.SUPERSEDED
+        }
+        val displayedStatus = displayedResumeStatus ?: displayedRestartStatus
+        if (displayedStatus != null) {
             val observed = StandaloneRuntime.automationProgress()
-            if (!AutomationStartPolicy.allowsDisplayedResume(displayedResumeStatus) ||
-                observed["automation_generation"] != expected || observed["automation_status"] != displayedResumeStatus)
+            if (observed["automation_generation"] != expected || observed["automation_status"] != displayedStatus)
                 return@withAutomationAdmission Outcome.SUPERSEDED
         }
         val app = context.applicationContext
@@ -67,7 +83,7 @@ internal object AutomationAdmission {
         val previous = StandaloneRuntime.automationProgress()
         if (previous["automation_generation"] != expected) return@withAutomationAdmission Outcome.SUPERSEDED
         val state = previous["automation_status"].toString()
-        if (displayedResumeStatus != null && state != displayedResumeStatus)
+        if (displayedStatus != null && state != displayedStatus)
             return@withAutomationAdmission Outcome.SUPERSEDED
         val saved = StandaloneRuntime.automationCheckpoint()
         val exact = AutomationStartPolicy.savedPageScope(saved)
@@ -109,8 +125,8 @@ internal object AutomationAdmission {
             // late worker cannot publish into the generation we create below.
             var cancellation: androidx.work.Operation? = null
             if (!StandaloneRuntime.finishAutomationControl(expected) {
-                    if (displayedResumeStatus == null ||
-                        StandaloneRuntime.automationProgress()["automation_status"] == displayedResumeStatus)
+                    if (displayedStatus == null ||
+                        StandaloneRuntime.automationProgress()["automation_status"] == displayedStatus)
                         cancellation = manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                 }) return@withAutomationAdmission Outcome.SUPERSEDED
             val accepted = cancellation ?: return@withAutomationAdmission Outcome.SUPERSEDED
@@ -125,10 +141,10 @@ internal object AutomationAdmission {
             (previous["automation_$key"] as Number).toInt()
         // The watchdog covers process death between preference commit and
         // enqueue. Neither its I/O nor the model cache holds the control lock.
-        if (!ensureCurrentWatchdog(app, expected, displayedResumeStatus))
+        if (!ensureCurrentWatchdog(app, expected, displayedStatus))
             return@withAutomationAdmission Outcome.SUPERSEDED
         val generation = StandaloneRuntime.prepareAutomationRun(
-            expectedGeneration = expected, expectedStatus = displayedResumeStatus, resetCheckpoint = policy.resetCheckpoint,
+            expectedGeneration = expected, expectedStatus = displayedStatus, resetCheckpoint = policy.resetCheckpoint,
             forceAll = policy.forceAll, failedOnly = policy.failedOnly,
             total = previousCount("total"), processed = previousCount("processed"),
             failed = previousCount("failed"), review = previousCount("review"),

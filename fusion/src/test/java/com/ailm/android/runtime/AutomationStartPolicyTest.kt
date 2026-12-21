@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AutomationStartPolicyTest {
+    @Test fun explicitFullRestartOnlyApprovesKnownNonrunningStatuses() {
+        for (status in listOf("idle","stopped","failed","blocked","interrupted","completed",
+            "completed_with_errors","more_pending","no_work","review_pending")) {
+            assertEquals(status, true, AutomationStartPolicy.allowsDisplayedRestart(status))
+        }
+        for (status in listOf(null,"paused","pausing","queued","running","stopping","unavailable"))
+            assertEquals(status, false, AutomationStartPolicy.allowsDisplayedRestart(status))
+    }
+
     @Test fun stagingCapacityStopsBeforeImageAccounting() {
         assertEquals(AutomationStartPolicy.ImageOutcome.INTERRUPTED, AutomationStartPolicy.imageOutcome(
             mapOf("ok" to false, "status" to AutomationSourcePolicy.STAGING_STORAGE)))

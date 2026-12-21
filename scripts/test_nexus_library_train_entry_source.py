@@ -68,3 +68,26 @@ cursor = (src / 'NexusLibraryReviewCursor.kt').read_text()
 assert all(forbidden not in cursor.split('internal class NexusLibraryReviewCursor(', 1)[1]
            for forbidden in ('Approval', 'Pin', 'Uri', 'sha256', 'job', 'signature'))
 print("Library Train separates local review from explicit exact-cloud continuation without granting new authority")
+
+# A prepared setup is neither a queue record nor a remapped stopped job.
+prepared = (src / "NexusLibraryPreparedTraining.kt").read_text()
+save = prepared.split("    fun save(", 1)[1].split("    private fun choice(", 1)[0]
+assert all(prohibited not in save for prohibited in ("enqueue(", "schedule(", "nativeAcquisition", ".readText(", '"signingKeyFile"'))
+assert save.index("retainedBaseline") < save.index("reviewRoster") < save.index("retain(c,row,signal)")
+assert "libraryFrontiers" in save and "requireBinding(c,binding)" in save
+select = prepared.split("    fun choices(", 1)[1].split("    fun dispatch(", 1)[0]
+assert "original.account!=binding.account" in select and "hasTrainingHistory" in select
+assert all(effect not in select for effect in ("enqueue(", "retain(c,row", "dispatch("))
+dispatch = prepared.split("    fun dispatch(", 1)[1]
+assert dispatch.index("choice(c,row,source,catalogue,signal)==shown") < dispatch.index("enqueue(")
+assert "startInBackground=true" in dispatch and "preparedLibrary=shown" in dispatch
+assert "NexusLibraryPreparedTraining.dispatch(" not in read_selection
+assert "onClick={startPrepared(start)}" in cloud and "Lifecycle.Event.ON_PAUSE" in cloud
+write = jobs.split("@Synchronized fun enqueue(", 1)[1].split("fun enqueueResearch(", 1)[0]
+assert write.index("requirePrepared()\n        write(c,j)") < write.index("schedule(c,j)")
+worker = jobs.split("override fun doWork():Result", 1)[1]
+assert worker.index("NexusLibraryPreparedTraining.requireBinding") < worker.index("beginStart(") < worker.index('invoke("start")')
+advanced = (src / "NexusNativeAcquisitionActivity.kt").read_text()
+assert 'onClick={askRoster("prepare-library")}' in advanced
+assert 'NexusLibraryPreparedTraining.save(' in advanced and 'No training was started.' in advanced
+print("Prepared Library training saves exact references only and starts solely after a fresh owner confirmation")

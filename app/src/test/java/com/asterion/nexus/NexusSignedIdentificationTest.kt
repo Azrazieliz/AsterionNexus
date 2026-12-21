@@ -16,12 +16,12 @@ class NexusSignedIdentificationTest {
     private val descriptor=JSONObject().put("path","/private/task.asterion").put("profile","K01").put("namespace",knowledge)
         .put("revision","d".repeat(64)).put("sha256","e".repeat(64)).put("manifestChunk","f".repeat(64)).put("bytes",4096)
     private val id=knowledge+":task"
-    private fun response():JSONObject {
+    private fun response(edition:NexusPrivateReviewSource.Binding=receiver):JSONObject {
         val body=JSONObject().put("schema","nexus.signed-task/1").put("purpose","run").put("project",project)
             .put("issuer",issuer).put("notBefore",10).put("expiresAt",100).put("sources",JSONArray())
             .put("carrier",JSONObject().put("profile","K01").put("namespace",knowledge).put("object",id))
             .put("receiver",JSONObject().put("profile","E08").put("namespace",receiverNs)
-                .put("revision",receiver.revision).put("sha256",receiver.sha))
+                .put("revision",edition.revision).put("sha256",edition.sha))
             .put("request",JSONObject().put("instruction","Locate visible evidence").put("original",JSONObject(original.toString())))
         val carrier=JSONObject(descriptor.toString()).apply{remove("path")}
         return JSONObject().put("schema","nexus.signed-task-readback/1").put("carrier",carrier).put("body",body)
@@ -50,4 +50,28 @@ class NexusSignedIdentificationTest {
         rejected{read(response().apply{getJSONObject("body").getJSONObject("request").getJSONObject("original").put("object",receiverNs+":copy")})}
         rejected{read(response().apply{getJSONObject("body").getJSONObject("request").getJSONObject("original").put("mime","text/plain")})}
     }
+    @Test fun independentlyPromotedReceiverUsesItsOwnApprovalNotPredecessorOrTrial(){
+        val next=receiver.copy(key="1".repeat(64),revision="2".repeat(64),sha="1".repeat(64))
+        val predecessorTask=response()
+        fun readExact(active:NexusPrivateReviewSource.Binding?,trial:Boolean,requested:NexusPrivateReviewSource.Binding,
+                      candidate:JSONObject):NexusSignedIdentification.Task{
+            NexusIntegratedExecutables.requireOrdinaryProducer(active,trial,requested)
+            return NexusSignedIdentification.parse(candidate,descriptor,requested,project,50)
+        }
+        fun superseded(block:()->Unit){
+            try{block();fail("Used a stale or unapproved receiver")}catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){}
+        }
+        val previouslySaved=readExact(receiver,false,receiver,predecessorTask).receipt()
+        superseded{readExact(next,true,next,response(next))}
+        superseded{readExact(next,false,receiver,predecessorTask)}
+        superseded{readExact(null,false,receiver,predecessorTask)}
+        rejected{readExact(next,false,next,predecessorTask)}
+        val newTask=readExact(next,false,next,response(next))
+        assertEquals(next.sha,newTask.receipt().getString("receiverSha256"))
+        assertEquals(receiver.sha,previouslySaved.getString("receiverSha256"))
+        // Explicit accepted rollback never retargets the successor's approval.
+        superseded{readExact(receiver,false,next,response(next))}
+        assertEquals(receiver.sha,readExact(receiver,false,receiver,predecessorTask).receiverSha)
+    }
+
 }

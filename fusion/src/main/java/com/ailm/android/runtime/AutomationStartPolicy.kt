@@ -54,6 +54,11 @@ internal object AutomationStartPolicy {
     fun allowsDisplayedResume(status: String?): Boolean =
         status in setOf("paused", "stopped", "interrupted", "failed", "blocked")
 
+    /** Full restart discards the active pass's working checkpoints.
+     * Only an explicit confirmation of a known nonrunning state may do so. */
+    fun allowsDisplayedRestart(status: String?): Boolean =
+        status in setOf("idle", "stopped", "failed", "blocked", "interrupted") || status in discoveryAfterPass
+
     /** Stop from a still-displayed notification also stops the next daily
      * pass if this exact generation finished while the tap was dispatched. */
     fun allowsDisplayedStop(status: String): Boolean =

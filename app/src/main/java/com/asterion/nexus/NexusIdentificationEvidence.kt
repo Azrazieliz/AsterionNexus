@@ -60,7 +60,8 @@ internal object NexusIdentificationEvidence {
 
     fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,brief:String,
                 permit:String?,signal:CancellationSignal,signed:NexusSignedIdentification.Task?=null,
-                checkSigned:()->Unit={}):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
+                commitSigned:((()->Unit)->Unit)?=null,checkSigned:()->Unit={}):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
+        require((signed==null)==(commitSigned==null))
         if(signed!=null)require(permit==null&&signed.receiverSha==pin.sha&&signed.project==project&&signed.brief==brief)
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val pins=if(signed==null)store.productionKnowledge(c,pin)else null
@@ -112,7 +113,8 @@ internal object NexusIdentificationEvidence {
                 }
                 route?.mark(result)
                 current()
-                val delivery=NexusIntegratedResults.Delivery(pin,project,signedIdentification=signed,checkSignedIdentification=::current)
+                val delivery=NexusIntegratedResults.Delivery(pin,project,signedIdentification=signed,
+                    checkSignedIdentification=::current,commitSignedIdentification=commitSigned)
                 NexusIntegratedResults.retain(c,pin,native,result.toString(),signal,delivery)
                 val saved=NexusIntegratedResults.savedIdentification(c,pin,delivery,original,signal)
                 val support=result.getJSONArray("appearanceSupport").length()
