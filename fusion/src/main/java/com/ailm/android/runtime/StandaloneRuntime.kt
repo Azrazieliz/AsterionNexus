@@ -93,7 +93,10 @@ object StandaloneRuntime {
     fun prepareNexusArtworkCatalog(expectedGeneration: Long): Map<String, Any> {
         ensureInitialized()
         val preparer = nexusArtworkCatalogPreparation ?: return mapOf("ok" to true, "status" to "native_catalogue")
-        fun current() = automationRunIsCurrent(expectedGeneration) && !Thread.currentThread().isInterrupted
+        // The host polls this from inside a SQLite import transaction.
+        // Do not wait on the controller while its receipt writer waits on
+        // SQLite. Poll the atomically captured durable generation instead.
+        fun current() = readAutomationRunState().isCurrent(expectedGeneration) && !Thread.currentThread().isInterrupted
         if (!current()) return interruptedAutomationResult()
         val result = preparer(::current)
         return if (current()) result else interruptedAutomationResult()
@@ -168,15 +171,17 @@ object StandaloneRuntime {
     private const val AUTOMATION_FORCE_ALL_KEY = "force_all"
     private const val AUTOMATION_GENERATION_KEY = "run_generation"
     private const val AUTOMATION_COMPLETION_PASS_KEY = "completion_pass_owner_v1"
+    private fun readAutomationRunState(): AutomationRunController.State {
+        val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
+        return AutomationRunController.State((prefs[AUTOMATION_GENERATION_KEY] as? Long) ?: 0L,
+            (prefs[AUTOMATION_STATUS_KEY] as? String) ?: "idle",
+            prefs[AUTOMATION_PAUSE_REQUESTED_KEY] == true,
+            prefs[AUTOMATION_DISCOVERY_HELD] == true)
+    }
+
     private val automationRuns by lazy {
         AutomationRunController(
-            read = {
-                val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-                AutomationRunController.State(prefs.getLong(AUTOMATION_GENERATION_KEY, 0L),
-                    prefs.getString(AUTOMATION_STATUS_KEY, "idle").orEmpty(),
-                    prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false),
-                    prefs.getBoolean(AUTOMATION_DISCOVERY_HELD, false))
-            },
+            read = ::readAutomationRunState,
             write = { state ->
                 check(automationControlEditor(state).commit()) {
                     "Could not persist automation control state."
@@ -1321,6 +1326,130 @@ object StandaloneRuntime {
         }
     }
 
+    /** Owner Review actions must use the visible receipt, never just a catalogue row. */
+    internal data class OwnerReviewTicket(val id: Long, val imageId: Int, val analysisKey: String)
+
+    private fun pendingOwnerReview(ticket: OwnerReviewTicket): Map<String, Any>? =
+        resolutionStore.getReviewItem(ticket.id)?.takeIf { review ->
+            review["status"] == "pending" && review["review_type"] == "owner_analysis_review" &&
+                (review["image_id"] as? Number)?.toInt() == ticket.imageId &&
+                (review["payload"] as? Map<*, *>)?.get("analysis_key") == ticket.analysisKey &&
+                ticket.analysisKey.isNotBlank()
+        }
+
+    private fun currentOwnerReviewSource(db: SQLiteDatabase, ticket: OwnerReviewTicket): NexusRatingSource? {
+        val pinned = pendingOwnerReview(ticket) ?: return null
+        return ownerReviewSource(db, pinned, ticket.analysisKey)
+    }
+
+    /** Hold both the approval and the catalogue writer fences until the tag
+     * is persisted. Keep receipt-bound decisions out of legacy row-ID-only
+     * model feedback; nothing here updates canonical Knowledge. */
+    internal fun correctOwnerReviewTag(ticket: OwnerReviewTicket, tag: String, include: Boolean,
+                                       subjectIndex: Int?): Boolean {
+        ensureInitialized()
+        var wakeFiling = false
+        val changed = automationRuns.inspect {
+            database.writableDatabase.transaction(exclusive = false) {
+                if (currentOwnerReviewSource(this, ticket) == null) return@transaction false
+                if (aiWorkflowCoordinator.correctImageTag(ticket.imageId, tag, include, subjectIndex) == null)
+                    return@transaction false
+                // Keep the new public deferred filing action: the last
+                // required correction can unblock an exact retained decision.
+                if (readyOwnerRoute(ticket.imageId) != null) {
+                    resolutionStore.markAutomationState(ticket.imageId, "pending", false, false, true)
+                    wakeFiling = true
+                }
+                true
+            }
+        }
+        if (changed && wakeFiling) wakeReviewedFiling()
+        return changed
+    }
+
+    /** Never reopen the provider URI by itself. Only the exact bytes matching
+     * the pending signed Analysis receipt may reach a Review renderer. */
+    internal fun stageOwnerReviewOriginal(ticket: OwnerReviewTicket): File? {
+        ensureInitialized()
+        fun selected() = automationRuns.inspect {
+            currentOwnerReviewSource(database.readableDatabase, ticket)
+        }
+        val pin = selected() ?: return null
+        val length = pin.bytes?.takeIf { it > 0 } ?: return null
+        val record = repository.getImageRecordsByIds(listOf(ticket.imageId)).singleOrNull() ?: return null
+        if (record.uri != pin.uri || selected() != pin) return null
+        val stage = stageAiImageSource(ticket.imageId, pin.uri, record.filename, length, exactReview = true)
+        val file = stage.file ?: return null
+        var keep = false
+        try {
+            keep = !Thread.currentThread().isInterrupted && stage.sha256 == pin.sha256 &&
+                file.length() == length && selected() == pin
+            return if (keep) file else null
+        } finally {
+            if (!keep) file.delete()
+        }
+    }
+
+    /** Re-run just this still-pending revision under the current approved
+     * signed edition. No fallback, move, or library pass is started. */
+    internal fun retryOwnerAnalysisReview(ticket: OwnerReviewTicket): String {
+        ensureInitialized()
+        autonomousImageGate.lockInterruptibly()
+        try {
+            val current = pendingOwnerReview(ticket)
+                ?: return "Review changed. Open the latest notice before retrying."
+            val data = current["payload"] as? Map<*, *>
+            val source = nexusRatingSource(ticket.imageId)
+            val revision = ReviewProcessing.revision(ticket.imageId, source)
+            if (source == null || revision == null || revision != data?.get("processing_revision") ||
+                nexusArtworkCatalogStore().hasSourceConflict(ticket.imageId))
+                return "This original changed or left its scope. The historical notice was not used."
+            val ref = (selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected)?.ref
+                ?: return "Restore or approve an exact Analysis edition before retrying."
+            if (automationRuns.inspect { currentOwnerReviewSource(database.readableDatabase, ticket) } != null)
+                return "This Review already uses the current approved Analysis. Open the exact original to continue."
+            val result = runOwnerArtworkAnalysis(ticket.imageId, source, null, null, ref, retryReview = ticket)
+            return if (result["ok"] == true) "Analysis refreshed for this original. No file was moved."
+                else result["message"]?.toString() ?: "The original was retained; analysis could not be refreshed."
+        } finally {
+            autonomousImageGate.unlock()
+        }
+    }
+
+    private fun wakeReviewedFiling() {
+        runCatching { com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(appContext) }
+            .onFailure { Log.w("AsterionAutomation", "Filing waits for the next discovery.", it) }
+    }
+
+    private data class ExactOwnerDecision(
+        val source: NexusRatingSource, val approval: CoreOwnerArtworkAnalysis.Selection.Selected,
+        val workflow: Map<String, Any>, val deferred: ReviewedArtworkRoute.Decision?,
+    )
+
+    /** Canonical correction and stored route decision share a single source
+     * fence. No network request or worker wake is made inside this transaction. */
+    private fun applyExactOwnerIdentity(ticket: OwnerReviewTicket, correction: Map<String, Any>): ExactOwnerDecision? =
+        automationRuns.inspect {
+            database.writableDatabase.transaction(exclusive = false) {
+                val source = currentOwnerReviewSource(this, ticket) ?: return@transaction null
+                val approval = selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected
+                    ?: return@transaction null
+                val row = pendingOwnerReview(ticket) ?: return@transaction null
+                val workflow = aiWorkflowCoordinator.applyReviewCorrection(ticket.imageId, correction)
+                if (workflow["accepted"] != true) return@transaction null
+                val decision = ReviewedArtworkRoute.approved(ticket.analysisKey, workflow,
+                    resolutionStore.correctedSubjectIdentities(ticket.imageId))
+                val prior = JSONObject(row["correction"] as? Map<*, *> ?: emptyMap<Any, Any>())
+                prior.remove("reviewed_route")
+                if (decision != null) prior.put("reviewed_route", decision.encode())
+                check(update("review_items", ContentValues().apply {
+                    put("correction_json", prior.toString())
+                    put("last_updated_ms", System.currentTimeMillis())
+                }, "review_id=? AND status='pending'", arrayOf(ticket.id.toString())) == 1)
+                ExactOwnerDecision(source, approval, workflow, decision)
+            }
+        }
+
     @Synchronized
     fun updateReview(itemId: String, action: String, payload: Map<String, Any> = emptyMap()): Boolean {
         ensureInitialized()
@@ -1442,27 +1571,14 @@ object StandaloneRuntime {
                 if (correction.isEmpty()) return false
 
                 val imageId = (review["image_id"] as? Number)?.toInt() ?: return false
-                val workflow = aiWorkflowCoordinator.applyReviewCorrection(imageId, correction)
+                val ownerTicket = if (reviewType == "owner_analysis_review") OwnerReviewTicket(
+                    reviewId, imageId, payload["analysis_key"] as? String ?: return false)
+                    else null
+                val ownerDecision = ownerTicket?.let { applyExactOwnerIdentity(it, correction) ?: return false }
+                val workflow = ownerDecision?.workflow ?: aiWorkflowCoordinator.applyReviewCorrection(imageId, correction)
                 if (workflow["accepted"] != true) return false
-                if (reviewType == "owner_analysis_review") {
-                    if (!currentOwnerReview(review,payload)) return false
-                    val key = payload["analysis_key"] as? String ?: return false
-                    val decision = ReviewedArtworkRoute.approved(key,workflow,resolutionStore.correctedSubjectIdentities(imageId))
-                    val stored = database.writableDatabase.transaction(exclusive = false) {
-                        val row = resolutionStore.getReviewItem(reviewId) ?: return@transaction false
-                        if (row["status"] != "pending" || (row["payload"] as? Map<*,*>)?.get("analysis_key") != key)
-                            return@transaction false
-                        val prior = JSONObject(row["correction"] as? Map<*,*> ?: emptyMap<Any,Any>())
-                        prior.remove("reviewed_route")
-                        if (decision != null) prior.put("reviewed_route",decision.encode())
-                        update("review_items", ContentValues().apply {
-                            put("correction_json",prior.toString())
-                            put("last_updated_ms",System.currentTimeMillis())
-                        },"review_id=? AND status='pending'",arrayOf(reviewId.toString())) == 1
-                    }
-                    if (!stored) return false
-                    if (decision == null && workflow["original_character"] != true) return true
-                }
+                if (ownerDecision != null && ownerDecision.deferred == null && workflow["original_character"] != true)
+                    return true
                 val correctedProfile = aiWorkflowCoordinator.canonicalProfile(imageId)
                 val ratingCount = resolutionStore.currentImageCanonicalTags(imageId)
                     .count { it.tagId.startsWith("RT") &&
@@ -1474,52 +1590,73 @@ object StandaloneRuntime {
                 }
 
                 if (workflow["queued_for_review"] == true) return true
-                val ownerReview = reviewType == "owner_analysis_review"
-                if (ownerReview && !currentOwnerReview(review,payload)) return false
-                val reviewedSource = if (ownerReview) nexusRatingSource(imageId) ?: return false else null
-                val organization = if (reviewedSource?.account != null)
-                    organizeAutonomousImage(imageId,workflow,reviewedSource=reviewedSource) {
-                        val pending = resolutionStore.getReviewItem(reviewId)
-                        pending != null && pending["status"] == "pending" && currentOwnerReview(pending,payload) &&
-                            aiWorkflowCoordinator.canonicalProfile(imageId).profileComplete &&
-                            resolutionStore.currentImageCanonicalTags(imageId).count {
-                                it.tagId.startsWith("RT") && it.scope != "character_reference"
-                            } == 1
+                val organization = if (ownerTicket == null || ownerDecision == null) organizeAutonomousImage(imageId, workflow)
+                    else if (ownerDecision.source.account == null) mapOf(
+                        "ok" to false, "status" to "review_local_route_held",
+                        "message" to "Identity saved. This source does not support verified conditional filing; original retained.")
+                    else organizeAutonomousImage(imageId, workflow, reviewedSource = ownerDecision.source) {
+                        automationRuns.inspect {
+                            currentOwnerReviewSource(database.readableDatabase, ownerTicket) == ownerDecision.source &&
+                                aiWorkflowCoordinator.canonicalProfile(imageId).profileComplete &&
+                                resolutionStore.currentImageCanonicalTags(imageId).count {
+                                    it.tagId.startsWith("RT") && it.scope != "character_reference"
+                                } == 1
+                        }
                     }
-                else organizeAutonomousImage(imageId, workflow)
                 // A review correction does not mean the file has been moved.
                 // In particular "unchanged" and "waiting_for_knowledge" are
                 // non-error states but must NOT be marked organized.
-                val organized = FusionOrganizationReceipt.committed(organization)
-                if (!organized) {
-                    resolutionStore.queueReview(
-                        imageId = imageId,
-                        reviewType = "organization_failure",
-                        reason = organization["message"]?.toString().orEmpty().ifBlank { "Corrected identity could not be organized." },
-                        payload = mapOf("workflow" to workflow, "organization" to organization),
-                    )
+                val finish: () -> Boolean = finish@{
+                    val organized = FusionOrganizationReceipt.committed(organization) &&
+                        (ownerTicket == null || !organization["move_id"]?.toString().isNullOrBlank())
+                    if (!organized) {
+                        resolutionStore.queueReview(
+                            imageId = imageId,
+                            reviewType = "organization_failure",
+                            reason = organization["message"]?.toString().orEmpty().ifBlank { "Corrected identity could not be organized." },
+                            payload = mapOf("workflow" to workflow, "organization" to organization),
+                        )
+                        resolutionStore.markAutomationState(
+                            imageId = imageId,
+                            state = "retry_required",
+                            pipelineComplete = true,
+                            organizationComplete = false,
+                            needsReview = true,
+                            lastError = organization["message"]?.toString().orEmpty(),
+                        )
+                        return@finish false
+                    }
+
+                    val savedNote = (review["correction"] as? Map<*, *>)?.get("user_note")?.toString().orEmpty()
+                    resolutionStore.completeReview(reviewId, "approved",
+                        if (savedNote.isBlank()) correction
+                        else correction + mapOf("user_note" to savedNote))
                     resolutionStore.markAutomationState(
                         imageId = imageId,
-                        state = "retry_required",
+                        state = "complete",
                         pipelineComplete = true,
-                        organizationComplete = false,
-                        needsReview = true,
-                        lastError = organization["message"]?.toString().orEmpty(),
+                        organizationComplete = true,
+                        needsReview = false,
                     )
-                    return false
+                    true
                 }
-
-                val savedNote = (review["correction"] as? Map<*, *>)?.get("user_note")?.toString().orEmpty()
-                resolutionStore.completeReview(reviewId, "approved",
-                    if (savedNote.isBlank()) correction
-                    else correction + mapOf("user_note" to savedNote))
-                resolutionStore.markAutomationState(
-                    imageId = imageId,
-                    state = "complete",
-                    pipelineComplete = true,
-                    organizationComplete = true,
-                    needsReview = false,
-                )
+                val accepted = if (ownerTicket == null) finish() else automationRuns.inspect {
+                    database.writableDatabase.transaction(exclusive = false) {
+                        val decision = ownerDecision ?: return@transaction false
+                        val before = decision.source
+                        val after = readNexusRatingSource(this, imageId) ?: return@transaction false
+                        if (selectedArtworkRatingEdition() != decision.approval || pendingOwnerReview(ownerTicket) == null ||
+                            nexusArtworkCatalogStore().hasSourceConflict(imageId)) return@transaction false
+                        // Provider receipt can move the same source to a new
+                        // URI. Require its exact readback, not a row ID.
+                        if (after != before && (organization["uri"] != after.uri || after.sha256 != before.sha256 ||
+                                after.bytes != before.bytes || after.account != before.account ||
+                                after.remoteId != before.remoteId || after.checksum != before.checksum))
+                            return@transaction false
+                        finish()
+                    }
+                }
+                if (!accepted) return false
                 repository.rebuildSearchIndex()
                 return true
             }
@@ -3386,6 +3523,7 @@ object StandaloneRuntime {
     private fun runOwnerArtworkAnalysis(
         imageId: Int, selected: NexusRatingSource?, generation: Long?,
         completionStep: AutomationSourcePolicy.CompletionStep?, ref: CoreOwnerArtworkAnalysis.Ref,
+        retryReview: OwnerReviewTicket? = null,
     ): Map<String, Any> {
         val port = ownerArtworkAnalysis ?: return holdForSelectedOwnerAnalysis()
         if (withOwnerArtworkAnalysis(ref,generation, remember = true) { true } != true)
@@ -3455,6 +3593,8 @@ object StandaloneRuntime {
                 android.graphics.BitmapFactory.decodeFile(file.path,it)
             }.outMimeType.orEmpty()
             if (mime !in setOf("image/png","image/jpeg","image/webp")) {
+                if (retryReview != null) return mapOf("ok" to false, "status" to "unreadable_image",
+                    "message" to "The original was retained; its format is not supported by this Analysis.")
                 return withOwnerArtworkAnalysis(ref,generation) {
                     database.writableDatabase.transaction(exclusive = false) {
                         if (!input.matchesRevision(nexusRatingSource(imageId))) return@transaction automationFingerprintSourceChanged()
@@ -3499,13 +3639,17 @@ object StandaloneRuntime {
                             input.remoteId != live.remoteId || input.bytes != live.bytes || input.checksum != live.checksum ||
                             live.sha256 != sha || (input.uri == live.uri && input != live))) return@transaction false
                     val revision = ReviewProcessing.revision(imageId,live) ?: return@transaction false
+                    val retryNotice = retryReview?.let(::pendingOwnerReview)
+                    if (retryReview != null &&
+                        (retryNotice?.get("payload") as? Map<*, *>)?.get("processing_revision") != revision)
+                        return@transaction false
                     val labels = output.tags.filter { it.confidence.isFinite() && it.confidence in 0.65..1.0 }
                         .mapNotNull { fusionTaxonomy.tagById(it.id)?.takeUnless { tag -> tag.family == "RT" }?.name }
                         .distinct().take(64)
                     CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,labels,pass,completionStep)
-                    // Keep the full prior analysis/filing state if a
-                    // selected-image request only adds new observations.
-                    if (generation != null) {
+                    // An explicit retry refreshes only the still-current notice;
+                    // ordinary selected-image analysis only saves observations.
+                    if (generation != null || retryReview != null) {
                         alreadyFiled = committed || hasCompletedFiling(this, imageId, live)
                         if (committed) {
                             resolutionStore.markAutomationState(imageId,"complete",true,true,false)
@@ -3521,6 +3665,10 @@ object StandaloneRuntime {
                                     "analysis_key" to analysisReviewKey(revision, ref, output.receiptSha),
                                     "suggestions" to if (output.abstained) emptyList() else labels))
                             resolutionStore.markAutomationState(imageId,"review_pending",false,false,true)
+                        } else if (retryReview != null && retryNotice != null) {
+                            val retained = (retryNotice["correction"] as? Map<*, *>)?.entries.orEmpty()
+                                .mapNotNull { (key, value) -> if (key is String && value != null) key to value else null }.toMap()
+                            resolutionStore.completeReview(retryReview.id, "auto_resolved", retained)
                         }
                     }
                     true
@@ -3531,7 +3679,7 @@ object StandaloneRuntime {
                 "ok" to true, "status" to "owner_analysis_filed", "automation_state" to "complete",
                 "organization" to move, "workflow" to mapOf("queued_for_review" to false),
                 "message" to "Reviewed artwork filed and verified on TeraBox.")
-            if (alreadyFiled || generation == null) return mapOf(
+            if (alreadyFiled || (generation == null && retryReview == null)) return mapOf(
                 "ok" to true, "status" to "owner_analysis_retained",
                 "automation_state" to if (alreadyFiled) "complete" else "observation_saved",
                 "workflow" to mapOf("queued_for_review" to false),
@@ -3595,17 +3743,23 @@ object StandaloneRuntime {
     private fun analysisReviewKey(revision: String, ref: CoreOwnerArtworkAnalysis.Ref, receipt: String) =
         revision + ":" + ref.encode() + ":" + receipt
 
-    private fun currentOwnerReview(review: Map<String,Any>, action: Map<String,Any>): Boolean {
-        val image = (review["image_id"] as? Number)?.toInt() ?: return false
-        val data = review["payload"] as? Map<*,*> ?: return false
-        val choice = selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return false
-        val source = nexusRatingSource(image) ?: return false
-        val revision = ReviewProcessing.revision(image,source) ?: return false
-        if (revision != data["processing_revision"] || nexusArtworkCatalogStore().hasSourceConflict(image)) return false
-        val evidence = retainedOwnerArtworkEvidence(database.readableDatabase,image,source.uri) ?: return false
-        val key = analysisReviewKey(revision,choice.ref,evidence.receipt)
-        return key == data["analysis_key"] && key == action["analysis_key"] &&
-            choice == selectedArtworkRatingEdition() && source == nexusRatingSource(image)
+    private fun currentOwnerReview(review: Map<String, Any>, action: Map<String, Any>): Boolean {
+        val key = action["analysis_key"] as? String ?: return false
+        return ownerReviewSource(database.readableDatabase, review, key) != null
+    }
+
+    private fun ownerReviewSource(db: SQLiteDatabase, review: Map<String, Any>, actionKey: String): NexusRatingSource? {
+        val image = (review["image_id"] as? Number)?.toInt() ?: return null
+        val data = review["payload"] as? Map<*, *> ?: return null
+        if (actionKey.isBlank() || actionKey != data["analysis_key"]) return null
+        val choice = selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
+        val source = readNexusRatingSource(db, image)?.takeIf { it.sha256 != null } ?: return null
+        val revision = ReviewProcessing.revision(image, source) ?: return null
+        if (revision != data["processing_revision"] || nexusArtworkCatalogStore().hasSourceConflict(image)) return null
+        val evidence = CoreOwnerArtworkEvidence.read(db, image, revision, choice.ref) ?: return null
+        val key = analysisReviewKey(revision, choice.ref, evidence.receipt)
+        return source.takeIf { key == data["analysis_key"] && key == actionKey &&
+            choice == selectedArtworkRatingEdition() && source == readNexusRatingSource(db, image) }
     }
 
     private fun ownerArtworkReview(message: String): Map<String,Any> =
@@ -3876,6 +4030,8 @@ object StandaloneRuntime {
                     filenamePrefix = prefix,
                     route = workflow["content_route"]?.toString().orEmpty(),
                     generation = generation,
+                    reviewedSource = reviewedSource,
+                    decisionCurrent = decisionCurrent,
                 )
             }
         }
@@ -4006,6 +4162,8 @@ object StandaloneRuntime {
         filenamePrefix: String,
         route: String,
         generation: Long? = null,
+        reviewedSource: NexusRatingSource? = null,
+        decisionCurrent: (() -> Boolean)? = null,
     ): Map<String, Any> {
         if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
         val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
@@ -4026,7 +4184,10 @@ object StandaloneRuntime {
         }
 
         val cloudExtension=record.filename.substringAfterLast('.', "")
-        hostArtworkMove(record,folderSegments,safeAutomationPathSegment(filenamePrefix),cloudExtension,generation)?.let { return it }
+        hostArtworkMove(record,folderSegments,safeAutomationPathSegment(filenamePrefix),cloudExtension,generation,
+            reviewedSource,decisionCurrent)?.let { return it }
+        if (reviewedSource != null) return mapOf("ok" to false, "status" to "cloud_unavailable",
+            "message" to "The reviewed TeraBox original is unavailable.")
 
         var targetFolder = root
         val safeSegments = mutableListOf<String>()
@@ -8707,10 +8868,11 @@ object StandaloneRuntime {
         sourceUri: String,
         filename: String,
         expectedBytes:Long=0L,
+        exactReview:Boolean=false,
     ): AiSourceStage {
         val extension = filename.substringAfterLast('.', "").lowercase().take(10)
             .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }.orEmpty()
-        val directory = File(appContext.cacheDir, "remote_ai").apply { mkdirs() }
+        val directory = File(appContext.cacheDir, if (exactReview) "owner_review_original" else "remote_ai").apply { mkdirs() }
         val target = File(directory, "image_${imageId}_${SystemClock.elapsedRealtimeNanos()}" +
             if (extension.isBlank()) "" else ".$extension")
         val provider = Uri.parse(sourceUri).authority.orEmpty().ifBlank { "local_file" }
@@ -8732,6 +8894,8 @@ object StandaloneRuntime {
             val digest = MessageDigest.getInstance("SHA-256")
             val sourceStream = if (parsed.scheme.isNullOrBlank()) {
                 File(sourceUri).inputStream()
+            } else if (exactReview && AutomationSourcePolicy.isCloud(sourceUri)) {
+                nexusOriginalReader?.invoke(imageId, parsed)
             } else {
                 nexusOriginalReader?.invoke(imageId, parsed) ?: storageProvider.openInputStream(sourceUri)
             } ?: return failed("provider_returned_no_stream")

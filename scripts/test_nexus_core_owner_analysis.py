@@ -115,9 +115,11 @@ class CoreOwnerAnalysisSqlTest(unittest.TestCase):
     def test_analysis_correction_requires_matching_visible_receipt_and_committed_filing(self):
         action = RUNTIME.split("fun updateReview(", 1)[1].split("fun knowledgeSummary(", 1)[0]
         self.assertIn('normalizedAction != "correct" || !currentOwnerReview(selected, payload)', action)
-        self.assertLess(action.index("!currentOwnerReview(review,payload)"), action.index("applyReviewCorrection"))
+        correction = RUNTIME.split("private fun applyExactOwnerIdentity(", 1)[1].split("fun updateReview(", 1)[0]
+        self.assertLess(correction.index("currentOwnerReviewSource(this, ticket)"), correction.index("applyReviewCorrection"))
+        self.assertIn("database.writableDatabase.transaction", correction)
         self.assertLess(action.index("FusionOrganizationReceipt.committed"), action.index("completeReview"))
-        self.assertIn('key == data["analysis_key"] && key == action["analysis_key"]', RUNTIME)
+        self.assertIn('key == data["analysis_key"] && key == actionKey', RUNTIME)
         self.assertIn('resolutionStore.queueReview(imageId, "owner_analysis_review"', RUNTIME)
         self.assertIn("reviewed = !hasCompletedFiling(this,image,source)", RUNTIME)
 

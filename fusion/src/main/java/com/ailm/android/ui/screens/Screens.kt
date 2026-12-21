@@ -646,6 +646,8 @@ fun ScreenScaffold(
             onDiscardAll = appViewModel::discardAllReviews,
             onUndo = appViewModel::undoReview,
             onReviewTagChange = appViewModel::editImageTag,
+            onOwnerReviewTagChange = appViewModel::editOwnerReviewTag,
+            actionMessage = state.lastActionMessage,
             onOpenImageById = { referencedId ->
                 appViewModel.openImageById(referencedId) {
                     onNavigate(AppDestination.ImageViewer)
@@ -2961,6 +2963,60 @@ private data class FamilyCoverageRow(
     val candidates: Int,
 )
 
+/** Render only the private, digest-checked original for this receipt. The
+ * original is never re-resolved by row or provider URI after verification. */
+@Composable
+private fun ExactOwnerReviewOriginal(ticket: StandaloneRuntime.OwnerReviewTicket, title: String,
+                                     onVerified: (Boolean) -> Unit, onClose: () -> Unit) {
+    var staged by remember(ticket) { mutableStateOf<java.io.File?>(null) }
+    var failed by remember(ticket) { mutableStateOf(false) }
+    val renderer = LocalNexusArtworkRenderer.current
+    LaunchedEffect(ticket) {
+        var owned: java.io.File? = null
+        try {
+            staged = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                StandaloneRuntime.stageOwnerReviewOriginal(ticket).also { owned = it }
+            }
+            if (staged == null) {
+                failed = true
+                onVerified(false)
+            } else {
+                onVerified(true)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+            onVerified(false)
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { owned?.delete() }
+        }
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title.ifBlank { "Exact original" }, modifier = Modifier.weight(1f), maxLines = 1)
+                    TextButton(onClick = onClose) { Text("Back to Review") }
+                }
+                val panel = Modifier.weight(1f).fillMaxWidth()
+                val file = staged
+                if (file != null && renderer != null) {
+                    renderer(Uri.fromFile(file).toString(), title, panel, {}, {})
+                } else if (file != null) {
+                    AsyncImage(model = file, contentDescription = title, modifier = panel,
+                        contentScale = ContentScale.Fit, onError = { onVerified(false) })
+                } else Box(panel, contentAlignment = Alignment.Center) {
+                    if (failed) Text("This exact original is unavailable, or its analysis approval changed.")
+                    else CircularProgressIndicator()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReviewSourcePreview(
     item: Map<String, Any>,
@@ -3453,6 +3509,8 @@ private fun ReviewQueueScreen(
     onDiscardAll: () -> Unit,
     onUndo: (String) -> Unit,
     onReviewTagChange: (Int, String, Boolean, Int?) -> Unit,
+    onOwnerReviewTagChange: (StandaloneRuntime.OwnerReviewTicket, String, Boolean, Int?) -> Unit,
+    actionMessage: String?,
     onOpenImageById: (Int) -> Unit,
     onNavigate: (AppDestination) -> Unit,
 ) {
@@ -3570,7 +3628,19 @@ private fun ReviewQueueScreen(
             val analysisPayload = if (ownerAnalysis) runCatching {
                 org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
             }.getOrNull() else null
-            val analysisKey = analysisPayload?.optString("analysis_key")
+            val analysisKey = analysisPayload?.optString("analysis_key")?.takeIf(String::isNotBlank)
+            val ownerTicket = id.toLongOrNull()?.let { notice ->
+                val image = (item["image_id"] as? Number)?.toInt() ?: 0
+                analysisKey?.takeIf { ownerAnalysis && notice > 0 && image > 0 }
+                    ?.let { StandaloneRuntime.OwnerReviewTicket(notice, image, it) }
+            }
+            var ownerOriginalOpen by remember(ownerTicket) { mutableStateOf(false) }
+            var ownerOriginalVerified by remember(ownerTicket) { mutableStateOf(false) }
+            if (ownerOriginalOpen && ownerTicket != null) {
+                ExactOwnerReviewOriginal(ownerTicket, artworkDisplayTitle(item),
+                    onVerified = { ownerOriginalVerified = it },
+                    onClose = { ownerOriginalOpen = false })
+            }
             val isCharacterReview = reviewType == "character_resolution" || ownerAnalysis
             val isJunkReview = reviewType == "junk_candidate"
             val isQwenVisualReview = reviewType == "visual_observation_review"
@@ -3643,7 +3713,12 @@ private fun ReviewQueueScreen(
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
                     val sourceAvailable = currentImageId > 0 && item["uri"]?.toString().orEmpty().isNotBlank()
-                    val canCorrect = !busy && sourceAvailable
+                    val canCorrect = !busy && sourceAvailable && (!ownerAnalysis || ownerOriginalVerified)
+                    fun changeTag(imageId: Int, tag: String, include: Boolean, subject: Int?) {
+                        if (ownerAnalysis) {
+                            ownerTicket?.let { onOwnerReviewTagChange(it, tag, include, subject) }
+                        } else onReviewTagChange(imageId, tag, include, subject)
+                    }
                     if(reviewType in ReviewProcessing.analysis){
                         val payload=remember(item["payload_json"]){
                             runCatching{org.json.JSONObject(item["payload_json"]?.toString().orEmpty())}
@@ -3686,7 +3761,36 @@ private fun ReviewQueueScreen(
                         if(reviewType=="runtime_failure")TextButton(enabled=!busy,
                             onClick={onNavigate(AppDestination.PluginManager)}){Text("Check models")}
                     }
-                    ReviewSourcePreview(item = item, onOpenOriginal = {
+                    if (ownerAnalysis) {
+                        Text(artworkDisplayTitle(item).ifBlank { "Original under Review" },
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("Open the exact original before making corrections. A replacement will not be displayed.")
+                        if (!actionMessage.isNullOrBlank()) Text(actionMessage, style = MaterialTheme.typography.bodySmall)
+                        Button(enabled = !busy && ownerTicket != null, onClick = {
+                            ownerOriginalVerified = false
+                            ownerOriginalOpen = true
+                        }) { Text("Open exact original") }
+                        TextButton(enabled = !busy && ownerTicket != null, onClick = {
+                            val ticket = ownerTicket ?: return@TextButton
+                            if (retryJob == null) retryJob = retryScope.launch {
+                                retryStatus = ""
+                                try {
+                                    retryStatus = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                        StandaloneRuntime.retryOwnerAnalysisReview(ticket)
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    retryStatus = "Analysis stopped. The original was not moved."
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    retryStatus = "Retry unavailable. The original was not moved."
+                                } finally {
+                                    retryJob = null
+                                    pageRetry++
+                                    onRefreshQueue()
+                                }
+                            }
+                        }) { Text("Refresh with approved Analysis") }
+                    } else ReviewSourcePreview(item = item, onOpenOriginal = {
                         openImageError = ""
                         if(sourceAvailable)onOpenImageById(currentImageId)
                         else openImageError="Original is unavailable in the current library scope. Recorded evidence retained."
@@ -3719,8 +3823,8 @@ private fun ReviewQueueScreen(
                                 val code = tag.optString("id")
                                 Text(tag.optString("name") + " · " + tag.optString("parent") + " · " + code)
                                 Row {
-                                    TextButton(enabled=canCorrect,onClick = { onReviewTagChange(currentImageId,code,true,subject) }) { Text("Confirm tag") }
-                                    TextButton(enabled=canCorrect,onClick = { onReviewTagChange(currentImageId,code,false,subject) }) { Text("Reject tag") }
+                                    TextButton(enabled=canCorrect,onClick = { changeTag(currentImageId,code,true,subject) }) { Text("Confirm tag") }
+                                    TextButton(enabled=canCorrect,onClick = { changeTag(currentImageId,code,false,subject) }) { Text("Reject tag") }
                                 }
                             }
                         }
@@ -3827,7 +3931,7 @@ private fun ReviewQueueScreen(
                                     TextButton(
                                         enabled = canCorrect && tagId.isNotBlank() &&
                                             (scope == "image" || (scope == "subject" && index in subjectIndices)),
-                                        onClick = { onReviewTagChange(currentImageId, tagId, true,
+                                        onClick = { changeTag(currentImageId, tagId, true,
                                             if (scope == "subject") index else null) },
                                     ) { Text("Confirm") }
                                 }
@@ -3877,7 +3981,7 @@ private fun ReviewQueueScreen(
                                 speciesOptions.forEach { candidate ->
                                     val sp = candidate["species_id"].orEmpty()
                                     AssistChip(enabled=canCorrect,onClick = {
-                                        onReviewTagChange(currentImageId, sp, true, selectedSubjectIndex)
+                                        changeTag(currentImageId, sp, true, selectedSubjectIndex)
                                     }, label = { Text(sp + " · SA " +
                                         candidate["trait_ids"].orEmpty()) })
                                 }
@@ -3944,7 +4048,7 @@ private fun ReviewQueueScreen(
                                         style = MaterialTheme.typography.bodySmall)
                                 }
                                 TextButton(enabled=canCorrect, onClick={
-                                    onReviewTagChange(currentImageId, tag.id, true, null)
+                                    changeTag(currentImageId, tag.id, true, null)
                                 }) { Text("Confirm") }
                             }
                         }
@@ -3981,7 +4085,7 @@ private fun ReviewQueueScreen(
                                 AssistChip(
                                     enabled = canCorrect && (firstRequiredFamily == "RT" || subjectIndices.size <= 1 || selectedSubjectIndex != null),
                                     onClick = {
-                                        onReviewTagChange(currentImageId, code, true,
+                                        changeTag(currentImageId, code, true,
                                             if (firstRequiredFamily == "RT") null else selectedSubjectIndex)
                                     }, label = { Text(label.ifBlank{code}) })
                             }
@@ -4010,7 +4114,7 @@ private fun ReviewQueueScreen(
                                 onLoadFamilies = onLoadPickerFamilies,
                                 onSelectFamily = onFamilySelect,
                                 onAddTag = { code ->
-                                    onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
+                                    changeTag(currentImageId, code, true, selectedSubjectIndex)
                                 },
                                 onDismiss = { manualPickerOpen = false },
                             )
@@ -4040,7 +4144,7 @@ private fun ReviewQueueScreen(
                                     Text(record, modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.bodySmall)
                                     TextButton(enabled=canCorrect && (subjectIndices.size <= 1 || selectedSubjectIndex != null), onClick = {
-                                        onReviewTagChange(currentImageId, tagId, false, selectedSubjectIndex)
+                                        changeTag(currentImageId, tagId, false, selectedSubjectIndex)
                                     }) { Text("Reject") }
                                 }
                             }
@@ -4051,7 +4155,7 @@ private fun ReviewQueueScreen(
                                 val tagId=record.substringBefore(':').trim().uppercase()
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                     Text(record,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                                    TextButton(enabled=canCorrect,onClick={onReviewTagChange(currentImageId,tagId,false,null)}){
+                                    TextButton(enabled=canCorrect,onClick={changeTag(currentImageId,tagId,false,null)}){
                                         Text("Reject")
                                     }
                                 }
@@ -4081,7 +4185,7 @@ private fun ReviewQueueScreen(
                                                 enabled = canCorrect && (subjectIndices.size <= 1 || selectedSubjectIndex != null),
                                                 onClick = {
                                                     if (code.isNotBlank()) {
-                                                        onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
+                                                        changeTag(currentImageId, code, true, selectedSubjectIndex)
                                                         manualTagQuery = ""
                                                     }
                                                 },
@@ -4097,7 +4201,7 @@ private fun ReviewQueueScreen(
                         val explicitId = manualTagQuery.trim().uppercase()
                         if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(explicitId)) {
                             TextButton(enabled=canCorrect && (subjectIndices.size <= 1 || selectedSubjectIndex != null), onClick = {
-                                onReviewTagChange(currentImageId, explicitId, true, selectedSubjectIndex)
+                                changeTag(currentImageId, explicitId, true, selectedSubjectIndex)
                                 manualTagQuery = ""
                             }) { Text("Use canonical ID $explicitId") }
                         }

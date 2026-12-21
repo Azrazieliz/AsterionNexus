@@ -3080,7 +3080,17 @@ class AppViewModel : ViewModel() {
         }
     }
 
+    internal fun editOwnerReviewTag(ticket: StandaloneRuntime.OwnerReviewTicket, tagId: String,
+                                    include: Boolean, subjectIndex: Int?) {
+        editReviewTag(ticket.imageId, tagId, include, subjectIndex, ticket)
+    }
+
     fun editImageTag(imageId: Int, tagId: String, include: Boolean, subjectIndex: Int? = null) {
+        editReviewTag(imageId, tagId, include, subjectIndex, null)
+    }
+
+    private fun editReviewTag(imageId: Int, tagId: String, include: Boolean, subjectIndex: Int?,
+                              ticket: StandaloneRuntime.OwnerReviewTicket?) {
         val canonicalId = tagId.trim().uppercase()
         if (imageId <= 0 ||
             !Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(canonicalId)) {
@@ -3092,15 +3102,17 @@ class AppViewModel : ViewModel() {
         _uiState.value = _uiState.value.copy(reviewActionBusy = true)
         runIoAction {
             try {
-            val ok = StandaloneRuntime.correctImageTag(imageId, canonicalId, include, subjectIndex)
-            if (ok) refreshViewerDetails(imageId)
-            val refreshed = if (ok) StandaloneRuntime.getReviewQueue() else emptyList()
+            val ok = if (ticket == null) StandaloneRuntime.correctImageTag(imageId, canonicalId, include, subjectIndex)
+                else StandaloneRuntime.correctOwnerReviewTag(ticket, canonicalId, include, subjectIndex)
+            if (ok && ticket == null) refreshViewerDetails(imageId)
+            val refreshed = if (ok || ticket != null) StandaloneRuntime.getReviewQueue() else emptyList()
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
-                    reviewQueue = if (ok) refreshed else _uiState.value.reviewQueue,
+                    reviewQueue = if (ok || ticket != null) refreshed else _uiState.value.reviewQueue,
                     lastActionMessage = if (ok) {
                         (if (include) "Added" else "Rejected") + " $canonicalId on image #$imageId."
-                    } else "Select the correct character before editing its tags, or verify this canonical ID.",
+                    } else if (ticket != null) "Reopen the exact original and verify the tag. No correction was saved."
+                    else "Select the correct character before editing its tags, or verify this canonical ID.",
                     errorMessage = if (ok) null else "Unable to correct tag $canonicalId.",
                 )
             }
