@@ -2230,21 +2230,24 @@ object StandaloneRuntime {
             val result = runAutonomousImageWorkflowLocked(
                 mapOf("image_id" to imageId, "automation_generation" to generation), selected, completionStep,
             )
-            if (result["status"] != "verified_stage_unavailable") return result
-            // A missing private stage is not successful analysis and does not
-            // invalidate sibling rows. Record the exact original for a later
-            // pass before the worker advances. Do not retain or infer from a
-            // replacement if the catalogue changed while staging.
+            val stageMissing = result["status"] == "verified_stage_unavailable"
+            if (!stageMissing && result["status"] != "source_identity_conflict") return result
+            // A missing stage or detected identity mismatch is not completed
+            // analysis. If the catalogue itself changed, re-page instead.
+            // If its exact selection is intact, record this attempted revision
+            // for a later retry; it is no longer an unattempted pending change.
             return commitAutomationResult(generation) {
                 val db = database.writableDatabase
                 db.transaction(exclusive = false) {
                     val current = readNexusRatingSource(db, imageId)
                     if (current == null || !selected.matchesRevision(current))
                         return@transaction mapOf<String, Any>("ok" to false, "status" to "catalogue_row_displaced")
-                    val message = "Verified analysis input unavailable. Original retained for another pass."
+                    val message = if (stageMissing)
+                        "Verified analysis input unavailable. Original retained for another pass."
+                    else "Original could not be verified against its catalogue entry. Original retained for retry."
                     resolutionStore.recordProcessing(imageId, ReviewProcessing.Attempt("source_unavailable",
                         ReviewProcessing.revision(imageId, current), emptySet(),
-                        mapOf("source_open" to "verified_stage_unavailable"), message))
+                        mapOf("source_open" to if (stageMissing) "verified_stage_unavailable" else "source_identity_conflict"), message))
                     resolutionStore.markAutomationState(imageId, "retry_required", false, false, true, message)
                     mapOf<String, Any>("ok" to false, "status" to "retry_required", "automation_state" to "retry_required",
                         "automation_skipped" to 1, "message" to message)
@@ -4100,6 +4103,11 @@ object StandaloneRuntime {
                                      pass: AutomationSourcePolicy.Cursor): Int {
         ensureInitialized()
         return resolutionStore.countAutomationImages(forceAll, failedOnly, pass = pass)
+    }
+
+    internal fun hasChangedCheckedAutomationPrefix(main:AutomationSourcePolicy.Key, checkedAccounts:Set<String>):Boolean {
+        ensureInitialized()
+        return resolutionStore.hasChangedCheckedPrefix(main, checkedAccounts)
     }
 
     internal fun automationPassBatch(forceAll: Boolean, pass: AutomationSourcePolicy.Cursor,

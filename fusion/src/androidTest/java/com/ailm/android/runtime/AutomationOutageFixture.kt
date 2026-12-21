@@ -59,6 +59,23 @@ object AutomationOutageFixture {
                 check(1 in page(0,null) && 5 in page(0,null))
                 check(runCatching{store.automationImageBatch(true,7L,0,16,false,checkedAccounts=mask)}.isFailure)
                 check(runCatching{store.automationImageBatch(false,7L,0,16,true,checkedAccounts=mask)}.isFailure)
+
+                // A previous attempt at this import position is not a new
+                // revision. Durable intake then changes the same original
+                // with the same import key; only the healthy account wakes.
+                val cursor=AutomationSourcePolicy.Key(7L,4)
+                check(!store.hasChangedCheckedPrefix(cursor,mask))
+                store.markAutomationState(1,"pending",false,false,false)
+                check(!store.hasChangedCheckedPrefix(cursor,mask))
+                db.execSQL("UPDATE images SET modified_at_ms=11 WHERE image_id=3")
+                db.execSQL("UPDATE nexus_artwork_catalog_bindings SET checksum=? WHERE image_id=3",arrayOf("b".repeat(32)))
+                store.markAutomationState(3,"pending",false,false,false)
+                check(store.hasChangedCheckedPrefix(cursor,mask))
+                check(3 !in page(cursor.id,mask))
+                check(3 in page(0,mask))
+                store.markAutomationState(3,"retry_required",false,false,true)
+                check(!store.hasChangedCheckedPrefix(cursor,mask))
+                check(1 in page(0,null))
             }
         } finally {
             context.deleteDatabase(name)

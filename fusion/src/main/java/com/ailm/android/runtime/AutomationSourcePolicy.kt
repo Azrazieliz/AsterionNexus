@@ -37,13 +37,14 @@ internal object AutomationSourcePolicy {
     /** A partial directory can narrow *ordinary* pending eligibility only.
      * Exact missing-account bindings, ambiguous legacy cloud URIs, and
      * unrelated/malformed scope identifiers never match this predicate. */
-    fun checkedAccountSelection(scopes: Set<String>): Selection {
+    fun checkedAccountSelection(scopes: Set<String>, includeIndependent: Boolean = true): Selection {
         require(scopes.isNotEmpty())
         val uuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         require(scopes.all(uuid::matches))
         // A single bound value also works beyond SQLite's variable-number limit.
         val members = scopes.sorted().joinToString("|", prefix="|", postfix="|")
-        return Selection("(NOT $CLOUD OR (b.authorized=1 AND b.conflicted=0 AND typeof(b.remote_id)='integer' AND b.remote_id>0 " +
+        val cloudClause = if (includeIndependent) "NOT $CLOUD OR" else "$CLOUD AND"
+        return Selection("($cloudClause (b.authorized=1 AND b.conflicted=0 AND typeof(b.remote_id)='integer' AND b.remote_id>0 " +
             "AND typeof(b.checksum)='text' AND length(b.checksum)=32 AND length(CAST(b.checksum AS BLOB))=32 AND lower(b.checksum) NOT GLOB '*[^a-f0-9]*' AND instr(?, '|' || b.account || '|') > 0))", arrayOf(members))
     }
 

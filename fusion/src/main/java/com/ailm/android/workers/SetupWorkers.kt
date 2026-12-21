@@ -626,9 +626,33 @@ class LibraryAutomationWorker(
                 return Result.success()
             }
 
+            fun requestNextDiscovery() {
+                // Source evidence and status are already saved; this fast
+                // wake is advisory and still goes through normal admission.
+                try {
+                    StandaloneRuntime.registerAutomationWork(generation) {
+                        requestLibraryDiscovery(applicationContext)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("AsterionAutomation", "Fast Core discovery deferred; saved status retained.", failure)
+                }
+            }
+
             suspend fun finishRun(): Result {
                 if (outage.isNotEmpty()) return waitForSource(outage)
                 val cataloguePrepared = StandaloneRuntime.automationCheckpoint()["catalog_prepared"] == true
+                val verifiedSubset = checkedAccounts
+                if (!cataloguePrepared && verifiedSubset != null && !forceAll && checkpoint["failed_only"] == false &&
+                    StandaloneRuntime.hasChangedCheckedAutomationPrefix(pass.main, verifiedSubset)) {
+                    // Start a fresh ordinary pass, not a cursor rewind within
+                    // this one. Saved results/holds remain durable; this
+                    // status never certifies the partial Library as complete.
+                    status("more_pending", "Previously checked artwork changed. A new pass will check those versions; unverified accounts remain pending.")
+                    requestNextDiscovery()
+                    return Result.success()
+                }
                 if(!cataloguePrepared&&catalogueContinuation){
                     // Continue the exact retained metadata cursor now; a
                     // bounded scan slice is not the end of automation.
@@ -692,18 +716,7 @@ class LibraryAutomationWorker(
                     else -> counts
                 }
                 status(label, message)
-                // A fast wake is advisory once the terminal state is
-                // durable. If Android refuses this enqueue, the existing
-                // periodic watchdog still owns next-pass discovery.
-                if (label == "more_pending") try {
-                    StandaloneRuntime.registerAutomationWork(generation) {
-                        requestLibraryDiscovery(applicationContext)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    Log.w("AsterionAutomation", "Fast Core discovery deferred; completed pass retained.", failure)
-                }
+                if (label == "more_pending") requestNextDiscovery()
                 return Result.success()
             }
 

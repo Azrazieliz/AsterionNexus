@@ -109,6 +109,25 @@ internal class FusionResolutionStore(
     }
 
     /**
+     * A checked account can commit a changed original with its existing
+     * import key. Look only for an explicitly pending revision in the
+     * exhausted prefix; previously attempted retries must not spin passes.
+     */
+    fun hasChangedCheckedPrefix(main:AutomationSourcePolicy.Key, checkedAccounts:Set<String>):Boolean {
+        val scope = AutomationSourcePolicy.checkedAccountSelection(checkedAccounts, includeIndependent = false)
+        val position = arrayOf(main.order.toString(), main.order.toString(), main.id.toString())
+        return database.readableDatabase.rawQuery("""
+            SELECT 1 FROM fusion_automation_state s
+            JOIN images i ON i.image_id=s.image_id
+            JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+            WHERE s.state='pending' AND i.active=1
+              AND (i.imported_order < ? OR (i.imported_order = ? AND i.image_id <= ?))
+              AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}) AND ${scope.where}
+            LIMIT 1
+        """.trimIndent(),position + scope.args).use { it.moveToFirst() }
+    }
+
+    /**
      * Index-backed keyset pagination. Never use OFFSET at 300K scale.
      * Includes failed records only once within a run; a new run can retry.
      */
@@ -123,7 +142,7 @@ internal class FusionResolutionStore(
         checkedAccounts: Set<String>? = null,
     ): List<AutomationImageCandidate> {
         require(checkedAccounts == null || (!forceAll && !failedOnly))
-        val checked = checkedAccounts?.let(AutomationSourcePolicy::checkedAccountSelection)
+        val checked = checkedAccounts?.let { AutomationSourcePolicy.checkedAccountSelection(it) }
         val extra = checked?.let { " AND " + it.where }.orEmpty()
         val predicate = eligibleAutomationRows(forceAll, failedOnly)
         val joins = if (forceAll && !failedOnly) "" else """
