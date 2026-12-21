@@ -125,10 +125,20 @@ internal object NexusApprovedAudioTask {
         }
     }
 
-    fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,signal:CancellationSignal):Ready{
+    fun carrierProfile(executable:String):String=when(executable){"E05"->"K05";"E06"->"K01";else->error("Unsupported audio tool.")}
+
+    fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,signal:CancellationSignal):Ready=
+        prepare(c,pin,project,signal){profile->NexusSignedCarrierStage.stage(c,uri,pin,profile,signal)}
+
+    fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,choice:NexusSignedCarrierStage.RetainedChoice,
+                signal:CancellationSignal):Ready=prepare(c,pin,project,signal){profile->
+        NexusSignedCarrierStage.fromRetained(c,choice,pin,project,setOf(profile),signal)
+    }
+
+    private fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,signal:CancellationSignal,
+                        open:(String)->NexusSignedCarrierStage):Ready{
         val opening=currentReceiver(c,pin)
-        val profile=when(pin.profile){"E05"->"K05";"E06"->"K01";else->error("Unsupported audio tool.")}
-        val carrier=NexusSignedCarrierStage.stage(c,uri,pin,profile,signal)
+        val carrier=open(carrierProfile(pin.profile))
         try{
             carrier.requireCurrent(c)
             require(currentReceiver(c,pin)==opening)

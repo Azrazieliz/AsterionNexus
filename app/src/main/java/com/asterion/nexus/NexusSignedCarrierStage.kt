@@ -12,11 +12,13 @@ import java.io.File
 import java.security.DigestInputStream
 import java.security.MessageDigest
 
-/** Private temporary copy of the exact SAF selection, not an installed
- * Knowledge edition or owner grant. Its independently approved receiver
- * still decides whether any contained task can run. */
-internal class NexusSignedCarrierStage private constructor(private val stage:File,private val lease:NexusPortableStage.Lease,
-                                                           private val cloudScope:String?,private val carrier:JSONObject) : Closeable {
+/** Exact task carrier: a leased SAF snapshot or an unchanged app-private
+ * Knowledge head. Neither is a grant; the receiver still verifies the task. */
+internal class NexusSignedCarrierStage private constructor(private val stage:File,private val lease:NexusPortableStage.Lease?,
+                                                           private val cloudScope:String?,private val carrier:JSONObject,
+                                                           private val retained:RetainedChoice?=null) : Closeable {
+    data class RetainedChoice(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val project:String,val label:String)
+    data class RetainedList(val rows:List<RetainedChoice>,val unavailable:Int)
     fun descriptor()=NexusCorpusProtocol.copy(carrier)
     fun file():File {
         check(stage.canonicalFile==stage&&stage.isFile&&stage.length()==carrier.getLong("bytes"))
@@ -25,10 +27,11 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
     /** The verified private snapshot remains exact; it does not turn a
      * changed or revoked TeraBox account into permission for a later Run. */
     fun requireCurrent(c:Context){
-        file()
+        val current=file()
         cloudScope?.let{require(FgTeraboxClient.scopeActive(c,it)){"The selected TeraBox access changed."}}
+        retained?.let{require(retainedFile(c,it)==current){"The saved Knowledge changed."}}
     }
-    override fun close(){lease.close()}
+    override fun close(){lease?.close()}
 
     companion object{
         private val p=NexusCorpusProtocol
@@ -97,6 +100,54 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
                 try{lease.close()}catch(cleanup:Throwable){problem.addSuppressed(cleanup)}
                 throw problem
             }
+        }
+
+        fun choices(c:Context,project:String,profiles:Set<String>,signal:CancellationSignal):RetainedList{
+            var unavailable=0
+            val rows=NexusKnowledgeFiles.entries(c,signal){unavailable++}.mapNotNull{row->
+                signal.throwIfCanceled()
+                val pin=NexusKnowledgeFiles.binding(row)
+                val scope=row.optString("project")
+                val manifest=row.optString("manifestChunk")
+                when{
+                    pin.profile !in profiles || (scope.isNotEmpty()&&scope!=project)->null
+                    !p.sha.matches(manifest)->{unavailable++;null}
+                    else->RetainedChoice(pin,manifest,scope,NexusVisualKnowledge.label(row))
+                }
+            }.sortedWith(compareBy({it.label},{it.pin.namespace}))
+            signal.throwIfCanceled()
+            return RetainedList(rows,unavailable)
+        }
+
+        private fun retainedFile(c:Context,choice:RetainedChoice):File{
+            val store=NexusKnowledgeFiles
+            val row=store.resolve(c,choice.pin.namespace,choice.pin.sha)
+            require(store.requireStudySelection(c,row)==choice.pin&&
+                row.getString("manifestChunk")==choice.manifest&&row.optString("project")==choice.project){
+                "The saved Knowledge changed. Choose it again."
+            }
+            return store.file(c,choice.pin)
+        }
+
+        fun fromRetained(c:Context,choice:RetainedChoice,receiver:NexusPrivateReviewSource.Binding,project:String,
+                         profiles:Set<String>,signal:CancellationSignal):NexusSignedCarrierStage=NexusPhoneBudget.exclusive(c,signal){
+            val pin=choice.pin
+            require(pin.profile in profiles&&(choice.project.isEmpty()||choice.project==project)){"Choose Knowledge for this tool and project."}
+            val admission=NexusIntegratedExecutables.retained(c,receiver).also{require(!it.candidate)}.admission
+            val read=NexusNativeTaskOptions.positiveInteger(admission.resources,"read_bytes")
+            require(pin.bytes in 1..minOf(read,admission.maximumStoreBytes)){"The selected Knowledge exceeds its receiver’s read allowance."}
+            val local=retainedFile(c,choice)
+            signal.throwIfCanceled()
+            require(NexusOriginalStore.matches(local,pin.bytes,pin.sha){signal.throwIfCanceled()}){
+                "The saved Knowledge no longer matches its recorded bytes."
+            }
+            val descriptor=probe(c,local,pin.sha,pin.bytes,admission,profiles,signal)
+            require(descriptor.getString("namespace")==pin.namespace&&descriptor.getString("revision")==pin.revision&&
+                descriptor.getString("profile")==pin.profile&&descriptor.getString("manifestChunk")==choice.manifest){
+                "The saved Knowledge does not match the exact signed revision."
+            }
+            signal.throwIfCanceled()
+            NexusSignedCarrierStage(local,null,null,descriptor,choice).also{it.requireCurrent(c)}
         }
 
         private fun probe(c:Context,local:File,sha:String,extent:Long,admission:NexusNativeTaskOptions.Admission,

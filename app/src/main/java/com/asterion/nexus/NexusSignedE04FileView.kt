@@ -34,8 +34,8 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
             runCatching{pending.getAndSet(null)?.close()}
         }
     }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null&&busy==null){
+    fun choose(load:(CancellationSignal)->NexusSignedE04File.Ready){
+        if(busy==null){
             // Selecting a different file clears the old run permission; a
             // previously saved result is a separate, still-openable receipt.
             selected=null
@@ -45,7 +45,7 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
             scope.launch{
                 try{
                     val ready=withContext(Dispatchers.IO){
-                        NexusSignedE04File.prepare(app,pin,project,uri,signal).also{pending.set(it)}
+                        load(signal).also{pending.set(it)}
                     }
                     signal.throwIfCanceled()
                     check(pending.compareAndSet(ready,null))
@@ -61,11 +61,17 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
             }
         }
     }
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)choose{signal->NexusSignedE04File.prepare(app,pin,project,uri,signal)}
+    }
     Text("Choose signed Knowledge with the shots, frame timing and exact scene or sound inputs. A Motion reference alone cannot run.")
     OutlinedButton(enabled=busy==null,onClick={
         try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
         catch(_:android.content.ActivityNotFoundException){status="The file picker could not be opened."}
     }){Text("Choose Knowledge")}
+    NexusApprovedCarrierPicker(busy==null,project,NexusSignedE04Contract.profiles){choice->
+        choose{signal->NexusSignedE04File.prepare(app,pin,project,choice,signal)}
+    }
     selected?.let{Text(it.summary,style=MaterialTheme.typography.bodyMedium)}
     Button(enabled=selected!=null&&busy==null,onClick={
         val exact=selected?:return@Button

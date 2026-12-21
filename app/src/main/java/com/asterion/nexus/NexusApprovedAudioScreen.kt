@@ -38,8 +38,8 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
             runCatching{pending.getAndSet(null)?.close()}
         }
     }
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null&&active==null){
+    fun choose(load:(CancellationSignal)->NexusApprovedAudioTask.Ready){
+        if(active==null){
             // A new explicit selection must retire the prior Run choice
             // even if its approval fails. Keep any already saved WAV.
             chosen=null
@@ -49,7 +49,7 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
             scope.launch{
                 try{
                     val next=withContext(Dispatchers.IO){
-                        NexusApprovedAudioTask.prepare(app,pin,project,uri,signal).also{pending.set(it)}
+                        load(signal).also{pending.set(it)}
                     }
                     signal.throwIfCanceled()
                     check(pending.compareAndSet(next,null))
@@ -64,6 +64,10 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
                 }
             }
         }
+    }
+
+    val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)choose{signal->NexusApprovedAudioTask.prepare(app,pin,project,uri,signal)}
     }
 
     val voice=pin.profile=="E06"
@@ -81,6 +85,9 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
                 try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
                 catch(_:android.content.ActivityNotFoundException){status="The file picker could not be opened."}
             }){Text("Choose Knowledge")}
+            NexusApprovedCarrierPicker(active==null,project,setOf(NexusApprovedAudioTask.carrierProfile(pin.profile))){choice->
+                choose{signal->NexusApprovedAudioTask.prepare(app,pin,project,choice,signal)}
+            }
             chosen?.let{Text(it.summary(),style=MaterialTheme.typography.bodyMedium)}
             Button(enabled=chosen!=null&&active==null,onClick={
                 val exact=chosen?:return@Button

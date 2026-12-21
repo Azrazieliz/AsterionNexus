@@ -119,9 +119,18 @@ internal object NexusSignedE04File {
         }
     }
 
-    fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,s:CancellationSignal):Ready{
+    fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,s:CancellationSignal):Ready=
+        prepare(c,pin,project,s){NexusSignedCarrierStage.stage(c,uri,pin,NexusSignedE04Contract.profiles,s)}
+
+    fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,choice:NexusSignedCarrierStage.RetainedChoice,
+                s:CancellationSignal):Ready=prepare(c,pin,project,s){
+        NexusSignedCarrierStage.fromRetained(c,choice,pin,project,NexusSignedE04Contract.profiles,s)
+    }
+
+    private fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,s:CancellationSignal,
+                        open:()->NexusSignedCarrierStage):Ready{
         val opening=exact(c,pin)
-        val stage=NexusSignedCarrierStage.stage(c,uri,pin,NexusSignedE04Contract.profiles,s)
+        val stage=open()
         try{
             stage.requireCurrent(c)
             require(exact(c,pin)==opening)

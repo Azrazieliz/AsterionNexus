@@ -13,6 +13,17 @@ assert "private fun openSignedResult(target:NexusDirectorResultOpen.Target)" in 
 assert "startActivity(target.intent(this))" in activity
 assert "NexusDirectorResultOpen.capture(pin,key,retained)" in view
 assert "ActivityResultContracts.OpenDocument" in view and "exact.run(app,signal)" in view
+assert 'if(uri!=null)choose{signal->NexusSignedE04File.prepare(' in view
+assert 'NexusApprovedCarrierPicker(busy==null,project,NexusSignedE04Contract.profiles)' in view
+assert 'choose{signal->NexusSignedE04File.prepare(app,pin,project,choice,signal)}' in view
+assert 'NexusSignedCarrierStage.fromRetained(c,choice,pin,project,NexusSignedE04Contract.profiles,s)' in auth
+stage = read("NexusSignedCarrierStage")
+retained = stage.split("fun fromRetained(", 1)[1].split("private fun probe", 1)[0]
+assert "NexusOriginalStore.matches" in retained and "probe(c,local,pin.sha,pin.bytes,admission,profiles,signal)" in retained
+assert 'pin.profile in profiles&&(choice.project.isEmpty()||choice.project==project)' in retained
+assert 'NexusSignedCarrierStage(local,null,null,descriptor,choice)' in retained
+assert 'require(retainedFile(c,it)==current)' in stage and 'store.requireStudySelection(c,row)==choice.pin' in stage
+assert 'lease?.close()' in stage
 assert "OutlinedTextField" not in view and "NexusDirectorReview" not in auth
 assert 'put("method","nexusSignedTask")' in auth and "requireStudySelection" in auth
 assert "approvedTask=authority" in auth and "NexusSignedCarrierStage.stage(" in auth
