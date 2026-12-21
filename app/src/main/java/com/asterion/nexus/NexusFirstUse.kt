@@ -346,9 +346,14 @@ internal fun NexusFirstUsePanel(
         if (problem.isNotEmpty()) {
             Text(problem,color = MaterialTheme.colorScheme.error)
         }
-        if(profile=="E09")TextButton(onClick={
-            activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
-        },enabled=free){Text("Saved File Creator work")}
+        if(profile=="E09"){
+            TextButton(onClick={
+                activity.startActivity(NexusCreatorActivity.forApprovedRuns(activity))
+            },enabled=free){Text("Open approved Creator runs")}
+            TextButton(onClick={
+                activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
+            },enabled=free){Text("Saved File Creator work")}
+        }
         // Whole-Library training is not a synonym for the old small image
         // study or signed expert intake. Keep those existing flows explicitly
         // available below; do not show a Start action without a real runner.

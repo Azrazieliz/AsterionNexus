@@ -4,8 +4,10 @@ from pathlib import Path
 src = Path(__file__).resolve().parents[1] / "app/src/main/java/com/asterion/nexus"
 read = lambda name: (src / name).read_text()
 choices, study, issue = (read(n) for n in ("NexusAstraExecutables.kt","NexusKnowledgeCreationActivity.kt","NexusFirstFilesActivity.kt"))
-assert "NexusFirstFilesActivity.firstCharacter(activity)" in choices
-assert "simpleTask && producer==null" in choices
+first = choices.split('if(simpleTask) item {', 1)[1].split('items(NexusAstraExecutables.knowledge.entries', 1)[0]
+assert "NexusFirstFilesActivity.firstCharacter(activity)" in first
+assert "producer" not in first
+assert "simpleTask && producer==null" not in choices
 assert 'simpleTask && type=="K01"' in study and "NexusFirstFilesActivity.firstCharacter(this@NexusKnowledgeCreationActivity)" in study
 assert "NexusFirstFiles.readPlan(applicationContext,g,l,s)" in issue
 assert issue.count('require(!firstCharacter || next.profile=="K01")') == 2
@@ -24,4 +26,23 @@ assert "selectEdition(NexusFirstFiles.binding(row))" in issue
 assert "NexusFirstFiles.binding(it) == exact" in issue and "exact == null ||" not in issue
 for field in ("grant","lowering","chunks","signer","confirm","destination"):
     assert "var "+field+" by remember{" in issue and "var "+field+" by rememberSaveable" not in issue
-print("Ordinary Creator can review the first independent K01 approval without an existing Knowledge file.")
+launcher, creator, core = (read(n) for n in ("NexusFirstUse.kt","NexusCreatorActivity.kt","NexusCreatorCore.kt"))
+ordinary = launcher.split("} else if (ordinary && !inLearning && !hasCreatorStudy) {", 1)[1].split("if (observed != null)", 1)[0]
+assert 'if(profile=="E09"){' in ordinary
+assert 'NexusCreatorActivity.forApprovedRuns(activity)' in ordinary
+assert 'Text("Open approved Creator runs")' in ordinary
+entry = creator.split("fun forApprovedRuns(", 1)[1].split("fun forStudies(", 1)[0]
+assert 'Intent(context, NexusCreatorActivity::class.java).putExtra(EXTRA_APPROVED_RUNS, true)' in entry
+assert entry.count("putExtra(") == 1 and ".setData(" not in entry
+assert 'val approvedRuns = intent.getBooleanExtra(EXTRA_APPROVED_RUNS, false)' in creator
+assert 'mutableStateOf(if (approvedRuns) "Signed runs"' in creator
+assert 'NexusCreatorJobs.setups(app)' in creator
+assert 'pane == "Signed runs" -> SignedRuns(draft.profile, setups, setupError, now, ::focus) { setup ->' in creator
+assert 'if (setup == null) draft.originals else emptyList()' in creator
+assert 'previous?.objective ?: setup?.identity ?: draft.objective.trim()' in creator
+assert 'Use only this signed run’s fixed evidence and limits.' in creator
+assert 'Publication needs separate approval.' in creator
+assert 'records(c).singleOrNull { selectionId(it) == id }' in core
+assert 'jobs.opening(c, row, signal)' in core
+assert 'require(op in setOf("inspect", "start", "advance"))' in core
+print("Ordinary E09 reaches private first Character issuance and existing no-prompt signed runs; neither entry grants authority.")

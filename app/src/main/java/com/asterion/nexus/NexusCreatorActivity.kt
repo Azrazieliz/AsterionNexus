@@ -56,6 +56,7 @@ class NexusCreatorActivity : ComponentActivity() {
         private const val EXTRA_TYPE = "nexus.creator.initial-type"
         private const val EXTRA_STUDIES = "nexus.creator.studies"
         private const val EXTRA_CONSTRUCTIONS = "nexus.creator.constructions"
+        private const val EXTRA_APPROVED_RUNS = "nexus.creator.approved-runs"
         /** Selection only. Never accept objectives, source URIs, approval or
          * automatic actions from an Intent, even from another app screen. */
         fun forType(context: android.content.Context, profile: String): Intent {
@@ -67,6 +68,11 @@ class NexusCreatorActivity : ComponentActivity() {
         /** A filter only. No source study is selected and no consent is carried. */
         fun forConstructions(context: android.content.Context) =
             forType(context, "E09").putExtra(EXTRA_CONSTRUCTIONS, true)
+
+        /** Navigation only. Show the unfiltered retained setup shelf, not
+         * a selected target, task or authorization. */
+        fun forApprovedRuns(context: android.content.Context) =
+            Intent(context, NexusCreatorActivity::class.java).putExtra(EXTRA_APPROVED_RUNS, true)
 
         /** A filter only. No observation or continuation is requested. */
         fun forStudies(context: android.content.Context, profile: String): Intent {
@@ -86,7 +92,8 @@ class NexusCreatorActivity : ComponentActivity() {
             NexusCreatorOperator.COMPONENT else profile.takeIf {
                 it in NexusCreatorJobs.studyProfiles && intent.getBooleanExtra(EXTRA_STUDIES, false)
             }
-        setContent { NexusSkin { Creator(draft, studies) } }
+        val approvedRuns = intent.getBooleanExtra(EXTRA_APPROVED_RUNS, false)
+        setContent { NexusSkin { Creator(draft, studies, approvedRuns) } }
     }
 
     private fun acquisition(job: String? = null) {
@@ -95,7 +102,7 @@ class NexusCreatorActivity : ComponentActivity() {
         })
     }
 
-    @Composable private fun Creator(draft: NexusCreatorDraft, studies: String?) {
+    @Composable private fun Creator(draft: NexusCreatorDraft, studies: String?, approvedRuns: Boolean) {
         val scope = rememberCoroutineScope()
         val app = applicationContext
         val changes by NexusCreatorJobs.changes.collectAsState()
@@ -103,7 +110,7 @@ class NexusCreatorActivity : ComponentActivity() {
         var setups by remember { mutableStateOf<List<Setup>?>(null) }
         var readError by remember { mutableStateOf(false) }
         var setupError by remember { mutableStateOf(false) }
-        var pane by rememberSaveable { mutableStateOf(if (studies == null) "New" else "Jobs") }
+        var pane by rememberSaveable { mutableStateOf(if (approvedRuns) "Signed runs" else if (studies == null) "New" else "Jobs") }
         var filter by rememberSaveable { mutableStateOf(studies) }
         var selected by rememberSaveable { mutableStateOf<String?>(null) }
         var choosing by remember { mutableStateOf(false) }
