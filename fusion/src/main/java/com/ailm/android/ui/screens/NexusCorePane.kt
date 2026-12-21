@@ -285,7 +285,13 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 TextButton(enabled=!state.modelActionPending,onClick={fallbackConfirm=Triple(generation,fallbackAuthority,!fallbackAllowed)}){
                     Text(if(fallbackAllowed)"Turn off WD ViT fallback" else "Allow WD ViT fallback")
                 }
-                if(fallbackAllowed&&ready)Text("Using the approved WD ViT fallback",style=MaterialTheme.typography.bodySmall)
+
+            }
+            if(ready) when(info["automation_readiness_recognition_mode"]){
+                "owner_core_analysis"->Text("Using your approved Asterion Analysis file",style=MaterialTheme.typography.bodySmall)
+                "wd_vit_fallback"->Text("Using the approved WD ViT fallback; no owner Analysis file is active for this run.",
+                    style=MaterialTheme.typography.bodySmall)
+                else->Unit
             }
             if(!running&&!ready&&!waitingForSetup&&status!=null)
                 TextButton(onClick={onRoute("Core:PluginManager")}){Text("Check visual model")}

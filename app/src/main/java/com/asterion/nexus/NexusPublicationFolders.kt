@@ -25,8 +25,8 @@ internal object NexusPublicationFolders {
     private const val PREF="nexus_publication_folders"
     private val worker=Executors.newSingleThreadExecutor()
     private val labels=linkedMapOf(
-        "images" to "Artwork","kuroha" to "Pixiv","kyora" to "Cosplay","x" to "X",
-        "comics" to "Comics","books" to "Books","videos" to "Videos","games" to "Games",
+        "images" to "Images","kuroha" to "Pixiv","kyora" to "Cosplay","x" to "X",
+        "comics" to "Comics","books" to "Books","videos" to "Video","games" to "Games",
         "assets" to "3D assets","koikatsu" to "Koikatsu","torrents" to "Torrents",
         "creators" to "Creators","audio" to "Audio","originals" to "Other files")
     private fun key(scope:String,category:String):String{
@@ -36,12 +36,13 @@ internal object NexusPublicationFolders {
     // Conventional path hints may be checked through the authorized
     // account's metadata endpoint. Never create or use an unverified path.
     internal fun knownCandidates(category:String):List<String> = when(category){
-        "images","kuroha"->listOf("/Art/Artworks")
+        "images"->listOf("/Images")
+        "kuroha"->listOf("/Art/Artworks")
         "kyora"->listOf("/Art/Cosplay","/Cosplay")
         "x"->listOf("/X")
         "comics"->listOf("/Comics","/Books/Comics")
         "books"->listOf("/Books")
-        "videos"->listOf("/Videos")
+        "videos"->listOf("/Video")
         "games"->listOf("/Games")
         "assets"->listOf("/Assets")
         "koikatsu"->listOf("/Apps/Koikatsu","/Koikatsu","/Assets/Koikatsu")
@@ -54,10 +55,10 @@ internal object NexusPublicationFolders {
         Normalizer.normalize(value,Normalizer.Form.NFKC).lowercase(Locale.ROOT)
             .trim().replace(Regex("[\\s_-]+")," ")
     private val categoryAliases=mapOf(
-        "videos" to setOf("videos","video","vidéos","vidéo","movies","films","anime","animation","tv shows"),
+        "videos" to setOf("video"),
         "books" to setOf("books","book","ebooks","livres","e books","novels","novel","light novels","light novel"),
         "comics" to setOf("comics","comic","manga","manhwa","manhua","bd","bandes dessinées","webtoons"),
-        "images" to setOf("artworks","illustrations","artwork","images"),
+        "images" to setOf("images"),
         "kuroha" to setOf("artworks","pixiv","illustrations"),
         "kyora" to setOf("cosplay"),
         "x" to setOf("x","twitter"),
@@ -71,7 +72,7 @@ internal object NexusPublicationFolders {
     private val collectionRoots=setOf("media","médias","library","bibliothèque","art","collections",
         "entertainment","downloads","téléchargements","books","livres","assets","apps","applications","software")
     private fun ownerObserved(category:String):String?=when(category){
-        "images","kuroha"->"/Art/Artworks"
+        "kuroha"->"/Art/Artworks"
         "kyora"->"/Art/Cosplay"
         "koikatsu"->"/Apps/Koikatsu"
         else->null
@@ -84,12 +85,17 @@ internal object NexusPublicationFolders {
         }
     }
 
+    /** Old automatic hints (such as Artworks or Films) are not an explicit
+     * account choice. Ignore them on new generic jobs, keeping already
+     * pinned destinations and manual/specialist mappings unchanged. */
+    internal fun cacheMatchesCategory(category:String,path:String):Boolean =
+        category !in setOf("images","videos")||matchingCandidates(category,listOf(path)).isNotEmpty()
+
     internal fun adaptiveCandidate(category:String,folders:Collection<String>):String?{
         val candidates=matchingCandidates(category,folders)
         // The observed owner hierarchy takes priority only when verified.
         ownerObserved(category)?.takeIf{it in candidates}?.let{return it}
         val general=when(category){
-            "videos"->setOf("videos","video","vidéos","vidéo")
             "books"->setOf("books","book","ebooks","livres","e books")
             "comics"->setOf("comics","comic","manga","bd","bandes dessinées")
             "audio"->setOf("audio","music","musique")
@@ -266,7 +272,7 @@ internal object NexusPublicationFolders {
         if(!refresh){
             automatic(context,scope,category)?.let{cached->
                 // A failed network/session/rate check is not a missing path.
-                if(cloud.existingDirectory(cached)){
+                if(cacheMatchesCategory(category,cached)&&cloud.existingDirectory(cached)){
                     checkpoint(cloud,scope)
                     check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
                     configured(context,scope,category)?.let{return requireExisting(cloud,scope,it)}

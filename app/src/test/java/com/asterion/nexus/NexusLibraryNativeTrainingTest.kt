@@ -73,4 +73,63 @@ class NexusLibraryNativeTrainingTest {
             NexusLibraryNativeTraining.requireReviewedIdentity(review,other,catalogue,r)
         }
     }
+
+    @Test fun interruptedFirstStartIsReviewableAndPinsWhetherDispatchWasAttempted(){
+        for(attempted in listOf(false,true)){
+            val entry=row().put("kind","acquisition").put("mode","start").put("startAttempted",attempted)
+            val reviewed=review(entry)
+            assertTrue(reviewed.job.start)
+            NexusLibraryNativeTraining.requireReviewedIdentity(reviewed,source,catalogue,JSONObject(entry.toString()))
+            for(changed in listOf(JSONObject(entry.toString()).put("startAttempted",!attempted),
+                JSONObject(entry.toString()).put("mode","advance"))){
+                assertThrows(IllegalArgumentException::class.java){
+                    NexusLibraryNativeTraining.requireReviewedIdentity(reviewed,source,catalogue,changed)
+                }
+            }
+        }
+        assertFalse(review(row()).job.start)
+        for(value in listOf(JSONObject.NULL, "false", 1)){
+            assertNull(NexusLibraryNativeTraining.job(row().put("mode","start").put("startAttempted",value)))
+        }
+        assertNull(NexusLibraryNativeTraining.job(row().put("mode","start")))
+        for(state in listOf("queued","running","cancelled","withdrawn","complete")){
+            assertNull(NexusLibraryNativeTraining.job(row().put("mode","start").put("startAttempted",false).put("state",state)))
+        }
+        assertNull(NexusLibraryNativeTraining.job(row().put("mode","cancel").put("startAttempted",true)))
+    }
+
+    @Test fun historicalRecoveryRequiresTheExactReviewedObservationInTheSameConnection(){
+        val observed=NexusCorpusInventory.RetainedObservation("inventory","key","READY",cap)
+        val record=JSONObject().put("collection",source.id).put("connectionEpoch",source.connectionEpoch)
+            .put("inventoryKey","key").put("reviewedInventoryId","inventory").put("reviewedCatalogue",cap.json())
+        val restored=NexusLibraryNativeTraining.recoveredObservation(source,"inventory",record,observed)
+        assertEquals("inventory",restored.id)
+        assertEquals(cap,restored.capture)
+        for(change in listOf(observed.copy(state="SCANNING"),observed.copy(key="refreshed"),observed.copy(id="other"),
+            observed.copy(capture=cap.copy(generation=8)),observed.copy(capture=cap.copy(revision=12)),observed.copy(capture=null))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.recoveredObservation(source,"inventory",record,change)
+            }
+        }
+        for(change in listOf(JSONObject(record.toString()).put("collection",other.id),
+            JSONObject(record.toString()).put("connectionEpoch","other-connection"),
+            JSONObject(record.toString()).put("reviewedInventoryId","other"),
+            JSONObject(record.toString()).apply{remove("reviewedCatalogue")})){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.recoveredObservation(source,"inventory",change,observed)
+            }
+        }
+    }
+
+    @Test fun preparationMayTargetOnlyTheReviewedIncompleteAccountObservation(){
+        val observed=NexusRetainedLibraryQuery.Source(source.id,"terabox","/","",0L,"NOT_CAPTURED","",source.connectionEpoch)
+        assertTrue(NexusLibraryNativeTraining.canPrepare(source,observed))
+        assertTrue(NexusLibraryNativeTraining.canPrepare(source,observed.copy(inventory="saved-id",state="SCANNING")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(state="READY")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(collection=other.id)))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(connectionEpoch="repaired")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(root="/Images")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(kind="device-tree")))
+        assertFalse(NexusLibraryNativeTraining.canPrepare(source.copy(inherited=false),observed))
+    }
 }

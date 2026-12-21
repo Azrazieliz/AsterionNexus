@@ -37,6 +37,15 @@ class NduTeraboxClient(private val ndus: String,
 
     companion object {
         const val CHUNK_SIZE = 4*1024*1024
+        private val sessionCodes=setOf(-6,-9,2)
+        /** Endpoint error codes are not a login verdict. Only a separate
+         * read-only probe on the exact client/lease can park this account. */
+        internal fun resolveImportRejection(code:Int,error:java.io.IOException,probe:()->Unit):Nothing{
+            if(code in sessionCodes)try{probe()}catch(login:SessionRejected){
+                if(login.code in sessionCodes)throw login
+            }
+            throw error
+        }
         internal fun remoteImportClient(context:Context,token:String,host:String):NduTeraboxClient=
             NduTeraboxClient(token,host).apply{remoteImportRateContext=context.applicationContext}
         /** TeraBox increases part size above 4 GiB to keep block counts bounded.
@@ -151,6 +160,16 @@ class NduTeraboxClient(private val ndus: String,
         val code=raw.takeIf{it.matches(Regex("-?[0-9]{1,10}"))}?.toIntOrNull()
             ?:throw java.io.IOException("$step returned no explicit provider status")
         if(code!=0)throw ProviderRejected(step,code)
+    }
+
+    private fun remoteImportOk(json:JSONObject,step:String){
+        try{ok(json,step)}catch(rejection:ProviderRejected){
+            val context=remoteImportRateContext?:throw rejection
+            resolveImportRejection(rejection.code,rejection){
+                FgProviderRateGate.admit(context)
+                authenticatedLogin()
+            }
+        }
     }
 
     internal class SessionRejected(val code:Int):java.io.IOException("TeraBox session rejected (code $code)")
@@ -473,7 +492,7 @@ class NduTeraboxClient(private val ndus: String,
         if(createMissing)createDirectory(destination)
         val response=request("/api/webmaster/remoteupload/submit","POST",
             fields=mapOf("urls" to source,"upload_to" to destination))
-        ok(response,"TeraBox remote original submission")
+        remoteImportOk(response,"TeraBox remote original submission")
         val data=response.optJSONObject("data")
         val first=data?.optJSONArray("list")?.optJSONObject(0)
             ?:data?.optJSONArray("tasks")?.optJSONObject(0)
@@ -560,7 +579,7 @@ class NduTeraboxClient(private val ndus: String,
         val response=request("/api/webmaster/remoteupload/record","POST",
             fields=mapOf("page" to page.toString(),
                 "page_size" to limit.toString(),"order" to "desc","by" to "ctime"))
-        ok(response,"TeraBox remote original task listing")
+        remoteImportOk(response,"TeraBox remote original task listing")
         return response
     }
     /** Remote read-after-write. Returns evidence that *a file* exists at
@@ -574,7 +593,7 @@ class NduTeraboxClient(private val ndus: String,
         }
         val response=request("/api/filemetas","GET",
             mapOf("target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
-        ok(response,"TeraBox original read-after-write")
+        remoteImportOk(response,"TeraBox original read-after-write")
         val item=NduRemoteProof.exactPathRow(response,path)?:return null
         val observed=NduRemoteProof.exactFile(item)
         return NduRemoteReceipt(path,observed.size,observed.fsId,

@@ -53,6 +53,31 @@ class RemoteImportRevisionTest(unittest.TestCase):
         self.assertEqual(self.row(), ("CANCELLED", 1003, "/kept", None, 0, 55))
         self.assertEqual(self.row("other"), ("QUEUED", 1000, "/kept", None, 0, 55))
 
+    def test_submit_claim_owns_the_exact_account_path_before_any_post(self):
+        # Both workers independently observed an empty destination before either
+        # sent anything. Only the atomic database claim may authorize a POST.
+        claim = re.search(r'db.compileStatement\("""(UPDATE remote_originals SET state=\'SUBMITTED\'.*?)"""\)', src, re.S)[1]
+        args = lambda scope,key,old: (61000,old+1,scope,key,"original.webp","/kept",old,4)
+        self.db.execute("""INSERT INTO remote_originals (id,account_scope,url_cipher,category,
+            filename,destination,state,created_at,updated_at) VALUES
+            ('second','selected','other-url','ARTWORK','original.webp','/kept','QUEUED',1000,1000)""")
+        self.assertEqual(self.db.execute(claim,args("selected","same",1000)).rowcount,1)
+        self.assertEqual(self.db.execute(claim,args("selected","second",1000)).rowcount,0)
+        self.assertEqual(self.db.execute(claim,args("selected","same",1000)).rowcount,0)
+        # Reopening the queue after an uncertain POST must still forbid a second
+        # reservation; a matching name/id in another account is independent.
+        self.db.commit()
+        reopened=sqlite3.connect(":memory:")
+        self.addCleanup(reopened.close)
+        self.db.backup(reopened)
+        self.assertEqual(reopened.execute(claim,args("selected","second",1000)).rowcount,0)
+        self.assertEqual(reopened.execute(claim,args("other","same",1000)).rowcount,1)
+        reopened.execute("UPDATE remote_originals SET state='VERIFIED' WHERE account_scope='selected' AND id='same'")
+        self.assertEqual(reopened.execute(claim,args("selected","second",1000)).rowcount,0)
+        handler=src.split('val retryAt=System.currentTimeMillis()+60_000L',1)[1]
+        self.assertLess(handler.index('claimSubmission(account,job,retryAt)?:continue'),
+                        handler.index('client.submitRemoteOriginal('))
+
     def test_exact_fresh_destination_claim_and_accepted_task_are_retained(self):
         self.assertEqual(self.worker("destination='/wanted'", "QUEUED", 1000, 1001), 1)
         self.assertEqual(self.worker("state='SUBMITTED',retry_after=61000", "QUEUED", 1000, 1001), 0)

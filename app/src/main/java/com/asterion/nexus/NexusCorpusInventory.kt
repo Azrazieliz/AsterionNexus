@@ -446,8 +446,8 @@ internal object NexusCorpusInventory{
     /** Host-local literal metadata query. This is not a new native
      * intelligence protocol; the pinned upstream has no matching search
      * operation. No source scan, original read or verification is started. */
-    internal fun retainedQuerySources(c:Context,p:NexusPartnerBridge.Partner):List<NexusRetainedLibraryQuery.Source> = Journal(c).use{h->
-        val scopes=NexusCorpusConsent.scopes(c,p).sortedBy{it.id}
+    internal fun retainedQuerySources(c:Context,p:NexusPartnerBridge.Partner,only:String?=null):List<NexusRetainedLibraryQuery.Source> = Journal(c).use{h->
+        val scopes=NexusCorpusConsent.scopes(c,p).filter{only==null||it.id==only}.sortedBy{it.id}
         val db=h.readableDatabase
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
         try{

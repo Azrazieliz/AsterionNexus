@@ -165,7 +165,7 @@ internal object NexusAnimationEditorial{
                 TextButton(enabled=!busy&&cut+1<current.cuts.size,onClick={cut++}){Text("Next cut")}
             }
             key(cut){
-                AnimationPlayback(pin,plan,cut,!busy,onVerifiedShot={proof->if(proof.shot==cut)view=proof})
+                AnimationPlayback(pin,plan,cut,!busy,expectedSaved=artifact,onVerifiedShot={proof->if(proof.shot==cut)view=proof})
             }
             view?.let{seen->Text("Displayed ${seen.displayed} of ${seen.frames} checked frames.",
                 style=MaterialTheme.typography.bodySmall)}

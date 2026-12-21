@@ -32,6 +32,29 @@ class NexusPublicWebMemoryTest {
         assertNull(memory.restore(query,8,9))
     }
 
+    @Test fun onlyAnExplicitPublicFileResultCanReachOriginalAdmission(){
+        val action=NexusPublicWebAction(query,1)
+        val image="https://publisher.example/edition%201/scene.jpg?edition=2"
+        val video="https://publisher.example/edition%201/movie.mp4?edition=2"
+        val results=action.merge(emptyList(),KeywordSources.GeneralWebPage(
+            listOf(hit(image),hit(video)),null,false))
+        val selected=results.map{checkNotNull(NexusPublicWebAction.linkedFile(it))}
+        assertEquals(listOf("ARTWORK","VIDEOS"),selected.map{it.area})
+        assertEquals(listOf(image,video),selected.map{it.web})
+        assertEquals(listOf("scene.jpg","movie.mp4"),selected.map{it.filename})
+        // Classifying a result does not mutate the public journal or enqueue it.
+        assertTrue(results.all{it.area=="WEB"&&it.kind=="public_web"&&!it.queued})
+        val row=results.first()
+        for(address in listOf("https://publisher.example/photo-page",
+                "https://publisher.example/playlist.m3u8","https://publisher.example/thumbs/scene.jpg",
+                "https://publisher.example/scene.jpg?width=128","https://publisher.example/scene.jpg?token=private",
+                "https://publisher.example/movie.mp4#t=23","https://publisher.example/document.pdf")){
+            assertNull(NexusPublicWebAction.linkedFile(row.copy(web=address,preview=image)))
+        }
+        assertNull(NexusPublicWebAction.linkedFile(row.copy(area="Library",kind="local")))
+        assertNull(NexusPublicWebAction.linkedFile(row.copy(web=null,preview=image)))
+    }
+
     @Test fun oneCharacterPublicResultsCanReturnButOnlyForTheExactQueryAndMode(){
         val memory=NexusPublicWebMemory()
         val query="猫"

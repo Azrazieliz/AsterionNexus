@@ -824,8 +824,12 @@ internal fun NexusCloudMediaPane(
                             add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
                         if(exact&&selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&
                             selectedFiles.all{it.mime.startsWith("video/")})add(NexusSelectionAction("Assemble episodes",browse.available){
-                            if(currentSelection(selectedFiles))
-                                NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
+                            if(currentSelection(selectedFiles)){
+                                val ticket=handoff.begin()
+                                NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()},emptyList()){
+                                    handoff.accepts(ticket)&&currentSelection(selectedFiles)
+                                }
+                            }
                         })
                     },onClear={selectedKeys=emptyList()})
             }

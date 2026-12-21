@@ -145,6 +145,13 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                 Text("Choose what to learn. Identification keeps its own review process.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
             }
+            if(simpleTask && producer==null) item {
+                OutlinedButton(onClick={
+                    activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
+                    close()
+                }){Text("Create first Character from an approved plan")}
+                Text("No existing Knowledge file is required. The independent K01 approval, plan, original material and signing capability must match.",style=type.bodySmall)
+            }
             items(NexusAstraExecutables.knowledge.entries.toList(), key = { it.key }) { (code, name) ->
                 HorizontalDivider()
                 if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)

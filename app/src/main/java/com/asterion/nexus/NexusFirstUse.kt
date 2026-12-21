@@ -239,7 +239,8 @@ internal fun NexusFirstUsePanel(
     val observed = saved
     val free = idle && active == null
     val phoneIntake=NexusFirstUse.phoneIntake(profile)
-    val canOpen = observed?.edition == true || (observed?.pending == true && !observed.needsWriting)
+    val canOpen = observed?.edition == true || (observed?.pending == true && !observed.needsWriting) ||
+        (ordinary && !inLearning && profile in setOf("E08","E09") && savedImageEdition)
     val hasTrial = observed?.trial == true
     val needsPreparation = observed?.pending == true
     val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)

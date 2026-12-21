@@ -153,6 +153,45 @@ internal object NexusCoreAnalysisSelection {
         return selection
     }
 
+    // Issued only by reopening a previously saved receiver decision. The
+    // selected replacement bytes cannot supply a grant, reviewer, or edition.
+    class RestoreTicket internal constructor(val ref:Ref, val generation:Long, internal val raw:String)
+
+    fun restoreTicket(c:Context):RestoreTicket? {
+        val values = simpleState(c)
+        val raw = values[SELECTED] as? String ?: return null
+        val authority = values[AUTHORITY] as? Long ?: return null
+        val ref = runCatching { verifiedConfig(c,raw,authority).first }.getOrNull() ?: return null
+        return RestoreTicket(ref,StandaloneRuntime.automationGeneration(),raw)
+    }
+
+    /** Restore only an app-private cached package. Never touch the selected
+     * source document, change the approval, or reset the pass cursor. */
+    fun restoreApprovedPackage(c:Context, uri:Uri, ticket:RestoreTicket, signal:CancellationSignal) {
+        val (ref,grant) = verifiedConfig(c,ticket.raw,ticket.ref.authority)
+        require(ref == ticket.ref && uri.scheme == "content")
+        fun current() {
+            signal.throwIfCanceled()
+            val values = simpleState(c)
+            check(StandaloneRuntime.automationGeneration() == ticket.generation &&
+                values[AUTHORITY] == ref.authority && values[SELECTED] == ticket.raw) {
+                "Core or its approved edition changed. Reopen Core before restoring."
+            }
+        }
+        current()
+        val dir = directory(c)
+        val dest = target(dir,grant.pin.packageSha)
+        NexusApprovedAnalysisCache.restore(dest,grant.pin.packageSha,grant.pin.packageBytes,
+            read = { consume -> NexusBaselineDocuments.reading(c,uri,signal,consume) },
+            current = ::current,
+            verify = { pending -> NexusCoreAnalysisNative.verify(c,pending,grant,signal,::current) },
+            publish = { swap -> StandaloneRuntime.finishAutomationControl(ticket.generation) {
+                current()
+                swap()
+            } })
+        StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()
+    }
+
     fun withdraw(c: Context, expected: Ref, expectedGeneration: Long): Boolean {
         var changed = false
         StandaloneRuntime.finishAutomationControl(expectedGeneration) {
