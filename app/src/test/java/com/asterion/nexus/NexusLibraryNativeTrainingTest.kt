@@ -210,6 +210,51 @@ class NexusLibraryNativeTrainingTest {
         }
     }
 
+    private fun startedRow(state:String):JSONObject{
+        val family="f".repeat(64)
+        return row().put("kind","acquisition").put("state",state).put("family",family)
+            .put("id",NexusCorpusProtocol.digest(family+":acquisition"))
+            .put("preparedLibrary",NexusLibraryPreparedTraining.Binding(source.account,"f".repeat(64)).json())
+            .put("receipt",JSONObject().put("protocol","asterion.native-corpus-acquisition/1")
+                .put("job","saved").put("sourceNamespace","example-producer").put("sourceRevision","b".repeat(64))
+                .put("targetNamespace","example-target").put("derivative","E01")
+                .put("phase","complete").put("accepted",false).put("candidateReady",true))
+    }
+
+    @Test fun startedCloudRunStaysVisibleAcrossProgressAndExactSavedBoundary(){
+        val queued=startedRow("queued")
+        fun opened(j:JSONObject)=NexusLibraryNativeTraining.startedRun(j,source.account,source)
+        val shown=checkNotNull(opened(queued))
+        val running=checkNotNull(opened(startedRow("running").apply{remove("receipt")}))
+        val boundary=checkNotNull(opened(startedRow("boundary")))
+        assertEquals("queued",shown.state)
+        assertEquals("boundary",boundary.state)
+        NexusLibraryNativeTraining.requireStartedIdentity(shown,running,source)
+        NexusLibraryNativeTraining.requireStartedIdentity(shown,boundary,source)
+        val list=NexusLibraryNativeTraining.reviewListing(source.account,source,catalogue,
+            emptyList(),emptyList(),NexusLibraryPreparedTraining.Available(),listOf(boundary)){
+            error("A verified catalogue does not need preparation")
+        }
+        assertEquals(boundary,list.started.single())
+        assertNull(list.missing)
+        for(change in listOf(startedRow("running").put("generation",10L),
+            startedRow("running").put("grantPin","a".repeat(64)),
+            startedRow("paused"),
+            startedRow("boundary").apply{remove("receipt")},
+            startedRow("boundary").apply{getJSONObject("receipt").put("targetNamespace","a different target")},
+            startedRow("boundary").apply{getJSONObject("receipt").put("accepted",true)},
+            startedRow("running").apply{remove("preparedLibrary")})){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.requireStartedIdentity(shown,opened(change),source)
+            }
+        }
+        assertNull(NexusLibraryNativeTraining.startedRun(queued,other.account,other))
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryNativeTraining.requireStartedIdentity(shown,boundary,source.copy(connectionEpoch="changed"))
+        }
+        assertEquals("queued",queued.getString("state"))
+    }
+
     @Test fun olderSameAccountReviewRequeuesItsOwnPersistedCursorNotTheNewCatalogue(){
         val record=trainingObservation()
         val observed=NexusCorpusInventory.RetainedObservation("inventory","key","READY",cap)

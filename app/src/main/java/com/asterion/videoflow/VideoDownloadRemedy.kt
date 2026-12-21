@@ -5,7 +5,10 @@ package com.asterion.videoflow
 internal object VideoDownloadRemedy {
     const val MISSING_DESTINATION="Choose a TeraBox download destination. Browsing alone doesn’t select where this video is saved."
     private const val OLD_DESTINATION="Sign in · Connect a TeraBox upload destination, then retry this video. Browsing alone does not choose a destination."
-    fun missingDestination(reason:String?)=reason==MISSING_DESTINATION||reason==OLD_DESTINATION
+    internal const val RETAINED_DESTINATION="Retained original has no upload destination. Select TeraBox and retry."
+    internal const val RETAINED_UNAVAILABLE="Could not verify the retained video. Its receipt was kept; no publisher download started."
+    fun retainedDestination(reason:String?)=reason==RETAINED_DESTINATION
+    fun missingDestination(reason:String?)=reason==MISSING_DESTINATION||reason==OLD_DESTINATION||retainedDestination(reason)
 
     enum class RouteFailure(val guidance:String){
         VPN("Connect the authorized VPN used by Nexus, then retry this video."),

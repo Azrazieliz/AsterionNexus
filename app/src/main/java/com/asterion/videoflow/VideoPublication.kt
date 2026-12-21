@@ -61,17 +61,52 @@ internal object VideoPublication {
 
     internal fun hasReconnectError(reason:String?)=reason==LOGIN_HOLD
 
-    /** This job never had an account or folder pinned. An incomplete
-     * historical binding must not adopt today's active download account. */
-    internal fun mayChooseDestination(db:VideoDb,item:Video):Boolean{
+    private const val UNBOUND="id=? AND url=? AND lease=? AND state='error' AND error=?"+
+        " AND request_origin='user' AND COALESCE(saved_uri,'')=? AND publication_scope IS NULL"+
+        " AND publication_browser IS NULL AND publication_destination IS NULL"+
+        " AND publication_folder_id=0 AND publication_location=0"
+    private const val LEGACY_UNBOUND=UNBOUND+" AND publication_request IS NULL AND publication_exact=0"
+    private fun unboundArgs(item:Video,reason:String,saved:String)=args(item)+arrayOf(reason,saved)
+
+    private fun legacyLocal(app:Context,registry:NexusRegistry,item:Video):NexusRegistry.Item?{
+        val saved=item.savedUri?:return null
+        val old=registry.findSourceIdentity("downloader/videos","device",item.url)?:return null
+        return old.takeIf{it.length>0L&&saved==NexusLibraryProvider.uriFor(app,it.sha256).toString()&&registry.localPresent(it)}
+    }
+
+    /** Do not adopt today's account for an incomplete historical binding.
+     * A legacy saved original is eligible only with its own local Registry
+     * identity and no existing upload obligation, even for equal bytes. */
+    internal fun mayChooseDestination(app:Context,db:VideoDb,item:Video):Boolean{
         val reason=item.error ?: return false
         if(item.status!="error"||!VideoDownloadRemedy.missingDestination(reason))return false
-        return db.readableDatabase.rawQuery(
-            """SELECT 1 FROM videos WHERE id=? AND url=? AND lease=? AND state='error' AND error=?
-                AND request_origin='user' AND COALESCE(saved_uri,'')='' AND publication_scope IS NULL
-                AND publication_browser IS NULL AND publication_destination IS NULL
-                AND publication_folder_id=0 AND publication_location=0""",
-            args(item)+reason).use{it.moveToFirst()}
+        val legacy=VideoDownloadRemedy.retainedDestination(reason)
+        val saved=if(legacy){item.savedUri?.takeIf{it.isNotBlank()}?:return false}else ""
+        val condition=if(legacy)LEGACY_UNBOUND else UNBOUND
+        if(!db.readableDatabase.rawQuery("SELECT 1 FROM videos WHERE "+condition,
+                unboundArgs(item,reason,saved)).use{it.moveToFirst()})return false
+        if(!legacy)return true
+        // This is a local metadata check. Full byte verification is carried
+        // out by the existing retained-original worker after explicit Retry.
+        return legacyLocal(app,NexusRegistry(app),item)!=null&&
+            NduCloudQueue(app).use{!it.hasAnyPublication(saved)}
+    }
+
+    /** Invoked inside the exact displayed-row transaction on explicit Retry.
+     * No upload is scheduled until that same queue transition commits. */
+    internal fun bindRetainedDestination(app:Context,db:VideoDb,item:Video):Boolean{
+        if(!VideoDownloadRemedy.retainedDestination(item.error)||!mayChooseDestination(app,db,item))return false
+        val selected=selectedDestination(app)?:return false
+        val browser=NduSettings.browserForReceipt(app,selected.first)?:return false
+        val values=ContentValues().apply{
+            put("publication_request",fresh())
+            put("publication_exact",1)
+            put("publication_scope",selected.first)
+            put("publication_browser",browser)
+            put("publication_destination",selected.second)
+        }
+        return db.writableDatabase.update("videos",values,LEGACY_UNBOUND,
+            unboundArgs(item,VideoDownloadRemedy.RETAINED_DESTINATION,checkNotNull(item.savedUri)))==1
     }
 
     /** Local admission only. The worker revalidates the original account
@@ -230,11 +265,21 @@ internal object VideoPublication {
             // not permission to retrieve the publisher body again.
             throw NeedsDestination("The retained video could not be verified. Its original receipt was kept.",reconnect=false)
         }
-        // Owner retried a pre-migration, unassigned publication. Keep its
-        // original if the exact old URL + URI + local digest still agree.
+        // A pre-migration .library URI denotes a retained original, not
+        // permission to reacquire the publisher after a save-only retry.
         val saved=video.savedUri?:return null
-        val old=registry.findSourceIdentity("downloader/videos","device",video.url)?:return null
-        if(saved!=NexusLibraryProvider.uriFor(app,old.sha256).toString()||!registry.verifyOriginal(old))return null
+        if(Uri.parse(saved).authority!=app.packageName+".library")return null
+        val old=legacyLocal(app,registry,video)
+            ?:throw NeedsDestination(VideoDownloadRemedy.RETAINED_UNAVAILABLE,reconnect=false)
+        // The unbound legacy proof had no prior outbox row. A new one for
+        // these bytes would make this late, save-only handoff ambiguous.
+        if(NduCloudQueue(app).use{it.hasAnyPublication(saved)})
+            throw NeedsDestination(VideoDownloadRemedy.RETAINED_UNAVAILABLE,reconnect=false)
+        val verified=try{registry.verifyOriginal(old)}catch(problem:java.io.IOException){
+            if(problem is java.io.InterruptedIOException||Thread.currentThread().isInterrupted)throw problem
+            false
+        }
+        if(!verified)throw NeedsDestination(VideoDownloadRemedy.RETAINED_UNAVAILABLE,reconnect=false)
         return registry.original(old).inputStream().buffered().use{
             registry.ingestForPublication(it,old.displayName,old.mime,KIND,target.scope,target.request,
                 old.length,old.sha256)
@@ -298,9 +343,9 @@ internal object VideoPublication {
                 val existing=queue.publicationScopes(row.uri,CATEGORY,item.displayName)
                 if(existing.isEmpty()){
                     db.writableDatabase.execSQL("""UPDATE videos SET state='error',lease=lease+1,
-                        error='Retained original has no upload destination. Select TeraBox and retry.',updated=?
+                        error=?,updated=?
                         WHERE id=? AND saved_uri=? AND state='publication_pending' AND publication_request IS NULL""",
-                        arrayOf(System.currentTimeMillis(),row.id,row.uri))
+                        arrayOf(VideoDownloadRemedy.RETAINED_DESTINATION,System.currentTimeMillis(),row.id,row.uri))
                     return
                 }
                 existing.singleOrNull()?:return

@@ -113,7 +113,17 @@ choices = listing.split("    internal fun reviewListing(", 1)[1].split("    fun 
 assert "saved.isNotEmpty()->Missing.RETAINED_REVIEW" in choices
 assert "if(currentCatalogue==null)preparation(requested,source,target())else null" in choices
 assert "missing==Missing.CATALOGUE" not in choices
-assert "Listing(choices,missing,preparation,saved,prepared.ready,prepared.needsReview)" in choices
+assert "Listing(choices,missing,preparation,saved,prepared.ready,prepared.needsReview,started)" in choices
+assert "||started.isNotEmpty()->null" in choices
+assert "started=ready.started" in read_selection
+assert "items(started,key=" in cloud and "onClick={openStarted(entry)}" in cloud
+open_current=listing.split("fun requireStartedCurrent(",1)[1].split("fun available(",1)[0]
+assert open_current.index("source()==shown.source") < open_current.index("NexusNativeAcquisitionJobs.read(c,shown.id)")
+assert "requireStartedIdentity(shown,current,source())" in open_current
+assert all(effect not in open_current for effect in ("enqueue(", "resume(", "opening(", "NativeAcquisition.operation("))
+recorded=cloud.split("fun openRecorded(",1)[1].split("val confirmation=picked",1)[0]
+assert "NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id" in recorded
+assert all(effect not in recorded for effect in ("enqueue(", "resumeFromCloudLibrary(", "dispatch(", "resolveOriginal("))
 prepare = listing.split("    fun prepare(", 1)[1].split("    fun exactSource(", 1)[0]
 assert "maintainCatalogue=false" in prepare and prepare.count("checkSource()") >= 3
 assert all(effect not in prepare for effect in ("resume(", "dispatch(", "enqueue(", "resolveOriginal(", "grant("))

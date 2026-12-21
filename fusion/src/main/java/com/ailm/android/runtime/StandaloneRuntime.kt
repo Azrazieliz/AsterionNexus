@@ -2614,7 +2614,7 @@ object StandaloneRuntime {
 
         try {
         val input = when (val preflight = automationImagePreflight(
-            imageId, admission, stagedRemote, sourceStage?.sha256, ticket,
+            imageId, admission, stagedRemote, sourceStage?.sha256, ticket, completionStep,
         )) {
             is AutomationImagePreflight.Ready -> preflight.original
             is AutomationImagePreflight.Terminal -> {
@@ -3269,15 +3269,24 @@ object StandaloneRuntime {
         data class Terminal(val outcome: Map<String, Any>) : AutomationImagePreflight
     }
 
+    private data class DuplicatePreflightPass(
+        val generation: Long, val step: AutomationSourcePolicy.CompletionStep, val producer: String,
+    )
+
     private fun automationImagePreflight(
         imageId: Int, expected: NexusRatingSource, stagedRemote: File?,
         stagedSha256: String?, ticket: CoreArtworkFallbackPolicy.Ticket,
-    ): AutomationImagePreflight = automationImagePreflight(imageId, expected, stagedRemote, stagedSha256) {
+        completionStep: AutomationSourcePolicy.CompletionStep?,
+    ): AutomationImagePreflight = automationImagePreflight(imageId, expected, stagedRemote, stagedSha256,
+        ticket.generation?.let { generation -> completionStep?.let {
+            DuplicatePreflightPass(generation,it,CoreAutomationCompletionStore.duplicateProducer(ticket))
+        } }) {
         withCoreArtworkAuthority(ticket, it)
     }
 
     private fun automationImagePreflight(
-        imageId: Int, expected: NexusRatingSource, stagedRemote: File?, stagedSha256: String?,
+        imageId: Int, expected: NexusRatingSource, stagedRemote: File?,
+        stagedSha256: String?, duplicatePass: DuplicatePreflightPass?,
         publish: (() -> AutomationImagePreflight) -> AutomationImagePreflight?,
     ): AutomationImagePreflight {
         fun displaced() = AutomationImagePreflight.Terminal(automationFingerprintSourceChanged())
@@ -3314,7 +3323,15 @@ object StandaloneRuntime {
                     (fingerprint == null && current == selected)
                 if (!selected.matchesRevision(current) || !sameBytes ||
                     nexusArtworkCatalogStore().hasSourceConflict(imageId)) return@transaction displaced()
-                val outcome = applyAutomationImageInspection(imageId, record, current, inspection)
+                val outcome = applyAutomationImageInspection(imageId, record, current, inspection) { peerId, notice ->
+                    val pass = duplicatePass ?: return@applyAutomationImageInspection
+                    check(pass.step.imageId == imageId)
+                    val owner = completionPassOwner(pass.generation,remember=true)
+                        ?: error("The exact comparison pass owner is unavailable.")
+                    val link = CoreAutomationCompletionStore.DuplicateLink(imageId,peerId,notice.id)
+                    CoreAutomationCompletionStore.save(this,owner,pass.step,
+                        CoreAutomationCompletionStore.bindDuplicateReferral(link,notice.pairRevision,pass.producer))
+                }
                 if (outcome != null) return@transaction AutomationImagePreflight.Terminal(outcome)
                 val original = nexusRatingSource(imageId)?.takeIf {
                     // Legacy rows without a verified extent or clock can
@@ -3337,6 +3354,7 @@ object StandaloneRuntime {
         record: LocalRepository.ImageRecord,
         selected: NexusRatingSource,
         inspection: ImageFingerprintInspection,
+        saveDuplicateReferral: (Int, ExactNotice) -> Unit,
     ): Map<String, Any>? {
         if (inspection.status == "unreadable") {
             // Loss of SAF permission and cloud-provider outages can look like
@@ -3438,7 +3456,8 @@ object StandaloneRuntime {
             )) return automationFingerprintSourceChanged()
             val first=nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
             val second=nexusRatingSource(duplicate.imageId) ?: return automationFingerprintSourceChanged()
-            if(first.sha256!=fingerprint.sha256 || second.uri!=duplicate.uri)
+            if(first.sha256!=fingerprint.sha256 || second.uri!=duplicate.uri ||
+                nexusArtworkCatalogStore().hasSourceConflict(duplicate.imageId))
                 return automationFingerprintSourceChanged()
             val notice=queueExactComparison(imageId,first,duplicate.imageId,second)
                 ?:return automationFingerprintSourceChanged()
@@ -3448,6 +3467,7 @@ object StandaloneRuntime {
                 pipelineComplete = false, organizationComplete = false,
                 needsReview = true, lastError = "Exact duplicate requires owner review; original retained.",
             )
+            saveDuplicateReferral(duplicate.imageId,notice)
             return mapOf(
                 "ok" to true, "status" to "duplicate_review_pending",
                 "message" to "Exact duplicate retained for owner comparison; no file moved or deleted.",
@@ -3474,7 +3494,7 @@ object StandaloneRuntime {
         return null
     }
 
-    internal data class ExactNotice(val id:Long,val pending:Boolean)
+    internal data class ExactNotice(val id:Long,val pending:Boolean,val pairRevision:String)
 
     /** A late fingerprint of the older image and a later re-scan of the
      * newer image must identify the same pair. Keep the existing high-ID
@@ -3508,7 +3528,7 @@ object StandaloneRuntime {
                 AND review_type='duplicate_candidate' AND image_uri=? AND comparison_key=?""",
                 arrayOf(firstId.toString(),first.uri,revision)).use{r->
                 check(r.moveToFirst() && JSONObject(r.getString(2)).optString("pair_revision")==revision)
-                ExactNotice(r.getLong(0),r.getString(1)=="pending")
+                ExactNotice(r.getLong(0),r.getString(1)=="pending",revision)
             }
         }
     }
@@ -3576,7 +3596,9 @@ object StandaloneRuntime {
                 return automationFingerprintSourceChanged()
             }
 
-            val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256) {
+            val duplicatePass = if (generation != null && completionStep != null)
+                DuplicatePreflightPass(generation,completionStep,CoreAutomationCompletionStore.duplicateProducer(ref)) else null
+            val input = when (val preflight = automationImagePreflight(imageId,admission,temporary,staged?.sha256,duplicatePass) {
                     publish -> withOwnerArtworkAnalysis(ref,generation,action = publish)
                 }) {
                 is AutomationImagePreflight.Ready -> preflight.original
@@ -5117,6 +5139,12 @@ object StandaloneRuntime {
                 if (primary !is CoreOwnerArtworkAnalysis.Selection.Unselected) {
                     if (primary is CoreOwnerArtworkAnalysis.Selection.Selected && primary.ref == verifiedPrimary &&
                         ownerArtworkAnalysisCurrent(primary.ref,generation)) {
+                        val comparison = CoreAutomationCompletionStore.pending(this,completionOwner,before)
+                            ?.let { pendingDuplicateReferral(this,it,CoreAutomationCompletionStore.duplicateProducer(primary.ref)) }
+                        if (comparison != null) {
+                            publishRecoveredCoreStep(generation,comparison,reviewed = true)
+                            return@transaction
+                        }
                         val receipt = CoreOwnerArtworkEvidence.pending(this,completionOwner,before,primary.ref)
                         if (receipt != null) {
                             val image = receipt.step.imageId
@@ -5138,6 +5166,11 @@ object StandaloneRuntime {
                 val installed = coreFallbackPin(includeHeldPass = true, authority = authority) ?: return@transaction
                 val ticket = CoreArtworkFallbackPolicy.Ticket(installed, authority, generation)
                 if (!coreArtworkAuthorityCurrent(ticket)) return@transaction
+                val comparison = pendingDuplicateReferral(this,receipt,CoreAutomationCompletionStore.duplicateProducer(ticket))
+                if (comparison != null) {
+                    publishRecoveredCoreStep(generation,comparison,reviewed = true)
+                    return@transaction
+                }
                 val published = nexusRatingSource(image) ?: return@transaction
                 if (published.sha256 == null) return@transaction
                 val revision = ReviewProcessing.revision(image, published) ?: return@transaction
@@ -5146,6 +5179,38 @@ object StandaloneRuntime {
                 publishRecoveredCoreStep(generation,receipt.step,reviewed = receipt.reviewed)
             }
         }
+    }
+
+    /** The comparison row is canonically attached to the larger ID;
+     * the worker cursor must still account for the original it attempted. */
+    private fun pendingDuplicateReferral(
+        db: SQLiteDatabase, receipt: CoreAutomationCompletionStore.Receipt, producer: String,
+    ): AutomationSourcePolicy.CompletionStep? {
+        if (!receipt.reviewed) return null
+        val link = CoreAutomationCompletionStore.duplicateLink(receipt.revision) ?: return null
+        if (link.processedId != receipt.step.imageId) return null
+        val firstId = maxOf(link.processedId, link.peerId)
+        val secondId = minOf(link.processedId, link.peerId)
+        val first = readNexusRatingSource(db,firstId) ?: return null
+        val second = readNexusRatingSource(db,secondId) ?: return null
+        if (first.uri == second.uri || first.sha256?.matches(Regex("[a-f0-9]{64}")) != true ||
+            first.sha256 != second.sha256 || (first.bytes ?: 0L) <= 0L || first.bytes != second.bytes ||
+            (first.account != null && first.account == second.account && first.remoteId == second.remoteId) ||
+            nexusArtworkCatalogStore().hasSourceConflict(firstId) ||
+            nexusArtworkCatalogStore().hasSourceConflict(secondId)) return null
+        val revision = FusionDuplicateConsolidation.revision(firstId,first,secondId,second)
+        if (receipt.revision != CoreAutomationCompletionStore.bindDuplicateReferral(link,revision,producer)) return null
+        val current = db.rawQuery("""
+            SELECT image_uri,comparison_key,payload_json FROM review_items
+            WHERE review_id=? AND image_id=? AND status='pending' AND review_type='duplicate_candidate'
+        """.trimIndent(),arrayOf(link.noticeId.toString(),firstId.toString())).use { row ->
+            if (!row.moveToFirst() || row.getString(0) != first.uri || row.getString(1) != revision) false
+            else runCatching { JSONObject(row.getString(2)) }.getOrNull()?.let { payload ->
+                payload.optString("duplicate_kind") == "exact" && payload.opt("duplicate_of_image_id") == secondId &&
+                    payload.optString("duplicate_of_uri") == second.uri && payload.optString("pair_revision") == revision
+            } == true
+        }
+        return receipt.step.takeIf { current }
     }
 
     private fun pendingUnsupportedOwnerReferral(
@@ -5175,8 +5240,10 @@ object StandaloneRuntime {
         val owner = completionPassOwner(generation) ?: return null
         val db = database.readableDatabase
         val before = AutomationSourcePolicy.cursor(saved)
+        val duplicate = CoreAutomationCompletionStore.pending(db,owner,before)
+            ?.let { pendingDuplicateReferral(db,it,CoreAutomationCompletionStore.duplicateProducer(selected.ref)) }
         if (CoreOwnerArtworkEvidence.pending(db,owner,before,selected.ref) == null &&
-            pendingUnsupportedOwnerReferral(db,owner,before,selected.ref) == null) return null
+            pendingUnsupportedOwnerReferral(db,owner,before,selected.ref) == null && duplicate == null) return null
         val port = ownerArtworkAnalysis ?: return null
         return try {
             port.verify(selected.ref,android.os.CancellationSignal()) {

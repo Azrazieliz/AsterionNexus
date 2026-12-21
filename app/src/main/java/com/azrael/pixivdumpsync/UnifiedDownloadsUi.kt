@@ -239,7 +239,8 @@ object UnifiedDownloadsUi {
             val publishing=item.status=="publication_pending"||item.status=="cloud_pending"
             val videoAccountHold=VideoPublication.reconnectHold(db,item)
             val unboundDestination=state==State.FAILED&&!missing&&VideoDownloadRemedy.missingDestination(item.error)
-            val mayChoose=unboundDestination&&VideoPublication.mayChooseDestination(db,item)
+            val retainedDestination=unboundDestination&&VideoDownloadRemedy.retainedDestination(item.error)
+            val mayChoose=unboundDestination&&runCatching{VideoPublication.mayChooseDestination(a,db,item)}.getOrDefault(false)
             val selectedDestination=if(mayChoose)runCatching{VideoPublication.selectedDestination(a)}.getOrNull() else null
             val destinationReady=selectedDestination!=null
             val unverifiedDestination=(unboundDestination&&!mayChoose)||
@@ -269,6 +270,8 @@ object UnifiedDownloadsUi {
                 State.FAILED->"Video · "+when{
                     missing->receipt?.detail.orEmpty()
                     unverifiedDestination->"The original TeraBox destination could not be verified. No different account will be used."
+                    retainedDestination&&destinationReady->"Download account selected. Verify and save this retained original; no publisher download is needed."
+                    retainedDestination->"This original is retained. Choose its TeraBox download destination to save it."
                     destinationReady->"Download account selected. Retry to verify its access and folder for this video."
                     unboundDestination->VideoDownloadRemedy.MISSING_DESTINATION
                     videoAccountHold!=null->"Reconnect this video’s original TeraBox download account."
@@ -414,7 +417,11 @@ object UnifiedDownloadsUi {
                     State.FAILED->when{
                         videoAccountHold!=null->"Reconnect original account"
                         unverifiedDestination->null
-                        unboundDestination->if(destinationReady)"Retry original" else "Choose download destination"
+                        unboundDestination->when{
+                            !destinationReady->"Choose download destination"
+                            retainedDestination->"Retry saving original"
+                            else->"Retry original"
+                        }
                         routeFailure!=null->if(routeReady)"Retry original" else routeSite?.let{"Network route"}
                         missing->"Retry original"
                         verifySelectedHoster->"VERIFY FILE HOST"

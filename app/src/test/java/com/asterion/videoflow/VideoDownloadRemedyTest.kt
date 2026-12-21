@@ -11,6 +11,10 @@ class VideoDownloadRemedyTest {
             assertNull(VideoDownloadRemedy.routeFailure(reason))
         }
         assertFalse(VideoDownloadRemedy.missingDestination("Sign in · Reconnect this video’s original TeraBox upload account and retry."))
+        assertTrue(VideoDownloadRemedy.missingDestination(VideoDownloadRemedy.RETAINED_DESTINATION))
+        assertTrue(VideoDownloadRemedy.retainedDestination(VideoDownloadRemedy.RETAINED_DESTINATION))
+        assertNull(VideoDownloadRemedy.routeFailure(VideoDownloadRemedy.RETAINED_DESTINATION))
+        assertFalse(VideoDownloadRemedy.missingDestination(VideoDownloadRemedy.RETAINED_UNAVAILABLE))
     }
 
     @Test fun recognizesRouteAdmissionWithoutTurningProviderAuthIntoRouteAdvice(){

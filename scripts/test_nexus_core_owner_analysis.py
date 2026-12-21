@@ -91,7 +91,8 @@ class CoreOwnerAnalysisSqlTest(unittest.TestCase):
         self.assertNotIn("organizeAutonomousImage", route)
         recover = RUNTIME.split("internal fun recoverAutomationCompletion(",1)[1].split("fun updateAutomationStatus(",1)[0]
         self.assertLess(recover.index("verifyOwnerArtworkReceipt(generation)"),recover.index("automationRuns.mutate(generation)"))
-        self.assertLess(recover.index("== receipt.sourceRevision"),recover.index("publishRecoveredCoreStep("))
+        observation = recover.split("val receipt = CoreOwnerArtworkEvidence.pending(",1)[1]
+        self.assertLess(observation.index("== receipt.sourceRevision"),observation.index("publishRecoveredCoreStep("))
         self.assertIn('if (reviewed) 1 else 0',recover)
 
     def test_unsupported_native_original_retains_exact_referral_before_worker_checkpoint(self):
@@ -126,6 +127,42 @@ class CoreOwnerAnalysisSqlTest(unittest.TestCase):
         self.assertIsNone(self.db.execute(query, (20, *self.before)).fetchone())
         self.db.execute("UPDATE fusion_automation_state SET state='pending' WHERE image_id=111")
         self.assertIsNone(self.db.execute(query, (19, *self.before)).fetchone())
+
+    def test_duplicate_preflight_receipt_uses_worker_target_and_exact_pending_pair(self):
+        preflight = RUNTIME.split("private fun automationImagePreflight(",1)[1].split(
+            "internal fun queueExactComparison(",1)[0]
+        self.assertIn("CoreAutomationCompletionStore.DuplicateLink(imageId,peerId,notice.id)",preflight)
+        self.assertIn("check(pass.step.imageId == imageId)",preflight)
+        self.assertIn("bindDuplicateReferral(link,notice.pairRevision,pass.producer)",preflight)
+        duplicate = preflight.split("val notice=queueExactComparison",1)[1]
+        self.assertLess(duplicate.index("if(!notice.pending)"),duplicate.index("saveDuplicateReferral(duplicate.imageId,notice)"))
+        self.assertLess(duplicate.index("resolutionStore.markAutomationState("),
+                        duplicate.index("saveDuplicateReferral(duplicate.imageId,notice)"))
+        recovery = RUNTIME.split("private fun pendingDuplicateReferral(",1)[1].split(
+            "private fun pendingUnsupportedOwnerReferral(",1)[0]
+        for guard in ("!receipt.reviewed", "link.processedId != receipt.step.imageId",
+                      "maxOf(link.processedId, link.peerId)", "readNexusRatingSource(db,firstId)",
+                      "readNexusRatingSource(db,secondId)", "first.sha256 != second.sha256",
+                      "hasSourceConflict(secondId)", "bindDuplicateReferral(link,revision,producer)",
+                      'payload.opt("duplicate_of_image_id") == secondId'):
+            self.assertIn(guard,recovery)
+        method = RUNTIME.split("internal fun recoverAutomationCompletion(",1)[1].split(
+            "private fun pendingDuplicateReferral(",1)[0]
+        self.assertLess(method.index("primary.ref == verifiedPrimary"),method.index("duplicateProducer(primary.ref)"))
+        self.assertLess(method.index("coreArtworkAuthorityCurrent(ticket)"),method.index("duplicateProducer(ticket)"))
+        self.assertEqual(method.count("publishRecoveredCoreStep(generation,comparison,reviewed = true)"),2)
+        query = re.search(r'"""(\s*SELECT image_uri,comparison_key,payload_json.*?)"""', recovery, re.S).group(1)
+        self.db.execute("CREATE TABLE review_items(review_id INT,image_id INT,status TEXT,review_type TEXT,image_uri TEXT,comparison_key TEXT,payload_json TEXT)")
+        self.db.executemany("INSERT INTO review_items VALUES(?,?,?,?,?,?,?)", (
+            (24,120,"pending","duplicate_candidate","checked",self.rev,"{}"),
+            (25,120,"approved","duplicate_candidate","checked",self.rev,"{}"),
+            (26,120,"pending","visual_variant","checked",self.rev,"{}"),
+        ))
+        self.assertEqual(self.db.execute(query,(24,120)).fetchone(),("checked",self.rev,"{}"))
+        # The worker attempted 111. Reading or replacing its own row must
+        # not impersonate the notice canonically owned by member 120.
+        for args in ((24,111),(25,120),(26,120),(27,120)):
+            self.assertIsNone(self.db.execute(query,args).fetchone())
 
     def test_subjectless_review_survives_restart_but_legacy_orphan_retries(self):
         store = (FUSION / "FusionResolutionStore.kt").read_text()

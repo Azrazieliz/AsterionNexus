@@ -21,14 +21,20 @@ internal object NexusLibraryNativeTraining {
     enum class Missing { ACCOUNT, CATALOGUE, REVIEWABLE_GRANT, RETAINED_REVIEW }
     enum class Blocker { ORIGINAL_CONNECTION, TEACHING_APPROVAL, ORIGINAL_CATALOGUE, INDEPENDENT_REVIEW, DOCUMENT_ACCESS }
     data class SavedRun(val requested:String,val source:NexusCorpusConsent.Scope,val job:Job,val blocker:Blocker)
+    /** Read-only address of work already started from this Cloud Library.
+     * Retaining it is not permission to start, resume or use a candidate. */
+    data class StartedRun(val requested:String,val source:NexusCorpusConsent.Scope,val id:String,
+                          val pin:String,val title:String,val state:String)
     data class Preparation(val requested:String,val source:NexusCorpusConsent.Scope,val target:NexusRetainedLibraryQuery.Source)
     data class Listing(val choices:List<Review>,val missing:Missing?,val preparation:Preparation?=null,
                        val saved:List<SavedRun> = emptyList(),
-                       val prepared:List<NexusLibraryPreparedTraining.Choice> = emptyList(),val preparedNeedsReview:Boolean=false){
-        init { require((choices.isEmpty()&&prepared.isEmpty())==(missing!=null)&&
+                       val prepared:List<NexusLibraryPreparedTraining.Choice> = emptyList(),val preparedNeedsReview:Boolean=false,
+                       val started:List<StartedRun> = emptyList()){
+        init { require((choices.isEmpty()&&prepared.isEmpty()&&started.isEmpty())==(missing!=null)&&
             (preparation==null||missing !in setOf(Missing.ACCOUNT,Missing.REVIEWABLE_GRANT))&&
             (missing!=Missing.RETAINED_REVIEW||saved.isNotEmpty())&&
-            choices.none{choice->saved.any{it.job.id==choice.job.id}}) }
+            choices.none{choice->saved.any{it.job.id==choice.job.id}}&&
+            started.none{run->prepared.any{it.id==run.id}||choices.any{it.job.id==run.id}||saved.any{it.job.id==run.id}}) }
     }
     internal fun canPrepare(source:NexusCorpusConsent.Scope,target:NexusRetainedLibraryQuery.Source):Boolean=
         source.inherited&&source.kind=="terabox"&&source.root=="/"&&P.uuid.matches(source.account)&&
@@ -251,6 +257,59 @@ internal object NexusLibraryNativeTraining {
         return shown.job.id
     }
 
+    internal fun startedRun(row:JSONObject,requested:String,source:NexusCorpusConsent.Scope):StartedRun?{
+        val state=row.optString("state")
+        if(row.optBoolean("unreadable")||row.optString("kind")!="acquisition"||
+            row.optString("mode") !in setOf("start","advance")||state !in setOf("queued","running","boundary")||
+            exactSource(requested,listOf(source))!=source)return null
+        val binding=row.optJSONObject("preparedLibrary")?:return null
+        if(binding.keys().asSequence().toSet()!=setOf("account","capturePin")||
+            binding.opt("account")!=source.account||!P.sha.matches(binding.optString("capturePin")))return null
+        val id=row.getString("id")
+        val family=row.getString("family")
+        val derivative=row.getString("targetDerivative")
+        val title=NexusInitialBaselines.profiles[derivative]?.takeUnless{derivative=="K07"}?:return null
+        require(P.sha.matches(family)&&id==P.digest(family+":acquisition")&&
+            P.sha.matches(row.getString("grantPin"))&&P.sha.matches(row.getString("revision"))&&row.getLong("generation")>0L)
+        if(state=="boundary"){
+            // A host boundary label alone cannot describe a real saved result.
+            val receipt=row.optJSONObject("receipt")?:return null
+            val phase=receipt.optString("phase")
+            if(receipt.opt("protocol")!="asterion.native-corpus-acquisition/1"||
+                receipt.opt("job")!=row.opt("job")||receipt.opt("sourceNamespace")!=row.opt("namespace")||
+                receipt.opt("sourceRevision")!=row.opt("revision")||receipt.opt("targetNamespace")!=row.opt("targetNamespace")||
+                receipt.opt("derivative")!=derivative||phase !in setOf("complete","cancelled","rejected")||
+                receipt.opt("accepted")!=false||receipt.opt("candidateReady")!=(phase=="complete"))return null
+        }
+        // Progress changes within a generation must not relabel or replace the
+        // selected job; a new generation or changed opening requires a fresh list.
+        val identity=JSONObject()
+        for(key in listOf("id","family","kind","generation","job","namespace","revision","workingName",
+            "workingSourcePin","grantPin","grantUri","keyUri","dependencies","targetNamespace","targetDerivative","preparedLibrary"))
+            identity.put(key,row.opt(key)?:JSONObject.NULL)
+        return StartedRun(requested,source,id,P.digest(identity),title,state)
+    }
+
+    internal fun requireStartedIdentity(shown:StartedRun,current:StartedRun?,source:NexusCorpusConsent.Scope?){
+        require(source==shown.source&&current!=null&&current.id==shown.id&&current.pin==shown.pin){
+            "The exact saved training changed. Reopen Train."
+        }
+    }
+
+    /** Focus the existing job page, not a native execution, output claim or
+     * an admission of another catalogue. Actual candidate review stays there. */
+    fun requireStartedCurrent(c:Context,shown:StartedRun,signal:CancellationSignal):String{
+        cancelled(signal)
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        fun source()=exactSource(shown.requested,NexusCorpusConsent.scopes(c,owner))
+        require(source()==shown.source)
+        val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,shown.id))
+        val current=startedRun(row,shown.requested,shown.source)
+        requireStartedIdentity(shown,current,source())
+        cancelled(signal)
+        return shown.id
+    }
+
     fun available(c:Context,requested:String,signal:CancellationSignal):Listing{
         cancelled(signal)
         val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -258,10 +317,13 @@ internal object NexusLibraryNativeTraining {
         val currentCatalogue=latest(c,source,signal)
         val choices=ArrayList<Review>()
         val broken=ArrayList<SavedRun>()
+        val started=ArrayList<StartedRun>()
         for(row in NexusNativeAcquisitionJobs.displayRecords(c)){
             cancelled(signal)
             try{
-                if(job(row)!=null)choices.add(validate(c,row,requested,source,currentCatalogue,signal))
+                val existing=startedRun(row,requested,source)
+                if(existing!=null)started.add(existing)
+                else if(job(row)!=null)choices.add(validate(c,row,requested,source,currentCatalogue,signal))
             }catch(e:OperationCanceledException){throw e}
              catch(_:Exception){
                  cancelled(signal)
@@ -272,7 +334,7 @@ internal object NexusLibraryNativeTraining {
         }
         val prepared=currentCatalogue?.let{NexusLibraryPreparedTraining.choices(c,source,it,signal)}
             ?:NexusLibraryPreparedTraining.Available()
-        val listing=reviewListing(requested,source,currentCatalogue,choices,broken,prepared){
+        val listing=reviewListing(requested,source,currentCatalogue,choices,broken,prepared,started){
             preparationTarget(c,source)
         }
         require(exactSource(requested,NexusCorpusConsent.scopes(c,owner))==source&&latest(c,source,signal)==currentCatalogue){
@@ -287,15 +349,15 @@ internal object NexusLibraryNativeTraining {
     internal fun reviewListing(requested:String,source:NexusCorpusConsent.Scope,
         currentCatalogue:NexusLibraryInventory.PreparedObservation?,choices:List<Review>,
         saved:List<SavedRun>,prepared:NexusLibraryPreparedTraining.Available,
-        target:()->NexusRetainedLibraryQuery.Source?):Listing{
+        started:List<StartedRun> = emptyList(),target:()->NexusRetainedLibraryQuery.Source?):Listing{
         val missing=when{
-            choices.isNotEmpty()||prepared.ready.isNotEmpty()->null
+            choices.isNotEmpty()||prepared.ready.isNotEmpty()||started.isNotEmpty()->null
             saved.isNotEmpty()->Missing.RETAINED_REVIEW
             currentCatalogue==null->Missing.CATALOGUE
             else->Missing.REVIEWABLE_GRANT
         }
         val preparation=if(currentCatalogue==null)preparation(requested,source,target())else null
-        return Listing(choices,missing,preparation,saved,prepared.ready,prepared.needsReview)
+        return Listing(choices,missing,preparation,saved,prepared.ready,prepared.needsReview,started)
     }
 
     fun requireCurrent(c:Context,row:JSONObject,review:Review,signal:CancellationSignal){

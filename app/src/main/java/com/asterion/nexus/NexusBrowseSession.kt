@@ -507,7 +507,7 @@ internal fun showVideoDownloadDestination(owner:android.app.Activity,shown:com.a
                 value=try{runInterruptible(Dispatchers.IO){
                     !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(shown.url)&&
                         com.asterion.videoflow.VideoDb(app).use{
-                            com.asterion.videoflow.VideoPublication.mayChooseDestination(it,shown)
+                            com.asterion.videoflow.VideoPublication.mayChooseDestination(app,it,shown)
                         }
                 }}catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){false}

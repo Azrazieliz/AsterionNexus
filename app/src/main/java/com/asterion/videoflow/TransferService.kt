@@ -140,6 +140,8 @@ object VideoEngine {
         // A tap on Running/Saved is NOT a retry: do not clear a live
         // worker's stop signal, steal its lease or start a second writer.
         val changed=VideoDb(context).use{db->db.changeDisplayed(item){
+            if(VideoDownloadRemedy.retainedDestination(item.error))
+                return@changeDisplayed VideoPublication.bindRetainedDestination(context,db,item)&&db.retry(id)
             if(db.retry(id))true
             else if(db.recoverExpired(id)){
                 // The selected lease was stale, not live. An expired first

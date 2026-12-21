@@ -1900,7 +1900,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             });
         }
     }
-    private static String epubReadingHtml(String raw,String base,boolean fixed,boolean horizontal){
+    static String epubReadingHtml(String raw,String base,boolean fixed,boolean horizontal){
         org.jsoup.nodes.Document html=org.jsoup.Jsoup.parse(raw,base);
         html.select("script,iframe,frame,frameset,object,embed,base,meta[http-equiv=refresh]").remove();
         // Keep the publication's markup and package styles, but prevent
@@ -1912,6 +1912,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(!fixed){
             html.select("meta[name=viewport]").remove();
             html.head().appendElement("meta").attr("name","viewport").attr("content","width=device-width, initial-scale=1");
+            if(!horizontal){
+                // Use the reader viewport for vertical reflow. Some EPUBs
+                // suppress root scrolling with inline or package CSS.
+                org.jsoup.nodes.Element root=html.selectFirst("html"),body=html.body();
+                root.attr("style",root.attr("style")+";overflow-x:hidden!important;overflow-y:auto!important;");
+                body.attr("style",body.attr("style")+";overflow:visible!important;");
+            }
             html.head().appendElement("style").append(
                 "html{width:100%!important;max-width:100%!important;overflow-x:hidden}"+
                 "body{box-sizing:border-box!important;width:auto!important;max-width:100%!important;"+

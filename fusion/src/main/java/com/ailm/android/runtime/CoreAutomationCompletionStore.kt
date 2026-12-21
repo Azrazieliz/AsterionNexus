@@ -30,6 +30,29 @@ internal object CoreAutomationCompletionStore {
     fun bindUnsupportedOwnerOriginal(sourceRevision: String, ref: CoreOwnerArtworkAnalysis.Ref): String =
         "owner-unsupported-original-v1:" + sourceRevision + ":" + ref.encode()
 
+    private const val DUPLICATE_PURPOSE = "core-exact-duplicate-referral-v1:"
+
+    data class DuplicateLink(val processedId: Int, val peerId: Int, val noticeId: Long)
+
+    fun duplicateProducer(ref: CoreOwnerArtworkAnalysis.Ref): String = "owner:" + ref.encode()
+
+    // Cancellation generations change on Resume; approval epochs do not.
+    fun duplicateProducer(ticket: CoreArtworkFallbackPolicy.Ticket): String =
+        "wd:" + ticket.pin.encode() + ":" + ticket.revision
+
+    fun bindDuplicateReferral(link: DuplicateLink, pairRevision: String, producer: String): String =
+        DUPLICATE_PURPOSE + link.processedId + ":" + link.peerId + ":" + link.noticeId + ":" + pairRevision + ":" + producer
+
+    fun duplicateLink(binding: String): DuplicateLink? {
+        if (!binding.startsWith(DUPLICATE_PURPOSE) || binding.length > 420) return null
+        val parts = binding.removePrefix(DUPLICATE_PURPOSE).split(':', limit = 4)
+        if (parts.size != 4) return null
+        val processed = parts[0].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val peer = parts[1].toIntOrNull()?.takeIf { it > 0 && it != processed } ?: return null
+        val notice = parts[2].toLongOrNull()?.takeIf { it > 0L } ?: return null
+        return DuplicateLink(processed, peer, notice)
+    }
+
     fun ensureSchema(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt (

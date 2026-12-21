@@ -129,6 +129,7 @@ private fun NexusLibraryNativeTrainingReview(
     var problem by remember(host,account){mutableStateOf("")}
     var reviews by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.Review>?>(null)}
     var saved by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.SavedRun>>(emptyList())}
+    var started by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.StartedRun>>(emptyList())}
     var prepared by remember(host,account){mutableStateOf<List<NexusLibraryPreparedTraining.Choice>>(emptyList())}
     var preparedNeedsReview by remember(host,account){mutableStateOf(false)}
     var pickedPrepared by remember(host,account){mutableStateOf<NexusLibraryPreparedTraining.Choice?>(null)}
@@ -151,7 +152,7 @@ private fun NexusLibraryNativeTrainingReview(
             when(event){
                 Lifecycle.Event.ON_PAUSE->{
                     pending?.cancel();preparing?.cancel();preparation=null;picked=null;pickedPrepared=null
-                    reviews=null;saved=emptyList();prepared=emptyList();preparedNeedsReview=false
+                    reviews=null;saved=emptyList();started=emptyList();prepared=emptyList();preparedNeedsReview=false
                 }
                 Lifecycle.Event.ON_RESUME->epoch++
                 else->Unit
@@ -173,12 +174,14 @@ private fun NexusLibraryNativeTrainingReview(
             problem=""
             preparation=null
             saved=emptyList()
+            started=emptyList()
             prepared=emptyList()
             preparedNeedsReview=false
             val ready=runInterruptible(Dispatchers.IO){NexusLibraryNativeTraining.available(host.applicationContext,account,read)}
             if(active()&&epoch==shownEpoch){
                 reviews=ready.choices
                 saved=ready.saved
+                started=ready.started
                 prepared=ready.prepared
                 preparedNeedsReview=ready.preparedNeedsReview
                 preparation=ready.preparation
@@ -258,16 +261,14 @@ private fun NexusLibraryNativeTrainingReview(
             }}finally{if(pending===signal)pending=null}
         }
     }
-    fun openSaved(entry:NexusLibraryNativeTraining.SavedRun){
-        if(!active()||pending!=null||preparing!=null||saved.none{it===entry})return
+    fun openRecorded(stillShown:()->Boolean,verify:(CancellationSignal)->String){
+        if(!active()||pending!=null||preparing!=null||!stillShown())return
         val signal=CancellationSignal()
         pending=signal
         scope.launch{
             try{
-                val id=withContext(Dispatchers.IO){
-                    NexusLibraryNativeTraining.requireSavedCurrent(host.applicationContext,entry,signal)
-                }
-                if(active()&&pending===signal&&saved.any{it===entry}){
+                val id=withContext(Dispatchers.IO){verify(signal)}
+                if(active()&&pending===signal&&stillShown()){
                     host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
                         .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
                     close()
@@ -278,6 +279,14 @@ private fun NexusLibraryNativeTrainingReview(
             finally{if(pending===signal)pending=null}
         }
     }
+    fun openSaved(entry:NexusLibraryNativeTraining.SavedRun)=
+        openRecorded({saved.any{it===entry}}){signal->
+            NexusLibraryNativeTraining.requireSavedCurrent(host.applicationContext,entry,signal)
+        }
+    fun openStarted(entry:NexusLibraryNativeTraining.StartedRun)=
+        openRecorded({started.any{it===entry}}){signal->
+            NexusLibraryNativeTraining.requireStartedCurrent(host.applicationContext,entry,signal)
+        }
     val confirmation=picked
     val start=pickedPrepared
     fun dismissReview(){
@@ -303,7 +312,7 @@ private fun NexusLibraryNativeTrainingReview(
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("Review an approved catalogue or saved run from this account. Opening this screen does not read or train on originals.")
-                if(reviews?.isEmpty()==true&&prepared.isEmpty()&&saved.isEmpty())
+                if(reviews?.isEmpty()==true&&prepared.isEmpty()&&saved.isEmpty()&&started.isEmpty())
                     Text("Selecting individual TeraBox files for a new study is not available here.")
                 if(preparedNeedsReview)
                     Text("A saved setup for this account could not be verified. Check its approval, original catalogue and document access in Native work. Nothing was started.")
@@ -325,8 +334,19 @@ private fun NexusLibraryNativeTrainingReview(
                 val entries=reviews
                 when {
                     entries==null -> Text("Checking saved training…")
-                    entries.isEmpty() && saved.isEmpty() && prepared.isEmpty() && problem.isEmpty() -> Text("No authorized training matches this Library catalogue.")
-                    (entries.isNotEmpty()||saved.isNotEmpty()||prepared.isNotEmpty()) -> LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    entries.isEmpty() && saved.isEmpty() && prepared.isEmpty() && started.isEmpty() && problem.isEmpty() -> Text("No authorized training matches this Library catalogue.")
+                    (entries.isNotEmpty()||saved.isNotEmpty()||prepared.isNotEmpty()||started.isNotEmpty()) -> LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        items(started,key={"run/"+it.id}){entry->
+                            val label=when(entry.state){
+                                "queued"->"Queued"
+                                "running"->"In progress"
+                                else->"Saved outcome"
+                            }
+                            OutlinedButton(enabled=pending==null&&preparing==null,modifier=Modifier.fillMaxWidth(),
+                                onClick={openStarted(entry)}){
+                                Text("Open "+entry.title+" · "+label)
+                            }
+                        }
                         items(prepared,key={"prepared/"+it.id}){entry->
                             OutlinedButton(enabled=pending==null&&preparing==null,modifier=Modifier.fillMaxWidth(),
                                 onClick={if(active()&&prepared.any{it===entry})pickedPrepared=entry}){
@@ -361,7 +381,7 @@ private fun NexusLibraryNativeTrainingReview(
             if(start!=null)TextButton(onClick={startPrepared(start)},enabled=pending==null){Text("Start training")}
             else if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text(if(confirmation.job.start)"Retry approved start" else "Continue training")}
             else if(problem.isNotBlank()||preparedNeedsReview)TextButton(enabled=preparing==null,onClick={
-                epoch++;reviews=null;saved=emptyList();prepared=emptyList();preparedNeedsReview=false
+                epoch++;reviews=null;saved=emptyList();started=emptyList();prepared=emptyList();preparedNeedsReview=false
             }){Text("Check again")}
         },
         dismissButton={TextButton(enabled=pending==null,onClick=::dismissReview){
