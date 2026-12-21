@@ -100,6 +100,21 @@ class AutomationSourcePolicyTest {
         assertEquals(Key(15, 5), next.advance(Key(15, 5), independentOnly = false, cloud = true).main)
     }
 
+    @Test fun explicitSessionRefusalRetainsASeparateScopedRecoveryReason() {
+        val evidence = mapOf<String, Any>("ok" to false, "status" to "catalogue_session_required")
+        val hold=policy.catalogueHold(evidence)
+        assertEquals(policy.ACCOUNT_SESSION, hold)
+        assertTrue(policy.holdCloud(hold))
+        assertEquals(false, policy.unavailable(hold))
+        assertEquals("", policy.catalogueHold(evidence + ("ok" to true)))
+        val queued=mapOf("automation_status" to "queued", "automation_source_wait" to hold,
+            "automation_updated_at_ms" to 10_000L, "automation_source_wake_at_ms" to 40_000L,
+            "automation_source_wake_streak" to 1)
+        assertEquals(hold, policy.waitingReason(queued))
+        assertEquals(AutomationSourcePolicy.SourceWorkRecovery(20_000L,1),policy.recoverSourceWork(queued,20_000L))
+        assertEquals(null,policy.waitingReason(queued + ("automation_status" to "stopped")))
+    }
+
     @Test fun timeoutDoesNotOverrideNestedIntegrityAccessOrStop() {
         val timeout = java.net.SocketTimeoutException("neutral metadata deadline")
         val refused = listOf(

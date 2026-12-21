@@ -435,6 +435,7 @@ class LibraryAutomationWorker(
             var catalogueContinuation=false
             var catalogueHold=""
             var checkedAccounts:Set<String>?=null // Re-derived from live slots on every incomplete catalogue slice.
+            var checkedAccountHold=""
             suspend fun catalogueNeedsReconciliation(): Boolean {
                 // Local scope must still be checked when a delayed retry wakes,
                 // but an unrelated metadata frontier cannot release a source hold.
@@ -476,13 +477,15 @@ class LibraryAutomationWorker(
                 // retain the incomplete catalogue as a separate dependency.
                 val catalogueComplete = preparation["ok"] == true
                 catalogueHold = AutomationSourcePolicy.catalogueHold(preparation)
-                if(catalogueHold==AutomationSourcePolicy.ACCOUNT_DIRECTORY && !forceAll && beforeCatalog["failed_only"]==false){
+                if(catalogueHold in setOf(AutomationSourcePolicy.ACCOUNT_DIRECTORY, AutomationSourcePolicy.ACCOUNT_SESSION) &&
+                    !forceAll && beforeCatalog["failed_only"]==false){
                     // Ordinary pending rows excluded here remain durably eligible:
                     // a full roster recounts pending rows behind this pass's cursor.
                     // Forced and failed-only passes must retain both original cursors.
                     val scoped=preparation["already_authorized_scopes"] as? List<*>
                     if(!scoped.isNullOrEmpty() && scoped.all { it is String }){
                         checkedAccounts=scoped.filterIsInstance<String>().toSet()
+                        checkedAccountHold=catalogueHold
                         catalogueHold=""
                     }
                 }
@@ -589,9 +592,10 @@ class LibraryAutomationWorker(
                     AutomationSourcePolicy.CONNECTION -> "TeraBox could not be reached."
                     AutomationSourcePolicy.COOLDOWN -> "TeraBox asked us to wait before reading originals."
                     AutomationSourcePolicy.ACCOUNT_DIRECTORY -> "Check the saved TeraBox account in Sources."
+                    AutomationSourcePolicy.ACCOUNT_SESSION -> "Restore access for the expired TeraBox account in Sources."
                     else -> "Several originals could not be read."
                 }
-                val retained = if (reason == AutomationSourcePolicy.ACCOUNT_DIRECTORY && checkedAccounts != null)
+                val retained = if (reason == checkedAccountHold && checkedAccounts != null)
                     "Checked accounts have no more eligible work at this position. Unverified accounts remain pending."
                     else if (cloudHold) "Cloud originals remain pending." else "Saved progress is retained."
                 // A failed or unconfirmed Android append is not a new
@@ -663,7 +667,7 @@ class LibraryAutomationWorker(
                     // The verified subset is exhausted, not the Library.
                     // Keep the hold and checkpoint durable; a fresh successful
                     // full-roster intake will recount every pending original.
-                    return waitForSource(AutomationSourcePolicy.ACCOUNT_DIRECTORY)
+                    return waitForSource(checkedAccountHold)
                 }
                 // This worker already obtained Android's receipt for the
                 // periodic watchdog before doing image work. Owner Stop can

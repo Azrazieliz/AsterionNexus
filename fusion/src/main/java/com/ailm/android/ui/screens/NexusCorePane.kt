@@ -223,6 +223,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         "queued"->when(waitingSource){
                             AutomationSourcePolicy.DNS,AutomationSourcePolicy.CONNECTION->"Waiting for TeraBox"
                             AutomationSourcePolicy.COOLDOWN->"Waiting for TeraBox’s retry window"
+                            AutomationSourcePolicy.ACCOUNT_DIRECTORY->"Waiting for account settings"
+                            AutomationSourcePolicy.ACCOUNT_SESSION->"Waiting for restored TeraBox access"
                             AutomationSourcePolicy.READS->"Waiting for originals"
                             else->"Processing queued"
                         }

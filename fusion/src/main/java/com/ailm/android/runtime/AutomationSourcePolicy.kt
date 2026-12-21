@@ -20,6 +20,7 @@ internal object AutomationSourcePolicy {
     const val CONNECTION = "cloud_connection"
     const val COOLDOWN = "cloud_provider_cooldown"
     const val ACCOUNT_DIRECTORY = "cloud_account_directory"
+    const val ACCOUNT_SESSION = "cloud_account_session"
     const val READS = "source_reads"
     const val INTEGRITY = "original_integrity_mismatch"
     const val STAGING_STORAGE = "insufficient_staging_storage"
@@ -102,10 +103,13 @@ internal object AutomationSourcePolicy {
     /** A local roster read failure is not a network or per-original failure.
      * Hold cloud work without interpreting earlier scope rows as current. */
     fun catalogueHold(preparation: Map<String, Any>): String =
-        if (preparation["ok"] == false && preparation["status"] == "catalogue_accounts_unavailable")
-            ACCOUNT_DIRECTORY else ""
+        if (preparation["ok"] != false) "" else when (preparation["status"]) {
+            "catalogue_accounts_unavailable" -> ACCOUNT_DIRECTORY
+            "catalogue_session_required" -> ACCOUNT_SESSION
+            else -> ""
+        }
 
-    fun holdCloud(code: String): Boolean = unavailable(code) || code == ACCOUNT_DIRECTORY
+    fun holdCloud(code: String): Boolean = unavailable(code) || code in setOf(ACCOUNT_DIRECTORY, ACCOUNT_SESSION)
 
     /** This generation's first unread cloud image is never passed by the
      * main cursor. Independent rows may run ahead during an outage. Keep the
@@ -175,6 +179,7 @@ internal object AutomationSourcePolicy {
             CONNECTION -> CONNECTION
             COOLDOWN -> COOLDOWN
             ACCOUNT_DIRECTORY -> ACCOUNT_DIRECTORY
+            ACCOUNT_SESSION -> ACCOUNT_SESSION
             READS -> READS
             else -> if (snapshot["automation_message"]?.toString()?.startsWith(
                 "Five source reads were deferred. Continuing from the saved checkpoint after backoff.") == true)

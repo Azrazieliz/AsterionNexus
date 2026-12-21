@@ -431,6 +431,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * and the existing full scan retain their original semantics. */
     private boolean scan(String scope,boolean force,java.util.function.BooleanSupplier keepGoing,
             int pageBudget,long deadline)throws Exception {
+        return scan(scope,force,keepGoing,pageBudget,deadline,()->{});
+    }
+    private boolean scan(String scope,boolean force,java.util.function.BooleanSupplier keepGoing,
+            int pageBudget,long deadline,Runnable pageAccepted)throws Exception {
         if(closed)return false;
         SQLiteDatabase db=getWritableDatabase();
         FgTeraboxClient scoped=FgTeraboxClient.forScope(context,scope);
@@ -501,6 +505,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     if(rows==null)throw new IncompleteListing();
                     writePage(db,scope,receivedGeneration,receivedTask,rows);
                 });
+                pageAccepted.run(); // positively observed live, checked metadata
                 consecutiveFailures=0;
             }catch(Exception failure){
                 if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())throw failure;
@@ -726,11 +731,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final String reason;
         public final long revision;
         public final boolean continuationReady;
+        /** Explicit provider session refusal, not a local account-directory failure. */
+        public final boolean sessionRequired;
+        /** At least one successful live page; a retained complete index alone is not proof. */
+        public final boolean sessionVerified;
         /** Epoch deadline for deferred work. Zero means no timed continuation. */
         public final long retryAtMs;
-        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision,boolean continuationReady,long retryAtMs){
+        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision,boolean continuationReady,long retryAtMs,boolean sessionRequired,boolean sessionVerified){
             this.generation=generation;this.complete=complete;this.reason=reason;this.revision=revision;
-            this.continuationReady=continuationReady;this.retryAtMs=retryAtMs;
+            this.continuationReady=continuationReady;this.retryAtMs=retryAtMs;this.sessionRequired=sessionRequired;
+            this.sessionVerified=sessionVerified;
         }
     }
     static long catalogueRetryNotBefore(boolean complete,boolean needsSession,long pendingCount,
@@ -749,6 +759,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return "Metadata intake interrupted by "+error.getClass().getSimpleName();
     }
     public ArtworkCatalogSlice prepareArtworkCatalogSlice(java.util.function.BooleanSupplier keepGoing)throws Exception{
+        return prepareArtworkCatalogSlice(false,keepGoing);
+    }
+    public ArtworkCatalogSlice prepareArtworkCatalogSlice(boolean verifyRestoredSession,
+            java.util.function.BooleanSupplier keepGoing)throws Exception{
         String scope=connectedScope();
         if(scope.isEmpty())throw new java.io.IOException("Connected catalogue account required");
         if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
@@ -756,6 +770,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
         boolean acquired=lease.tryLock(200,TimeUnit.MILLISECONDS);
         boolean needsSession=false;
+        boolean[] confirmedPage={false};
         long providerRetryAt=0L;
         String reason="Cloud catalogue scan is still in progress";
         try{
@@ -764,7 +779,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 try{
                     // Avoid blocking automatic recognition on the complete
                     // account scan. The provider cursor persists at each page.
-                    scan(scope,false,keepGoing,24,SystemClock.elapsedRealtime()+12_000L);
+                    scan(scope,verifyRestoredSession,keepGoing,24,SystemClock.elapsedRealtime()+12_000L,()->confirmedPage[0]=true);
                 }catch(Exception error){
                     if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||
                             error instanceof InterruptedException)throw error;
@@ -795,7 +810,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 pending.nextRetry,current.scanRetryAt,providerRetryAt);
             boolean continuationReady=!complete&&!needsSession&&acquired&&pending.count>0&&retryAt<=now;
             return new ArtworkCatalogSlice(frontier.generation,complete,complete?"":reason,frontier.revision,
-                continuationReady,retryAt>now?retryAt:0L);
+                continuationReady,retryAt>now?retryAt:0L,needsSession,confirmedPage[0]&&!needsSession);
         }finally{if(acquired)lease.unlock();}
     }
     /** Read a single actual retained catalogue revision. This does not call
