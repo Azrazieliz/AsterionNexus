@@ -202,6 +202,12 @@ internal class FusionResolutionStore(
                 FROM fusion_image_subjects subjects
                 WHERE subjects.image_id = fusion_automation_state.image_id
             )
+            AND NOT EXISTS (
+                SELECT 1 FROM review_items notice
+                WHERE notice.image_id = fusion_automation_state.image_id
+                  AND notice.status = 'pending'
+                  AND notice.review_type IN ('owner_analysis_review','unreadable_image','runtime_failure','source_unavailable')
+            )
             """.trimIndent(),
             emptyArray(),
         )
@@ -972,11 +978,13 @@ internal class FusionResolutionStore(
                     val previousReason = row.getString(2).orEmpty()
                     fun eventKey(text:String,evidence:JSONObject):String{
                         val cause=ReviewEventPolicy.cause(text)
+                        if (reviewType == "owner_analysis_review")
+                            return cause + "|" + evidence.optString("analysis_key")
                         if(reviewType !in ReviewProcessing.analysis||!evidence.has("processing_revision"))return cause
                         return cause+"|"+evidence.optString("processing_revision")+"|"+
                             ReviewProcessing.stages(evidence).toSortedMap().entries.joinToString(","){it.key+":"+it.value}
                     }
-                    val oldProcessing=if(reviewType in ReviewProcessing.analysis)
+                    val oldProcessing=if(reviewType in ReviewProcessing.analysis || reviewType == "owner_analysis_review")
                         runCatching{JSONObject(row.getString(4))}.getOrDefault(JSONObject()) else null
                     val previousKey=oldProcessing?.let{eventKey(previousReason,it)}?:ReviewEventPolicy.cause(previousReason)
                     val incomingKey=if(oldProcessing!=null)eventKey(reason,JSONObject(payload))else ReviewEventPolicy.cause(reason)
@@ -1087,7 +1095,7 @@ internal class FusionResolutionStore(
                 )
                 put("last_updated_ms", System.currentTimeMillis())
             },
-            "image_id = ? AND status = 'pending' AND review_type IN ('character_resolution', 'organization_failure', 'organization_unresolved')",
+            "image_id = ? AND status = 'pending' AND review_type IN ('character_resolution', 'owner_analysis_review', 'organization_failure', 'organization_unresolved')",
             arrayOf(imageId.toString()),
         )
     }

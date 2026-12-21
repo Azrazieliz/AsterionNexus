@@ -3445,7 +3445,7 @@ private fun ReviewQueueScreen(
     onTagSuggest: (String) -> Unit,
     onFamilySelect: (String) -> Unit,
     onApprove: (String, String) -> Unit,
-    onCorrect: (String, String, Boolean, Int?) -> Unit,
+    onCorrect: (String, String, Boolean, Int?, String?) -> Unit,
     onReject: (String, String) -> Unit,
     onSaveNote: (String, String) -> Unit,
     onDismissProcessing: (String,String,Long) -> Unit,
@@ -3566,11 +3566,16 @@ private fun ReviewQueueScreen(
                     .optInt("duplicate_of_image_id", 0)
             }.getOrDefault(0) else 0
             val processing=ReviewProcessing.processing(reviewType)
-            val isCharacterReview = reviewType == "character_resolution"
+            val ownerAnalysis = reviewType == "owner_analysis_review"
+            val analysisPayload = if (ownerAnalysis) runCatching {
+                org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
+            }.getOrNull() else null
+            val analysisKey = analysisPayload?.optString("analysis_key")
+            val isCharacterReview = reviewType == "character_resolution" || ownerAnalysis
             val isJunkReview = reviewType == "junk_candidate"
             val isQwenVisualReview = reviewType == "visual_observation_review"
-            var correctedCharacters by rememberSaveable(id) { mutableStateOf("") }
-            var markOriginalCharacter by rememberSaveable(id) { mutableStateOf(false) }
+            var correctedCharacters by rememberSaveable(id,analysisKey) { mutableStateOf("") }
+            var markOriginalCharacter by rememberSaveable(id,analysisKey) { mutableStateOf(false) }
             var manualTagQuery by rememberSaveable(id) { mutableStateOf("") }
             var reviewNote by rememberSaveable(id) {
                 mutableStateOf(item["user_note"]?.toString().orEmpty())
@@ -3602,6 +3607,7 @@ private fun ReviewQueueScreen(
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(when(reviewType){
                     "character_resolution"->"Confirm character identity"
+                    "owner_analysis_review"->"Review Analysis before filing"
                     "duplicate_candidate"->"Possible duplicate"
                     "visual_variant"->"Related artwork"
                     "junk_candidate"->"Confirm routing"
@@ -3617,6 +3623,11 @@ private fun ReviewQueueScreen(
                 Text((boundedIndex+1).toString()+" / "+visibleItems.size,style=MaterialTheme.typography.labelMedium)
             }
             if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
+            analysisPayload?.optJSONArray("suggestions")?.let { tags ->
+                if (tags.length() > 0) Text("Suggested tags · " +
+                    (0 until tags.length()).joinToString(", ") { tags.optString(it) },
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if(processing)Text(ReviewProcessing.guidance(reviewType),style=MaterialTheme.typography.bodySmall)
             if (isJunkReview) {
                 val kind = runCatching {
@@ -3851,7 +3862,7 @@ private fun ReviewQueueScreen(
                                         if (candidate.requiresReview) Text("Canonical identity requires review", style = MaterialTheme.typography.bodySmall)
                                     }
                                     TextButton(enabled = canCorrect, onClick = {
-                                        onCorrect(id, candidate.id, false, candidate.subjectIndex)
+                                        onCorrect(id, candidate.id, false, candidate.subjectIndex, analysisKey)
                                     }) { Text("Confirm") }
                                 }
                             }
@@ -3894,12 +3905,12 @@ private fun ReviewQueueScreen(
                         }
                         Button(
                             onClick = {
-                                onCorrect(id, correctedCharacters, markOriginalCharacter, selectedSubjectIndex)
+                                onCorrect(id, correctedCharacters, markOriginalCharacter, selectedSubjectIndex, analysisKey)
                             },
                             enabled = canCorrect && (markOriginalCharacter || correctedCharacters.isNotBlank()) &&
                                 (subjectIndices.size <= 1 || selectedSubjectIndex != null || (!markOriginalCharacter && correctedCharacters.split('|').count { it.isNotBlank() } == subjectIndices.size)),
                         ) {
-                            Text("Apply correction")
+                            Text(if (ownerAnalysis) "Apply correction and file when complete" else "Apply correction")
                         }
                         }
                     } else if(showTagEditing) {
@@ -4143,7 +4154,7 @@ private fun ReviewQueueScreen(
                             "visual_observation_review", "organization_unresolved",
                             "organization_failure",
                         ) && canonicalMissing.isNotEmpty()
-                        if(!processing)Button(
+                        if(!processing && !ownerAnalysis)Button(
                             onClick = { onReject(id, reviewNote) },
                             enabled = !busy && !canonicalDecisionPending,
                         ) {

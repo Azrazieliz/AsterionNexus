@@ -94,6 +94,33 @@ class CoreOwnerAnalysisSqlTest(unittest.TestCase):
         self.assertLess(recover.index("!= receipt.sourceRevision"),recover.index("publishRecoveredCoreStep("))
         self.assertIn('if (reviewed) 1 else 0',recover)
 
+    def test_subjectless_review_survives_restart_but_legacy_orphan_retries(self):
+        store = (FUSION / "FusionResolutionStore.kt").read_text()
+        block = store.split("fun requeueLegacyReviewPendingWithoutSubjects()", 1)[1]
+        where = block.split('"""', 2)[1]
+        self.db.executescript("""
+            CREATE TABLE fusion_automation_state(image_id INTEGER, state TEXT);
+            CREATE TABLE fusion_image_subjects(image_id INTEGER);
+            CREATE TABLE review_items(image_id INTEGER, status TEXT, review_type TEXT);
+            INSERT INTO fusion_automation_state VALUES (1,'review_pending'),(2,'review_pending'),
+                (3,'review_pending'),(4,'complete'),(5,'review_pending'),(6,'review_pending');
+            INSERT INTO fusion_image_subjects VALUES (3);
+            INSERT INTO review_items VALUES (1,'pending','owner_analysis_review'),
+                (2,'approved','owner_analysis_review'),(5,'pending','unreadable_image'),
+                (6,'pending','duplicate_candidate');
+        """)
+        self.assertEqual(self.db.execute("SELECT image_id FROM fusion_automation_state WHERE " +
+                                         where + " ORDER BY image_id").fetchall(), [(2,), (6,)])
+
+    def test_analysis_correction_requires_matching_visible_receipt_and_committed_filing(self):
+        action = RUNTIME.split("fun updateReview(", 1)[1].split("fun knowledgeSummary(", 1)[0]
+        self.assertIn('normalizedAction != "correct" || !currentOwnerReview(selected, payload)', action)
+        self.assertLess(action.index("!currentOwnerReview(review,payload)"), action.index("applyReviewCorrection"))
+        self.assertLess(action.index("FusionOrganizationReceipt.committed"), action.index("completeReview"))
+        self.assertIn('key == data["analysis_key"] && key == action["analysis_key"]', RUNTIME)
+        self.assertIn('resolutionStore.queueReview(imageId, "owner_analysis_review"', RUNTIME)
+        self.assertIn("reviewed = !hasCompletedFiling(this,image,source)", RUNTIME)
+
     def test_file_can_only_observe_the_selected_clip_not_the_library(self):
         self.assertIn("NativePackage(packageFile, options.toString())", NATIVE)
         self.assertNotIn("openEmbedded(", NATIVE)

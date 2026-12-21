@@ -3112,7 +3112,7 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    fun correctReview(itemId: String, charactersText: String, originalCharacter: Boolean, subjectIndex: Int?) {
+    fun correctReview(itemId: String, charactersText: String, originalCharacter: Boolean, subjectIndex: Int?, analysisKey: String?) {
         val characters = charactersText
             .split('|')
             .map(String::trim)
@@ -3125,7 +3125,10 @@ class AppViewModel : ViewModel() {
         submitReviewAction(
             itemId = itemId,
             action = "correct",
-            payload = mapOf("correction" to correction),
+            payload = buildMap {
+                put("correction", correction)
+                if (analysisKey != null) put("analysis_key", analysisKey)
+            },
         )
     }
 

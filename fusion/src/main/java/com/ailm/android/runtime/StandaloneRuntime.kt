@@ -1340,6 +1340,9 @@ object StandaloneRuntime {
         if(ReviewProcessing.processing(selectedType)&&normalizedAction!="note")return false
         val note = payload["note"]?.toString()
         if (normalizedAction == "note") return repository.saveReviewNote(normalizedItem, note.orEmpty())
+        if (selectedType == "owner_analysis_review") {
+            if (normalizedAction != "correct" || !currentOwnerReview(selected, payload)) return false
+        }
         if (note != null && !repository.saveReviewNote(normalizedItem, note)) return false
 
         if (normalizedAction in setOf("approve", "reject")) {
@@ -1415,7 +1418,8 @@ object StandaloneRuntime {
                         it.scope != "character_reference" }
                 if (!profile.profileComplete || rtCount != 1) return false
             }
-            if (reviewType == "character_resolution") {
+            if (reviewType == "character_resolution" || reviewType == "owner_analysis_review") {
+                if (reviewType == "owner_analysis_review" && !currentOwnerReview(review,payload)) return false
                 // Applying an identity correction is permitted even while
                 // other tag families are incomplete. Keep the item in Review;
                 // do not organize/approve until every family has been fixed.
@@ -1441,6 +1445,8 @@ object StandaloneRuntime {
                     return true
                 }
 
+                if (workflow["queued_for_review"] == true) return true
+                if (reviewType == "owner_analysis_review" && !currentOwnerReview(review,payload)) return false
                 val organization = organizeAutonomousImage(imageId, workflow)
                 // A review correction does not mean the file has been moved.
                 // In particular "unchanged" and "waiting_for_knowledge" are
@@ -3425,6 +3431,7 @@ object StandaloneRuntime {
             if (generation != null) updateAutomationStage("Analysing exact original #$imageId with Asterion Analysis",generation)
             val output = port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime),signal,::current)
             current()
+            var alreadyFiled = false
             val saved = withOwnerArtworkAnalysis(ref,generation) {
                 if (Thread.currentThread().isInterrupted || signal.isCanceled) return@withOwnerArtworkAnalysis false
                 val pass = if (generation != null && completionStep != null)
@@ -3441,16 +3448,27 @@ object StandaloneRuntime {
                     // Keep the full prior analysis/filing state if a
                     // selected-image request only adds new observations.
                     if (generation != null) {
-                        val terminal = rawQuery("""
-                            SELECT 1 FROM fusion_automation_state WHERE image_id=? AND state='complete'
-                              AND source_modified_at_ms=? AND pipeline_complete=1 AND organization_complete=1
-                        """.trimIndent(),arrayOf(imageId.toString(),(input.modified ?: 0L).toString())).use { it.moveToFirst() }
-                        if (!terminal) resolutionStore.markAutomationState(imageId,"review_pending",false,false,true)
+                        alreadyFiled = hasCompletedFiling(this, imageId, input)
+                        if (!alreadyFiled) {
+                            resolutionStore.queueReview(imageId, "owner_analysis_review",
+                                if (output.abstained) "Analysis could not identify this original. Check its identity and required tags."
+                                else "Check identity and required tags before filing. Analysis suggestions are unconfirmed.",
+                                mapOf("processing_revision" to revision,
+                                    "analysis_key" to analysisReviewKey(revision, ref, output.receiptSha),
+                                    "suggestions" to if (output.abstained) emptyList() else labels))
+                            resolutionStore.markAutomationState(imageId,"review_pending",false,false,true)
+                        }
                     }
                     true
                 }
             } ?: false
             if (!saved) return interruptedAutomationResult()
+            if (alreadyFiled || generation == null) return mapOf(
+                "ok" to true, "status" to "owner_analysis_retained",
+                "automation_state" to if (alreadyFiled) "complete" else "observation_saved",
+                "workflow" to mapOf("queued_for_review" to false),
+                "message" to if (output.abstained) "Analysis abstained. Original retained."
+                    else "Analysis saved. Existing filing retained.")
             return ownerArtworkReview(if (output.abstained) "Asterion Analysis had insufficient evidence for this original."
                 else "Verified Asterion Analysis observations saved. No original was moved.")
         } catch (_: android.os.OperationCanceledException) {
@@ -3465,6 +3483,28 @@ object StandaloneRuntime {
             activeOwnerArtworkAnalysis.compareAndSet(request,null)
             temporary?.let { cleanupPreparedRemoteImage(mapOf("_asterion_staged_remote_path" to it.absolutePath)) }
         }
+    }
+
+    private fun hasCompletedFiling(db: SQLiteDatabase, imageId: Int, pin: NexusRatingSource): Boolean =
+        db.rawQuery("""
+            SELECT 1 FROM fusion_automation_state WHERE image_id=? AND state='complete'
+              AND source_modified_at_ms=? AND pipeline_complete=1 AND organization_complete=1
+        """.trimIndent(),arrayOf(imageId.toString(),(pin.modified ?: 0L).toString())).use { it.moveToFirst() }
+
+    private fun analysisReviewKey(revision: String, ref: CoreOwnerArtworkAnalysis.Ref, receipt: String) =
+        revision + ":" + ref.encode() + ":" + receipt
+
+    private fun currentOwnerReview(review: Map<String,Any>, action: Map<String,Any>): Boolean {
+        val image = (review["image_id"] as? Number)?.toInt() ?: return false
+        val data = review["payload"] as? Map<*,*> ?: return false
+        val choice = selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return false
+        val source = nexusRatingSource(image) ?: return false
+        val revision = ReviewProcessing.revision(image,source) ?: return false
+        if (revision != data["processing_revision"] || nexusArtworkCatalogStore().hasSourceConflict(image)) return false
+        val evidence = retainedOwnerArtworkEvidence(database.readableDatabase,image,source.uri) ?: return false
+        val key = analysisReviewKey(revision,choice.ref,evidence.receipt)
+        return key == data["analysis_key"] && key == action["analysis_key"] &&
+            choice == selectedArtworkRatingEdition() && source == nexusRatingSource(image)
     }
 
     private fun ownerArtworkReview(message: String): Map<String,Any> =
@@ -4799,9 +4839,10 @@ object StandaloneRuntime {
                         ownerArtworkAnalysisCurrent(primary.ref,generation)) {
                         val receipt = CoreOwnerArtworkEvidence.pending(this,completionOwner,before,primary.ref)
                         val image = receipt?.step?.imageId ?: return@transaction
-                        if (ReviewProcessing.revision(image,nexusRatingSource(image)) != receipt.sourceRevision)
+                        val source = nexusRatingSource(image) ?: return@transaction
+                        if (ReviewProcessing.revision(image,source) != receipt.sourceRevision)
                             return@transaction
-                        publishRecoveredCoreStep(generation,receipt.step,reviewed = true)
+                        publishRecoveredCoreStep(generation,receipt.step,reviewed = !hasCompletedFiling(this,image,source))
                     }
                     return@transaction
                 }
