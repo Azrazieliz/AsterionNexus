@@ -78,6 +78,56 @@ class RemoteImportRevisionTest(unittest.TestCase):
         self.assertLess(handler.index('claimSubmission(account,job,retryAt)?:continue'),
                         handler.index('client.submitRemoteOriginal('))
 
+    def test_only_a_reopenable_scoped_revision_is_counted_downloaded(self):
+        def field(name):
+            return re.search(r'val '+name+r'="""(.*?)"""',src,re.S)[1]
+        generic=field("receiptEvidence")
+        exact=field("nexusReceiptRevision")
+        pair=field("receiptAccountPair")
+        existing_path="/kept/original.webp"
+        self.db.execute("DELETE FROM remote_originals")
+        samples=[
+            # label, account, browser, seconds, checksum, selected saved path
+            ("a","selected","browser-A",1650000000,"AB"*16,existing_path),
+            ("b","selected","browser-B",1650000000,"ab"*16,existing_path),
+            ("c","selected",None,0,None,existing_path),
+            ("d","selected","browser-A",0,None,existing_path),
+            ("e","selected","browser-A",1650000000,"opaque",existing_path),
+            ("f","selected","browser-A",1650000000,None,"/elsewhere/original.webp"),
+            ("g","other","browser-B",1650000000,None,existing_path),
+            ("h","other","browser-A",1650000000,None,existing_path),
+            ("i","selected","browser-A",2**63-1,None,existing_path),
+            ("j","selected","browser-A",1650000000,"ab"*16+"\u0000suffix",existing_path),
+        ]
+        for key,scope,browser,modified,digest,remote in samples:
+            self.db.execute("""INSERT INTO remote_originals
+                (id,account_scope,url_cipher,category,filename,destination,state,created_at,updated_at,
+                 remote_path,remote_size,remote_fs_id,remote_modified,remote_md5,remote_browser_scope)
+                VALUES (?,?,'inert','images','original.webp','/kept','VERIFIED',1000,1000,?,38,101,?,?,?)""",
+                (key,scope,remote,modified,digest,browser))
+        proof=generic+" AND "+exact+" AND ("+pair+" OR "+pair+")"
+        rows=self.db.execute("SELECT id,COALESCE(("+proof+"),0) FROM remote_originals ORDER BY id",
+            ("selected","browser-A","other","browser-B")).fetchall()
+        self.assertEqual([key for key,ok in rows if ok],["a","g"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM remote_originals WHERE state='VERIFIED'").fetchone()[0],10)
+        source=src.split('private fun displayState(receipt:String)=',1)[1].split('private data class DownloadAccess',1)[0]
+        pieces=re.findall(r'"([^"]*)"',source)
+        state=pieces[0]+proof+"".join(pieces[1:])
+        binds=("selected","browser-A","other","browser-B","selected","other")
+        counts=self.db.execute("SELECT ("+state+") AS shown_state,COUNT(*) FROM remote_originals "
+            "WHERE account_scope IN (?,?) GROUP BY shown_state",binds).fetchall()
+        self.assertEqual(counts,[("HELD",8),("VERIFIED",2)])
+        page=self.db.execute("SELECT id FROM (SELECT remote_originals.*,("+state+") AS shown_state FROM remote_originals "
+            "WHERE account_scope IN (?,?)) WHERE shown_state IN (?) ORDER BY id LIMIT ?",binds+("VERIFIED",1)).fetchall()
+        self.assertEqual(page,[("a",)])
+        self.assertIn("access.receipt",src.split("fun listForDownloads",1)[1].split("fun downloadStateCounts",1)[0])
+        self.assertIn("access.receipt",src.split("fun downloadStateCounts",1)[1].split("fun holdRejectedLogin",1)[0])
+        ui=(root / "app/src/main/java/com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt").read_text()
+        projection=ui.split('source("TeraBox downloads")',1)[1].split('val hidden=hiddenPrefs',1)[0]
+        self.assertIn('if(nexus&&record.state=="VERIFIED"&&saved==null)"HELD"',projection)
+        self.assertIn('if(state==State.DONE)100 else null',projection)
+        self.assertIn('receivedBytes=if(state==State.DONE)',projection)
+
     def test_exact_fresh_destination_claim_and_accepted_task_are_retained(self):
         self.assertEqual(self.worker("destination='/wanted'", "QUEUED", 1000, 1001), 1)
         self.assertEqual(self.worker("state='SUBMITTED',retry_after=61000", "QUEUED", 1000, 1001), 0)

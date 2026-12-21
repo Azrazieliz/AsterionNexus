@@ -1096,25 +1096,23 @@ object UnifiedDownloadsUi {
                 }
                 val account=accounts[record.accountScope]
                 val loginHeld=record.state=="HELD"&&record.loginRecovery!=0
-                val mappingNeeded=nexus&&record.state=="HELD"&&record.destination.isBlank()&&record.error!=null&&!loginHeld
+                val mappingNeeded=nexus&&record.state=="HELD"&&record.storedState!="VERIFIED"&&
+                    record.destination.isBlank()&&record.error!=null&&!loginHeld
                 val browser=account?.browserScope
                 val saved=if(nexus&&browser!=null)record.exactRevision(browser)?.let{revision->
                     com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccountSelection(browser,revision).toString()
                 }else null
                 val mime=com.openlocal.office.core.FgTeraboxClient.mime(record.filename)
-                val state=when(record.state){
+                val shown=if(nexus&&record.state=="VERIFIED"&&saved==null)"HELD" else record.state
+                val state=when(shown){
                     "VERIFIED"->State.DONE
                     "ERROR"->State.FAILED
                     "PAUSED"->State.PAUSED
                     "HELD"->State.HELD
                     else->State.QUEUED
                 }
-                val info=when(record.state){
-                    "VERIFIED"->when{
-                        nexus&&record.receiptBrowser==null->"Import history kept. Exact original revision was not recorded."
-                        nexus&&saved==null->"Saved original is unavailable for this account."
-                        else->"TeraBox remote file confirmed"
-                    }
+                val info=when(shown){
+                    "VERIFIED"->"TeraBox remote file confirmed"
                     "SUBMITTED"->"TeraBox remote import accepted; verification pending"
                     "ERROR"->record.error?:"Cloud import failed"
                     "PAUSED"->"Cloud request paused"
@@ -1123,6 +1121,9 @@ object UnifiedDownloadsUi {
                         loginHeld&&record.storedState=="SUBMITTED"->"Account verified. Check this existing import without submitting it again."
                         loginHeld->"Account verified. Retry this exact request when ready."
                         mappingNeeded->record.error.orEmpty()
+                        record.storedState=="VERIFIED"&&record.receiptBrowser==null->
+                            "Import history kept. The exact original revision was not recorded."
+                        record.storedState=="VERIFIED"->"The exact original can’t be reopened for this account. Import history kept."
                         else->"Recorded completion lacks matching destination evidence"
                     }
                     else->record.error?:"Queued for direct TeraBox import"
@@ -1143,7 +1144,7 @@ object UnifiedDownloadsUi {
                     (if(nexus&&account!=null)" · "+(labels[account.browserScope]?:"Download account") else "")+
                     (if(nexus)" · "+(record.receiptPath?:record.destination.ifBlank{"Destination not mapped"}) else "")
                 rows+=Row(if(nexus)"TeraBox downloads" else "TeraBox",record.filename,
-                    detail,state,if(record.state=="VERIFIED")100 else null,
+                    detail,state,if(state==State.DONE)100 else null,
                     record.updatedAt,{
                         when(actionText){
                             "OPEN"->if(saved!=null)open(a,saved,mime,record.filename)
@@ -1159,7 +1160,7 @@ object UnifiedDownloadsUi {
                         DownloadStateSignals.changed(a)
                     },saved=saved,mime=mime,actionText=actionText,
                     hasPrimaryAction=actionText!=null,
-                    receivedBytes=if(record.state=="VERIFIED")record.receiptSize else 0L,
+                    receivedBytes=if(state==State.DONE)record.receiptSize else 0L,
                     onRemove=if(record.taskId==null&&(record.state in setOf("QUEUED","PAUSED","ERROR")||loginHeld&&record.storedState=="QUEUED"))({
                         TeraBoxRemoteQueue(a).use{it.cancelUnsubmittedScoped(record.id,record.accountScope)}
                         DownloadStateSignals.changed(a)

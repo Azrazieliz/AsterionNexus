@@ -158,35 +158,56 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             if(c.moveToFirst())c.getString(0) else null
         }
     }
-    private val receiptEvidence="destination<>'' AND remote_size>0 AND remote_fs_id>0 AND remote_path=destination||'/'||filename"
-    private val displayState="CASE WHEN state='VERIFIED' AND NOT COALESCE(("+receiptEvidence+"),0) THEN 'HELD' "+
+    private val nexus=app.packageName.startsWith("com.asterion.nexus")
+    private val receiptEvidence="""destination<>'' AND remote_size>0 AND remote_fs_id>0
+        AND remote_path=destination||'/'||filename AND substr(remote_path,1,1)='/'"""
+    // Mirror NduRemoteImportProof.retained: provider seconds are eligible
+    // only if converted to positive milliseconds without overflow, and an
+    // optional checksum must be a complete ASCII digest.
+    private val nexusReceiptRevision="""remote_modified BETWEEN 1 AND 9223372036854775
+        AND (remote_md5 IS NULL OR (length(CAST(remote_md5 AS BLOB))=32
+          AND lower(remote_md5) NOT GLOB '*[^0-9a-f]*'))"""
+    private val receiptAccountPair="""(account_scope=? AND remote_browser_scope=?)"""
+    private fun displayState(receipt:String)="CASE WHEN state='VERIFIED' AND NOT COALESCE(("+receipt+"),0) THEN 'HELD' "+
         "WHEN login_recovery<>0 AND state IN ('QUEUED','SUBMITTED') THEN 'HELD' "+
         "WHEN state IN ('ERROR','QUEUED') AND destination='' AND task_id IS NULL "+
         "AND (last_error LIKE 'Download destination:%' OR last_error LIKE 'Choose an existing TeraBox folder%') THEN 'HELD' ELSE state END"
-    private fun visibleScopes():List<String> =
-        (if(app.packageName.startsWith("com.asterion.nexus"))NduSettings.uploadAccounts(app).map{it.scope}
-        else listOf(scope())).filter{it.isNotBlank()}.distinct()
+    private data class DownloadAccess(val scopes:List<String>,val receipt:String,val bindings:List<String> = emptyList())
+    /** Use one account view for both the projected state and the rows it
+     * admits. A retained browser receipt cannot be adopted by a remap. */
+    private fun downloadAccess():DownloadAccess{
+        if(!nexus)return DownloadAccess(listOf(scope()).filter{it.isNotBlank()},receiptEvidence)
+        val slots=NduSettings.uploadAccounts(app).filter{it.scope.isNotBlank()&&it.browserScope.isNotBlank()}
+        if(slots.isEmpty())return DownloadAccess(emptyList(),"0")
+        return DownloadAccess(slots.map{it.scope},
+            receiptEvidence+" AND "+nexusReceiptRevision+" AND ("+
+                slots.joinToString(" OR "){receiptAccountPair}+")",
+            slots.flatMap{listOf(it.scope,it.browserScope)})
+    }
+    private fun visibleScopes():List<String> = downloadAccess().scopes
 
     fun hasVerifiedReceipt(id:String,account:String=scope()):Boolean{
         if(!id.matches(Regex("[0-9a-f]{64}"))||account.isBlank())return false
+        val access=downloadAccess()
+        if(account !in access.scopes)return false
         return readableDatabase.rawQuery(
-            "SELECT 1 FROM remote_originals WHERE id=? AND state='VERIFIED' AND "+receiptEvidence+
-                " AND account_scope=? AND account_scope<>'' LIMIT 1",
-            arrayOf(id,account)).use{it.moveToFirst()}
+            "SELECT 1 FROM remote_originals WHERE id=? AND account_scope=? AND state='VERIFIED' AND "+access.receipt+" LIMIT 1",
+            (listOf(id,account)+access.bindings).toTypedArray()).use{it.moveToFirst()}
     }
     fun recent(limit:Int=100):List<Display> = listForDownloads(emptyList(),limit)
     fun listForDownloads(states:List<String>,limit:Int):List<Display>{
-        val scopes=visibleScopes()
-        if(scopes.isEmpty())return emptyList()
+        val access=downloadAccess()
+        if(access.scopes.isEmpty())return emptyList()
         val found=ArrayList<Display>()
-        val where=if(states.isEmpty())"" else " AND ("+displayState+") IN ("+states.joinToString(","){"?"}+")"
+        val where=if(states.isEmpty())"" else " WHERE shown_state IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
-            "SELECT id,category,filename,("+displayState+"),last_error,updated_at,account_scope,destination,"+
-                "CASE WHEN state='VERIFIED' AND "+receiptEvidence+" THEN remote_path END,remote_size,task_id,login_recovery,state,"+
+            "SELECT id,category,filename,shown_state,last_error,updated_at,account_scope,destination,"+
+                "CASE WHEN shown_state='VERIFIED' THEN remote_path END,remote_size,task_id,login_recovery,state,"+
                 "remote_fs_id,remote_modified,remote_md5,remote_browser_scope "+
-                "FROM remote_originals WHERE state!='CANCELLED' AND account_scope IN ("+
-                scopes.joinToString(","){"?"}+")"+where+" ORDER BY updated_at DESC,id LIMIT ?",
-            (scopes+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
+                "FROM (SELECT remote_originals.*,("+displayState(access.receipt)+") AS shown_state FROM remote_originals "+
+                "WHERE state!='CANCELLED' AND account_scope IN ("+access.scopes.joinToString(","){"?"}+"))"+
+                where+" ORDER BY updated_at DESC,id LIMIT ?",
+            (access.bindings+access.scopes+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
             while(c.moveToNext())found.add(Display(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
                 c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getLong(9),c.getString(10),
                 c.getInt(11),c.getString(12),c.getLong(13),c.getLong(14),c.getString(15),c.getString(16)))
@@ -195,12 +216,12 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     }
     /** The same derived receipt and mapping states drive full counters. */
     fun downloadStateCounts():Map<String,Int>{
-        val scopes=visibleScopes()
-        if(scopes.isEmpty())return emptyMap()
+        val access=downloadAccess()
+        if(access.scopes.isEmpty())return emptyMap()
         return readableDatabase.rawQuery(
-            "SELECT ("+displayState+") AS display_state,COUNT(*) FROM remote_originals WHERE state!='CANCELLED' "+
-                "AND account_scope IN ("+scopes.joinToString(","){"?"}+") GROUP BY display_state",
-            scopes.toTypedArray()
+            "SELECT ("+displayState(access.receipt)+") AS display_state,COUNT(*) FROM remote_originals WHERE state!='CANCELLED' "+
+                "AND account_scope IN ("+access.scopes.joinToString(","){"?"}+") GROUP BY display_state",
+            (access.bindings+access.scopes).toTypedArray()
         ).use{rows->buildMap{
             while(rows.moveToNext())put(rows.getString(0),rows.getInt(1))
         }}
