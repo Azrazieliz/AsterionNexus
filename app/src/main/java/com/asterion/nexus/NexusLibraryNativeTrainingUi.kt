@@ -7,6 +7,7 @@ import android.os.OperationCanceledException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -21,12 +22,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ailm.android.runtime.NexusMetadataRead
+import com.openlocal.office.core.FgTeraboxClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +42,86 @@ import kotlinx.coroutines.withContext
  * never uses a browser connection to create or repair teaching authority. */
 @Composable
 internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClose:()->Unit){
+    var selected by rememberSaveable(account){mutableStateOf("")}
+    when{
+        // A caller already viewing an exact account cannot silently retarget it.
+        account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose)
+        selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,onBackToAccounts={selected=""})
+        else->NexusTrainingAccountChoice(host,onClose){selected=it}
+    }
+}
+
+@Composable
+private fun NexusTrainingAccountChoice(host:Activity,onClose:()->Unit,onAccount:(String)->Unit){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var epoch by remember(host,lifecycle){mutableIntStateOf(0)}
+    var accounts by remember(host,lifecycle){mutableStateOf<List<FgTeraboxClient.Account>?>(null)}
+    var failed by remember(host,lifecycle){mutableStateOf(false)}
+    var finished by remember(host,lifecycle){mutableStateOf(false)}
+    fun active()=!finished&&!host.isFinishing&&!host.isDestroyed&&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    DisposableEffect(host,lifecycle){
+        val observer=LifecycleEventObserver{_,event->
+            when(event){
+                Lifecycle.Event.ON_PAUSE->{accounts=null;failed=false}
+                Lifecycle.Event.ON_RESUME->epoch++
+                else->Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose{finished=true;lifecycle.removeObserver(observer)}
+    }
+    LaunchedEffect(host,lifecycle,epoch){
+        if(!active())return@LaunchedEffect
+        val shownEpoch=epoch
+        try{
+            val entries=NexusMetadataRead.read{
+                val app=host.applicationContext
+                val directory=FgTeraboxClient.accounts(app)
+                val readable=FgTeraboxClient.independentlyReadableScopes(app)
+                // Use only exact readable scopes, not a primary/default account. An
+                // incomplete neighbour does not hide an independently readable slot.
+                directory.groupBy{it.scope}.values.mapNotNull{it.singleOrNull()}
+                    .filter{it.scope in readable&&NexusCorpusProtocol.uuid.matches(it.scope)}
+            }
+            if(active()&&epoch==shownEpoch)accounts=entries
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){if(active()&&epoch==shownEpoch)failed=true}
+    }
+    fun close(){if(!finished){finished=true;onClose()}}
+    AlertDialog(
+        onDismissRequest=::close,
+        title={Text("Train from TeraBox")},
+        text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Choose the account containing your originals. Nexus only opens that account’s approved setups and saved training.")
+                val shown=accounts
+                when{
+                    failed->Text("Couldn’t read your saved TeraBox connections. Check the accounts in Library or try again.")
+                    shown==null->Text("Checking saved TeraBox connections…")
+                    shown.isEmpty()->Text("No readable TeraBox connection is saved. Open or reconnect the original account in Library.")
+                    else->LazyColumn(Modifier.heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        items(shown,key={it.scope}){entry->
+                            val label=entry.label.trim()
+                            OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=!finished,onClick={
+                                if(active()&&accounts===shown){finished=true;onAccount(entry.scope)}
+                            }){
+                                Text(if(shown.count{it.label.trim()==label}>1)label+" · "+entry.scope.takeLast(8) else label)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton={if(failed)TextButton(onClick={failed=false;epoch++}){Text("Try again")}},
+        dismissButton={TextButton(onClick=::close){Text("Cancel")}}
+    )
+}
+
+@Composable
+private fun NexusLibraryNativeTrainingReview(
+    host:Activity,account:String,onClose:()->Unit,onBackToAccounts:(()->Unit)?=null
+){
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
     var closed by remember(host,account){mutableStateOf(false)}
@@ -55,12 +139,12 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     var pending by remember(host,account){mutableStateOf<CancellationSignal?>(null)}
     fun active()=!closed&&!host.isFinishing&&!host.isDestroyed&&
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-    fun close(){
+    fun close(notify:()->Unit=onClose){
         if(closed)return
         closed=true
         pending?.cancel()
         preparing?.cancel()
-        onClose()
+        notify()
     }
     DisposableEffect(host,account,lifecycle){
         val watch=LifecycleEventObserver{_,event->
@@ -197,7 +281,8 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     val confirmation=picked
     val start=pickedPrepared
     fun dismissReview(){
-        if(start!=null)pickedPrepared=null else if(confirmation!=null)picked=null else close()
+        if(start!=null)pickedPrepared=null else if(confirmation!=null)picked=null
+        else close(onBackToAccounts?:onClose)
     }
     AlertDialog(
         onDismissRequest={if(pending==null)dismissReview()},
@@ -217,7 +302,9 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                     " verified originals. "+(if(confirmation.retained)"This is its previously approved catalogue, not the current Library view. " else "")+
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Start a verified preparation or continue saved training. Reviewing this list does not read or train on any originals.")
+                Text("Review an approved catalogue or saved run from this account. Opening this screen does not read or train on originals.")
+                if(reviews?.isEmpty()==true&&prepared.isEmpty()&&saved.isEmpty())
+                    Text("Selecting individual TeraBox files for a new study is not available here.")
                 if(preparedNeedsReview)
                     Text("A saved setup for this account could not be verified. Check its approval, original catalogue and document access in Native work. Nothing was started.")
                 else if(problem.isNotBlank())Text(problem)
@@ -277,6 +364,8 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                 epoch++;reviews=null;saved=emptyList();prepared=emptyList();preparedNeedsReview=false
             }){Text("Check again")}
         },
-        dismissButton={TextButton(enabled=pending==null,onClick=::dismissReview){Text("Cancel")}}
+        dismissButton={TextButton(enabled=pending==null,onClick=::dismissReview){
+            Text(if(start==null&&confirmation==null&&onBackToAccounts!=null)"Accounts" else "Cancel")
+        }}
     )
 }

@@ -75,16 +75,16 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)){
-            TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
-            Text("Create from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
-            Text("The selected file supplies the approved study and its exact originals. First Character and K07 use their own approval routes.")
-            OutlinedButton(enabled=active==null,onClick={
-                try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
-                catch(_:android.content.ActivityNotFoundException){status="The file picker could not be opened."}
-            }){Text("Choose Knowledge file")}
+            TextButton(onClick={activity.finish()}){Text("‹  Back")}
+            Text("Create Knowledge",style=MaterialTheme.typography.headlineSmall)
+            Text("Choose a Knowledge file with an approved task. It supplies the originals and tells Creator what to make.")
             NexusApprovedCarrierPicker(active==null,project,NexusSignedCreatorTask.carriers){choice->
                 select{signal->NexusSignedCreatorTask.prepare(app,pin,project,choice,signal)}
             }
+            TextButton(enabled=active==null,onClick={
+                try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
+                catch(_:android.content.ActivityNotFoundException){status="The file picker could not be opened."}
+            }){Text("Open another Knowledge file")}
             chosen?.let{Text(it.summary(),style=MaterialTheme.typography.bodyMedium)}
             Button(enabled=chosen!=null&&active==null,onClick={
                 val exact=chosen?:return@Button
@@ -114,7 +114,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                 TextButton(enabled=active==null,onClick={
                     scope.launch{
                         try{
-                            val exact=readResultWindow{
+                            val next=readResultWindow{
                                 val key=JSONObject(token)
                                 val row=NexusKnowledgeFiles.resolve(app,key.getString("namespace"),key.getString("sha256"))
                                 val ref=NexusResultIndex.knowledge(row)
@@ -122,9 +122,9 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                                     ref.project.orEmpty()==project&&row.getString("producerSha256")==pin.sha&&
                                     row.has("signedCreator"))
                                 NexusResultIndex.resolve(app,ref)
-                                ref
+                                NexusKnowledgeFiles.opening(activity,row).putExtra("project",ref.project)
                             }
-                            activity.startActivity(NexusExecutableResultsActivity.focus(activity,exact))
+                            if(owner.currentState.isAtLeast(Lifecycle.State.RESUMED))activity.startActivity(next)
                         }catch(stop:CancellationException){throw stop}
                         catch(_:Exception){status="Could not reopen the exact saved Knowledge. No other revision was opened."}
                     }
@@ -133,7 +133,10 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             TextButton(enabled=active==null,onClick={activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))}){
                 Text("Saved File Creator work")
             }
-            TextButton(enabled=active==null,onClick=openStudies){Text("Open Creator studies and first-file approvals")}
+            TextButton(enabled=active==null,onClick={
+                activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
+            }){Text("Create first Character")}
+            TextButton(enabled=active==null,onClick=openStudies){Text("Advanced Creator studies")}
         }
     }
 }

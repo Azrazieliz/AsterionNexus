@@ -105,7 +105,7 @@ internal fun HomeFolderPinAction(target:NexusFolderTarget,pinned:Boolean,close:(
             pinned->"Unpinned. Frequently opened paths can still appear."
             !context.getSharedPreferences("nexus_home",Context.MODE_PRIVATE).getBoolean("frequent_locations",true)->
                 "Pinned. Turn on folders in Customize Home to see them."
-            else->"Pinned in Home → More → Home shelves. Download settings are unchanged."
+            else->"Pinned on Home. Download settings are unchanged."
         }
         close()
         android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
@@ -312,11 +312,11 @@ internal fun NexusLibraryHome(
             HomePreference("Continue reading and watching",continuation){
                 continuation=it;prefs.edit().putBoolean("continuation",it).apply()
             }
-            HomePreference("Recent files when there’s nothing to continue",showRecent){
+            HomePreference("Recent Library media",showRecent){
                 showRecent=it;prefs.edit().putBoolean("recent_media",it).apply()
             }
             androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical=8.dp))
-            Text("Show first in Home shelves",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
+            Text("Show first on Home",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
             FlowRow(Modifier.fillMaxWidth(),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 firstChoices.forEach{(id,label)->
@@ -361,35 +361,6 @@ internal fun NexusLibraryHome(
                 showRecommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
-    if(!detailed){
-        // The start page is ready before any history or media lookup completes.
-        androidx.compose.runtime.LaunchedEffect(refresh){if(refresh)onLocalHomeReady()}
-        val checking=continuation&&refresh&&(readingState.loading||watchingState.loading)
-        val issue=resumeFailure.ifBlank{
-            when{
-                readingState.failed&&watchingState.failed->"Reading and playback history couldn’t be loaded."
-                readingState.failed->"Reading history couldn’t be loaded."
-                watchingState.failed->"Playback history couldn’t be loaded."
-                else->""
-            }
-        }.ifBlank{null}
-        val includeRecent=refresh&&showRecent&&continuing.isEmpty()&&!checking
-        val recent by key(resumeEpoch,includeRecent){
-            produceState<Result<NexusRegistry.Item?>?>(null){
-                if(includeRecent)value=try{
-                    Result.success(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                        registry.searchDevicePage("",0,1,"All").firstOrNull()
-                    })
-                }catch(cancelled:CancellationException){throw cancelled}
-                catch(failure:Exception){Result.failure(failure)}
-            }
-        }
-        NexusHomeStart(modifier,options,onRoute,onAddLink,continuing,checking,opening,issue,
-            retry={resumeFailure="";readingRetry++;watchingRetry++},
-            recent=recent,showRecent=includeRecent,resume=::resume,
-            continuationDetails=::continuationDetails,openRecent=onLocalCopy)
-        return
-    }
     var locationRevision by remember{mutableIntStateOf(0)}
     val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations,locationRevision){
         if(!refresh||!showLocations){value=HomeLocations();return@produceState}
@@ -684,7 +655,9 @@ internal fun NexusLibraryHome(
     val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
     // Empty and failed reads are ready states too. Do not wait for account
     // probes, recommendations, art decoding or an arbitrary minimum duration.
-    val localReady=refresh && (
+    // The main Home stays responsive while the independently scoped rows
+    // fill in. Opening it does not wait for a TeraBox request or an image.
+    val localReady=refresh && (!detailed ||
         reading.isNotEmpty() || watching.isNotEmpty() || cloudHome.isNotEmpty() ||
         recentMedia?.values?.any{it.isNotEmpty()}==true || locations.isNotEmpty() ||
         creative.isNotEmpty() || nativeWork.count>0 ||
@@ -762,7 +735,9 @@ internal fun NexusLibraryHome(
                         LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             itemsIndexed(entries,key={index,_->keys[index]}){_,(cloud,local)->
                                 if(cloud!=null)HomeCloudMediaTile(cloud,onRead,width)
-                                else if(local!=null)HomeRegistryMediaTile(local,onRead,width)
+                                else if(local!=null)HomeRegistryMediaTile(local,onRead,width){
+                                    onLocalCopy(local,NexusCopyChoice.ACTIONS)
+                                }
                             }
                         }
                     }
@@ -921,7 +896,20 @@ internal fun NexusLibraryHome(
         }
     }
     NexusHomeViewport(homeList,modifier,firstShelf,refresh,resumeEpoch){
-        item(key="shelf-overview-title"){
+        if(!detailed)item(key="home-controls"){
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp),
+                verticalArrangement=Arrangement.spacedBy(2.dp)){
+                TextButton(onClick={onRoute("Library:Search")}){Text("Search Library")}
+                TextButton(onClick=onAddLink){Text("Add a link")}
+                NexusFloatingAction("Refresh","Refresh Home"){
+                    resumeFailure="";readingRetry++;watchingRetry++;locationRevision++;suggestionEpoch++
+                    refreshShelves()
+                }
+                options()
+            }
+        }else item(key="shelf-overview-title"){
+            // Keep the older route restorable without making the real Home
+            // depend on its separate entry.
             HomeShelfHeader("Home shelves","Back to Home"){onRoute("Home")}
         }
         if(status.isNotBlank())item(key="home-action-status"){
@@ -1291,7 +1279,7 @@ internal fun registeredPreview(entry:NexusRegistry.Item):HomePreview{
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,String,Int)->Unit,
-                                  width:androidx.compose.ui.unit.Dp){
+                                  width:androidx.compose.ui.unit.Dp,onActions:()->Unit){
     val context=LocalContext.current
     val state=registeredPreview(entry)
     val preview=state.image
@@ -1310,12 +1298,17 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).combinedClickable(
         role=Role.Button,onClickLabel="Open original",onLongClickLabel="File details",
         onClick={onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)},
-        onLongClick={NexusFileDetails.show(context as Activity,NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName)})){
+        onLongClick=onActions)){
         val kind=when{
             video->"video";image->"image";entry.mime=="application/pdf"->"pdf"
             entry.mime.contains("comic",true)->"comic";else->"book"
         }
-        HomeMediaFrame(preview,entry.displayName,kind,state.loading,frame,state.retry,state.failed)
+        Box{
+            HomeMediaFrame(preview,entry.displayName,kind,state.loading,frame,state.retry,state.failed)
+            Box(Modifier.align(Alignment.BottomEnd)){
+                NexusFloatingAction("More","File actions for "+entry.displayName,onActions)
+            }
+        }
         if(!image)HomeMediaTitle(entry.displayName)
     }
 }

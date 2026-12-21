@@ -59,6 +59,29 @@ internal object VideoPublication {
     internal fun holdMessage(problem:NeedsDestination):String =
         (if(problem.reconnect)SIGN_IN_PREFIX else "")+(problem.message?:"Check the saved TeraBox destination")
 
+    internal fun hasReconnectError(reason:String?)=reason==LOGIN_HOLD
+
+    /** This job never had an account or folder pinned. An incomplete
+     * historical binding must not adopt today's active download account. */
+    internal fun mayChooseDestination(db:VideoDb,item:Video):Boolean{
+        val reason=item.error ?: return false
+        if(item.status!="error"||!VideoDownloadRemedy.missingDestination(reason))return false
+        return db.readableDatabase.rawQuery(
+            """SELECT 1 FROM videos WHERE id=? AND url=? AND lease=? AND state='error' AND error=?
+                AND request_origin='user' AND COALESCE(saved_uri,'')='' AND publication_scope IS NULL
+                AND publication_browser IS NULL AND publication_destination IS NULL
+                AND publication_folder_id=0 AND publication_location=0""",
+            args(item)+reason).use{it.moveToFirst()}
+    }
+
+    /** Local admission only. The worker revalidates the original account
+     * and actual folder; this never selects, grants or reconnects an account. */
+    internal fun selectedDestination(context:Context):Pair<String,String?>?{
+        val selection=NexusCloudPublication.videoDestination(context)?:return null
+        val browser=NduSettings.browserForReceipt(context,selection.first)?:return null
+        return selection.takeIf{NexusCloudPublication.publicationScope(context)==browser}
+    }
+
     private inline fun <T> destinationRead(read:()->T):T=try{read()}
         catch(failed:FgTeraboxClient.MetadataFailure){
             if(failed.sessionExpired)throw NeedsDestination(ACCOUNT_REQUIRED)
@@ -148,8 +171,8 @@ internal object VideoPublication {
     fun prepare(app:Context,db:VideoDb,item:Video):Target{
         val target=checkNotNull(claimTarget(db,item)){"Video claim changed"}
         val (request,scope,path,folder,browser,exact)=target
-        if(scope.isBlank()||request.isBlank()||exact&&browser==null)throw NeedsDestination(
-            "Connect a TeraBox upload destination, then retry this video. Browsing alone does not choose a destination.")
+        if(scope.isBlank()||request.isBlank()||exact&&browser==null)
+            throw NeedsDestination(VideoDownloadRemedy.MISSING_DESTINATION,reconnect=false)
         if(folder>0L&&path.isNotBlank())return target
         val account=account(app,target)
         val client=FgTeraboxClient.forScope(app,account.browserScope)

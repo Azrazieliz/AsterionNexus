@@ -21,6 +21,15 @@ read_selection = cloud.split("LaunchedEffect(host,account,epoch){", 1)[1].split(
 assert 'NexusLibraryNativeTraining.available(' in read_selection
 assert 'resumeFromCloudLibrary' not in read_selection
 assert 'resume(confirmation)' in cloud and 'picked!==review' in cloud and 'pending?.cancel()' in cloud
+# An unscoped cloud entry must ask for one saved account, never open
+# local study or borrow the primary upload account automatically.
+account_route = cloud.split("internal fun NexusLibraryNativeTrainingChoice(", 1)[1].split(
+    "private fun NexusLibraryNativeTrainingReview(", 1)[0]
+assert 'account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose)' in account_route
+assert 'selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose' in account_route
+assert 'else->NexusTrainingAccountChoice(host,onClose){selected=it}' in account_route
+assert 'FgTeraboxClient.independentlyReadableScopes(app)' in account_route
+assert all(action not in account_route for action in ('resumeFromCloudLibrary(', 'dispatch(', 'resolveOriginal(', '.forScope('))
 jobs = (src / "NexusNativeAcquisitionJobs.kt").read_text()
 resume = jobs.split("fun resumeFromCloudLibrary", 1)[1].split("fun resume(", 1)[0]
 assert resume.index("NexusLibraryNativeTraining.requireCurrent(") < resume.index("signal.throwIfCanceled()") < resume.index("resume(c,review.job.id)")
@@ -48,6 +57,9 @@ assert 'putExtra(LIBRARY_STUDY, true)' in launch and '"project"' not in launch
 direct = activity.split('if (libraryStudy) {', 1)[1].split('} else if(fixedProduction){', 1)[0]
 assert 'if (libraryAvailable && !fixedProduction)' in direct and 'NexusLibraryLearningPage(' in direct
 assert 'finish()' in direct and 'Back to Library' in direct
+assert 'NexusLibraryNativeTrainingChoice(this@NexusExecutableLearningActivity, cloudAccount)' in activity
+assert 'OutlinedButton(onClick = onTrainFromTeraBox, enabled = idle && resumed)' in presentation
+assert 'NexusLibraryNativeTrainingChoice(host, "", ::close)' in chooser
 manifest = ElementTree.parse(root / "app/src/main/AndroidManifest.xml").getroot()
 prefix = "{http://schemas.android.com/apk/res/android}"
 entry = next(a for a in manifest.findall('.//activity') if a.get(prefix + 'name') == 'com.asterion.nexus.NexusExecutableLearningActivity')

@@ -88,6 +88,7 @@ internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var closed by remember(host, lifecycle) { mutableStateOf(false) }
     var startFailed by remember(host, lifecycle) { mutableStateOf(false) }
+    var chooseCloud by remember(host, lifecycle) { mutableStateOf(false) }
     var profiles by remember(host) { mutableStateOf<List<NexusLibraryLearningApproval.Profile>?>(null) }
     DisposableEffect(host, lifecycle) { onDispose { closed = true } }
     fun close() {
@@ -120,12 +121,21 @@ internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
             }
         }
     }
+    if (chooseCloud) {
+        NexusLibraryNativeTrainingChoice(host, "", ::close)
+        return
+    }
     AlertDialog(
         onDismissRequest = ::close,
         title = { Text("Train from Library") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Review existing verified images on this phone before training. Cloud-only originals aren’t supported by this study yet.")
+                OutlinedButton(onClick = {
+                    if (!closed && !host.isFinishing && !host.isDestroyed &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) chooseCloud = true
+                }, enabled = !closed, modifier = Modifier.fillMaxWidth()) { Text("Train from TeraBox") }
+                Text("Study images already on this phone", style = MaterialTheme.typography.titleSmall)
+                Text("Cloud-only originals aren’t supported by this on-device study. Use Train from TeraBox if your originals are in the cloud.")
                 if (startFailed) Text("Couldn’t open this review. Try again.")
                 val ready = profiles
                 when {
@@ -149,7 +159,7 @@ internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
 @Composable
 internal fun NexusLibraryLearningEntry(onOpen: () -> Unit) {
     OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Text("Study selected Library images")
+        Text("Study Library images already on this phone")
     }
 }
 
@@ -208,7 +218,9 @@ internal class NexusLibraryLearningDraft:ViewModel() {
 }
 
 @Composable
-internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, onExit: () -> Unit) {
+internal fun NexusLibraryLearningPage(
+    host: ComponentActivity, profile: String, onTrainFromTeraBox: () -> Unit, onExit: () -> Unit
+) {
     val app = host.applicationContext
     val mode = NexusLibraryLearningApproval.Profile.parse(profile)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -508,8 +520,11 @@ internal fun NexusLibraryLearningPage(host: ComponentActivity, profile: String, 
                 item {
                     TextButton(onClick = ::exit) { Text("‹  Learning") }
                     Text("Study selected Library images", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                    Text(mode.label + " · On this phone", style = MaterialTheme.typography.titleMedium)
-                    Text("Review one small group of images. This private study does not train on the whole Library. "
+                    Text(mode.label + " · On-device copies", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = onTrainFromTeraBox, enabled = idle && resumed) {
+                        Text("Train from TeraBox")
+                    }
+                    Text("Review one small group of images already on this phone. This private study does not train on the whole Library. "
                         + "Nexus uses only the exact selected versions. Nothing is uploaded or activated automatically.")
                 }
                 item {

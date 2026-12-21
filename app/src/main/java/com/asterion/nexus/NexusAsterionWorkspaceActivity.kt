@@ -44,8 +44,8 @@ class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceAct
         val panel=documentScroll?.getChildAt(0) as? LinearLayout
         if(panel==null){
             super.home()
-            action("File Creator"){
-                startActivity(android.content.Intent(this,NexusCreatorActivity::class.java))
+            action("Create Knowledge"){
+                startActivity(NexusKnowledgeCreationActivity.ordinary(this))
             }
             action("Executable packs"){
                 startActivity(android.content.Intent(this,NexusExecutablePackActivity::class.java))

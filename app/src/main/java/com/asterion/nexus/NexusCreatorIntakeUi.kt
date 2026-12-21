@@ -96,6 +96,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var latest by remember { mutableStateOf<NexusCreatorStudy.Selection?>(null) }
     var paused by remember { mutableStateOf<NexusCreatorResume.Address?>(null) }
     var another by remember { mutableStateOf(false) }
+    var showMotionStudy by remember { mutableStateOf(false) }
     var needsWriting by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
     var details by remember(review) { mutableStateOf(false) }
@@ -500,16 +501,22 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             }
             if (host is NexusExecutableLearningActivity && now is NexusCreatorAdvance.Private && empty) {
                 if (!imported) {
-                    Text("Choose how to prepare a private Creator edition. The built-in lesson teaches digital motion; it is not a test required for all Knowledge types.")
-                    Text("For that lesson, use four frames and a stereo WAV you own. Mark one detail and set aside a different original.",
-                        style = MaterialTheme.typography.bodySmall)
+                    Text("Set up Creator learning",style=MaterialTheme.typography.titleMedium)
+                    Text("Use the signed lesson set prepared for this run. Reviewing files does not start learning or approve a production edition.")
                     Button(enabled=free && !unavailable,onClick={
-                        if(selectPurpose()==now){authoring=true;message=""}
+                        if(selectPurpose()==now){imported=true;message=""}
                     },modifier=Modifier.fillMaxWidth()) {
-                        Text("Try a digital motion lesson")
+                        Text("Use signed Creator lessons")
                     }
-                    TextButton(enabled=free,onClick={ if(selectPurpose()==now){imported=true;message=""} }) {
-                        Text("Import signed Creator lessons")
+                    TextButton(enabled=free,onClick={showMotionStudy=!showMotionStudy}){
+                        Text(if(showMotionStudy)"Hide optional motion study" else "Optional digital motion study")
+                    }
+                    if(showMotionStudy){
+                        Text("This separate exercise uses four digital frames and a stereo WAV you can use. It is not required for other Knowledge types and cannot approve a production edition.",
+                            style=MaterialTheme.typography.bodySmall)
+                        OutlinedButton(enabled=free && !unavailable,onClick={
+                            if(selectPurpose()==now){authoring=true;message=""}
+                        }){Text("Set up motion study")}
                     }
                     return@Column
                 }

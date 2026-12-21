@@ -13,7 +13,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -376,7 +375,7 @@ internal object NexusAstraProfiles {
                 Text("New Knowledge")
             }
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile).putExtra("project",projectId))}){Text("Learn")}
+            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile,cloudAccount).putExtra("project",projectId))}){Text("Learn")}
             else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.production(activity,mode.profile).putExtra("project",projectId))}){
                 Text(if(mode.profile=="E07")"Check statement" else "Fixed-seed production")
@@ -435,11 +434,15 @@ internal object NexusAstraProfiles {
                         }
                     }else Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
                         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                            Text("Astra  /  "+specialist+"  ·  "+mode.profile,color=NexusVisual.muted,fontSize=13.sp)
+                            Text(specialist,color=NexusVisual.muted,fontSize=13.sp)
                             Text(mode.title,color=NexusVisual.text,style=MaterialTheme.typography.headlineSmall,
                                 fontWeight=FontWeight.SemiBold)
-                            Text(projectTitle,color=NexusVisual.silver,style=MaterialTheme.typography.bodyMedium,
-                                maxLines=2,overflow=TextOverflow.Ellipsis)
+                            TextButton(onClick={projectFilter="";chooseProject=true},enabled=idle){
+                                Text(projectTitle,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                            if(mode.profile=="K02")Text(
+                                "Review saved Methodology Knowledge or open an existing .asterion file.",
+                                style=MaterialTheme.typography.bodySmall)
                             Button(onClick={chooseFile()},enabled=idle,modifier=Modifier.fillMaxWidth(),
                                 colors=ButtonDefaults.buttonColors(containerColor=NexusVisual.silver,contentColor=NexusVisual.canvas)){
                                 Text("Open .asterion file")
@@ -451,23 +454,20 @@ internal object NexusAstraProfiles {
                         }
                     }
                 }
-                if(modes.size>1&&!executables)item(key="modes"){
-                    BoxWithConstraints(Modifier.fillMaxWidth()){
-                        val columns=if(maxWidth>=322.dp*LocalDensity.current.fontScale)2 else 1
-                        Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-                            modes.chunked(columns).forEach{group->
-                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                    group.forEach{option->
-                                        FilterChip(selected=option.id==mode.id,enabled=idle,
-                                            onClick={modeId=option.id;failure=""},
-                                            modifier=Modifier.weight(1f).heightIn(min=48.dp),
-                                            label={Text(option.title,maxLines=3,overflow=TextOverflow.Ellipsis)})
-                                    }
-                                    if(group.size<columns)Spacer(Modifier.weight(1f))
-                                }
+                if(modes.size>1&&!executables)item(key="choose-tool"){
+                    Box{
+                        TextButton(onClick={chooseMode=true},enabled=idle){Text("Change tool")}
+                        DropdownMenu(chooseMode,{chooseMode=false}){
+                            modes.forEach{option->
+                                DropdownMenuItem(text={Text(option.title)},enabled=option.id!=mode.id,
+                                    onClick={modeId=option.id;chooseMode=false;failure=""})
                             }
                         }
                     }
+                }
+                if(mode.profile=="K02")item(key="saved-methodologies"){
+                    NexusRetainedWorkShelf(NexusResultIndex.Filter(project=projectId,profile="K02",knowledgeOnly=true),
+                        "Saved Methodology Knowledge",epoch=integratedEpoch)
                 }
                 if(inspected.isNotEmpty())item(key="reopen"){
                     Text("Resume a revision",style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)
@@ -480,22 +480,6 @@ internal object NexusAstraProfiles {
                             Text(entry.namespace,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Text(entry.profile+"  ·  "+entry.revision.take(16),color=NexusVisual.muted,fontSize=12.sp)
                         }
-                    }
-                }
-                item(key="projects"){
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text("Projects",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=NexusVisual.text)
-                        TextButton(onClick={creatingProject=true},enabled=idle){Text("New project")}
-                    }
-                    if(projectId.isNotEmpty())TextButton(onClick={projectId="";failure=""},enabled=idle){
-                        Text("Switch to independent work")
-                    }
-                }
-                items(projects.filterNot{it.id==projectId},key={"project:"+it.id}){project->
-                    Surface(Modifier.fillMaxWidth().clickable(enabled=idle){projectId=project.id;failure=""},
-                        color=NexusVisual.panel,shape=RoundedCornerShape(12.dp)){
-                        Text(project.name,Modifier.padding(14.dp),color=NexusVisual.text,
-                            maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                 }
             }

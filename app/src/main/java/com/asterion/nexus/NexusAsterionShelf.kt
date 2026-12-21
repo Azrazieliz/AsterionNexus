@@ -35,10 +35,17 @@ internal class NexusAsterionShelf(
     private val commands=LinearLayout(host).apply{orientation=VERTICAL}
     private val search=EditText(host)
     private val rows=LinearLayout(host).apply{orientation=VERTICAL}
-    private var operations=false
+    private enum class Section { KNOWLEDGE, ORIGINALS, OPERATIONS }
+    private var section=Section.KNOWLEDGE
     private var offset=0
+    private var anchor:NexusResultIndex.Cursor?=null
     private var pending:Job?=null
-    private data class Row(val title:String,val source:String,val identity:String,val select:()->Unit)
+    private var opening:Job?=null
+    private val notice=UI.text(host,"",14f,UI.danger).apply{visibility=View.GONE}
+    private data class Row(val title:String,val source:String,val detail:String,val details:(()->Unit)?=null,
+                           val select:()->Unit)
+    private data class Rows(val items:List<Row>,val incomplete:Boolean=false,val before:NexusResultIndex.Cursor?=null,
+                            val after:NexusResultIndex.Cursor?=null)
 
     init{
         orientation=VERTICAL
@@ -48,29 +55,29 @@ internal class NexusAsterionShelf(
                 fun entry(name:String,action:()->Unit){
                     menu.add(name).setOnMenuItemClickListener{action();true}
                 }
+                entry("First editions"){host.startActivity(Intent(host,NexusFirstFilesActivity::class.java))}
+                entry("Executable packs"){host.startActivity(Intent(host,NexusExecutablePackActivity::class.java))}
+                entry("Creator studies and approvals"){host.startActivity(Intent(host,NexusCreatorActivity::class.java))}
+                entry("Private jobs"){show(Section.OPERATIONS)}
                 entry("New indexed document",create)
-                entry("Working documents · indexed editor",working)
+                entry("Working documents",working)
                 entry("Acquisition and recovery"){host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java))}
                 entry("Research and evidence"){host.startActivity(Intent(host,NexusNativeResearchActivity::class.java))}
                 entry("Reference review"){host.startActivity(Intent(host,NexusNativeReferenceActivity::class.java))}
                 entry("Embedded Library sources"){host.startActivity(Intent(host,NexusEmbeddedDataActivity::class.java))}
                 entry("K07 migration and status"){host.startActivity(Intent(host,NexusNativeMigrationActivity::class.java))}
-                entry("Refresh"){refresh()}
+                entry("Refresh"){anchor=null;offset=0;refresh()}
             }.show()
         }
         addView(UI.row(host).apply{
-            addView(UI.action(host,"Open",true,pick),LinearLayout.LayoutParams(0,-2,1f))
-            addView(UI.action(host,"First editions"){
-                host.startActivity(Intent(host,NexusFirstFilesActivity::class.java))
-            },LinearLayout.LayoutParams(0,-2,1.65f).apply{marginStart=UI.px(host,6);marginEnd=UI.px(host,6)})
+            addView(UI.action(host,"Create Knowledge",true){
+                host.startActivity(NexusKnowledgeCreationActivity.ordinary(host))
+            },LinearLayout.LayoutParams(0,-2,1.6f))
+            addView(UI.action(host,"Open file",false,pick),LinearLayout.LayoutParams(0,-2,1f).apply{
+                marginStart=UI.px(host,6);marginEnd=UI.px(host,6)
+            })
             addView(more)
         })
-        addView(UI.action(host,"File Creator",true){
-            host.startActivity(Intent(host,NexusCreatorActivity::class.java))
-        },UI.lp(host,8))
-        addView(UI.action(host,"Executable packs"){
-            host.startActivity(Intent(host,NexusExecutablePackActivity::class.java))
-        },UI.lp(host,8))
         addView(UI.space(host,12))
         addView(HorizontalScrollView(host).apply{isHorizontalScrollBarEnabled=false;addView(tabs)})
         addView(commands)
@@ -80,66 +87,84 @@ internal class NexusAsterionShelf(
             setHintTextColor(UI.secondary)
             minHeight=UI.px(host,52)
             filters=arrayOf(InputFilter.LengthFilter(256))
-            doAfterTextChanged{offset=0;load(true)}
+            doAfterTextChanged{offset=0;anchor=null;load(true)}
         }
         addView(search)
+        addView(notice)
         addView(rows)
         sections()
     }
+    private fun show(next:Section){
+        if(section!=next){
+            section=next
+            offset=0;anchor=null
+            search.text.clear()
+            sections()
+        }
+        refresh()
+    }
     private fun sections(){
         tabs.removeAllViews()
-        fun tab(label:String,value:Boolean){
-            tabs.addView(UI.chip(host,label,operations==value){
-                if(operations!=value){
-                    operations=value
-                    offset=0
-                    search.text.clear()
-                    sections()
-                }
-                refresh()
-            })
+        fun tab(label:String,value:Section){
+            tabs.addView(UI.chip(host,label,section==value){show(value)})
         }
-        tab("Library",false)
-        tab("Operations",true)
+        tab("Saved Knowledge",Section.KNOWLEDGE)
+        tab("Original files",Section.ORIGINALS)
+        if(section==Section.OPERATIONS)tab("Private jobs",Section.OPERATIONS)
         commands.removeAllViews()
         commands.addView(UI.space(host,8))
-        search.hint=if(operations)"Find by role, target, job or status" else "Find registered files"
-        commands.addView(UI.text(host,if(operations)"Private jobs · select a target to reopen its receipt"
-            else "Registered originals · read-only",13f,UI.secondary))
+        val (hint,label)=when(section){
+            Section.KNOWLEDGE->"Find saved Knowledge" to "Open a saved revision."
+            Section.ORIGINALS->"Find registered files" to "Original files registered on this phone."
+            Section.OPERATIONS->"Find private jobs" to "Open the saved record for a job."
+        }
+        search.hint=hint
+        commands.addView(UI.text(host,label,13f,UI.secondary))
     }
     fun close(){scope.cancel()}
     fun refresh()=load(false)
     private fun load(debounce:Boolean){
         pending?.cancel()
+        opening?.cancel()
+        notice.visibility=View.GONE
         val term=search.text.toString().trim()
         val start=offset
-        val jobs=operations
+        val selected=section
+        val cursor=anchor
         rows.removeAllViews()
         rows.addView(ProgressBar(host))
         pending=scope.launch{
             if(debounce)delay(220)
             val result=try{
                 runInterruptible(Dispatchers.IO){
-                    if(jobs)journals(term,start) else originals(term,start)
+                    when(selected){
+                        Section.KNOWLEDGE->knowledge(term,cursor)
+                        Section.ORIGINALS->Rows(originals(term,start))
+                        Section.OPERATIONS->Rows(journals(term,start))
+                    }
                 }
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){
+            catch(_:Exception){
                 rows.removeAllViews()
-                rows.addView(UI.text(host,e.message?:"Could not read the selected source",14f,UI.danger))
+                rows.addView(UI.text(host,"Could not read the selected list.",14f,UI.danger))
                 rows.addView(UI.action(host,"Retry"){refresh()})
                 return@launch
             }
             rows.removeAllViews()
-            if(result.isEmpty()){
+            if(result.incomplete){
+                rows.addView(UI.text(host,"The saved Knowledge list is incomplete.",15f,UI.secondary))
+                rows.addView(UI.action(host,"Retry"){refresh()})
+            }
+            if(result.items.isEmpty()&&!result.incomplete){
                 rows.addView(UI.text(host,when{
                     term.isNotEmpty()->"No matches on this page."
-                    start>0->"No further entries."
-                    jobs->"No retained operations."
-                    else->"No Asterion files registered on this device."
+                    start>0||cursor!=null->"No further entries."
+                    selected==Section.OPERATIONS->"No private jobs saved."
+                    selected==Section.ORIGINALS->"No original Asterion files registered on this phone."
+                    else->"No Knowledge saved yet. Create Knowledge or open an existing file."
                 },15f,UI.secondary))
             }else{
-                rows.addView(UI.eyebrow(host,"Showing "+(start+1)+" to "+(start+minOf(pageSize,result.size))))
-                for(row in result.take(pageSize)){
+                for(row in result.items.take(pageSize)){
                     rows.addView(UI.space(host,8))
                     rows.addView(UI.card(host,14).apply{
                         background=UI.touch(host)
@@ -148,22 +173,71 @@ internal class NexusAsterionShelf(
                         addView(UI.text(host,row.title,16f,UI.white,true).apply{
                             maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
                         })
-                        addView(UI.text(host,row.identity,13f,UI.secondary))
-                        contentDescription=row.title+". "+row.source+". "+row.identity+
-                            if(jobs)". Open retained operation" else ". Open original read-only"
+                        addView(UI.text(host,row.detail,13f,UI.secondary))
+                        contentDescription=row.title+". "+row.source+". "+row.detail+when(selected){
+                            Section.KNOWLEDGE->". Open saved revision"
+                            Section.ORIGINALS->". Open original read-only"
+                            Section.OPERATIONS->". Open saved job"
+                        }
                         isFocusable=true
                         setOnClickListener{row.select()}
                     })
+                    row.details?.let{details->
+                        rows.addView(UI.action(host,"Revision details",false,details).apply{
+                            contentDescription="Revision details for "+row.title
+                        })
+                    }
                 }
             }
-            fun page(label:String,next:Int){
+            fun page(label:String,move:()->Unit){
                 rows.addView(UI.action(host,label){
-                    offset=next;refresh()
+                    move();refresh()
                     requestRectangleOnScreen(android.graphics.Rect(0,0,width,1),true)
                 })
             }
-            if(start>0)page("Previous page",start-pageSize)
-            if(result.size>pageSize&&start<=1_000_000-pageSize)page("Next page",start+pageSize)
+            if(selected==Section.KNOWLEDGE){
+                result.before?.let{previous->page("Previous page"){anchor=previous}}
+                result.after?.let{next->page("Next page"){anchor=next}}
+            }else{
+                if(start>0)page("Previous page"){offset=start-pageSize}
+                if(result.items.size>pageSize&&start<=1_000_000-pageSize)page("Next page"){offset=start+pageSize}
+            }
+        }
+    }
+
+    private fun knowledge(term:String,after:NexusResultIndex.Cursor?):Rows{
+        val app=host.applicationContext
+        val page=NexusResultIndex.page(app,NexusResultIndex.Filter(query=term,knowledgeOnly=true),after,pageSize)
+        val items=page.items.map{item->
+            val ref=item.ref
+            val details={host.startActivity(NexusExecutableResultsActivity.focus(host,ref))}
+            val human=ref.profile!="K07"
+            Row(ref.title,NexusInitialBaselines.profiles.getValue(ref.profile),
+                "Revision ${ref.revision.take(12)} · ${Formatter.formatFileSize(app,ref.bytes)}",
+                details.takeIf{human}){
+                if(human)openKnowledge(ref) else details()
+            }
+        }
+        return Rows(items,page.incomplete,page.previous,page.next)
+    }
+
+    private fun openKnowledge(ref:NexusResultIndex.Ref){
+        if(opening?.isActive==true)return
+        notice.visibility=View.GONE
+        opening=scope.launch{
+            try{
+                val next=runInterruptible(Dispatchers.IO){
+                    val app=host.applicationContext
+                    val row=NexusKnowledgeFiles.resolve(app,ref.id,ref.sha)
+                    require(NexusResultIndex.knowledge(row)==ref)
+                    NexusKnowledgeFiles.opening(host,row).putExtra("project",ref.project)
+                }
+                if(isAttachedToWindow&&!host.isFinishing&&!host.isDestroyed)host.startActivity(next)
+            }catch(stop:CancellationException){throw stop}
+            catch(_:Exception){
+                notice.text="This saved revision could not be opened. No other revision was opened."
+                notice.visibility=View.VISIBLE
+            }
         }
     }
 

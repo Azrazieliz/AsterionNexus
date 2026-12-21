@@ -284,7 +284,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     /** A Home count selects one existing status, never a request to
      * resume a paused job. Do not retain an old sample's scroll position. */
     internal fun openDownloadStatus(view:String){
-        if(activeSection!=NEXUS_HOME_SHELVES||view !in NexusDownloadBoardPolicy.filters)return
+        if((activeSection!="Home"&&activeSection!=NEXUS_HOME_SHELVES)||view !in NexusDownloadBoardPolicy.filters)return
         navigate("Transfers")
         showDownloadView(view)
         downloadOpenVersion++
@@ -1185,7 +1185,6 @@ private fun NexusHome(
                 }
                 if(toolGroup.isEmpty())DropdownMenuItem(text={Text("Astra")},onClick={toolGroup="astra"})
                 if(compact&&toolGroup.isEmpty()){
-                    DropdownMenuItem(text={Text("Home shelves")},onClick={done{onRoute(NEXUS_HOME_SHELVES)}})
                     DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                     DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
                     DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
@@ -1238,7 +1237,7 @@ private fun NexusHome(
                             if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("On this phone")},onClick={done(::openPhoneRoot)})
                             if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                             if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
-                                activity.startActivity(Intent(activity,NexusKnowledgeCreationActivity::class.java))
+                                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(activity))
                             }})
                             if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                 activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))

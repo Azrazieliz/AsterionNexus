@@ -493,6 +493,40 @@ internal fun showGalleryAccountAccess(owner:android.app.Activity,shown:com.azrae
     })
 }
 
+/** An exact, previously unbound video can open the same download account
+ * controls as the board. Merely opening or confirming this sheet never
+ * retries this video; the owner returns to the exact row for a separate tap. */
+internal fun showVideoDownloadDestination(owner:android.app.Activity,shown:com.asterion.videoflow.Video){
+    if(owner.isFinishing||owner.isDestroyed)return
+    val app=owner.applicationContext
+    val sheet=androidx.activity.ComponentDialog(owner).apply{setOwnerActivity(owner)}
+    sheet.setContentView(androidx.compose.ui.platform.ComposeView(owner).apply{
+        setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent{NexusSkin{
+            val current by produceState<Boolean?>(null,shown){
+                value=try{runInterruptible(Dispatchers.IO){
+                    !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(shown.url)&&
+                        com.asterion.videoflow.VideoDb(app).use{
+                            com.asterion.videoflow.VideoPublication.mayChooseDestination(it,shown)
+                        }
+                }}catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){false}
+            }
+            if(current==true)NexusDownloadAccess({sheet.dismiss()}){
+                com.azrael.pixivdumpsync.DownloadStateSignals.changed(app)
+                android.widget.Toast.makeText(owner,"Download account verified. Return to this video to retry it.",
+                    android.widget.Toast.LENGTH_LONG).show()
+                sheet.dismiss()
+            }
+            else AlertDialog(onDismissRequest={sheet.dismiss()},title={Text("Download destination")},
+                text={if(current==null)LinearProgressIndicator()
+                    else Text("This request changed or already has a saved destination. Nothing was reassigned.")},
+                confirmButton={TextButton(onClick={sheet.dismiss()}){Text("Close")}})
+        }}
+    })
+    sheet.show()
+}
+
 /** A pre-publication VideoFlow hold still owns the original locator,
  * request, upload slot and optional folder object. No chooser or enrollment. */
 internal fun showVideoAccountAccess(owner:android.app.Activity,shown:com.asterion.videoflow.Video,

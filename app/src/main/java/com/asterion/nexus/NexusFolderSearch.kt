@@ -427,10 +427,10 @@ internal fun NexusFolderSearch(
     var filterMinimum by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("minimum","").orEmpty())}
     var filterMaximum by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(viewPrefs.getString("maximum","").orEmpty())}
     val filter=NexusFolderMetadataFilter(filterName,filterMinimum.toLongOrNull(),filterMaximum.toLongOrNull())
-    var filterDialog by remember{mutableStateOf(false)}
-    if(filterDialog)NexusFolderMetadataFilterDialog(filter,{filterDialog=false}){value->
+    var filterDialog by remember(scopes,category){mutableStateOf(false)}
+    if(filterDialog)key(scopes,category){NexusFolderMetadataFilterDialog(filter,{filterDialog=false}){value->
         filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
-    }
+    }}
     LaunchedEffect(order,filter){viewPrefs.edit().putString("order",order).putString("name",filterName)
         .putString("minimum",filterMinimum).putString("maximum",filterMaximum).apply()}
     var connectionRetry by remember(context,scopes,category){mutableIntStateOf(0)}
@@ -450,35 +450,69 @@ internal fun NexusFolderSearch(
     val latestSearches by rememberUpdatedState(searches)
     val current=searches.filter{it.serves(query)}
     fun isCurrent()=latestQuery.term==query.term&&latestSearches===searches
-    fun page(){
-        if(isCurrent())searches.filter{it.serves(query)&&it.canPage}.forEach(ScopedFolderSearch::more)
-    }
     val readableScopes=searches.filterNot{it.accessLost}.map{it.account.scope}.toSet()
-    fun visible(match:FolderMatch)=match.account.scope in readableScopes&&(match.directory||match.size>=0)&&
-        query.rank(match.name)>=0&&filter.accepts(match.name,match.size,match.directory)
     // Successful rename/delete already updates that account's catalogue.
     // Its current-folder hints can still hold the departed observation.
     var departed by remember(searches,query.term){mutableStateOf(emptySet<NexusSearchSelection.Row>())}
-    val merged=NexusCloudSearchMerge.reconcile(
-        knownMatches.filter{order=="Relevance"&&it.account.scope in readableScopes&&it.selectionRow !in departed},
-        current.flatMap{it.rows}.filter{it.account.scope in readableScopes&&it.selectionRow !in departed},
-        {NexusCloudSearchMerge.Key(it.account.scope,it.path)},
-        {NexusCloudSearchMerge.Revision(it.objectId,FgCloudRevision.canonicalMillis(it.modified),
-            it.size,it.checksum,it.directory)})
-    // Apply display filters to the chosen whole observation, not to an
-    // older hint for one of the returned rows.
-    val available=merged.rows.filter(::visible)
-    val globalOrderReady=searches.size==1||searches.all{
-        it.accessLost||it.serves(query)&&!it.loading&&(!it.building||it.unavailable)&&
-            (!it.hasMore||it.observedScope==null||it.catalogueChanged)
+    val indexPages=current.map{it.rows}
+    val merged=remember(order,knownMatches,indexPages,readableScopes,departed){
+        NexusCloudSearchMerge.reconcile(
+            knownMatches.filter{order=="Relevance"&&it.account.scope in readableScopes&&it.selectionRow !in departed},
+            indexPages.flatten().filter{it.account.scope in readableScopes&&it.selectionRow !in departed},
+            {NexusCloudSearchMerge.Key(it.account.scope,it.path)},
+            {NexusCloudSearchMerge.Revision(it.objectId,FgCloudRevision.canonicalMillis(it.modified),
+                it.size,it.checksum,it.directory)})
     }
-    val results=if(order=="Relevance")available.sortedWith(compareBy<FolderMatch>{query.rank(it.name)}
-        .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
-        else if(searches.size==1)available else NexusFolderViewPolicy.ordered(available,order,globalOrderReady,
-            {it.name},{FgCloudRevision.canonicalMillis(it.modified)},{it.size},{it.key},{it.directory})
-    LaunchedEffect(order,query.term,current.flatMap{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
-        if(order!="Relevance"&&searches.size>1&&isCurrent())
-            current.filter{it.serves(query)&&it.canPage&&it.observedScope==it.account.scope}.forEach(ScopedFolderSearch::more)
+    // Apply display filters to the chosen whole observation, not to an
+    // older hint for one of the returned rows. Normalize each hit once.
+    val ranked=remember(merged.rows,query.term,filter){
+        merged.rows.mapNotNull{match->
+            if((!match.directory&&match.size<0)||!filter.accepts(match.name,match.size,match.directory))null
+            else query.rank(match.name).takeIf{it>=0}?.let{rank->rank to match}
+        }
+    }
+    val batchedOrder=order!="Relevance"&&searches.size>1
+    val batchSize=96
+    var wanted by remember(searches,query.term){mutableIntStateOf(batchSize)}
+    val rowsByScope=remember(ranked){ranked.groupBy({it.second.account.scope},{it.second})}
+    val streams=if(!batchedOrder)emptyList() else searches.map{source->
+        if(!source.serves(query)&&!source.accessLost)
+            NexusSearchOrder.Stream<FolderMatch>(emptyList(),true)
+        else NexusSearchOrder.cloudStream(source.account.scope,source.observedScope,
+            rowsByScope[source.account.scope].orEmpty(),source.hasMore,source.loading,source.catalogueChanged)
+    }
+    // Each account's SQL has already produced the same total order with
+    // this account's binary path as its tie-break. Fetch only the missing
+    // frontier while proving the requested prefix, never all account tails.
+    val mergedOrder=remember(order,batchedOrder,streams,wanted){
+        if(!batchedOrder)null else runCatching{
+            NexusSearchOrder.prefix(order,streams,wanted){match->
+                NexusSearchOrder.Value(match.name,match.size,FgCloudRevision.canonicalMillis(match.modified),
+                    match.directory,match.key)
+            }
+        }
+    }
+    val ordered=mergedOrder?.getOrNull()
+    val orderProblem=mergedOrder?.exceptionOrNull()!=null
+    val results=remember(order,batchedOrder,ranked,ordered){
+        if(order=="Relevance")ranked.sortedWith(compareBy<Pair<Int,FolderMatch>>{it.first}
+            .thenBy{it.second.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.second.key}).map{it.second}
+        else if(batchedOrder)ordered?.rows.orEmpty() else ranked.map{it.second}
+    }
+    val orderCanExpand=ordered?.let{it.more&&it.rows.size==wanted}==true
+    fun page(){
+        if(!isCurrent())return
+        if(batchedOrder){
+            if(orderCanExpand&&wanted<=Int.MAX_VALUE-batchSize)wanted+=batchSize
+        }else current.filter{it.canPage}.forEach(ScopedFolderSearch::more)
+    }
+    LaunchedEffect(searches,query.term,order,wanted,ordered?.hungry,
+        searches.map{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
+        if(!batchedOrder||!isCurrent())return@LaunchedEffect
+        ordered?.hungry.orEmpty().forEach{offset->
+            val source=searches.getOrNull(offset)?:return@forEach
+            if(source.serves(query)&&source.canPage&&source.observedScope==source.account.scope)source.more()
+        }
     }
     val selectionTasks=key(query.term,searches){rememberCoroutineScope()}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -535,7 +569,7 @@ internal fun NexusFolderSearch(
             TextButton(onClick={if(isCurrent()){selectionError="";failedSelection?.takeIf{it.serves(query)}?.refreshCatalogue();failedSelection=null}}){Text("Refresh")}
         }
         val single=affected.singleOrNull()
-        val incomplete=failed||blocked>0||affected.isNotEmpty()||merged.conflicts.isNotEmpty()
+        val incomplete=failed||blocked>0||affected.isNotEmpty()||merged.conflicts.isNotEmpty()||orderProblem
         val detail=when{
             selectedAccounts.isEmpty()->"No connected account in this scope"
             single?.needsSession==true->single.account.label+" · verify access"
@@ -543,7 +577,8 @@ internal fun NexusFolderSearch(
             blocked>0->"Partial catalogue · $blocked pages blocked"
             failed||affected.any{it.problem.isNotBlank()||it.catalogueChanged}->"Some accounts are unavailable"
             partial->"Partial catalogue · showing indexed matches"
-            order!="Relevance"&&!globalOrderReady->"Ordering available matches"
+            orderProblem->"Result order changed · refresh"
+            batchedOrder&&ordered?.hungry?.isNotEmpty()==true->"Checking the next ordered matches"
             indexing->if(pending>0)"Indexing · $pending folder pages pending" else "Indexing available folders"
             searching->"Searching connected accounts"
             selectedAccounts.size==1->selectedAccounts.first().label
@@ -551,7 +586,21 @@ internal fun NexusFolderSearch(
         }
         NexusSearchReadout(results.size,detail,incomplete,searching||indexing,showCoverage,{showCoverage=!showCoverage}){
             if(!showCoverage&&merged.conflicts.isNotEmpty())TextButton(onClick=::returnToFolder){Text("Back to folder")}
+            else if(!showCoverage&&orderProblem)TextButton(enabled=!searching,onClick={
+                if(isCurrent())current.forEach{it.search(query.term)}
+            }){Text("Refresh")}
             else if(!showCoverage&&incomplete)TextButton(enabled=!searching,onClick={retry()}){Text("Retry")}
+        }
+        if(filter.active||order!="Relevance")Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            val applied=buildList{
+                if(filter.name.isNotEmpty())add("Filename")
+                if(filter.minimum!=null||filter.maximum!=null)add("File size")
+            }
+            Text(listOfNotNull(applied.takeIf{it.isNotEmpty()}?.joinToString(" and ")?.let{"Filtered by "+it},
+                order.takeUnless{it=="Relevance"}).joinToString(" · "),modifier=Modifier.weight(1f),
+                color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+            if(filter.active)TextButton(onClick={filterName="";filterMinimum="";filterMaximum=""}){Text("Clear filters")}
         }
         // Retry only refreshes a catalogue. Make sign-in independently reachable
         // for prior persisted errors, failed account readers and partial matches.
@@ -591,13 +640,13 @@ internal fun NexusFolderSearch(
                 Text("Retry unavailable accounts")
             }
         }
-        if(selectedAccounts.isNotEmpty()&&results.isEmpty()&&!searching&&!building&&!failed&&
+        if(selectedAccounts.isNotEmpty()&&results.isEmpty()&&!searching&&!building&&!failed&&!orderProblem&&
             merged.conflicts.isEmpty()&&current.none{it.hasMore}&&affected.none{it.problem.isNotBlank()}){
             Text(if(incomplete)"No matches in the indexed portion." else "No matching files",
                 color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
-            if(current.any{it.canPage})TextButton(onClick=::page){
+            if(if(batchedOrder)orderCanExpand else current.any{it.canPage})TextButton(onClick=::page){
                 Text("Load more results")
             }
             Spacer(Modifier.height(64.dp))
@@ -693,8 +742,13 @@ internal fun NexusFolderSearch(
                 finally{opening=false}
             }
         }
+        var lastPrefetchedCount by remember(searches,query.term){mutableIntStateOf(-1)}
         val onVisible:(Int)->Unit={position->
-            if(position>=0&&position>=results.size-6)page()
+            if(position>=0&&position>=results.size-6&&(!batchedOrder||
+                    orderCanExpand&&lastPrefetchedCount!=results.size)){
+                if(batchedOrder)lastPrefetchedCount=results.size
+                page()
+            }
         }
         if(!choosingEpisodes&&category=="Videos"&&results.none{it.directory}){
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->

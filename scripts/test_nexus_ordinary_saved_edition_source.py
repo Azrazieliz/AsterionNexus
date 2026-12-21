@@ -33,6 +33,17 @@ class OrdinaryEdition(unittest.TestCase):
         self.assertIn("NexusLibraryNativeTrainingChoice(activity,cloudAccount)", pane)
         self.assertNotIn("resumeFromCloudLibrary", pane)
 
+    def test_astra_workspace_keeps_tools_contextual_and_reopens_exact_saved_methodology(self):
+        pane = (app / "NexusAstraPane.kt").read_text()
+        self.assertIn('Text("Change tool")', pane)
+        self.assertNotIn("modes.chunked", pane)
+        self.assertNotIn('item(key="projects")', pane)
+        self.assertIn('Filter(project=projectId,profile="K02",knowledgeOnly=true)', pane)
+        self.assertIn('NexusExecutableResultsActivity.focus(host,ref)',
+                      (app / "NexusRetainedWorkShelf.kt").read_text())
+        self.assertIn('Text("Open .asterion file")', pane)
+        self.assertIn('NexusEmbeddedNativeWorkspace(Uri.parse(openedUri),mode.profile,selectedRevision', pane)
+
     def test_only_advanced_preparation_can_lower_pending_learning(self):
         launcher = (app / "NexusFirstUse.kt").read_text()
         direct = launcher.split("if(simpleTask&&imageOpen==null){", 1)[1].split("}else NexusFirstUse.openImage", 1)

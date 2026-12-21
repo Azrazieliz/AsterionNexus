@@ -21,6 +21,7 @@ import com.asterion.videoflow.DirectTransferIndex
 import com.asterion.videoflow.Video
 import com.asterion.videoflow.VideoHistory
 import com.asterion.videoflow.VideoPublication
+import com.asterion.videoflow.VideoDownloadRemedy
 import com.asterion.videoflow.VideoEngine
 import com.asterion.videoflow.VideoRuntimeState
 import com.asterion.videoflow.VideoTransferJournal
@@ -237,6 +238,22 @@ object UnifiedDownloadsUi {
             val retired=ProviderRetirement.isRetired(item.url)
             val publishing=item.status=="publication_pending"||item.status=="cloud_pending"
             val videoAccountHold=VideoPublication.reconnectHold(db,item)
+            val unboundDestination=state==State.FAILED&&!missing&&VideoDownloadRemedy.missingDestination(item.error)
+            val mayChoose=unboundDestination&&VideoPublication.mayChooseDestination(db,item)
+            val selectedDestination=if(mayChoose)runCatching{VideoPublication.selectedDestination(a)}.getOrNull() else null
+            val destinationReady=selectedDestination!=null
+            val unverifiedDestination=(unboundDestination&&!mayChoose)||
+                (VideoPublication.hasReconnectError(item.error)&&videoAccountHold==null)
+            val routeFailure=if(state==State.FAILED&&!missing&&!unboundDestination&&videoAccountHold==null)
+                VideoDownloadRemedy.routeFailure(item.error) else null
+            val routeSite=if(routeFailure!=null)
+                com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()} else null
+            val routeReady=routeSite!=null&&runCatching{
+                val route=com.asterion.videoflow.NetworkRoute.acquisitionRoute(a,item.url)
+                if(routeFailure==VideoDownloadRemedy.RouteFailure.VPN_ONLY)
+                    com.asterion.videoflow.NetworkRoute.requireVpnTransport(route)
+                Unit
+            }.isSuccess
             val verifySelectedHoster=
                 com.asterion.videoflow.NetworkRoute.siteKey(item.url)=="mp4hentai.com" &&
                 item.error.orEmpty().let{reason->
@@ -249,7 +266,15 @@ object UnifiedDownloadsUi {
                 }
             val info=when(state){
                 State.DONE->"Video · "+checkNotNull(receipt).detail
-                State.FAILED->"Video · "+(if(missing)receipt?.detail else item.error).orEmpty().ifBlank{"Transfer failed"}
+                State.FAILED->"Video · "+when{
+                    missing->receipt?.detail.orEmpty()
+                    unverifiedDestination->"The original TeraBox destination could not be verified. No different account will be used."
+                    destinationReady->"Download account selected. Retry to verify its access and folder for this video."
+                    unboundDestination->VideoDownloadRemedy.MISSING_DESTINATION
+                    videoAccountHold!=null->"Reconnect this video’s original TeraBox download account."
+                    routeFailure!=null->routeFailure.guidance
+                    else->item.error.orEmpty().ifBlank{"Transfer failed"}
+                }
                 State.HELD->{
                     val reason=if(uncertain)checkNotNull(receipt).detail
                     else if(item.status=="running")
@@ -310,6 +335,28 @@ object UnifiedDownloadsUi {
                         State.FAILED,State.HELD->{
                             if(videoAccountHold!=null){
                                 com.asterion.nexus.showVideoAccountAccess(a,item,videoAccountHold)
+                            }else if(unverifiedDestination){
+                                Unit
+                            }else if(unboundDestination&&!destinationReady){
+                                com.asterion.nexus.showVideoDownloadDestination(a,item)
+                            }else if(unboundDestination){
+                                // Selecting an account in the sheet does not
+                                // retry. Recheck the exact settings shown at
+                                // the later explicit retry; bindMissing is
+                                // still limited to unbound requests.
+                                val result=synchronized(com.asterion.nexus.NexusCloudPublication){
+                                    if(VideoPublication.selectedDestination(a)!=selectedDestination)
+                                        VideoEngine.RetryResult.UNCHANGED
+                                    else VideoEngine.retrySelectedVideo(a,item)
+                                }
+                                val notice=when(result){
+                                    VideoEngine.RetryResult.UNCHANGED->"The video or download destination changed. Refresh Downloads."
+                                    VideoEngine.RetryResult.QUEUED->"Original queued. No worker start confirmed. Check download power."
+                                    VideoEngine.RetryResult.REQUESTED->null
+                                }
+                                notice?.let{Toast.makeText(a,it,Toast.LENGTH_LONG).show()}
+                            }else if(routeFailure!=null&&!routeReady){
+                                if(routeSite!=null)com.asterion.nexus.NexusNetworkRouteDialog.show(a,routeSite)
                             }else if(missing){
                                 kotlin.concurrent.thread(name="nexus-recheck-video-location"){
                                     val app=a.applicationContext
@@ -364,8 +411,15 @@ object UnifiedDownloadsUi {
                     State.QUEUED->if(publishing)null else "HOLD"
                     State.PAUSED->if(item.error==PerformerQueueGrant.HELD)"REQUEST THIS VIDEO" else "RESUME"
                     State.HELD->if(uncertain)"Check access" else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
-                    State.FAILED->if(videoAccountHold!=null)"Check account" else if(missing)"Retry original"
-                        else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    State.FAILED->when{
+                        videoAccountHold!=null->"Reconnect original account"
+                        unverifiedDestination->null
+                        unboundDestination->if(destinationReady)"Retry original" else "Choose download destination"
+                        routeFailure!=null->if(routeReady)"Retry original" else routeSite?.let{"Network route"}
+                        missing->"Retry original"
+                        verifySelectedHoster->"VERIFY FILE HOST"
+                        else->"RETRY"
+                    }
                     State.DONE->"Open"
                 },
                 onRemove=if(publishing||uncertain)null else if(state==State.DONE) ({
@@ -416,10 +470,7 @@ object UnifiedDownloadsUi {
                 posterPage=item.url.takeUnless{receipt!=null},exactReceipt=receipt!=null&&!missing,
                 downloadReceipt=receipt?.publication?.ledgerId,
                 // Project only the publisher key, never the signed address.
-                routeSite=if(!retired && item.status!="done" &&
-                    (state==State.FAILED || state==State.HELD))
-                    com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()}
-                    else null,
+                routeSite=routeSite.takeIf{routeReady},
                 reportedProgress=if(state==State.ACTIVE)
                     item.progress.coerceIn(0,100) else null,
                 receivingOriginal=DownloadOverviewPolicy.videoReceiving(state.name,

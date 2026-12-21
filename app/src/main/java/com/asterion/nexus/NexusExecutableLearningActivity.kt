@@ -24,13 +24,15 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         fun production(c:Context,profile:String)=intent(c,profile).putExtra(PRODUCTION,true)
         private const val PROFILE = "nexus.integrated.learning-profile"
         private const val LIBRARY_STUDY = "nexus.integrated.library-study"
+        private const val TERABOX_ACCOUNT = "nexus.integrated.terabox-account"
         fun libraryStudy(c: Context, profile: String): Intent {
             require(NexusLibraryLearningApproval.supports(profile))
             return intent(c, profile).putExtra(LIBRARY_STUDY, true)
         }
-        fun intent(c: Context, profile: String): Intent {
+        fun intent(c: Context, profile: String, cloudAccount: String = ""): Intent {
             require(profile in NexusIntegratedExecutables.profiles)
-            return Intent(c, NexusExecutableLearningActivity::class.java).putExtra(PROFILE, profile)
+            return Intent(c, NexusExecutableLearningActivity::class.java)
+                .putExtra(PROFILE, profile).putExtra(TERABOX_ACCOUNT, cloudAccount)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,22 +46,31 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         val fixedProduction = intent.getBooleanExtra(PRODUCTION, false)
         if(savedInstanceState==null && !fixedProduction && !libraryStudy)writing?.open?.value=true
         val project = intent.getStringExtra("project")
+        val cloudAccount = intent.getStringExtra(TERABOX_ACCOUNT).orEmpty()
         val libraryAvailable = NexusLibraryLearningPresentation.supports(profile, project)
         setContent {
             NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
                 var libraryLearning by rememberSaveable(profile) { mutableStateOf(false) }
+                var cloudTraining by rememberSaveable(profile, cloudAccount) { mutableStateOf(false) }
+                val openCloud = { cloudTraining = true }
+                if (!fixedProduction && cloudTraining) {
+                    NexusLibraryNativeTrainingChoice(this@NexusExecutableLearningActivity, cloudAccount) {
+                        cloudTraining = false
+                    }
+                }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
                 if (libraryStudy) {
                     if (libraryAvailable && !fixedProduction) {
-                        NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile) { finish() }
+                        NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile, openCloud) { finish() }
                     } else Surface(Modifier.fillMaxSize()) {
                         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Train from Library", style = MaterialTheme.typography.headlineSmall)
-                            Text("This tool’s Library training is unavailable on this installation.")
+                            Text("Study of images already on this phone is unavailable for this tool.")
+                            TextButton(onClick = openCloud) { Text("Train from TeraBox") }
                             TextButton(onClick = { finish() }) { Text("Back to Library") }
                         }
                     }
@@ -74,7 +85,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         }
                     }
                 } else if (libraryAvailable && libraryLearning) {
-                    NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile) { libraryLearning = false }
+                    NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile, openCloud) { libraryLearning = false }
                 } else if (writing != null && writing.open.value) {
                     val original: @Composable () -> Unit = {
                         NexusFirstWritingPage(protect, retained = writing) { result ->
@@ -82,14 +93,13 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             if (result != null) completed()
                         }
                     }
-                    if (libraryAvailable) {
-                        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                                NexusLibraryLearningEntry { libraryLearning = true }
-                            }
-                            Box(Modifier.weight(1f)) { original() }
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                            TextButton(onClick = openCloud) { Text("Train from TeraBox") }
+                            if (libraryAvailable) NexusLibraryLearningEntry { libraryLearning = true }
                         }
-                    } else original()
+                        Box(Modifier.weight(1f)) { original() }
+                    }
                 } else Surface(Modifier.fillMaxSize()) {
                     var advanced by rememberSaveable(profile){mutableStateOf(false)}
                     val scroll = rememberScrollState()
@@ -99,6 +109,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
+                        TextButton(onClick = openCloud) { Text("Train from TeraBox") }
                         if (libraryAvailable) NexusLibraryLearningEntry { libraryLearning = true }
                         val next: @Composable () -> Unit = {
                             NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
