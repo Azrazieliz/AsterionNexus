@@ -1669,8 +1669,23 @@ internal object NexusIntegratedExecutables {
      * signed recovery admission as ordinary reconciliation. */
     internal fun reopenSavedImageEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
         require(profile=="E01" || profile=="E02")
+        return reopenSavedGeneralEdition(c,profile,signal)
+    }
+
+    /** Ordinary Create may recover an already signed source previously
+     * approved on this phone, not lower pending learning into a new edition. */
+    internal fun reopenSavedGeneralEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
+        require(profile in profiles)
         signal.throwIfCanceled()
         return currentGeneralEdition(c,profile,signal) ?: recoverSignedEdition(c,profile,signal)
+    }
+
+    /** Metadata only. Running the tool reopens and verifies the exact source
+     * and current general route; the hint cannot supply authority. */
+    internal fun hasIndexedGeneralSource(c:Context,profile:String):Boolean {
+        require(profile in profiles)
+        return NexusExecutablePack.installed(c).any{pack->pack.files.any{it.profile==profile}}||
+            NexusFirstFiles.entries(c).any{row->!row.optBoolean("incomplete")&&row.optString("profile")==profile}
     }
 
     private fun currentGeneralEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {

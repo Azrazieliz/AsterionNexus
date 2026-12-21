@@ -150,7 +150,7 @@ internal fun NexusFirstUsePanel(
     var saved by remember(profile) { mutableStateOf<NexusFirstUse.State?>(null) }
     var unavailable by remember(profile) { mutableStateOf(false) }
     var compatible by remember(profile) { mutableStateOf<Boolean?>(null) }
-    var savedImageEdition by remember(profile) { mutableStateOf(false) }
+    var savedSourceIndexed by remember(profile) { mutableStateOf(false) }
     var active by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember(profile) { mutableStateOf("") }
     var advanced by remember(profile, inLearning) { mutableStateOf(false) }
@@ -176,18 +176,17 @@ internal fun NexusFirstUsePanel(
                 val known=NexusIntegratedExecutables.firstUse(app,profile)
                 // The integrated roster alone misses retained signed packs
                 // and first editions. This hint never installs or trusts one.
-                val existing=if(imageManualOptions&&!known.edition)
-                    NexusAstraExecutables.index(app,profile).files.isNotEmpty()
-                else false
+                val existing=!known.edition&&(imageManualOptions||ordinary&&!inLearning&&!hasCreatorStudy)&&
+                    NexusIntegratedExecutables.hasIndexedGeneralSource(app,profile)
                 Triple(known,NexusFirstUse.canLearn(profile),existing)
             }
             saved = state
             compatible = canLearn
-            savedImageEdition = imageEdition
+            savedSourceIndexed = imageEdition
             unavailable = false
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { saved = null; savedImageEdition = false; unavailable = true }
-        catch (_: LinkageError) { saved = null; savedImageEdition = false; unavailable = true }
+        catch (_: Exception) { saved = null; savedSourceIndexed = false; unavailable = true }
+        catch (_: LinkageError) { saved = null; savedSourceIndexed = false; unavailable = true }
     }
     fun verify(selectedForm:Class<out Activity>?,simpleTask:Boolean=false,imageOpen:NexusFirstUse.ImageOpen?=null) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
@@ -199,11 +198,8 @@ internal fun NexusFirstUsePanel(
                 val revision = withContext(Dispatchers.IO) {
                     // Reconcile inspects the active edition and resolves
                     // generalUse, never the isolated measured producer.
-                    val chosenEdition=if(simpleTask&&profile=="E03"){
-                        // Ordinary Geometry can open only the current saved
-                        // general edition; never prepare a candidate here.
-                        signal.throwIfCanceled()
-                        NexusIntegratedExecutables.retained(app,NexusControlAssetWork.general(app,profile))
+                    val chosenEdition=if(simpleTask&&imageOpen==null){
+                        NexusIntegratedExecutables.reopenSavedGeneralEdition(app,profile,signal)
                     }else NexusFirstUse.openImage(imageOpen,
                         reopenSaved={NexusIntegratedExecutables.reopenSavedImageEdition(app,profile,signal)},
                         reconcile={NexusIntegratedExecutables.reconcile(app,profile,signal)})
@@ -245,8 +241,9 @@ internal fun NexusFirstUsePanel(
     val observed = saved
     val free = idle && active == null
     val phoneIntake=NexusFirstUse.phoneIntake(profile)
-    val canOpen = observed?.edition == true || (observed?.pending == true && !observed.needsWriting) ||
-        (ordinary && !inLearning && profile in setOf("E08","E09") && savedImageEdition)
+    val ordinaryStart=ordinary&&!inLearning&&!hasCreatorStudy
+    val canOpen=observed?.edition==true||savedSourceIndexed||
+        (!ordinaryStart&&observed?.pending==true&&!observed.needsWriting)
     val hasTrial = observed?.trial == true
     val needsPreparation = observed?.pending == true
     val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
@@ -271,7 +268,7 @@ internal fun NexusFirstUsePanel(
             LinearProgressIndicator(Modifier.fillMaxWidth())
             if(active!=null)TextButton(onClick={active?.cancel()}){Text("Cancel opening")}
         } else {
-            val next=NexusFirstUse.imageAction(observed,compatible,savedImageEdition)
+            val next=NexusFirstUse.imageAction(observed,compatible,savedSourceIndexed)
             val label=when(next){
                 NexusFirstUse.ImageAction.CREATE->if(observed.edition)"Open manual canvas" else "Reopen saved edition in manual canvas"
                 NexusFirstUse.ImageAction.PREPARE->"Prepare saved lesson and open manual canvas"
@@ -325,7 +322,8 @@ internal fun NexusFirstUsePanel(
             TextButton(onClick = { epoch++ }, enabled = free) { Text("Retry") }
         } else if (active == null && observed != null && !browseCreator && !canOpen) {
             Text(if (hasTrial) "Your new work hasn’t been approved for creating yet."
-            else "This tool doesn’t have a ready edition on this phone yet.")
+            else if(observed.pending)"Your learning is saved but not yet approved to run. The existing lesson was kept."
+            else "No approved edition is saved for this tool on this phone.")
         }
         if (!ordinaryIdentification && (active != null || (observed == null && !unavailable))) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -341,13 +339,12 @@ internal fun NexusFirstUsePanel(
                     verify(directTarget, simpleTask = true)
                 }
             }
-        ) { Text(if(browseCreator)"Browse Knowledge types" else "Create") }
+        ) { Text(if(profile=="E09")"Choose Knowledge type" else "Choose Knowledge") }
         if (active != null) {
             TextButton(onClick = { active?.cancel() }) { Text("Cancel opening") }
         }
         if (problem.isNotEmpty()) {
-            Text("Couldn’t open this tool. Check its saved work before trying again.",
-                color = MaterialTheme.colorScheme.error)
+            Text(problem,color = MaterialTheme.colorScheme.error)
         }
         if(profile=="E09")TextButton(onClick={
             activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
@@ -391,8 +388,8 @@ internal fun NexusFirstUsePanel(
     if (active != null) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
-    } else if (canOpen || (inLearning&&imageTool&&savedImageEdition)) {
-        val existingImage=inLearning&&imageTool&&NexusFirstUse.hasSavedImageEdition(observed,savedImageEdition)
+    } else if (canOpen || (inLearning&&imageTool&&savedSourceIndexed)) {
+        val existingImage=inLearning&&imageTool&&NexusFirstUse.hasSavedImageEdition(observed,savedSourceIndexed)
         Button(onClick={
             val mode=when {
                 existingImage->NexusFirstUse.ImageOpen.SAVED_EDITION

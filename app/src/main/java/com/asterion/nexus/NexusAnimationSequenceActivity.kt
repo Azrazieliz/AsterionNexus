@@ -85,11 +85,16 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val lifecycle=LocalLifecycleOwner.current.lifecycle
         var opening by remember(pin,project){mutableStateOf(false)}
         var problem by remember(pin,project){mutableStateOf("")}
+        var retainedPlans by remember(pin,project){mutableStateOf(false)}
         Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Animation")}
             Text("Animation from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
-            NexusSignedAnimationTask(pin,project,::openSignedResult)
+            TextButton(onClick={retainedPlans=!retainedPlans}){
+                Text(if(retainedPlans)"Choose a Knowledge file instead" else "Previously approved plans")
+            }
+            if(retainedPlans)NexusSignedAnimationTask(pin,project,::openSignedResult)
+            else NexusSignedE04FileView(pin,project,::openSignedResult)
             TextButton(onClick={
                 startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))
             }){Text("Saved animations")}
@@ -309,7 +314,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         color=MaterialTheme.colorScheme.error)
                     TextButton(enabled=idle,onClick={open(checkNotNull(original))}){Text("Retry original")}
                     OutlinedButton(enabled=global,onClick={
-                        take=take.copy(parent=checkNotNull(original),reviseOnly=null,repair=null,brief=null)
+                        take=take.copy(parent=checkNotNull(original),reviseOnly=null,repair=null,brief=null,signedTask=null)
                         status="Private revision. Save the draft or generate it when ready."
                     }){Text("Edit a new revision")}
                 }
@@ -434,7 +439,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 val saved=ready
                 val edit=if(prior!=null&&(takeDigest!=prior||
                     repair!=initialRepair||!saved&&take.reviseOnly!=target)){
-                    take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null,
+                    take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null,signedTask=null,
                         repair=if(target==null)null else repair)
                 }else if(projectTitle!=null)take.copy(name=projectTitle.name) else take
                 val bracket=remember(edit,pin,drawingRoute){drawingRoute&&NexusDirectorReview.bracket(pin,edit)}
@@ -445,7 +450,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 if(!retained&&permit!=null&&gate!=null)Text(if(drawingRoute&&shot.keyIn!=null&&shot.keyOut==null)
                     "Select the closing drawing, or remove the opening drawing to return to moving cameras."
                     else "For this custom take use the general Director.")
-                if(!retained&&permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
+                if(!retained&&edit.signedTask!=null)Text("Choose the exact signed Knowledge file in ordinary Animation to resume this task.")
+                if(!retained&&edit.signedTask==null&&permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
                     Text(if(simpleTask&&!showDetails)"Use this exact draft. Its quality has not been independently reviewed."
                     else "Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, drawing guidance, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
@@ -468,7 +474,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 }
                 val complete=issue==null
                 val interrupted=savedState==TakeState.FINISHING&&plan==original&&!retained
-                val mayDraft=permit==null&&edit.reviseOnly==null&&target==null&&!retained&&!interrupted
+                val mayDraft=permit==null&&edit.signedTask==null&&edit.reviseOnly==null&&target==null&&!retained&&!interrupted
                 var retainedPrefix by remember(plan,selected,version){mutableStateOf<NexusAnimationDraft.Saved?>(null)}
                 var previewLength by remember(shot.id,shot.frames,take.fps,retainedPrefix?.receipt){
                     val next=(retainedPrefix?.codec?.count?:0).toLong()+take.fps
@@ -567,7 +573,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 else if(retained)Button(enabled=idle,onClick={scope.launch{scroll.animateScrollTo(0)}}){
                     Text(if(savedState==TakeState.UNAVAILABLE)"Review recovery options" else "Play or export this take")
                 }
-                else Button(enabled=idle&&gate==consent&&complete,onClick={render(null)}){
+                else Button(enabled=idle&&edit.signedTask==null&&gate==consent&&complete,onClick={render(null)}){
                     Text(if(interrupted)"Verify and finish publication" else if(retainedPrefix!=null)
                         "Finish full sequence against draft" else if(simpleTask)"Create animation" else "Generate or resume")
                 }

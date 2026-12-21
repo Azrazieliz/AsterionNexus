@@ -14,6 +14,10 @@ assert "pin.profile==\"E06\"->NexusVoicePhraseEditor" in activity and "else->Arr
 assert "ActivityResultContracts.OpenDocument" in screen and 'Text("Choose Knowledge")' in screen
 assert "OutlinedTextField" not in screen and "NexusControlAssetWork.EXTRA" not in screen
 assert "NexusApprovedAudioTask.prepare(" in screen and "exact.run(app,signal)" in screen
+pick = screen.split("if(uri!=null&&active==null)", 1)[1].split("val voice=", 1)[0]
+assert pick.index("chosen=null") < pick.index("NexusApprovedAudioTask.prepare(")
+assert pick.index("staged.getAndSet(null)?.close()") < pick.index("NexusApprovedAudioTask.prepare(")
+assert "saved=null" not in pick
 assert "NexusResultIndex.media(result)" in screen and 'Text("Run")' in screen
 assert 'put("method","nexusSignedTask")' in task and "NexusSignedCarrierStage.stage(" in task
 assert 'knowledgeRun' not in task and "NexusControlAssetWork.general" in task

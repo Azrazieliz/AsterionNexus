@@ -40,6 +40,10 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null&&active==null){
+            // A new explicit selection must retire the prior Run choice
+            // even if its approval fails. Keep any already saved WAV.
+            chosen=null
+            runCatching{staged.getAndSet(null)?.close()}
             val signal=CancellationSignal()
             active=signal;status="Checking the selected Knowledge and its exact approval…"
             scope.launch{

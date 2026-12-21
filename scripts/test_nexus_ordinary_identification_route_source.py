@@ -26,6 +26,8 @@ ordinary_form = form[start:end]
 assert "NexusExecutableResultsActivity.intent" in ordinary_form
 assert 'verify(directTarget,simpleTask=true)' in ordinary
 assert 'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)' in ordinary_form
+assert ordinary_form.index("choice=null") < ordinary_form.index("NexusSignedIdentification.choose")
+assert 'savedToken=null' not in ordinary_form
 assert 'NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)' in ordinary_form
 assert 'NexusResultReference.reopen(applicationContext,"E08",token)' in ordinary_form
 assert 'arrayOf(NexusAsterionPackage.MIME,"application/octet-stream")' in ordinary_form

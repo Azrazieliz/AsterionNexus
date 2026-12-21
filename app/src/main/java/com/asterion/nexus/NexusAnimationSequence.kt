@@ -104,13 +104,19 @@ internal object NexusAnimationSequence {
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal,
             consent:String?=null,permit:String?=null,draft:NexusAnimationDraft.Selection?=null,
             onSaved:(String)->Unit={},
+            approvedTask:NexusSignedE04File.Authority?=null,
             report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
         draft?.check(take)
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val bracket=route?.drawnInterval==true&&NexusDirectorReview.bracket(pin,take)
         val gate=if(bracket)null else NexusDirectorReview.gate(pin,take)
-        require(consent==gate){"Confirm this edition and the exact unqualified draft before production"}
+        require((approvedTask==null)==(take.signedTask==null)){"Choose this exact signed Animation file to run or resume it."}
+        if(approvedTask==null)require(consent==gate){"Confirm this edition and the exact unqualified draft before production"}
+        else{
+            require(route==null&&permit==null&&consent==null&&draft==null)
+            approvedTask.current(c,pin,take,signal)
+        }
         if(draft!=null)require(route==null){"Open the general Director for picture drafts"}
         if(route!=null)require(consent==null&&take.seed=="0"&&(bracket||take.shots.all{it.from!=it.to&&'/' !in it.instruction})){
             "Use moving cameras, or one neutral shot with two drawings if separately reviewed. Open the general Director for other controls."
@@ -124,9 +130,11 @@ internal object NexusAnimationSequence {
         }
         // A plain cut has no dependency on the optional Knowledge shelf.
         // An explicitly selected revision is still mandatory, never skipped.
-        val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal)
-        val selected=take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
-            ?:error("A selected Knowledge revision is no longer available")}
+        val selected=approvedTask?.knowledge(c)?:kotlin.run{
+            val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal)
+            take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
+                ?:error("A selected Knowledge revision is no longer available")}
+        }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal)
         val closure=JSONArray()
         for(i in 0 until knowledge.length()){
@@ -136,6 +144,7 @@ internal object NexusAnimationSequence {
             })
         }
         NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
+        approvedTask?.closure(closure)
         if(take.shotMotion){
             require(route==null&&(0 until knowledge.length()).any{knowledge.getJSONObject(it).get("profile")=="K06"}){
                 "The continuous shot clock requires an explicitly chosen Motion revision in the general Director."
@@ -145,6 +154,11 @@ internal object NexusAnimationSequence {
             NexusPhoneBudget.ready(c,signal)
             NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
             if(route!=null)route.check(c) else NexusMeasuredProduction.current(c,pin,null)
+            if(approvedTask!=null){
+                approvedTask.current(c,pin,take,signal)
+                approvedTask.knowledge(c)
+                approvedTask.checkAssets(c,signal)
+            }
         }
         if(draft==null){
             fun authorize(recovered:NexusAnimationResult){
@@ -153,6 +167,7 @@ internal object NexusAnimationSequence {
                     p.canonical(record.getJSONArray("knowledge"))==p.canonical(closure)){
                     "The retained cut belongs to a different plan or Knowledge closure."
                 }
+                NexusSignedE04Contract.publication(take,record)
                 val reviewed=record.optJSONObject("measuredProduction")
                 if(route!=null){
                     require(reviewed?.optString("certificate")==route.certificate&&
@@ -162,7 +177,8 @@ internal object NexusAnimationSequence {
                 current()
                 signal.throwIfCanceled()
             }
-            val recovered=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
+            val recovered=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal,
+                beforePublish=if(approvedTask==null)({}) else ::current)
             if(recovered!=null){
                 authorize(recovered)
                 store.write(File(store.directory(base,"published"),key),p.utf8(recovered.saved.id))
@@ -174,7 +190,8 @@ internal object NexusAnimationSequence {
             val sealed=NexusAnimationPublication.open(base,pin,take,key)
             if(sealed!=null){
                 report("Checking the finished pictures and sound before completing publication")
-                val id=NexusIntegratedResults.resumeSequenceCapture(c,pin,take,sealed,signal,::authorize)
+                val id=NexusIntegratedResults.resumeSequenceCapture(c,pin,take,sealed,signal,::authorize,
+                    beforePublish=if(approvedTask==null)({}) else ::current)
                 val finished=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
                 require(finished!=null&&finished.saved.id==id&&p.same(finished.record,sealed.record))
                 store.write(File(store.directory(base,"published"),key),p.utf8(id))
@@ -184,6 +201,7 @@ internal object NexusAnimationSequence {
             }
         }
         NexusVisualKnowledge.read<Unit>(c,pin,signal){native->
+            approvedTask?.verify(native,signal)
             fun invoke(q:JSONObject):JSONObject {
                 NexusPhoneBudget.ready(c,signal)
                 val response=JSONObject(native.request(q.put("method","nativeAnimationSequence")
@@ -213,6 +231,7 @@ internal object NexusAnimationSequence {
                 .put("layout",layout).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
             route?.mark(record)
+            approvedTask?.let{record.put("signedTask",it.receipt())}
             if(route!=null)record.getJSONObject("measuredProduction").put("operation",
                 if(bracket)NexusAnimationReview.BRACKET else NexusAnimationReview.condition(take.shots.size))
             if(take.shotMotion)record.put("motionClock",E04Take.MOTION_CLOCK)
@@ -275,7 +294,7 @@ internal object NexusAnimationSequence {
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
                     val limit=if(openingOnly)1 else draft?.frames?:shot.frames
-                    val promotion=if(openingOnly||prior!=null)null else
+                    val promotion=if(openingOnly||prior!=null||approvedTask!=null)null else
                         NexusAnimationDraft.latest(base,key,shot,take.fps){signal.throwIfCanceled()}?.let{saved->
                             require(route==null){"This draft belongs to the general Director. Start a new reviewed take."}
                             report("Rechecking the retained draft for shot "+(i+1))
@@ -439,6 +458,7 @@ internal object NexusAnimationSequence {
                 })
                 .put("identityReference",sha(checkNotNull(identity)))
             current()
+            approvedTask?.verify(native,signal)
             val checked=NexusAnimationPublication.adopt(base,key,animation,scratch,signal)
             try{
                 NexusAnimationPublication.seal(base,pin,take,key,checked,record,signal)
@@ -448,7 +468,8 @@ internal object NexusAnimationSequence {
                 if(!NexusAnimationPublication.pending(base,key)&&checked.canonicalFile==checked)checked.delete()
             }
             signal.throwIfCanceled()
-            val id=NexusIntegratedResults.retainSequence(c,pin,checked,take.name,record,signal)
+            val id=NexusIntegratedResults.retainSequence(c,pin,checked,take.name,record,signal,
+                beforePublish=if(approvedTask==null)({}) else ::current)
             store.write(File(store.directory(base,"published"),key),p.utf8(id))
             checked.delete()
             NexusAnimationPublication.complete(base,key)

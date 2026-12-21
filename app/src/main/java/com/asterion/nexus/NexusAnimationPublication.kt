@@ -37,6 +37,7 @@ internal object NexusAnimationPublication{
             p.sha.matches(row.getString("orderedRgbaSha256"))&&p.sha.matches(row.getString("identityReference"))){
             "The interrupted publication does not match this Animation edition and plan."
         }
+        NexusSignedE04Contract.publication(take,row)
         return Seal(row,extent)
     }
     fun open(base:File,pin:NexusPrivateReviewSource.Binding,take:E04Take,key:String):Seal?=

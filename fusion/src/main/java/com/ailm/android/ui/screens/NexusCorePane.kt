@@ -178,6 +178,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
     val waitingForModel=info["automation_readiness_deferred_model_installation"]==true
     val waitingForSetup=!ready&&(waitingForKnowledge||waitingForModel)
+    val recognitionMode=info["automation_readiness_recognition_mode"]
+    val ownerAnalysisHeld=recognitionMode=="owner_core_analysis" &&
+        (info["automation_model_wait"]==true || !ready)
     val fallbackAllowed=info["automation_readiness_core_wd_fallback_allowed"] as? Boolean
     val fallbackAuthority=info["automation_readiness_core_wd_fallback_authority"] as? Long
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
@@ -287,13 +290,15 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 }
 
             }
-            if(ready) when(info["automation_readiness_recognition_mode"]){
-                "owner_core_analysis"->Text("Using your approved Asterion Analysis file",style=MaterialTheme.typography.bodySmall)
+            if(ownerAnalysisHeld)Text("Waiting for the exact approved Analysis edition. Your progress is kept.",
+                style=MaterialTheme.typography.bodySmall)
+            else if(ready) when(recognitionMode){
+                "owner_core_analysis"->Text("Your approved Asterion Analysis is selected",style=MaterialTheme.typography.bodySmall)
                 "wd_vit_fallback"->Text("Using the approved WD ViT fallback; no owner Analysis file is active for this run.",
                     style=MaterialTheme.typography.bodySmall)
                 else->Unit
             }
-            if(!running&&!ready&&!waitingForSetup&&status!=null)
+            if(!running&&!ready&&!waitingForSetup&&status!=null&&!ownerAnalysisHeld)
                 TextButton(onClick={onRoute("Core:PluginManager")}){Text("Check visual model")}
             else if(!running&&total==0&&status!=null)
                 TextButton(onClick={onRoute("Core:FolderBrowser")}){Text("Choose or scan artwork folders")}

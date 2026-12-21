@@ -707,12 +707,12 @@ internal object NexusIntegratedResults {
     /** Rejoin an exact finished picture receipt if only the final Director
      * locator was lost. No native renderer or automatic publication runs. */
     fun recoverSequenceCapture(c:Context,pin:NexusPrivateReviewSource.Binding,plan:String,
-                               signal:CancellationSignal):NexusAnimationResult?{
+                               signal:CancellationSignal,beforePublish:()->Unit={}):NexusAnimationResult?{
         val base=NexusAnimationTakes.base(c,pin)
         val take=NexusAnimationTakes.read(base,plan)
         val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
         val pending=File(root(c),"pending-$id")
-        if(File(pending,"receipt.json").exists())recover(c,id,signal)
+        if(File(pending,"receipt.json").exists())recover(c,id,signal,beforePublish)
         signal.throwIfCanceled()
         if(!File(root(c),id).exists())return null
         return readSequenceCapture(c,pin,take,plan,id).also{verify(it.file,it.saved,signal)}
@@ -722,7 +722,7 @@ internal object NexusIntegratedResults {
      * The owner has re-entered this exact take under the phone lease. */
     fun resumeSequenceCapture(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,
                               seal:NexusAnimationPublication.Seal,signal:CancellationSignal,
-                              authorize:(NexusAnimationResult)->Unit):String{
+                              authorize:(NexusAnimationResult)->Unit,beforePublish:()->Unit={}):String{
         val record=seal.record
         val plan=record.getString("plan")
         val extent=seal.extent
@@ -765,6 +765,7 @@ internal object NexusIntegratedResults {
         authorize(result)
         signal.throwIfCanceled()
         if(staged){
+            beforePublish();signal.throwIfCanceled()
             publishStreamReceipt(c,pin,stage,id,output,record,take.name,saved.mime,sha,take.project)
         }else{
             // Only a private partial copy may be retired, and only after
@@ -774,7 +775,7 @@ internal object NexusIntegratedResults {
                 require(!waiting.exists()||waiting.delete())
                 require(stage.delete())
             }
-            require(retainSequence(c,pin,work,take.name,record,signal)==id)
+            require(retainSequence(c,pin,work,take.name,record,signal,beforePublish=beforePublish)==id)
         }
         return id
     }
@@ -792,6 +793,7 @@ internal object NexusIntegratedResults {
             record.getString("executable")==pin.sha&&record.getString("revision")==pin.revision&&
             record.getString("project")==take.project&&record.getString("sequence")==take.sequence&&
             record.getInt("frames")==take.check()&&record.getInt("fps")==take.fps&&record.get("exactTiming")==true)
+        NexusSignedE04Contract.publication(take,record)
         val saved=readFiles(row,id).single()
         require(saved.project==take.project)
         require(saved.mime=="image/apng"&&saved.file=="output-0.apng"&&p.sha.matches(saved.sha)&&
@@ -802,12 +804,12 @@ internal object NexusIntegratedResults {
         return NexusAnimationResult(take,saved,file,record)
     }
     fun retainSequence(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,
-                       record:JSONObject,signal:CancellationSignal):String{
+                       record:JSONObject,signal:CancellationSignal,beforePublish:()->Unit={}):String{
         require(pin.kind=="integrated"&&pin.profile=="E04"&&record.getString("schema")==NexusAnimationTakes.SCHEMA)
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         val plan=record.getString("plan")
         require(p.sha.matches(plan)&&record.getLong("maximumApngBytes")<=grant(c,pin))
-        return retainOrderedStream(c,pin,source,title,record,signal,"apng","image/apng")
+        return retainOrderedStream(c,pin,source,title,record,signal,"apng","image/apng",beforePublish)
     }
     fun retainWriting(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal):String{
         require(pin.kind=="integrated"&&pin.profile=="E07"&&record.getString("schema")==NexusWritingSequence.SCHEMA)
@@ -910,7 +912,7 @@ internal object NexusIntegratedResults {
     }
 
     private fun retainOrderedStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,title:String,record:JSONObject,
-                                    signal:CancellationSignal,suffix:String,mime:String):String{
+                                    signal:CancellationSignal,suffix:String,mime:String,beforePublish:()->Unit={}):String{
         val id=UUID.nameUUIDFromBytes(p.utf8(pin.profile+"/"+pin.sha+"/"+record.getString("plan"))).toString()
         // The owner of this deterministic ID is serialized by the phone
         // reservation. Recover a sealed result, or park only its unsealed
@@ -918,7 +920,7 @@ internal object NexusIntegratedResults {
         val stage=File(root(c),"pending-"+id)
         if(stage.exists()){
             require(stage.canonicalFile==stage&&stage.isDirectory)
-            if(File(stage,"receipt.json").exists())recover(c,id)
+            if(File(stage,"receipt.json").exists())recover(c,id,signal,beforePublish)
             else require(stage.renameTo(File(root(c),"unfinished-"+UUID.randomUUID())))
         }
         val directory=File(root(c),id)
@@ -934,7 +936,7 @@ internal object NexusIntegratedResults {
             if(pin.profile=="E04"&&record.has("encodedApngSha256"))require(item.sha==record.getString("encodedApngSha256"))
             if(pin.profile=="E07")require(item.sha==record.getString("literalSha256"))
             verify(resolve(c,uri(c,item)).second,item,signal)
-        }else retainStream(c,pin,source,record,suffix,mime,title,signal,id,project=record.getString("project"))
+        }else retainStream(c,pin,source,record,suffix,mime,title,signal,id,project=record.getString("project"),beforePublish=beforePublish)
         return id
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,

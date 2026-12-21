@@ -622,8 +622,11 @@ class LibraryAutomationWorker(
                     return continuePass(generation, forceAll,
                         "Retained catalogue and image checkpoints saved; continuing incremental discovery.")
                 }
-                // Discovery must survive even a fully successful pass.
-                if (!scheduleDeferredRecovery(generation)) return Result.success()
+                // This worker already obtained Android's receipt for the
+                // periodic watchdog before doing image work. Owner Stop can
+                // cancel it only by invalidating this generation. Do not
+                // make durable completion depend on a second receipt.
+                if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
                 // A keyset cursor can miss a new or changed row behind
                 // it. Inspect ordinary eligibility independently of a forced
                 // or failed-only run. Never allocate the remaining ID set.
@@ -670,10 +673,17 @@ class LibraryAutomationWorker(
                     else -> counts
                 }
                 status(label, message)
-                // Rows inserted or changed behind the main cursor are a new
-                // pass. Wake discovery promptly rather than waiting 15 minutes.
-                if (label == "more_pending") StandaloneRuntime.registerAutomationWork(generation) {
-                    requestLibraryDiscovery(applicationContext)
+                // A fast wake is advisory once the terminal state is
+                // durable. If Android refuses this enqueue, the existing
+                // periodic watchdog still owns next-pass discovery.
+                if (label == "more_pending") try {
+                    StandaloneRuntime.registerAutomationWork(generation) {
+                        requestLibraryDiscovery(applicationContext)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("AsterionAutomation", "Fast Core discovery deferred; completed pass retained.", failure)
                 }
                 return Result.success()
             }
@@ -895,8 +905,8 @@ class LibraryAutomationWorker(
             }
             if (!finished && nextBatch(1).isEmpty()) finished = true
             if (finished) {
-                setProgress(workDataOf("processed" to processed, "total" to total,
-                    "failed" to failed, "review" to review, "skipped" to skipped))
+                // Both Core cursors and counters are already durable. A
+                // final cosmetic WorkManager progress write cannot veto them.
                 finishRun()
             } else {
                 // Chain a bounded continuation. Each WorkRequest runs for a short
@@ -1154,7 +1164,7 @@ class LibraryAutomationWorker(
 
         internal fun requestModelDependencyWake(context: Context) {
             val hold = AutomationStartPolicy.modelHold(StandaloneRuntime.automationProgress()) ?: return
-            if (!StandaloneRuntime.automationModelDependencyReady() ||
+            if (!StandaloneRuntime.proveOwnerAnalysisDependencyWake(hold.generation) ||
                 AutomationStartPolicy.modelHold(StandaloneRuntime.automationProgress()) != hold) return
             val request = OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
                 .setInputData(workDataOf(MODEL_WAKE_GENERATION to hold.generation, MODEL_WAKE_STAMP to hold.observedUpdate))

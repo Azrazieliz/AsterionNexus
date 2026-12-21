@@ -44,17 +44,19 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         DisposableEffect(pin,project){onDispose{liveRun?.cancel();runCatching{liveChoice?.close()}}}
         val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null&&current==null){
+                val previous=choice
+                choice=null
                 val signal=CancellationSignal()
                 current=signal
                 message="Checking the selected approval…"
                 scope.launch{
                     var acquired:NexusSignedIdentification.Choice?=null
                     try{
+                        withContext(NonCancellable+Dispatchers.IO){runCatching{previous?.close()}}
                         withContext(Dispatchers.IO){
                             acquired=NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)
                         }
                         signal.throwIfCanceled()
-                        runCatching{choice?.close()}
                         choice=checkNotNull(acquired)
                         acquired=null
                         message="Approved task and bound original are ready."

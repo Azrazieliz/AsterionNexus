@@ -4310,7 +4310,8 @@ object StandaloneRuntime {
     private fun holdForSelectedOwnerAnalysis() = mapOf(
         "ok" to false, "status" to CoreArtworkFallbackPolicy.HOLD,
         "missing_stages" to listOf("native_visual_tagger"),
-        "message" to "Core is holding the saved Analysis edition. Verify that exact selection or start a new pass to change it.",
+        "recognition_mode" to "owner_core_analysis",
+        "message" to "Core kept this run’s analysis edition and progress. Restore the exact approved file, or explicitly start a new pass in Automation settings.",
     )
 
     private fun holdForCoreAnalysis(approved: Boolean) = mapOf(
@@ -4339,6 +4340,20 @@ object StandaloneRuntime {
      * model, start an installer, or run inference. */
     internal fun automationModelDependencyReady(): Boolean =
         AutomationStartPolicy.decide(computeAutomationReadiness(includeHeldPass = true)) == AutomationStartPolicy.Decision.RUN
+
+    /** Run only before an immediate model wake, outside controller and
+     * admission locks. Native checks metadata/signature, never an artwork. */
+    internal fun proveOwnerAnalysisDependencyWake(expectedGeneration: Long): Boolean {
+        val selected = ownerArtworkAnalysisSelection(includeHeldPass = true)
+        if (!automationModelDependencyReady()) return false
+        return CoreOwnerAnalysisWakeProof.permits(selected, { expected ->
+            !Thread.currentThread().isInterrupted && automationRunIsCurrent(expectedGeneration) &&
+                ownerArtworkAnalysisSelection(includeHeldPass = true) == expected
+        }) { ref, requireCurrent ->
+            val port = checkNotNull(ownerArtworkAnalysis)
+            port.verify(ref, android.os.CancellationSignal(), requireCurrent)
+        }
+    }
 
     fun automationReadiness(): Map<String, Any> {
         val result=automationReadinessSnapshot.get {
