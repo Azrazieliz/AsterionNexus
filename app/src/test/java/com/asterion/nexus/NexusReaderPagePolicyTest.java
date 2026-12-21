@@ -79,6 +79,37 @@ public class NexusReaderPagePolicyTest {
         assertEquals(0,NexusReaderPagePolicy.boundaryDelta(true,-100,4,64,false,false));
         assertEquals(0,NexusReaderPagePolicy.boundaryDelta(true,-30,4,64,false,true));
     }
+    @Test public void continuousProseCanCrossAChapterEdgeReachedDuringTheSameDrag(){
+        var next=new NexusReaderPagePolicy.ChapterBoundaryGesture(false,100,300);
+        next.observe(100,300,false,false);
+        next.observe(100,294,false,false);
+        next.observe(101,287,false,true);
+        next.observe(103,210,false,true);
+        assertEquals(1,next.release(103,210,64));
+
+        var previous=new NexusReaderPagePolicy.ChapterBoundaryGesture(true,100,300);
+        previous.observe(100,300,false,false);
+        previous.observe(111,302,true,false);
+        previous.observe(188,303,true,false);
+        assertEquals(-1,previous.release(188,303,64));
+    }
+    @Test public void onlyDeliberateReadingAxisTravelBeyondACurrentEdgeChangesChapter(){
+        var next=new NexusReaderPagePolicy.ChapterBoundaryGesture(false,100,300);
+        next.observe(100,300,false,false);
+        next.observe(101,202,false,true);
+        assertEquals(0,next.release(104,191,64));
+        next.observe(200,190,false,true);
+        assertEquals(0,next.release(200,190,64));
+        next.observe(102,184,false,false);
+        assertEquals(0,next.release(102,100,64));
+        next.observe(102,100,false,true);
+        assertEquals(0,next.release(102,90,64));
+
+        var alreadyAtEnd=new NexusReaderPagePolicy.ChapterBoundaryGesture(false,100,300);
+        alreadyAtEnd.observe(100,300,false,true);
+        alreadyAtEnd.observe(100,210,false,true);
+        assertEquals(1,alreadyAtEnd.release(100,210,64));
+    }
     @Test public void decodedWorkingSetRemainsBounded(){
         assertEquals(24*1024*1024,NexusReaderPagePolicy.cacheBytes(128L*1024*1024));
         assertEquals(112*1024*1024,NexusReaderPagePolicy.cacheBytes(2L*1024*1024*1024));

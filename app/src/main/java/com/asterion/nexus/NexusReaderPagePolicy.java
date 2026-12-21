@@ -90,6 +90,29 @@ final class NexusReaderPagePolicy {
         if(along>0&&atStart)return -1;
         return 0;
     }
+    /** A continuous swipe can reach a chapter edge after DOWN. Require
+     * deliberate additional outward motion from a measured real edge. */
+    static final class ChapterBoundaryGesture {
+        final boolean horizontal;
+        private final float downX,downY;
+        private float startX,startY,endX,endY;
+        private boolean atStart,atEnd;
+
+        ChapterBoundaryGesture(boolean horizontal,float x,float y){
+            this.horizontal=horizontal;downX=x;downY=y;
+        }
+        void observe(float x,float y,boolean start,boolean end){
+            if(start&&!atStart){startX=x;startY=y;}
+            if(end&&!atEnd){endX=x;endY=y;}
+            atStart=start;atEnd=end;
+        }
+        int release(float x,float y,float threshold){
+            int direction=boundaryDelta(horizontal,x-downX,y-downY,threshold,atStart,atEnd);
+            if(direction<0)return boundaryDelta(horizontal,x-startX,y-startY,threshold,true,false);
+            if(direction>0)return boundaryDelta(horizontal,x-endX,y-endY,threshold,false,true);
+            return 0;
+        }
+    }
     /** 0=undecided, -1=reading-axis motion (never steal it), 1=metadata.
      * The same axis arbitration applies to the actual reader touch stream. */
     static int metadataGesture(boolean horizontal,float dx,float dy,float slop,float threshold){

@@ -59,10 +59,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,11 +76,15 @@ import androidx.compose.ui.unit.sp
 import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runInterruptible
 import java.io.IOException
 import kotlin.math.sqrt
+import kotlin.math.abs
 
 import android.app.Activity
 import androidx.compose.foundation.pager.HorizontalPager
@@ -118,6 +127,20 @@ internal fun galleryWitness(value:String):String=
 
 private data class NexusGalleryFocusLink(val witness:String,
     val read:()->NexusGalleryFocus.Anchor?,val write:(NexusGalleryFocus.Anchor?)->Unit)
+
+private data class NexusContinuousImagePan(
+    val horizontal: Boolean,
+    val scope: CoroutineScope,
+    val allowed: () -> Boolean,
+    val transferred: (Any, Boolean) -> Unit,
+)
+
+// A transformed crop can re-clamp while the viewport changes. Do not
+// turn that correction into extra or opposite-direction list movement.
+private fun galleryScrollRemainder(requested:Float,used:Float):Float=
+    (requested-used).coerceIn(min(0f,requested),max(0f,requested))
+
+private val galleryImageNestedScroll = object : NestedScrollConnection {}
 
 private val galleryFocusSaver=Saver<NexusGalleryFocus.Anchor?,Bundle>(
     save={anchor->anchor?.let{value->Bundle().apply{
@@ -343,6 +366,7 @@ internal fun NexusGalleryDialog(
                 val list=remember(horizontal){androidx.compose.foundation.lazy.LazyListState(at.coerceIn(items.indices),0)}
                 val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
                 var tapped by remember(list){mutableStateOf<String?>(target.key)}
+                var transferred by remember(list){mutableStateOf<Any?>(null)}
                 val releaseTap=remember(list){object:NestedScrollConnection{
                     override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
                         if((if(horizontal)consumed.x else consumed.y)!=0f)tapped=null
@@ -352,19 +376,19 @@ internal fun NexusGalleryDialog(
                 // The first visible item may be a tiny remnant of the
                 // previous image. Track the item occupying the largest
                 // part of the viewport, including the metadata/rating target.
-                LaunchedEffect(list,metadataKey,zoomed){
+                LaunchedEffect(list,metadataKey,zoomed,transferred){
                     // During a rotation keep the explicitly highlighted image;
                     // a taller neighbour is not a new selection. Closing the
                     // sheet resumes live viewport tracking.
-                    if(metadataKey!=null||zoomed!=null)return@LaunchedEffect
+                    if(metadataKey!=null||zoomed!=null||transferred!=null)return@LaunchedEffect
                     snapshotFlow{
                         val info=list.layoutInfo
                         info.visibleItemsInfo.maxByOrNull{info.priority(it,tapped)}
                             ?.takeIf{info.priority(it,tapped)>0}?.key as? String
                     }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
                 }
-                LaunchedEffect(list.isScrollInProgress){
-                    scrolling=list.isScrollInProgress
+                LaunchedEffect(list.isScrollInProgress,transferred){
+                    scrolling=list.isScrollInProgress||transferred!=null
                     if(scrolling){chrome=false;showLayouts=false}
                 }
                 // During a continuous fling do not repeatedly open complete
@@ -424,6 +448,23 @@ internal fun NexusGalleryDialog(
                             onCloudOriginal=cloudHandoff(item),retainedFocus=focusLink(item),
                             visibleSlice=if(item.key==target.key)visible else NexusImageRegion.hidden,
                             onTap=select,
+                            continuousPan=NexusContinuousImagePan(horizontal,navigationScope,
+                                allowed={metadataKey==null},transferred={contact,active->
+                                    if(active){
+                                        transferred=contact
+                                        tapped=null;scrolling=true;chrome=false;showLayouts=false
+                                    }else if(transferred===contact){
+                                        transferred=null
+                                        // Target only after release/fling; switching a checked
+                                        // donor slot mid-contact would dispose its input node.
+                                        if(metadataKey==null){
+                                            val layout=list.layoutInfo
+                                            val key=layout.visibleItemsInfo.maxByOrNull{layout.priority(it,null)}
+                                                ?.takeIf{layout.priority(it,null)>0}?.key as? String
+                                            if(key!=null&&key!=item.key&&latestItems.any{it.key==key})selectedKey=key
+                                        }
+                                    }
+                                }),
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
                     }else if(thumbnail!=null){
@@ -434,10 +475,10 @@ internal fun NexusGalleryDialog(
                 }
                 val scrollingImage=Modifier.fillMaxSize().nestedScroll(releaseTap)
                 if(horizontal)LazyRow(state=list,modifier=scrollingImage,verticalAlignment=Alignment.CenterVertically,
-                    userScrollEnabled=zoomed==null&&metadataKey==null){
+                    userScrollEnabled=metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }else LazyColumn(state=list,modifier=scrollingImage,horizontalAlignment=Alignment.CenterHorizontally,
-                    userScrollEnabled=zoomed==null&&metadataKey==null){
+                    userScrollEnabled=metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }
             }
@@ -717,11 +758,12 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
 @Composable
 private fun NexusFocusedImageSurface(item:NexusGalleryItem,modifier:Modifier,preview:Bitmap?,onTap:()->Unit,
     onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean,
-    visibleSlice:NexusImageRegion.Slice?=null,onCloudOriginal:((Uri)->Unit)?,retainedFocus:NexusGalleryFocusLink?){
+    visibleSlice:NexusImageRegion.Slice?=null,onCloudOriginal:((Uri)->Unit)?,retainedFocus:NexusGalleryFocusLink?,
+    continuousPan:NexusContinuousImagePan?=null){
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
         val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
         NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap,
-            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice,onCloudOriginal,retainedFocus)
+            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice,onCloudOriginal,retainedFocus,continuousPan)
     }
 }
 
@@ -730,7 +772,7 @@ private fun NexusFocusedImageSurface(item:NexusGalleryItem,modifier:Modifier,pre
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
     preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,
     feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?,onCloudOriginal:((Uri)->Unit)?,
-    retainedFocus:NexusGalleryFocusLink?){
+    retainedFocus:NexusGalleryFocusLink?,continuousPan:NexusContinuousImagePan?){
     val context=LocalContext.current.applicationContext
     var reload by remember(item.key,item.uri){mutableIntStateOf(0)}
     var recovery by remember(item.key,item.uri){mutableStateOf(false)}
@@ -788,6 +830,13 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val expectsAnimation=item.mime.equals("image/gif",ignoreCase=true)||item.title.endsWith(".gif",ignoreCase=true)
     var localScale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
     var localPan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
+    // Once list movement starts, the image should move with its slot
+    // instead of repeatedly restoring its focal point to the viewport.
+    var overflowContact by remember(item.key,item.uri,reload){mutableStateOf<Any?>(null)}
+    val listParent=remember{NestedScrollDispatcher()}
+    val pinContainer=LocalPinnableContainer.current
+    val currentContinuous by rememberUpdatedState(continuousPan)
+    val maximumFling=remember(context){android.view.ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()}
     DisposableEffect(item.key){onDispose{onZoom(false)}}
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center){
         val width=constraints.maxWidth.toFloat()
@@ -807,7 +856,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         }
         fun currentTransform():NexusImageTransform.Value{
             val focus=retainedFocus
-            val restored=if(focus!=null&&focusFrame!=null)
+            val restored=if(overflowContact==null&&focus!=null&&focusFrame!=null)
                 NexusGalleryFocus.restore(focus.read(),focus.witness,focusFrame,maxZoom) else null
             return if(restored!=null)NexusImageTransform.Value(restored.zoom(),restored.x(),restored.y())
                 else NexusImageTransform.Value(localScale,localPan.x,localPan.y)
@@ -817,7 +866,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val pan=Offset(position.x,position.y)
         val currentScale by rememberUpdatedState(newValue={currentTransform().scale})
         LaunchedEffect(scale>1.01f){onZoom(scale>1.01f)}
-        LaunchedEffect(viewport,intrinsicW,intrinsicH,visibleSlice){
+        LaunchedEffect(viewport,intrinsicW,intrinsicH,visibleSlice,overflowContact){
+            if(overflowContact!=null)return@LaunchedEffect
             val next=NexusImageTransform.apply(NexusImageTransform.Value(localScale,localPan.x,localPan.y),
                 1f,0f,0f,width/2,height/2,width,height,fittedW,fittedH,maxZoom,visibleSlice)
             localScale=next.scale;localPan=Offset(next.x,next.y)
@@ -831,34 +881,112 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                 if(retainedFocus!=null&&focusFrame!=null)
                     retainedFocus.write(NexusGalleryFocus.capture(retainedFocus.witness,focusFrame,next.scale,next.x,next.y))
             }
+            Offset(next.x-previous.x,next.y-previous.y)
+        })
+        val freezeTransform by rememberUpdatedState(newValue={
+            val current=currentTransform()
+            localScale=current.scale;localPan=Offset(current.x,current.y)
         })
         val latestTap by rememberUpdatedState(onTap)
         val latestPageTap by rememberUpdatedState(onPageTap)
         val latestLongPress by rememberUpdatedState(onLongPress)
         val readingZoom by rememberUpdatedState(
             NexusReaderPagePolicy.readingZoom(fittedW,fittedH,viewport.width,viewport.height))
-        val gestures=Modifier.fillMaxSize()
-            .pointerInput(item.key){
+        val childModifier=if(continuousPan!=null)
+            Modifier.nestedScroll(galleryImageNestedScroll,listParent) else Modifier
+        val gestures=Modifier.fillMaxSize().then(childModifier)
+            .pointerInput(item.key,item.uri,continuousPan?.horizontal,pinContainer){
+                var fling:Job?=null
                 awaitEachGesture{
                     val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                    fling?.cancel()
+                    val config=currentContinuous
                     val contact=NexusImageContact(viewConfiguration.touchSlop)
-                    do{
-                        val event=awaitPointerEvent(PointerEventPass.Initial)
-                        val pressed=event.changes.count{it.pressed}
-                        val deltaFromDown=event.changes.firstOrNull{it.id==down.id}
-                            ?.let{it.position-down.position}?:Offset.Zero
-                        if(contact.ownsMotion(pressed,currentScale(),deltaFromDown.x,deltaFromDown.y)){
-                            if(pressed>=1){
-                                val zoom=if(pressed>=2)event.calculateZoom() else 1f
-                                val delta=event.calculatePan()
-                                val anchor=event.calculateCentroid(useCurrent=false)
-                                if(zoom.isFinite()&&zoom>0f&&anchor.x.isFinite()&&anchor.y.isFinite())applyTransform(zoom,delta,anchor)
+                    val token=Any()
+                    val velocity=if(config!=null)VelocityTracker().apply{addPosition(down.uptimeMillis,Offset.Zero)} else null
+                    var distance=Offset.Zero
+                    var multiTouch=false
+                    var transferred=false
+                    var normalRelease=false
+                    var pin:androidx.compose.ui.layout.PinnableContainer.PinnedHandle?=null
+                    fun endTransfer(){
+                        if(overflowContact===token)overflowContact=null
+                        if(transferred)config?.transferred?.invoke(token,false)
+                        pin?.release()
+                    }
+                    try{
+                        do{
+                            val event=awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed=event.changes.count{it.pressed}
+                            val tracked=event.changes.firstOrNull{it.id==down.id}
+                            val deltaFromDown=tracked?.let{it.position-down.position}?:Offset.Zero
+                            if(pressed>=2)multiTouch=true
+                            // Compose sends an already-consumed synthetic up
+                            // on cancellation. Read this before claiming it.
+                            if(pressed==0)normalRelease=event.type==PointerEventType.Release&&
+                                tracked!=null&&tracked.previousPressed&&!tracked.isConsumed
+                            if(!multiTouch&&tracked!=null){
+                                // Track the finger's changes, not its absolute
+                                // coordinates in a row that is itself moving.
+                                distance+=tracked.position-tracked.previousPosition
+                                velocity?.addPosition(tracked.uptimeMillis,distance)
                             }
-                            // Once a pinch owns the stream, even its last finger
-                            // cannot accidentally page after returning to 1x.
-                            event.changes.forEach{it.consume()}
-                        }
-                    }while(event.changes.any{it.pressed})
+                            if(contact.ownsMotion(pressed,currentScale(),deltaFromDown.x,deltaFromDown.y)){
+                                if(pressed>=1){
+                                    val delta=event.calculatePan()
+                                    if(!multiTouch&&pressed==1&&config!=null&&config.allowed()&&transferred){
+                                        val remaining=if(config.horizontal)Offset(delta.x,0f)else Offset(0f,delta.y)
+                                        listParent.dispatchPostScroll(Offset.Zero,remaining,NestedScrollSource.UserInput)
+                                    }else{
+                                        val zoom=if(pressed>=2)event.calculateZoom() else 1f
+                                        val anchor=event.calculateCentroid(useCurrent=false)
+                                        if(zoom.isFinite()&&zoom>0f&&anchor.x.isFinite()&&anchor.y.isFinite()){
+                                            val used=applyTransform(zoom,delta,anchor)
+                                            if(!multiTouch&&pressed==1&&config!=null&&config.allowed()){
+                                                val along=abs(if(config.horizontal)distance.x else distance.y)
+                                                val across=abs(if(config.horizontal)distance.y else distance.x)
+                                                val remaining=if(config.horizontal)Offset(galleryScrollRemainder(delta.x,used.x),0f)
+                                                    else Offset(0f,galleryScrollRemainder(delta.y,used.y))
+                                                if(along>=viewConfiguration.touchSlop&&along>across*1.5f&&remaining.getDistance()>0.01f){
+                                                    // Pin before dispatch: the first delta can
+                                                    // already move the input row offscreen.
+                                                    pin=pinContainer?.pin()
+                                                    freezeTransform()
+                                                    if(listParent.dispatchPostScroll(
+                                                            Offset.Zero,remaining,NestedScrollSource.UserInput).getDistance()>0.01f){
+                                                        overflowContact=token
+                                                        transferred=true
+                                                        config.transferred(token,true)
+                                                    }else{
+                                                        pin?.release()
+                                                        pin=null
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // A true pinch, including its surviving finger,
+                                // never drives a gallery scroll or release fling.
+                                event.changes.forEach{it.consume()}
+                            }
+                        }while(pressed>0)
+                    }finally{
+                        if(transferred&&normalRelease&&!multiTouch&&config!=null&&config.allowed()){
+                            val measured=velocity?.calculateVelocity()?:Velocity.Zero
+                            val component=(if(config.horizontal)measured.x else measured.y)
+                                .takeIf(Float::isFinite)?.coerceIn(-maximumFling,maximumFling)?:0f
+                            val remaining=if(config.horizontal)Velocity(component,0f)else Velocity(0f,component)
+                            fling=config.scope.launch(start=CoroutineStart.UNDISPATCHED){
+                                try{
+                                    if(remaining!=Velocity.Zero){
+                                        val used=listParent.dispatchPreFling(remaining)
+                                        listParent.dispatchPostFling(Velocity.Zero,remaining-used)
+                                    }
+                                }finally{endTransfer()}
+                            }
+                        }else endTransfer()
+                    }
                 }
             }
             .pointerInput(item.key){detectTapGestures(onTap={point->

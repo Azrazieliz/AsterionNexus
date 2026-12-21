@@ -208,13 +208,36 @@ private fun HomeStartFileRow(name: String, kind: String, detail: String?, enable
 /** Fixed bottom navigation for Home. Viewer chrome stays immersive. Labels
  * remain available with TalkBack, large text and no discovery gesture. */
 @Composable
-internal fun NexusHomeDock(home: () -> Unit, library: () -> Unit) {
+internal fun NexusHomeDock(library: () -> Unit, downloads: () -> Unit, automation: () -> Unit,
+                           astra: () -> Unit, libraryMenu: @Composable () -> Unit,
+                           astraMenu: @Composable () -> Unit) {
     Surface(color = NexusVisual.panel, contentColor = NexusVisual.text) {
-        Column(Modifier.fillMaxWidth().selectableGroup()) {
-            HorizontalDivider(color = NexusVisual.border)
-            Row(Modifier.fillMaxWidth()) {
-                HomeDestination("Home", "Home", true, Modifier.weight(1f), home)
-                HomeDestination("Library", "Folder", false, Modifier.weight(1f), library)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wrapped = maxWidth < 300.dp * LocalDensity.current.fontScale
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                HorizontalDivider(color = NexusVisual.border)
+                @Composable fun RowScope.Library() {
+                    Box(Modifier.weight(1f)) {
+                        HomeDestination("Library", "Folder", true, Modifier.fillMaxWidth(), library)
+                        libraryMenu()
+                    }
+                }
+                @Composable fun RowScope.Downloads() =
+                    HomeDestination("Downloads", "Download", false, Modifier.weight(1f), downloads)
+                @Composable fun RowScope.Automation() =
+                    HomeDestination("Automation", "Organise", false, Modifier.weight(1f), automation)
+                @Composable fun RowScope.Astra() {
+                    Box(Modifier.weight(1f)) {
+                        HomeDestination("Astra", "Astra", false, Modifier.fillMaxWidth(), astra)
+                        astraMenu()
+                    }
+                }
+                if (wrapped) {
+                    Row(Modifier.fillMaxWidth()) { Library(); Downloads() }
+                    Row(Modifier.fillMaxWidth()) { Automation(); Astra() }
+                } else {
+                    Row(Modifier.fillMaxWidth()) { Library(); Downloads(); Automation(); Astra() }
+                }
             }
         }
     }

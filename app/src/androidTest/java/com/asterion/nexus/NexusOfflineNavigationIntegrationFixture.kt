@@ -109,7 +109,12 @@ internal object NexusOfflineNavigationIntegrationFixture {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as NexusPremiumHomeActivity
             try {
                 surface.await("Search Library")
+                surface.await("Downloads")
+                surface.await("Automation")
+                surface.await("Astra")
+                surface.tap("Library")
                 surface.await("Home")
+                surface.awaitSection(context, "Home")
                 surface.tap("Library")
                 surface.awaitSection(context, "Library")
                 surface.back()
@@ -120,8 +125,7 @@ internal object NexusOfflineNavigationIntegrationFixture {
                 // Use the ordinary Home route, not a deep link or a direct
                 // launch of a specialist Activity. Opening the contextual menu
                 // must not add an extra section for Back to traverse.
-                surface.tap("More", scroll = true)
-                surface.tap("Astra", scroll = true)
+                surface.tap("Astra")
                 surface.awaitSection(context, "Home")
                 surface.await("Art", scroll = true)
                 surface.back()
@@ -133,8 +137,7 @@ internal object NexusOfflineNavigationIntegrationFixture {
                     "Foundry" to "3D construction",
                     "Executables" to "Choose an integrated intelligence to use or train."
                 )) {
-                    surface.tap("More", scroll = true)
-                    surface.tap("Astra", scroll = true)
+                    surface.tap("Astra")
                     surface.awaitSection(context, "Home")
                     surface.tap(choice, scroll = true)
                     surface.awaitSection(context, "Astra:$choice")

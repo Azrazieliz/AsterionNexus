@@ -66,8 +66,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private double restoredRasterFraction=-1;
     private boolean restoredSession;
     private double restoredTextFraction=-1;
-    private boolean boundaryGesture,boundaryStart,boundaryEnd;
-    private float boundaryX,boundaryY;
+    private NexusReaderPagePolicy.ChapterBoundaryGesture boundaryGesture;
+    private int boundaryGeneration=-1;
     private TextView heading,position,readerMenu,seekPage,detailRetry;
     private LinearLayout readingSeekRow;
     private SeekBar readingSeek;
@@ -426,30 +426,40 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         web.setOnTouchListener((v,event)->{
             if(readerClosed||v!=web)return false;
             int action=event.getActionMasked();
+            boolean eligible=proseContinuous()&&ready&&!renderFailed&&current>=0&&current==requestedPage&&
+                htmlGeneration==renderGeneration&&restoreGeneration<0&&event.getPointerCount()==1;
             if(action==android.view.MotionEvent.ACTION_DOWN){
-                boundaryGesture=proseContinuous()&&ready&&!renderFailed&&current==requestedPage&&
-                    htmlGeneration==renderGeneration;
-                boundaryX=event.getX();boundaryY=event.getY();
-                boolean horizontal=proseHorizontal();
-                boundaryStart=horizontal?!web.canScrollHorizontally(-1):!web.canScrollVertically(-1);
-                boundaryEnd=horizontal?!web.canScrollHorizontally(1):!web.canScrollVertically(1);
-            }else if(action==android.view.MotionEvent.ACTION_POINTER_DOWN||
-                    action==android.view.MotionEvent.ACTION_CANCEL)boundaryGesture=false;
-            else if(action==android.view.MotionEvent.ACTION_UP&&boundaryGesture){
-                boundaryGesture=false;
-                int delta=NexusReaderPagePolicy.boundaryDelta(proseHorizontal(),event.getX()-boundaryX,
-                    event.getY()-boundaryY,dp(64),boundaryStart,boundaryEnd);
-                int target=current+delta;
-                if(delta!=0&&target>=0&&target<count&&current==requestedPage){
-                    // Ordinary in-chapter scrolling stays native. Only a
-                    // deliberate outward gesture from the actual chapter edge
-                    // crosses the spine boundary, retaining exact reading state.
-                    android.view.MotionEvent cancel=android.view.MotionEvent.obtain(event);
-                    cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
-                    webGestures.onTouchEvent(cancel);web.onTouchEvent(cancel);cancel.recycle();
-                    restoreChapter=target;restoreFraction=delta<0?1:0;
-                    setReaderChrome(false);display(target);
-                    return true;
+                boundaryGesture=eligible?new NexusReaderPagePolicy.ChapterBoundaryGesture(
+                    proseHorizontal(),event.getX(),event.getY()):null;
+                boundaryGeneration=renderGeneration;
+            }
+            if(!eligible||boundaryGeneration!=renderGeneration||
+                action==android.view.MotionEvent.ACTION_POINTER_DOWN||action==android.view.MotionEvent.ACTION_CANCEL){
+                boundaryGesture=null;
+            }else if(boundaryGesture!=null&&(action==android.view.MotionEvent.ACTION_DOWN||
+                action==android.view.MotionEvent.ACTION_MOVE||action==android.view.MotionEvent.ACTION_UP)){
+                var gesture=boundaryGesture;
+                if(gesture.horizontal!=proseHorizontal())boundaryGesture=null;
+                else{
+                    // Sample the real chapter edge before WebView handles
+                    // this event. Motion used to reach it stays in the chapter.
+                    boolean atStart=gesture.horizontal?!web.canScrollHorizontally(-1):!web.canScrollVertically(-1);
+                    boolean atEnd=gesture.horizontal?!web.canScrollHorizontally(1):!web.canScrollVertically(1);
+                    gesture.observe(event.getX(),event.getY(),atStart,atEnd);
+                    if(action==android.view.MotionEvent.ACTION_UP){
+                        boundaryGesture=null;
+                        int delta=gesture.release(event.getX(),event.getY(),dp(64));
+                        int target=current+delta;
+                        if(delta!=0&&target>=0&&target<count){
+                            android.view.MotionEvent cancel=android.view.MotionEvent.obtain(event);
+                            cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                            try{webGestures.onTouchEvent(cancel);web.onTouchEvent(cancel);}
+                            finally{cancel.recycle();}
+                            restoreChapter=target;restoreFraction=delta<0?1:0;
+                            setReaderChrome(false);display(target);
+                            return true;
+                        }
+                    }
                 }
             }
             webGestures.onTouchEvent(event);return false;

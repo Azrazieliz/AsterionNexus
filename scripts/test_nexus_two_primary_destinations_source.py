@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Both mounted primary surfaces show only Home and TeraBox Library."""
+"""Four workspace destinations; only the separate Library submenu has two entries."""
 import re
 from pathlib import Path
 
@@ -7,21 +7,25 @@ root = Path(__file__).resolve().parents[1]
 src = root / "app/src/main/java/com/asterion/nexus"
 home = (src / "NexusHomeStart.kt").read_text()
 dock = home.split("internal fun NexusHomeDock(", 1)[1].split("private fun HomeDestination(", 1)[0]
-assert re.findall(r'HomeDestination\("([^"]+)"', dock) == ["Home","Library"]
+assert re.findall(r'HomeDestination\("([^"]+)"', dock) == ["Library","Downloads","Automation","Astra"]
 
 shell = (src / "NexusPremiumHomeActivity.kt").read_text()
 mount = shell.split("if(compactHome)NexusHomeDock(", 1)[1].split("if(fixedLibraryChrome", 1)[0]
-assert 'select("Library","Folders",resume=true)' in mount
-assert all(name not in mount for name in ('organising=', 'downloads=', 'astra=', 'libraryMenu='))
+assert 'library={toggleSections("Library")}' in mount and 'libraryMenu={SectionMenu("Library")}' in mount
+assert 'select("Downloading","Transfers")' in mount and 'select("Organising","Activity")' in mount
+assert 'astra={toggleSections("Astra")}' in mount and 'astraMenu={SectionMenu("Astra")}' in mount
 nav = shell.split("@Composable fun DestinationNavigation(){", 1)[1].split(
     "CompositionLocalProvider(LocalNexusChromeVisible", 1
 )[0]
-assert re.findall(r'NexusActionMark\("(Home|Folder)"', nav) == ["Home","Folder"]
-assert 'select("Library","Home")' in nav and 'select("Library","Folders",resume=true)' in nav
-assert 'SectionMenu(destination)' in nav and 'Open "+destination.lowercase()+" sections' in nav
-assert 'listOf("Library" to "Folder","Organising"' not in nav
-assert 'if(destination!="Library")Box{' in nav
-assert 'selected=atHome' in nav and 'selected=atLibrary' in nav
+assert re.findall(r'"(Library|Downloading|Organising|Astra)" to "(?:Folder|Download|Organise|Astra)"', nav) == [
+    "Library","Downloading","Organising","Astra"
+]
+assert 'if(active||target=="Astra")toggleSections(target)' in nav
+assert 'SectionMenu(target)' in nav and '},resume=true)' in nav
+assert 'showMore&&sectionMenuTarget.ifEmpty{destination}==target' in shell
+choices = (src / "NexusLibraryNavigationMenu.kt").read_text()
+assert 'listOf("Home","Folders")' in choices.replace(" ", "")
+assert 'if(target=="Library")NexusLibraryNavigationMenu.choices else contexts.getValue(target)' in shell
 
 more = shell.split("if(compact&&toolGroup.isEmpty())", 1)[1].split("else when(toolGroup)", 1)[0]
 assert 'Text("Downloads")},onClick={done{select("Downloading","Transfers")}}' in more
@@ -54,4 +58,4 @@ frames = (src / "NexusNavigationFrame.kt").read_text()
 assert 'private val libraryBrowsers=setOf("Library","CoreGallery")' in frames
 assert 'frame.cloud&&frame.section in libraryBrowsers' in frames
 assert 'firstOrNull(::isLibraryBrowser)' in frames
-print("Mounted Home and Library controls keep tools contextual and resume only TeraBox scope")
+print("Four workspaces and separate Library/Astra menus use the scoped native routes")

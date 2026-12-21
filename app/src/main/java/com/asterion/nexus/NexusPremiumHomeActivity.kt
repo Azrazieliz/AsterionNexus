@@ -911,6 +911,9 @@ private fun NexusHome(
     var showMore by sectionsOpen
     var showTools by viewOptionsOpen
     var toolGroup by viewOptionsPage
+    var sectionMenuTarget by key(section,cloudAccountScope,category){
+        rememberSaveable{mutableStateOf("")}
+    }
     var chromeVisible by remember{mutableStateOf(true)}
     var afterMovement by remember{mutableStateOf(false)}
     // Only the idle timer observes these. Starting a press must not force a
@@ -1004,6 +1007,18 @@ private fun NexusHome(
     val fixedLibraryChrome=cloudContent
     val immersiveChrome=!compactHome&&!fixedLibraryChrome
     val destination=NexusNavigationFrame.destination(section)
+    fun workspaceLabel(target:String)=when(target){
+        "Organising"->"Automation"
+        "Downloading"->"Downloads"
+        else->target
+    }
+    fun openSections(target:String){
+        showTools=false;toolGroup="";sectionMenuTarget=target;showMore=true
+    }
+    fun toggleSections(target:String){
+        if(showMore&&sectionMenuTarget.ifEmpty{destination}==target)showMore=false
+        else openSections(target)
+    }
     val hasSearchAction=destination=="Library"&&section!="Library:Search"||destination=="Downloading"&&section!="Search"
     val context=NexusNavigationFrame.visibleChoice(section)
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
@@ -1061,7 +1076,7 @@ private fun NexusHome(
             searchSession->closeFolderSearch()
             else->if(!onReturn()){
                 if(compactHome){if(!activity.moveTaskToBack(false))activity.finish()}
-                else{requestChrome();showMore=true}
+                else{requestChrome();openSections(destination)}
             }
         }
     }
@@ -1070,10 +1085,11 @@ private fun NexusHome(
         if(navigationKey>0){
             revealFolderActions();toolGroup=""
             if(compactHome){showMore=false;showTools=!showTools}
-            else{showTools=false;showMore=!showMore}
+            else toggleSections(destination)
         }
     }
     val searchOpen by rememberUpdatedState(showSearch)
+    val popupOpen by rememberUpdatedState(showMore||showTools)
     val immersiveWorkspace by rememberUpdatedState(immersiveChrome)
     val scrollObserver=remember{
         object:NestedScrollConnection{
@@ -1081,7 +1097,7 @@ private fun NexusHome(
                 // Only actual content movement can hide the chrome. A
                 // rejected edge drag, zoom or programmatic restore must not
                 // consume the gesture or hide the navigation unexpectedly.
-                if(immersiveWorkspace&&!searchOpen&&!showMore&&!showTools&&chromeVisible&&
+                if(immersiveWorkspace&&!searchOpen&&!popupOpen&&chromeVisible&&
                     (kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
                     source==NestedScrollSource.UserInput){
                     // Keep the same hit targets mounted until the entire
@@ -1272,7 +1288,8 @@ private fun NexusHome(
         }
     }
     @Composable fun SectionMenu(target:String){
-        NexusAnchoredMenu(expanded=showMore,onDismissRequest={showMore=false},title="$target sections"){
+        val expanded=showMore&&sectionMenuTarget.ifEmpty{destination}==target
+        NexusAnchoredMenu(expanded=expanded,onDismissRequest={showMore=false},title="${workspaceLabel(target)} sections"){
             val menuChoices=if(target=="Library")NexusLibraryNavigationMenu.choices else contexts.getValue(target)
             menuChoices.forEach{choice->
                 val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
@@ -1286,29 +1303,37 @@ private fun NexusHome(
         }
     }
     @Composable fun DestinationNavigation(){
-        val atHome=compactHome||section==NEXUS_HOME_SHELVES
-        val atLibrary=NexusNavigationFrame.libraryChoice(section)=="Folders"
         fun closeMenus(){showMore=false;showTools=false;toolGroup=""}
         NexusFloatingPill{
-            IconButton(onClick={closeMenus();select("Library","Home")},
-                modifier=Modifier.size(48.dp).semantics{selected=atHome}){
-                NexusActionMark("Home",if(atHome)NexusVisual.accent else NexusVisual.muted,23,"Home")
-            }
-            Box{
-                IconButton(onClick={closeMenus();select("Library","Folders",resume=true)},
-                    modifier=Modifier.size(48.dp).semantics{selected=atLibrary}){
-                    NexusActionMark("Folder",if(atLibrary)NexusVisual.accent else NexusVisual.muted,23,"Library")
+            Row(Modifier.horizontalScroll(rememberScrollState())){
+                listOf("Library" to "Folder","Downloading" to "Download",
+                    "Organising" to "Organise","Astra" to "Astra").forEach{(target,mark)->
+                    val active=target==destination
+                    Box{
+                        IconButton(onClick={
+                            // Astra is a direct tool menu even outside its workspace.
+                            if(active||target=="Astra")toggleSections(target)
+                            else{
+                                closeMenus()
+                                select(target,when(target){
+                                    "Library"->"Folders"
+                                    "Organising"->organisingContext
+                                    else->downloadingContext
+                                },resume=true)
+                            }
+                        },modifier=Modifier.size(48.dp).semantics{
+                            selected=active
+                            stateDescription=when{
+                                active->"Selected · open sections"
+                                target=="Astra"->"Open tools"
+                                else->"Switch workspace"
+                            }
+                        }){
+                            NexusActionMark(mark,if(active)NexusVisual.accent else NexusVisual.muted,23,workspaceLabel(target))
+                        }
+                        SectionMenu(target)
+                    }
                 }
-                // Root Back and the existing accessibility action can open
-                // the Library menu without adding a third primary control.
-                if(destination=="Library")SectionMenu("Library")
-            }
-            // Tool sections are contextual, not another destination.
-            if(destination!="Library")Box{
-                NexusFloatingAction("Menu","Open "+destination.lowercase()+" sections"){
-                    showTools=false;toolGroup="";showMore=!showMore
-                }
-                SectionMenu(destination)
             }
         }
     }
@@ -1379,10 +1404,10 @@ private fun NexusHome(
         }
         .semantics{customActions=buildList{
             if(!compactHome)add(CustomAccessibilityAction("Open navigation"){
-                revealFolderActions();showTools=false;toolGroup="";showMore=true;true
+                revealFolderActions();openSections(destination);true
             })
             if(destination!="Astra"&&!showSearch)add(CustomAccessibilityAction("Open Astra"){
-                revealFolderActions();showMore=false;toolGroup="astra";showTools=true;true
+                revealFolderActions();openSections("Astra");true
             })
             if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
                 revealFolderActions();showMore=false;toolGroup="";showTools=true;true
@@ -1690,8 +1715,11 @@ private fun NexusHome(
             }
             }
             if(compactHome)NexusHomeDock(
-                home={showMore=false;showTools=false;toolGroup=""},
-                library={showMore=false;showTools=false;toolGroup="";select("Library","Folders",resume=true)})
+                library={toggleSections("Library")},
+                downloads={showMore=false;showTools=false;toolGroup="";select("Downloading","Transfers")},
+                automation={showMore=false;showTools=false;toolGroup="";select("Organising","Activity")},
+                astra={toggleSections("Astra")},
+                libraryMenu={SectionMenu("Library")},astraMenu={SectionMenu("Astra")})
             if(fixedLibraryChrome&&!showSearch){
                 if(stackedChrome){
                     Column(Modifier.fillMaxWidth().padding(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){

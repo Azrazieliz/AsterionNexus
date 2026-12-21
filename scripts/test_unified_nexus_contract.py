@@ -36,12 +36,13 @@ def check():
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     # Inspect mounted primary navigation and the separate contextual menu.
     nav=shell.split("@Composable fun DestinationNavigation(){",1)[1].split("CompositionLocalProvider(LocalNexusChromeVisible",1)[0]
-    assert 'select("Library","Home")' in nav and 'select("Library","Folders",resume=true)' in nav
-    assert nav.count('IconButton(') == 2, "Only Home and Library are primary destinations"
     home_dock = (APP/"java/com/asterion/nexus/NexusHomeStart.kt").read_text(encoding="utf-8").split('internal fun NexusHomeDock(',1)[1].split('private fun HomeDestination(',1)[0]
-    assert 'if(compactHome)NexusHomeDock(' in shell and re.findall(r'HomeDestination\("([^"]+)"', home_dock) == ['Home','Library']
-    assert 'if(destination!="Library")Box{' in nav and 'SectionMenu(destination)' in nav
-    assert 'listOf("Library" to "Folder","Organising"' not in nav
+    assert 'if(compactHome)NexusHomeDock(' in shell and re.findall(r'HomeDestination\("([^"]+)"', home_dock) == [
+        'Library','Downloads','Automation','Astra']
+    assert re.findall(r'"(Library|Downloading|Organising|Astra)" to "(?:Folder|Download|Organise|Astra)"', nav) == [
+        'Library','Downloading','Organising','Astra']
+    assert 'if(active||target=="Astra")toggleSections(target)' in nav and 'SectionMenu(target)' in nav
+    assert '},resume=true)' in nav
     assert 'AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible' in shell
     assert 'if(released&&hideAfterContact&&!showMore&&!showTools)' in shell
     assert 'LaunchedEffect(scrollEpoch)' not in shell
@@ -72,7 +73,8 @@ def check():
     assert 'val automatic=selectForDownloads||offerAutomatic&&enable' in dialog
     assert 'navGlyph' not in shell
     sections = shell.split('@Composable fun SectionMenu(target:String)', 1)[1].split('@Composable fun DestinationNavigation()', 1)[0]
-    assert 'NexusAnchoredMenu(expanded=showMore,onDismissRequest={showMore=false},title="$target sections")' in sections
+    assert "val expanded=showMore&&sectionMenuTarget.ifEmpty{destination}==target" in sections
+    assert 'NexusAnchoredMenu(expanded=expanded,onDismissRequest={showMore=false},title="${workspaceLabel(target)} sections")' in sections
     assert 'onClick={showMore=false;select(target,choice' in sections
     assert 'NexusLibraryNavigationMenu.choices' in sections and 'FilterChip(selected=context==choice' not in shell
     popup = (APP/"java/com/asterion/nexus/NexusAnchoredMenu.kt").read_text(encoding="utf-8").split('internal fun NexusAnchoredMenu(', 1)[1]
@@ -297,8 +299,8 @@ def check():
     assert "NexusVisual.silver" in workspace and "NexusVisual.silver" in shell
     assert 'NexusUnifiedTransfers(' in workspace, "Native transfer queue must remain in the single workspace"
     assert 'if(initial>=wide)' in adaptive and 'Row(first,first+1,initial)' in adaptive and 'width((height*proportions[i])' in adaptive, "Wide media must receive an adaptive full-width row"
-    # Each workspace is directly selectable; only the active one opens its context menu.
-    for destination in ("Library","Organising","Downloading"):
+    # Workspaces are directly selectable; Astra opens its tools without an intervening route.
+    for destination in ("Library","Organising","Downloading","Astra"):
         assert f'"{destination}" to listOf(' in shell, "Primary navigation must expose every destination"
     menu=shell.split('@Composable fun SectionMenu(target:String){',1)[1].split('@Composable fun DestinationNavigation()',1)[0]
     assert 'onClick={showMore=false;select(target,choice,resume=target=="Library"&&choice=="Folders")}' in menu
