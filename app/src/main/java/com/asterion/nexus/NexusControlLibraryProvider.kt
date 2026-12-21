@@ -30,6 +30,10 @@ internal object NexusControlCaller {
     const val PACKAGE = "com.asterion.control"
     private const val CERTIFICATE = "9bc439712a0a460cc4703ebf254aaaf9bf3cc6e67b0ced6fc12162ed3ca3b9ad"
 
+    fun coreApprovalAvailable(c: Context): Boolean = runCatching {
+        check(c, c.packageManager.getPackageUid(PACKAGE, 0)) == NexusControlGrants.OWNER
+    }.getOrDefault(false)
+
     fun check(c: Context, uid: Int): ControlPrincipal {
         if (uid == Process.myUid() ||
             c.packageManager.getPackagesForUid(uid)?.toList() != listOf(PACKAGE))
@@ -86,6 +90,37 @@ class NexusControlLibraryProvider : ContentProvider() {
         val identity = Binder.clearCallingIdentity()
         try { return action() } finally { Binder.restoreCallingIdentity(identity) }
     }
+    /** Exact authenticated peer, no library token, no file descriptor,
+     * no ability to select, run or withdraw a model on behalf of the owner. */
+    private fun coreApproval(method: String, arg: String?, extras: Bundle?, uid: Int, who: ControlPrincipal): Bundle {
+        if (arg != null || who != NexusControlGrants.OWNER) return failure("OUT_OF_SCOPE")
+        return try {
+            val result = when (method) {
+                NexusCoreApproval.REQUEST -> {
+                    if (extras != null && !extras.isEmpty) return failure("INVALID_REQUEST")
+                    val request = asNexus { NexusCoreAnalysisSelection.controlRequest(app()) }
+                        ?: return failure("NOT_APPROVED")
+                    if (NexusControlCaller.check(app(), uid) != who) return failure("CALLER_DENIED")
+                    request.encode().toString()
+                }
+                NexusCoreApproval.APPROVE -> {
+                    if (extras?.keySet() != setOf("receipt_json")) return failure("INVALID_REQUEST")
+                    val body = extras.getString("receipt_json") ?: return failure("INVALID_REQUEST")
+                    if (body.toByteArray(Charsets.UTF_8).size !in 1..8192) return failure("INVALID_REQUEST")
+                    val receipt = NexusCoreApproval.Receipt.parse(NexusBaselineDocuments.parse(body))
+                    if (NexusControlCaller.check(app(), uid) != who) return failure("CALLER_DENIED")
+                    if (!asNexus { NexusCoreAnalysisSelection.returnControlReceipt(app(), who, receipt) })
+                        return failure("OUT_OF_SCOPE")
+                    receipt.encode().toString()
+                }
+                else -> return failure("UNSUPPORTED")
+            }
+            Bundle().apply { putBoolean("ok", true); putString("result_json", result) }
+        } catch (_: Exception) {
+            failure("INVALID_REQUEST")
+        }
+    }
+
     private fun requireAuthority(uri: Uri) {
         if (uri.scheme != "content" || uri.authority != app().packageName + ".control-library" ||
             uri.query != null || uri.fragment != null) throw FileNotFoundException("OUT_OF_SCOPE")
@@ -95,6 +130,8 @@ class NexusControlLibraryProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val uid = Binder.getCallingUid()
         val who = NexusControlCaller.check(app(), uid)
+        if (method == NexusCoreApproval.REQUEST || method == NexusCoreApproval.APPROVE)
+            return coreApproval(method, arg, extras, uid, who)
         val required = when (method) {
             LIST, CLOSE -> setOf(SCOPE)
             CREATE -> setOf(SCOPE, "request_json", "source")

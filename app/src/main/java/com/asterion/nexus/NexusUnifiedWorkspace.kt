@@ -225,6 +225,7 @@ fun NexusWorkspace(
         "Review","Review:files"->NexusCombinedReview(onCoreRoute,section=="Review:files")
         "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
             Column {
+                NexusAnalysisChoiceAction()
                 NexusAnalysisRecoveryAction()
                 NexusProcessingActivity(onCoreRoute)
             }

@@ -3,6 +3,9 @@ package com.asterion.nexus
 import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
+import android.os.SystemClock
+import android.provider.Settings
+import java.security.SecureRandom
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.CoreOwnerArtworkAnalysis
 import org.json.JSONObject
@@ -18,9 +21,12 @@ internal object NexusCoreAnalysisSelection {
     private const val PREFS = "nexus-owner-core-analysis-v1"
     private const val SELECTED = "selected"
     private const val AUTHORITY = "authority"
+    private const val REQUEST = "control-request"
+    private const val RECEIPT = "control-receipt"
+    private val lock = Any()
+    private val entropy = SecureRandom()
     private const val MAX_GRANT = 192L * 1024
     private val p = NexusCorpusProtocol
-    private val protocol = NexusCoreAnalysisContract
 
     data class Ref(val edition: String, val authority: Long) {
         init { require(p.sha.matches(edition) && authority > 0) }
@@ -33,16 +39,27 @@ internal object NexusCoreAnalysisSelection {
 
     private data class Opened(val ref: Ref, val grant: NexusCoreAnalysisContract.Grant, val file: File)
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private fun directory(c: Context): File = File(c.noBackupFilesDir, "nexus-core-analysis").absoluteFile.also {
+    private fun directory(c: Context): File = File(c.noBackupFilesDir.canonicalFile, "nexus-core-analysis").absoluteFile.also {
         require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
     }
     private fun target(dir: File, sha: String): File {
         require(p.sha.matches(sha))
         return File(dir, sha + ".asterion").also { require(it.canonicalFile == it) }
     }
+    @Volatile private var host: NexusCoreApproval.Receiver? = null
+    // An APK update ends this process. Use the actual currently installed
+    // signer, not a document's receiver claim or a hard-coded app variant.
+    private fun receiver(c: Context): NexusCoreApproval.Receiver =
+        host?.takeIf { it.pkg == c.packageName } ?: NexusPartnerBridge.embeddedOwner(c).let {
+            NexusCoreApproval.Receiver(it.pkg,it.signer).also { signer -> host = signer }
+        }
+
     private fun parse(c: Context, raw: String, authority: Long): Pair<Ref, NexusCoreAnalysisContract.Grant> {
         val fields = NexusBaselineDocuments.parse(raw)
-        require(fields.keys().asSequence().toSet() == setOf("edition", "grant", "grantSha", "reviewerSpkiSha"))
+        require(fields.keys().asSequence().toSet() ==
+            setOf("edition", "grant", "grantSha", "reviewerSpkiSha", "receiverApkSigner", "approvalIssuer"))
+        require(fields.get("receiverApkSigner") == receiver(c).signer &&
+            fields.get("approvalIssuer") == NexusControlGrants.OWNER.signerSha256)
         val grant = NexusCoreAnalysisContract.Grant.reopen(fields.getString("grant"),
             NexusCoreAnalysisContract.Approval(fields.getString("grantSha"), fields.getString("reviewerSpkiSha"),
                 c.packageName))
@@ -103,52 +120,143 @@ internal object NexusCoreAnalysisSelection {
         if (!values.containsKey(SELECTED)) return State.Unselected
         val authority = values[AUTHORITY] as? Long ?: return State.Held(null)
         val row = values[SELECTED] as? String ?: return State.Held(null)
-        val accepted = runCatching { opened(c,row,authority).ref }.getOrNull()
-        return if (accepted == null) State.Held(null) else State.Selected(accepted)
+        val ref = runCatching { verifiedConfig(c,row,authority).first }.getOrNull() ?: return State.Held(null)
+        return if (runCatching { opened(c,row,authority) }.getOrNull() == null) State.Held(ref) else State.Selected(ref)
     }
 
-    /** The caller's separate owner receipt anchors the grant bytes and the
-     * reviewer independently of the selected package. Staging and native
-     * signature checks take place before the saved generation/authority CAS. */
-    fun select(c: Context, packageUri: Uri, grantUri: Uri,
-               approval: NexusCoreAnalysisContract.Approval, expectedGeneration: Long,
-               expectedAuthority: Long, signal: CancellationSignal): Ref? {
-        require(approval.receiver == c.packageName)
+    data class LocalChoice(val state: State, val generation: Long, val authority: Long, val canWithdraw: Boolean)
+    data class Screen(val choice: LocalChoice, val enrolled: Boolean,
+                      val request: NexusCoreApproval.Request?, val receipt: NexusCoreApproval.Receipt?)
+    private fun authority(values: Map<String, *>): Long? =
+        if (values.containsKey(AUTHORITY)) (values[AUTHORITY] as? Long)?.takeIf { it >= 0 }
+        else if (!values.containsKey(SELECTED)) 0L else null
+    @Volatile private var bootAtProcessStart: Long? = null
+    private fun boot(c: Context): Long = bootAtProcessStart ?: Settings.Global
+        .getInt(c.contentResolver, Settings.Global.BOOT_COUNT, -1).toLong()
+        .also { if (it >= 0) bootAtProcessStart = it }
+    private fun request(values: Map<String, *>) = (values[REQUEST] as? String)?.let {
+        NexusCoreApproval.Request.parse(NexusBaselineDocuments.parse(it))
+    }
+    private fun receipt(values: Map<String, *>) = (values[RECEIPT] as? String)?.let {
+        NexusCoreApproval.Receipt.parse(NexusBaselineDocuments.parse(it))
+    }
+    private fun recheck(c: Context, values: Map<String, *>, generation: Long, r: NexusCoreApproval.Request): Boolean =
+        r.current(receiver(c), authority(values) ?: -1, generation, boot(c), SystemClock.elapsedRealtime())
+
+    fun screen(c: Context): Screen {
+        val generation = StandaloneRuntime.automationGeneration()
+        val values = simpleState(c)
+        val current = runCatching { request(values)?.takeIf { recheck(c, values, generation, it) } }.getOrNull()
+        val arrived = runCatching { receipt(values)?.takeIf { it.request == current } }.getOrNull()
+        val epoch = authority(values)
+        return Screen(LocalChoice(state(c),generation,epoch ?: -1,values.containsKey(SELECTED) && epoch != null),
+            NexusControlCaller.coreApprovalAvailable(c) && boot(c) >= 0, current, arrived)
+    }
+
+    /** Local foreground only. Starting a review never changes an active pass. */
+    fun requestControlApproval(c: Context, expected: LocalChoice): Boolean {
+        require(NexusControlCaller.coreApprovalAvailable(c)) { "The authorized Asterion Control app is required." }
+        val host = receiver(c)
+        val bootCount = boot(c)
+        require(bootCount >= 0)
+        var accepted = false
+        StandaloneRuntime.finishAutomationControl(expected.generation) {
+            synchronized(lock) {
+                val values = simpleState(c)
+                if (authority(values) != expected.authority) return@synchronized
+                val existing = runCatching { request(values) }.getOrNull()
+                val now = SystemClock.elapsedRealtime()
+                if (existing == null || !existing.current(host, expected.authority, expected.generation, bootCount, now)) {
+                    val next = NexusCoreApproval.Request(p.hex(ByteArray(32).also(entropy::nextBytes)),
+                        host, expected.generation, expected.authority, bootCount, now)
+                    check(prefs(c).edit().putString(REQUEST, next.encode().toString()).remove(RECEIPT).commit())
+                }
+                accepted = true
+            }
+        }
+        return accepted
+    }
+
+    /** Local exact-request cancellation also works after the approval expires. */
+    fun cancelRequest(c: Context, expected: NexusCoreApproval.Request): Boolean = synchronized(lock) {
+        if (request(simpleState(c)) != expected) false
+        else prefs(c).edit().remove(REQUEST).remove(RECEIPT).commit()
+    }
+
+    fun controlRequest(c: Context): NexusCoreApproval.Request? {
+        val values = simpleState(c)
+        val r = request(values) ?: return null
+        return r.takeIf { recheck(c, values, StandaloneRuntime.automationGeneration(), it) }
+    }
+
+    /** Called only by the authenticated Control Binder method. The receipt is
+     * independent of both SAF picks and cannot change the active selection. */
+    fun returnControlReceipt(c: Context, caller: ControlPrincipal, supplied: NexusCoreApproval.Receipt): Boolean {
+        if (caller != NexusControlGrants.OWNER || request(simpleState(c)) != supplied.request) return false
+        var accepted = false
+        val expected = supplied.request
+        val host = receiver(c)
+        val currentBoot = boot(c)
+        StandaloneRuntime.finishAutomationControl(expected.generation) {
+            synchronized(lock) {
+                val values = simpleState(c)
+                if (request(values) != expected || !expected.current(host, authority(values) ?: -1,
+                        expected.generation, currentBoot, SystemClock.elapsedRealtime())) return@synchronized
+                val old = receipt(values)
+                if (old != null && old != supplied) return@synchronized // no edition swap after review
+                accepted = old == supplied || prefs(c).edit().putString(RECEIPT, supplied.encode().toString()).commit()
+            }
+        }
+        return accepted
+    }
+
+    /** Stage only after the independent receipt is live. Consume it atomically
+     * with the owner choice and keep a same-grant cache refresh on the same pass. */
+    fun select(c: Context, packageUri: Uri, grantUri: Uri, approvalReceipt: NexusCoreApproval.Receipt,
+               signal: CancellationSignal): Ref? {
+        val expected = approvalReceipt.request
+        val approval = approvalReceipt.approval()
+        val host = receiver(c)
+        val currentBoot = boot(c)
+        fun current(values: Map<String, *>, generation: Long): Boolean =
+            request(values) == expected && receipt(values) == approvalReceipt &&
+                expected.current(host, authority(values) ?: -1, generation, currentBoot, SystemClock.elapsedRealtime())
+        fun checkCurrent() {
+            signal.throwIfCanceled()
+            check(current(simpleState(c), StandaloneRuntime.automationGeneration())) {
+                "Core or the independent approval changed. Request a new review."
+            }
+        }
+        checkCurrent()
         require(!NexusNativeOutputGrant.overlaps(NexusNativeOutputGrant.identity(c, packageUri),
             NexusNativeOutputGrant.identity(c, grantUri))) { "Select the Analysis file and its separate approved grant." }
         val raw = NexusBaselineDocuments.read(c, grantUri, signal, MAX_GRANT)
         val grant = NexusCoreAnalysisContract.Grant.reopen(raw, approval)
-        fun checkCurrent() {
-            signal.throwIfCanceled()
-            require(StandaloneRuntime.automationGeneration() == expectedGeneration &&
-                ((simpleState(c)[AUTHORITY] as? Long) ?: 0L) == expectedAuthority) {
-                "Core selection changed while the approved document was open."
-            }
-        }
         checkCurrent()
-        val dir = directory(c)
-        val file = target(dir, grant.pin.packageSha)
-        NexusBaselineDocuments.stage(c, packageUri, dir, grant.pin.packageBytes, signal) { pending, digest, bytes ->
-            checkCurrent()
-            require(digest == grant.pin.packageSha && bytes == grant.pin.packageBytes)
-            NexusCoreAnalysisNative.verify(c, pending, grant, signal, ::checkCurrent)
-            file
-        }
-        // A prior retained file may have matched only the path test in
-        // stage(); reopen the retained file before committing selection.
-        NexusCoreAnalysisNative.verify(c, file, grant, signal, ::checkCurrent)
+        val dest = target(directory(c), grant.pin.packageSha)
         val stored = JSONObject().put("edition", grant.pin.identity).put("grant", raw)
-            .put("grantSha", approval.grantSha).put("reviewerSpkiSha", approval.reviewerSpkiSha).toString()
+            .put("grantSha", approval.grantSha).put("reviewerSpkiSha", approval.reviewerSpkiSha)
+            .put("receiverApkSigner", expected.receiver.signer)
+            .put("approvalIssuer", NexusControlGrants.OWNER.signerSha256).toString()
         var selection: Ref? = null
-        StandaloneRuntime.finishAutomationControl(expectedGeneration) {
-            signal.throwIfCanceled()
-            val observed = simpleState(c)
-            if (((observed[AUTHORITY] as? Long) ?: 0L) != expectedAuthority) return@finishAutomationControl
-            val epoch = if (observed[SELECTED] == stored) expectedAuthority else Math.addExact(expectedAuthority, 1)
-            if (observed[SELECTED] != stored)
-                check(prefs(c).edit().putString(SELECTED,stored).putLong(AUTHORITY,epoch).commit())
-            selection = Ref(grant.pin.identity, epoch)
-        }
+        NexusApprovedAnalysisCache.restore(dest, grant.pin.packageSha, grant.pin.packageBytes,
+            read = { consume -> NexusBaselineDocuments.reading(c, packageUri, signal, consume) },
+            current = ::checkCurrent,
+            verify = { pending -> NexusCoreAnalysisNative.verify(c, pending, grant, signal, ::checkCurrent) },
+            publish = { swap -> StandaloneRuntime.finishAutomationControl(expected.generation) {
+                synchronized(lock) {
+                    signal.throwIfCanceled()
+                    val values = simpleState(c)
+                    check(current(values, expected.generation)) { "Core or the independent approval changed." }
+                    val epoch = if (values[SELECTED] == stored) expected.authority else Math.addExact(expected.authority, 1)
+                    val chosen = Ref(grant.pin.identity, epoch)
+                    swap() // already native-verified exact bytes; no provider I/O under the fence
+                    val edit = prefs(c).edit().remove(REQUEST).remove(RECEIPT)
+                    if (values[SELECTED] != stored) edit.putString(SELECTED, stored).putLong(AUTHORITY, epoch)
+                    check(edit.commit()) { "Could not save your Core Analysis selection." }
+                    selection = chosen
+                }
+            } })
         if (selection != null) StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()
         return selection
     }
@@ -192,16 +300,19 @@ internal object NexusCoreAnalysisSelection {
         StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()
     }
 
-    fun withdraw(c: Context, expected: Ref, expectedGeneration: Long): Boolean {
+    /** Unreadable/legacy approvals can also be explicitly removed. The saved
+     * epoch is the choice identity and changes on every real mutation. */
+    fun withdraw(c: Context, expected: LocalChoice): Boolean {
+        if (!expected.canWithdraw) return false
         var changed = false
-        StandaloneRuntime.finishAutomationControl(expectedGeneration) {
-            val values = simpleState(c)
-            if (values[AUTHORITY] != expected.authority) return@finishAutomationControl
-            val selected = values[SELECTED] as? String ?: return@finishAutomationControl
-            if (runCatching { parse(c, selected, expected.authority).first }.getOrNull() != expected)
-                return@finishAutomationControl
-            check(prefs(c).edit().remove(SELECTED).putLong(AUTHORITY,Math.addExact(expected.authority,1)).commit())
-            changed = true
+        StandaloneRuntime.finishAutomationControl(expected.generation) {
+            synchronized(lock) {
+                val values = simpleState(c)
+                if (authority(values) != expected.authority || !values.containsKey(SELECTED)) return@synchronized
+                check(prefs(c).edit().remove(SELECTED).remove(REQUEST).remove(RECEIPT)
+                    .putLong(AUTHORITY,Math.addExact(expected.authority,1)).commit())
+                changed = true
+            }
         }
         if (changed) StandaloneRuntime.ownerArtworkAnalysisChoiceChanged()
         return changed
