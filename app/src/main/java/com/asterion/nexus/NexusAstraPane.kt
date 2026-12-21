@@ -107,8 +107,11 @@ internal object NexusAstraProfiles {
     if(newKnowledge)NexusKnowledgeChoices(activity,projectId){newKnowledge=false}
     var chooseProject by remember{mutableStateOf(false)}
     var projectFilter by remember{mutableStateOf("")}
-    var showProjectFiles by remember{mutableStateOf(false)}
-    var projectFileQuery by remember(projectId){mutableStateOf("")}
+    var showProjectFiles by key(workspace){rememberSaveable{mutableStateOf(false)}}
+    val projectQuerySaver=remember{androidx.compose.runtime.saveable.Saver<String,String>(
+        save={value->value.takeIf{NexusNavigationFrame.validQuery(it)}},restore={it}
+    )}
+    var projectFileQuery by key(workspace){rememberSaveable(stateSaver=projectQuerySaver){mutableStateOf("")}}
     var retainedProjectFiles by remember(projectId){mutableStateOf<List<NexusAstraRecents.Entry>>(emptyList())}
     var creatingProject by remember{mutableStateOf(false)}
     var projectName by rememberSaveable{mutableStateOf("")}
@@ -494,6 +497,11 @@ internal object NexusAstraProfiles {
         controller=surface
         onDispose{surface.saveState(retainedState);surface.close();if(controller===surface)controller=null}
     }
-    AndroidView(factory={surface.create(retainedState);surface.content},modifier=modifier)
+    AndroidView(factory={
+        // rememberSaveable may restore a same-URI Bundle from an older visit.
+        // An explicitly selected project revision wins over that navigation cache.
+        expectedRevision?.let{retainedState.putString("nexus.inspectedRevision",it)}
+        surface.create(retainedState);surface.content
+    },modifier=modifier)
     BackHandler{close()}
 }
