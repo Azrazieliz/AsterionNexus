@@ -74,8 +74,13 @@ internal object NexusAstraProfiles {
     // restore a different project's file over an explicitly chosen recent.
     // A cached URI is not proof that the permanent producer is still current.
     // Mount it only after the native edition has been checked at this entry.
-    var selectedUri by remember(workspace){mutableStateOf(if(integrated)"" else prefs.getString("file:$workspace","").orEmpty())}
-    var selectedRevision by remember(workspace){mutableStateOf(if(integrated)null else prefs.getString("revision:$workspace",null))}
+    // An explicitly reopened revision is distinct from the ordinary
+    // operational edition. Restore the exact file instead of looking up latest.
+    var exactSelection by remember(workspace){mutableStateOf(prefs.getBoolean("exact:$workspace",false))}
+    var selectedUri by remember(workspace){mutableStateOf(
+        if(integrated&&!exactSelection)"" else prefs.getString("file:$workspace","").orEmpty())}
+    var selectedRevision by remember(workspace){mutableStateOf(
+        if(integrated&&!exactSelection)null else prefs.getString("revision:$workspace",null))}
     var selectionVersion by remember(workspace){mutableIntStateOf(0)}
     var pendingWorkspace by rememberSaveable{mutableStateOf<String?>(null)}
     LaunchedEffect(specialist){
@@ -85,7 +90,8 @@ internal object NexusAstraProfiles {
                 val nextMode=checkNotNull(restored)
                 val nextProject=prefs.getString("restoreProject","").orEmpty()
                 val nextWorkspace=NexusAstraRecents.workspaceKey(specialist,nextMode,nextProject)
-                if(nextWorkspace==workspace&&!integrated){
+                if(nextWorkspace==workspace){
+                    exactSelection=prefs.getBoolean("exact:$nextWorkspace",false)
                     selectedUri=prefs.getString("file:$nextWorkspace","").orEmpty()
                     selectedRevision=prefs.getString("revision:$nextWorkspace",null);selectionVersion++
                 }
@@ -129,15 +135,22 @@ internal object NexusAstraProfiles {
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
     }
-    fun useIntelligence(selected:NexusIntegratedExecutables.Revision){
+    fun clearSelection(){
+        prefs.edit().remove("file:$workspace").remove("revision:$workspace").remove("exact:$workspace").apply()
+        exactSelection=false;selectedUri="";selectedRevision=null
+    }
+    fun useIntelligence(selected:NexusIntegratedExecutables.Revision,explicit:Boolean=false){
         val uri=NexusPrivateReviewSource.uri(activity,selected.binding).toString()
-        if(selectedUri!=uri){
+        if(selectedUri!=uri||selectedRevision!=selected.binding.revision||exactSelection!=explicit){
+            exactSelection=explicit
             selectedUri=uri;selectedRevision=selected.binding.revision;selectionVersion++
-            prefs.edit().putString("file:$workspace",uri).putString("revision:$workspace",selectedRevision).apply()
+            prefs.edit().putString("file:$workspace",uri).putString("revision:$workspace",selectedRevision)
+                .putBoolean("exact:$workspace",explicit).apply()
         }
     }
-    LaunchedEffect(workspace,integratedEpoch){
+    LaunchedEffect(workspace,integratedEpoch,exactSelection){
         if(!integrated)return@LaunchedEffect
+        if(exactSelection){checkedEntry=true;return@LaunchedEffect}
         // The direct production forms own their exact native sessions.
         // Show a deliberate entry rather than loading a second resident
         // package behind them. Recheck any separately opened full workspace.
@@ -156,11 +169,16 @@ internal object NexusAstraProfiles {
                     NexusIntegratedExecutables.generalUse(app,head,signal)
                 }
             }
+            if(exactSelection)return@LaunchedEffect
             if(selected!=null)useIntelligence(selected)
             else{selectedUri="";selectedRevision=null}
         }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
-        catch(_:LinkageError){failure="The native runtime is unavailable.";selectedUri="";selectedRevision=null}
-        catch(problem:Exception){failure=problem.message?:"Intelligence state unavailable";selectedUri="";selectedRevision=null}
+        catch(_:LinkageError){
+            if(!exactSelection){failure="The native runtime is unavailable.";selectedUri="";selectedRevision=null}
+        }
+        catch(problem:Exception){
+            if(!exactSelection){failure=problem.message?:"Intelligence state unavailable";selectedUri="";selectedRevision=null}
+        }
         finally{checkingEdition=false;checkedEntry=true}
     }
     // A card is an inspected reference, not a document grant. Recheck it
@@ -177,7 +195,8 @@ internal object NexusAstraProfiles {
             }
             if(selectedUri.isEmpty()&&pendingWorkspace==null){
                 prefs.edit().putString("file:$workspace",entry.uri.toString())
-                    .putString("revision:$workspace",entry.revision).apply()
+                    .putString("revision:$workspace",entry.revision).putBoolean("exact:$workspace",true).apply()
+                exactSelection=true
                 selectedRevision=entry.revision;selectedUri=entry.uri.toString();selectionVersion++
                 failure=""
             }
@@ -233,6 +252,7 @@ internal object NexusAstraProfiles {
                                     if(entry.specialist!=specialist)onSpecialist(entry.specialist)
                                     else{
                                         if(entry.mode==mode.id){
+                                            exactSelection=true
                                             selectedUri=entry.uri.toString();selectedRevision=entry.revision;selectionVersion++
                                         }else modeId=entry.mode
                                         prefs.edit().remove("restoreSpecialist").remove("restoreMode")
@@ -262,11 +282,13 @@ internal object NexusAstraProfiles {
             try{
                 withContext(Dispatchers.IO){
                     NexusRetainedRead.retain(activity,uri)
-                    prefs.edit().putString("file:$requested",uri.toString()).remove("revision:$requested").apply()
+                    prefs.edit().putString("file:$requested",uri.toString()).remove("revision:$requested")
+                        .remove("exact:$requested").apply()
                 }
                 // A late picker result remains filed under the context
                 // where it was launched. It cannot replace another project.
                 if(requested==activeWorkspace){
+                    exactSelection=false
                     selectedUri=uri.toString();selectedRevision=null;selectionVersion++
                     failure=""
                 }
@@ -361,7 +383,10 @@ internal object NexusAstraProfiles {
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(loading||checkingEdition)LinearProgressIndicator(Modifier.fillMaxWidth())
-        if(selectedUri.isNotEmpty()){
+        if(exactSelection&&(!NexusAstraRecents.validRevision(selectedRevision)||Uri.parse(selectedUri).scheme!="content")){
+            Text("The saved revision is unavailable. No other revision was opened.",Modifier.padding(16.dp))
+            TextButton(onClick=::clearSelection){Text("Back to workspace")}
+        }else if(selectedUri.isNotEmpty()){
             val openedUri=selectedUri
             val openedVersion=selectionVersion
             key(workspace,openedUri,openedVersion){
@@ -372,10 +397,7 @@ internal object NexusAstraProfiles {
                             selectedRevision=inspection.getString("revision")
                         }
                     }){
-                    if(selectedUri==openedUri&&selectionVersion==openedVersion){
-                        prefs.edit().remove("file:$workspace").remove("revision:$workspace").apply()
-                        selectedUri="";selectedRevision=null
-                    }
+                    if(selectedUri==openedUri&&selectionVersion==openedVersion)clearSelection()
                 }
             }
         }else if(!checkedEntry){
@@ -402,7 +424,7 @@ internal object NexusAstraProfiles {
                 item(key="active"){
                     if(integrated){
                         NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},
-                            ::useIntelligence,projectId,onChooseProject={projectFilter="";chooseProject=true})
+                            {selected->useIntelligence(selected,explicit=true)},projectId,onChooseProject={projectFilter="";chooseProject=true})
                         if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                             Text("All project files and revisions")
                         }

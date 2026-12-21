@@ -35,6 +35,18 @@ assert '"Astra" to listOf("Art","Sound","Writer","Foundry","Executables")' in sh
 assert '"astra"->contexts.getValue("Astra").forEach{choice->' in options
 assert 'DropdownMenuItem(text={Text(choice)},onClick={done{select("Astra",choice)}})' in options
 assert 'NexusAstraPane(section.substringAfter("Astra:")' in shell
+
+# Exact reopen is separate from looking up the current operational edition.
+# A late refresh cannot replace a revision just selected in project history.
+astra = (src / "NexusAstraPane.kt").read_text()
+restore = astra.split("fun useIntelligence(", 1)[1].split("LaunchedEffect(workspace,resume)", 1)[0]
+assert 'if(integrated&&!exactSelection)null else prefs.getString("revision:$workspace",null)' in astra
+assert 'if(exactSelection){checkedEntry=true;return@LaunchedEffect}' in restore
+assert restore.index("if(exactSelection)return@LaunchedEffect") < restore.index("if(selected!=null)useIntelligence(selected)")
+recents = (src / "NexusAstraRecents.kt").read_text()
+assert '.putBoolean("exact:$workspace",true)' in recents.split("private fun persistSelection(", 1)[1]
+surface = (src / "NexusNativeSurface.kt").read_text()
+assert 'retainedState?.getString("nexus.inspectedRevision")?.let{expected->require(binding.revision==expected)}' in surface
 assert 'Text("Collections")},onClick={done{onRoute("Collections")}}' in shell
 assert 'Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}}' in shell
 assert 'onReturn=::returnToPrevious' in shell and 'fun openPhoneRoot()' in shell

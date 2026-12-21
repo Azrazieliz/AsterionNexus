@@ -77,6 +77,7 @@ internal object NexusAstraRecents {
         val workspace=workspaceKey(entry.specialist,entry.mode,entry.project)
         prefs(c).edit().putString("mode:"+entry.specialist,entry.mode).putString("project",entry.project)
             .putString("file:$workspace",entry.uri.toString()).putString("revision:$workspace",entry.revision)
+            .putBoolean("exact:$workspace",true)
             .putString("restoreSpecialist",entry.specialist).putString("restoreMode",entry.mode)
             .putString("restoreProject",entry.project).putString("restoreFile",entry.uri.toString()).apply()
     }

@@ -125,7 +125,9 @@ internal class NexusNativeSurface(
         source=selected
         if(selected.authority==packageName+".native-review"){
             try{
-                privateReview=NexusPrivateReviewSource.parse(this,selected)
+                privateReview=NexusPrivateReviewSource.parse(this,selected).also{binding->
+                    retainedState?.getString("nexus.inspectedRevision")?.let{expected->require(binding.revision==expected)}
+                }
                 if(!integratedExecutable&&!ownedKnowledge)
                     privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
                         ?:throw IOException("Exact public trust is required for private review"))
