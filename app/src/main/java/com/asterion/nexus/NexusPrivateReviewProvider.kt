@@ -50,9 +50,9 @@ internal object NexusPrivateReviewSource {
         if(b.kind=="knowledge")return NexusKnowledgeFiles.file(c,b)
         if(b.kind=="pack")return NexusExecutablePack.file(c,b)
         if(b.kind=="first")return checkNotNull(NexusFirstFiles.baseline(c,b.profile,b.namespace,b.revision,b.sha,b.bytes))
-        val directory=if(b.kind=="candidate")File(c.noBackupFilesDir,"nexus-e09-private-candidates")
-            else File(c.noBackupFilesDir,"nexus-native-creator/targets")
-        val dir=directory.absoluteFile
+        if(b.kind=="published")return NexusPublishedRevisionStore.readback(
+            File(c.noBackupFilesDir.canonicalFile,"nexus-native-creator"),b.key,b.sha,b.bytes)
+        val dir=File(c.noBackupFilesDir,"nexus-e09-private-candidates").absoluteFile
         val file=File(dir,b.key+".asterion")
         require(dir.canonicalFile==dir&&file.canonicalFile==file&&file.isFile){"Private review file is unavailable"}
         return file

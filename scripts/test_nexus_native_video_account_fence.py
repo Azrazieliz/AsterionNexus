@@ -34,15 +34,16 @@ class NativeAccountFence(unittest.TestCase):
                 db.execute('INSERT INTO videos(id,url,title,publication_scope,publication_destination,publication_folder_id,publication_request) VALUES(1,?,?,?,?,57,?)',
                            (VIDEO_URL, 'Legacy original', SCOPE, '/Video', 'old-owner'))
                 db.execute(alter)
+                db.execute(sql('ALTER TABLE videos ADD COLUMN publication_exact', PUB))
                 self.assertEqual(db.execute('SELECT publication_scope,publication_destination,publication_folder_id,publication_browser FROM videos WHERE id=1').fetchone(),
                                  (SCOPE, '/Video', 57, None))
                 db.execute('INSERT INTO videos(id,url,title,state,lease,publication_scope,publication_destination,publication_folder_id,publication_request,publication_browser) VALUES(2,?,?,\'running\',18,?,?,57,?,?)',
                            (VIDEO_URL+'&source=a', 'New selection', SCOPE, '/Video', 'video-selection:owned', BROWSER))
             with sqlite3.connect(path) as restarted:
                 where = re.search(r'const val RUNNING="([^"]+)"', PUB).group(1)
-                retained= ('SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser FROM videos WHERE '+where)
+                retained= ('SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser,publication_exact FROM videos WHERE '+where)
                 self.assertEqual(restarted.execute(retained,(2,VIDEO_URL+'&source=a',18)).fetchone(),
-                                 ('video-selection:owned',SCOPE,'/Video',57,BROWSER))
+                                 ('video-selection:owned',SCOPE,'/Video',57,BROWSER,0))
                 for url,lease in [(VIDEO_URL+'&source=b',18),(VIDEO_URL+'&source=a',17)]:
                     self.assertIsNone(restarted.execute(retained,(2,url,lease)).fetchone())
                 before = restarted.execute('SELECT * FROM videos WHERE id=2').fetchone()

@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import com.asterion.nexus.NexusCloudPublication
 import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusPublicationFolders
 import com.asterion.nexus.NexusRegistry
 import com.azrael.pixivdumpsync.NduCloudQueue
@@ -49,13 +50,18 @@ internal object VideoPublication {
         return result
     }
     internal data class Target(val request:String,val scope:String,val destination:String,val folderId:Long,
-                               val browser:String?=null)
+                               val browser:String?=null,val exact:Boolean=false)
     internal class NeedsDestination(message:String,val reconnect:Boolean=true):java.io.IOException(message)
 
     internal fun installBrowserPin(db:SQLiteDatabase){
         // Historical rows deliberately retain a null browser witness. Do
         // not infer their original account from today's active uploader.
         db.execSQL("ALTER TABLE videos ADD COLUMN publication_browser TEXT CHECK(publication_browser IS NULL OR length(publication_browser)=36)")
+    }
+
+    internal fun installExactPublication(db:SQLiteDatabase){
+        // Keep pre-upgrade rows and remote multipart names on their old lane.
+        db.execSQL("ALTER TABLE videos ADD COLUMN publication_exact INTEGER NOT NULL DEFAULT 0 CHECK(publication_exact IN (0,1))")
     }
 
     fun install(db:SQLiteDatabase){
@@ -73,6 +79,7 @@ internal object VideoPublication {
      * held for an explicit Retry, never adopted by a later browsing login. */
     fun begin(context:Context,row:ContentValues){
         row.put("publication_request",fresh())
+        row.put("publication_exact",1)
         val (scope,path)=NexusCloudPublication.videoDestination(context)?:return
         val browser=NduSettings.browserForReceipt(context,scope)?:return
         row.put("publication_scope",scope)
@@ -101,9 +108,9 @@ internal object VideoPublication {
     private const val RUNNING="id=? AND url=? AND lease=? AND state='running'"
     private fun args(item:Video)=arrayOf(item.id.toString(),item.url,item.lease.toString())
     private fun claimTarget(db:VideoDb,item:Video):Target?=db.readableDatabase.rawQuery(
-        "SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser FROM videos WHERE "+RUNNING,
+        "SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser,publication_exact FROM videos WHERE "+RUNNING,
         args(item)).use{c->
-        if(c.moveToFirst())Target(c.getString(0).orEmpty(),c.getString(1).orEmpty(),c.getString(2).orEmpty(),c.getLong(3),c.getString(4))
+        if(c.moveToFirst())Target(c.getString(0).orEmpty(),c.getString(1).orEmpty(),c.getString(2).orEmpty(),c.getLong(3),c.getString(4),c.getInt(5)==1)
         else null
     }
 
@@ -117,8 +124,8 @@ internal object VideoPublication {
 
     fun prepare(app:Context,db:VideoDb,item:Video):Target{
         val target=checkNotNull(claimTarget(db,item)){"Video claim changed"}
-        val (request,scope,path,folder,browser)=target
-        if(scope.isBlank()||request.isBlank())throw NeedsDestination(
+        val (request,scope,path,folder,browser,exact)=target
+        if(scope.isBlank()||request.isBlank()||exact&&browser==null)throw NeedsDestination(
             "Connect a TeraBox upload destination, then retry this video. Browsing alone does not choose a destination.")
         if(folder>0L&&path.isNotBlank())return target
         val account=account(app,target)
@@ -133,8 +140,8 @@ internal object VideoPublication {
             put("publication_destination",selected);put("publication_folder_id",identity)
         }
         check(db.writableDatabase.update("videos",row,
-            RUNNING+" AND publication_request=? AND publication_scope=? AND publication_folder_id=0 AND COALESCE(publication_browser,'')=?",
-            args(item)+arrayOf(request,scope,browser.orEmpty()))==1){"Video destination was superseded"}
+            RUNNING+" AND publication_request=? AND publication_scope=? AND publication_folder_id=0 AND COALESCE(publication_browser,'')=? AND publication_exact=?",
+            args(item)+arrayOf(request,scope,browser.orEmpty(),if(exact)"1" else "0"))==1){"Video destination was superseded"}
         return target.copy(destination=selected,folderId=identity)
     }
 
@@ -171,7 +178,8 @@ internal object VideoPublication {
             if(local)return item
             val exact=com.asterion.nexus.NexusSavedOriginal.registered(app,registry,item,item.sha256,item.length,
                 com.asterion.nexus.NexusSavedOriginal.Reservation(target.scope,CATEGORY,target.destination,
-                    target.folderId,browserScope=target.browser),preferLocal=false)
+                    target.folderId,sharedVideoLocation=item.locationId.takeIf{target.exact},
+                    browserScope=target.browser),preferLocal=false)
             if(exact.state==com.asterion.nexus.NexusSavedOriginal.State.CLOUD_RECEIPT)return item
             // A source-identified Registry row proves intake was attempted.
             // Corrupt local bytes or an uncertain cloud receipt is a hold,
@@ -201,9 +209,10 @@ internal object VideoPublication {
         }
         if(db.writableDatabase.update("videos",row,
             """id=? AND lease=? AND state='running' AND publication_request=? AND publication_scope=?
-                AND publication_destination=? AND publication_folder_id=? AND COALESCE(publication_browser,'')=?""",
+                AND publication_destination=? AND publication_folder_id=? AND COALESCE(publication_browser,'')=?
+                AND publication_exact=?""",
             arrayOf(video.id.toString(),video.lease.toString(),target.request,target.scope,
-                target.destination,target.folderId.toString(),target.browser.orEmpty()))!=1)return false
+                target.destination,target.folderId.toString(),target.browser.orEmpty(),if(target.exact)"1" else "0"))!=1)return false
         // This CAS is a durable intent, not completion. If enqueue fails the
         // worker and NDU's next pass can both repair it without retransferring.
         runCatching{reconcile(app,db,video.id)}
@@ -213,15 +222,15 @@ internal object VideoPublication {
 
     private data class Pending(val id:Long,val source:String,val uri:String,val scope:String,
         val location:Long,val name:String,val destination:String,val folderId:Long,val request:String,
-        val origin:String,val browser:String?)
+        val origin:String,val browser:String?,val exact:Boolean,val lease:Long)
 
     private fun read(db:VideoDb,id:Long):Pending?=db.readableDatabase.rawQuery(
         """SELECT id,url,saved_uri,publication_scope,publication_location,publication_name,
-            publication_destination,publication_folder_id,publication_request,request_origin,publication_browser
+            publication_destination,publication_folder_id,publication_request,request_origin,publication_browser,publication_exact,lease
             FROM videos WHERE id=? AND state='publication_pending'""",arrayOf(id.toString())).use{c->
         if(c.moveToFirst())Pending(c.getLong(0),c.getString(1),c.getString(2).orEmpty(),
             c.getString(3).orEmpty(),c.getLong(4),c.getString(5).orEmpty(),c.getString(6).orEmpty(),
-            c.getLong(7),c.getString(8).orEmpty(),c.getString(9),c.getString(10)) else null
+            c.getLong(7),c.getString(8).orEmpty(),c.getString(9),c.getString(10),c.getInt(11)==1,c.getLong(12)) else null
     }
 
     internal fun accepts(proof:NduRemoteReceipt?,sha:String,bytes:Long):Boolean=
@@ -238,6 +247,7 @@ internal object VideoPublication {
             // request never picks up today's account through hash equality.
             val legacy=row.request.isBlank()
             val item=if(legacy)registry.findSourceIdentity("downloader/videos","device",row.source)
+                else if(row.exact)registry.findSourceIdentity(KIND,row.scope,row.request)?.takeIf{it.locationId==row.location}
                 else registry.findLocation(row.location,sha)
             if(item==null||item.sha256!=sha)return
             val scope=if(legacy){
@@ -257,12 +267,17 @@ internal object VideoPublication {
                 if(scope.isBlank()||item.sourceKind!=KIND||item.accountKey!=scope||
                     row.name!=item.displayName||row.destination.isBlank()||row.folderId<=0L)return
                 if(!db.allowed(row.origin)||row.browser?.let{NduSettings.browserForReceipt(app,scope)!=it}==true)return
-                // Enqueue is idempotent and cannot unpause or revive a
-                // cancelled obligation. A folder move retains its numeric ID.
-                queue.enqueueScoped(CATEGORY,row.name,uri,scope,row.destination,row.folderId)
+                // Pin before enqueue. Death on either side leaves the same
+                // pending VideoFlow selection and same idempotent NDU key.
+                if(row.exact){
+                    val browser=row.browser?:return
+                    registry.pinVideoSelectionDestination(item,row.request,browser,row.destination,row.folderId)
+                }
+                // Legacy jobs keep their historical stage and receipt key.
+                queue.enqueueScoped(CATEGORY,row.name,uri,scope,row.destination,row.folderId,item.locationId.takeIf{row.exact})
                 registry.confirmVideoObligation(item,row.request)
             }
-            val proof=queue.receiptForPublication(row.uri,scope,CATEGORY,item.displayName,path,folder)
+            val proof=queue.receiptForPublication(row.uri,scope,CATEGORY,item.displayName,path,folder,item.locationId.takeIf{row.exact})
             if(!accepts(proof,sha,item.length))return
             // The NDU receipt and Library object must attest the same
             // retained account, original extent and verified remote bytes.
@@ -278,9 +293,9 @@ internal object VideoPublication {
                 put("publication_name",item.displayName);put("updated",System.currentTimeMillis())
             }
             db.writableDatabase.update("videos",done,
-                """id=? AND saved_uri=? AND state='publication_pending'
+                """id=? AND saved_uri=? AND state='publication_pending' AND lease=? AND publication_location=?
                    AND COALESCE(publication_request,'')=? AND COALESCE(publication_scope,'')=?""",
-                arrayOf(row.id.toString(),row.uri,row.request,row.scope))
+                arrayOf(row.id.toString(),row.uri,row.lease.toString(),row.location.toString(),row.request,row.scope))
         }
     }
 
@@ -302,11 +317,32 @@ internal object VideoPublication {
         }
     }
 
+    /** A missing exact row never defaults to a donor grant. A completed
+     * row may substantiate the retained object again, not send another body. */
+    internal fun allowedExact(db:VideoDb,job:NduCloudQueue.Job,browser:String,originKey:String,readback:Boolean):Boolean{
+        val location=job.editionLocation?:return false
+        val folder=job.destinationFolderId?:return false
+        val path=job.destination?:return false
+        return db.readableDatabase.rawQuery(
+            """SELECT request_origin,state,publication_request FROM videos WHERE publication_exact=1
+                AND saved_uri=? AND publication_scope=? AND publication_name=? AND publication_location=?
+                AND publication_destination=? AND publication_folder_id=? AND publication_browser=?
+                AND publication_request IS NOT NULL AND state IN ('publication_pending','done')""",
+            arrayOf(job.uri,job.accountScope,job.name,location.toString(),path,folder.toString(),browser)).use{c->
+            while(c.moveToNext()){
+                if(NexusOriginalStore.sourceKey(c.getString(2))!=originKey)continue
+                if(c.getString(1)=="done")return@use readback
+                return@use db.allowed(c.getString(0))
+            }
+            false
+        }
+    }
+
     fun allowed(db:VideoDb,job:NduCloudQueue.Job,browser:String):Boolean{
         val id=job.destinationFolderId?:return true
         return db.readableDatabase.rawQuery(
             """SELECT request_origin,state,publication_browser FROM videos WHERE saved_uri=? AND publication_scope=?
-                AND publication_name=? AND publication_folder_id=? AND publication_request IS NOT NULL""",
+                AND publication_name=? AND publication_folder_id=? AND publication_request IS NOT NULL AND publication_exact=0""",
             arrayOf(job.uri,job.accountScope,job.name,id.toString())).use{c->
             var found=false
             var bound=false

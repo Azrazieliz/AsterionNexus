@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,26);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,27);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
             db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
@@ -116,7 +116,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=26||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=27||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -151,6 +151,7 @@ public final class NexusRegistry {
             if(!folderColumn)db.execSQL("ALTER TABLE gallery_routes ADD COLUMN folder_object INTEGER CHECK(folder_object IS NULL OR folder_object>0)");
             db.execSQL("CREATE TABLE IF NOT EXISTS adaptive_gallery_folders(origin_key TEXT PRIMARY KEY REFERENCES gallery_routes(origin_key) ON DELETE CASCADE,browser_scope TEXT NOT NULL CHECK(length(browser_scope)=36))");
             db.execSQL("CREATE TABLE IF NOT EXISTS shared_public_video(plan_key TEXT PRIMARY KEY NOT NULL CHECK(length(plan_key)=64),job TEXT UNIQUE NOT NULL,origin_key TEXT UNIQUE NOT NULL REFERENCES gallery_routes(origin_key),seal TEXT NOT NULL,stamp INTEGER NOT NULL CHECK(stamp>0),phase INTEGER NOT NULL DEFAULT 0 CHECK(phase IN(0,1,2)))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS video_selection_destinations(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,browser_scope TEXT NOT NULL CHECK(length(browser_scope)=36),destination TEXT NOT NULL,folder_object INTEGER NOT NULL CHECK(folder_object>0))");
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_outbox_due ON gallery_route_outbox(queued_at,location_id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
@@ -1414,6 +1415,44 @@ public final class NexusRegistry {
             if(changed!=1)throw new IllegalStateException("Gallery outbox acknowledgement does not match the stored reservation");
         }finally{helper.close();}
     }
+    /** New VideoFlow requests pin one exact Registry location. Historical
+     * digest-only NDU rows are never assigned a location by migration. */
+    public record VideoSelectionDestination(String originKey,String scope,String browser,String path,long folder){}
+    private VideoSelectionDestination videoSelectionDestination(SQLiteDatabase db,long location,String sha){
+        try(Cursor c=db.rawQuery("SELECT l.origin_key,l.account_key,v.browser_scope,v.destination,v.folder_object "+
+            "FROM video_selection_destinations v JOIN locations l ON l.id=v.location_id "+
+            "WHERE l.id=? AND l.sha256=? AND l.source_kind='downloader/video-selection'",
+            new String[]{Long.toString(location),sha})){
+            return c.moveToFirst()?new VideoSelectionDestination(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getLong(4)):null;
+        }
+    }
+    public VideoSelectionDestination videoSelectionDestination(Item item){
+        if(!"downloader/video-selection".equals(item.sourceKind))return null;
+        Database helper=new Database(app);
+        try{return videoSelectionDestination(helper.getReadableDatabase(),item.locationId,item.sha256);}
+        finally{helper.close();}
+    }
+    public void pinVideoSelectionDestination(Item item,String request,String browser,String path,long folder){
+        if(!"downloader/video-selection".equals(item.sourceKind)||request.isBlank()||
+            !item.accountKey.matches("[0-9a-f-]{36}")||!browser.matches("[0-9a-f-]{36}")||path.isBlank()||folder<=0L)
+            throw new IllegalArgumentException("Invalid video selection destination");
+        String origin=NexusOriginalStore.sourceKey(request);
+        VideoSelectionDestination expected=new VideoSelectionDestination(origin,item.accountKey,browser,path,folder);
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                db.execSQL("INSERT OR IGNORE INTO video_selection_destinations(location_id,browser_scope,destination,folder_object) "+
+                    "SELECT id,?,?,? FROM locations WHERE id=? AND sha256=? AND source_kind='downloader/video-selection' "+
+                    "AND account_key=? AND origin_key=? AND display_name=?",
+                    new Object[]{browser,path,folder,item.locationId,item.sha256,item.accountKey,origin,item.displayName});
+                if(!expected.equals(videoSelectionDestination(db,item.locationId,item.sha256)))
+                    throw new IllegalStateException("Video selection destination changed");
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
     /** Only the originating video or comic owner repairs these reservations. The NDU ledger must
      * have accepted this exact source before its temporary hold is lifted. */
     public void confirmVideoObligation(Item item,String request){
@@ -2018,10 +2057,13 @@ public final class NexusRegistry {
         // use the same upload account. A completed activity may be removed
         // without deleting this exact Library-to-folder registration.
         try(Cursor c=db.rawQuery(
-            "SELECT l.id,l.account_key,l.display_name,r.destination,r.folder_object,r.category,b.browser_scope FROM locations l "+
+            "SELECT l.id,l.account_key,l.display_name,COALESCE(v.destination,r.destination),"+
+            "COALESCE(v.folder_object,r.folder_object),CASE WHEN v.location_id IS NOT NULL THEN 'videos' ELSE r.category END,"+
+            "COALESCE(v.browser_scope,b.browser_scope) FROM locations l "+
             "LEFT JOIN gallery_routes r ON r.origin_key=l.origin_key AND r.account_scope=l.account_key "+
             "AND r.category IN ('images','videos') AND l.source_kind='downloader/'||r.category AND r.folder_object>0 "+
             "LEFT JOIN adaptive_gallery_folders b ON b.origin_key=r.origin_key "+
+            "LEFT JOIN video_selection_destinations v ON v.location_id=l.id AND l.source_kind='downloader/video-selection' "+
             "WHERE l.sha256=? AND (l.source_kind LIKE 'downloader/%' OR l.source_kind='downloader-direct')",
             new String[]{sha})){
             while(c.moveToNext()){

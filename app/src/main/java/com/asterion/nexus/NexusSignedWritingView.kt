@@ -142,6 +142,7 @@ internal fun NexusSignedWritingView(activity:Activity,pin:NexusPrivateReviewSour
                 }
                 if(notice.isNotEmpty())Text(notice)
                 selected?.let{exact->
+                    exact.accepted.revision?.let{Text("This approved task corrects only passage ${it.section} of its saved document.")}
                     Button(enabled=active==null,onClick={
                         action("Opening Writing…","Couldn’t finish this approved Writing task. Check the selected file and saved edition, then retry."){signal->
                             val saved=runInterruptible(Dispatchers.IO){
@@ -152,7 +153,7 @@ internal fun NexusSignedWritingView(activity:Activity,pin:NexusPrivateReviewSour
                             signal.throwIfCanceled()
                             if(active===signal&&foreground()){result=exact to saved;notice=saved.notice}
                         }
-                    }){Text("Run Writing")}
+                    }){Text(if(exact.accepted.revision==null)"Run Writing" else "Run correction")}
                 }
                 result?.let{(source,completed)->
                     TextButton(enabled=active==null,onClick={

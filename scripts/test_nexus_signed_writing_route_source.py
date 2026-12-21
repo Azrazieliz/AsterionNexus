@@ -17,7 +17,17 @@ def verify(activity, view, task, sequence, results):
     assert 'staged.requireCurrent(c)' in task and 'files.requireStudySelection(c,exact)' in task
     assert 'NexusControlAssetWork.general(c,"E07")==pin' in task
     native = sequence.split('private fun runInternal(',1)[1]
-    assert 'val plan=Plan(task.opening,task.continuations,null,"")' in sequence
+    assert 'task.revision?.let{signedRevision(c,pin,project,it,task.opening,signal)}' in sequence
+    assert '?:Plan(task.opening,task.continuations,null,"")' in sequence
+    correction = sequence.split('private fun signedRevision(',1)[1].split('private fun openParent(',1)[0]
+    assert 'retainedParent(c,pin,project,ref)' in correction and 'retained.index.getString("plan")' in correction
+    assert '.approvedRevision(correction)' in correction and 'latest(' not in correction
+    parent = sequence.split('private fun openParent(',1)[1].split('internal fun verifyProtected(',1)[0]
+    assert 'retainedParent(c,pin,project,ref)' in parent and 'NexusIntegratedResults.verify(file,saved,signal)' in parent
+    assert 'p.canonical(native.getJSONArray("knowledge"))==p.canonical(closure)' in parent
+    assert 'plan.section==exact.section&&plan.correction==signed.accepted.opening' in native
+    assert native.index('val signedParent=if(signed==null)null else plan.parent?.let{openParent(') < native.index(
+        'val visible=NexusIntegratedResults.reopenWritingCapture')
     assert 'signed.accepted.requireSources(sources)' in native
     beginning = native.index('signed?.readback?.invoke(native)')
     execute = native.index('val observed=JSONObject(native.request(wire))')
@@ -43,7 +53,10 @@ class SignedWritingRoute(unittest.TestCase):
 
     def test_manual_bypass_or_dropped_current_recheck_do_not_pass(self):
         for index,before,after in [(0,'if(ordinary)NexusSignedWritingView(','if(false)NexusSignedWritingView('),
-                                   (3,'signed?.readback?.invoke(native)','Unit')]:
+                                   (3,'signed?.readback?.invoke(native)','Unit'),
+                                   (3,'retained.index.getString("plan")','latest()'),
+                                   (3,'val signedParent=if(signed==null)null else plan.parent?.let{openParent(',
+                                       'val alternateParent=if(signed==null)null else plan.parent?.let{openParent(')]:
             copies=self.source[:]
             self.assertIn(before,copies[index])
             copies[index]=copies[index].replace(before,after,1)

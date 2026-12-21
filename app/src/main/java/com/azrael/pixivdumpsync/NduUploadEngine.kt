@@ -203,12 +203,18 @@ object NduUploadEngine {
                     var job=queue.nextBatchScoped(account.scope,1,nexusOnly,oneOff).firstOrNull()?:continue
                     advanced=true;attempted++
                     var edition:com.asterion.nexus.NexusCloudPublication.EditionLease?=null
+                    var retained:NduCloudQueue.RetainedPublication?=null
                     val attachmentOwner by lazy{CreatorTransferGrant.publicationOwner(context,videos,job)}
                     fun sourceAllowed():Boolean{
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
                         attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
-                            "videos"->if(job.editionLocation!=null)edition?.current()==true else videos.publicationAllowed(job,account.browserScope)
+                            "videos"->if(job.editionLocation==null)videos.publicationAllowed(job,account.browserScope)
+                                else if(edition?.current()!=true)false
+                                else edition?.videoSelectionOrigin?.let{origin->
+                                    com.asterion.videoflow.VideoPublication.allowedExact(
+                                        videos,job,account.browserScope,origin,retained!=null)
+                                }?:true
                             "images"->job.editionLocation==null||edition?.current()==true
                             "comics"->ChapterPublication.allowed(chapters,job)
                             "books"->runCatching{NovelPublication.allowed(novels,job)}.getOrDefault(false)
@@ -221,8 +227,9 @@ object NduUploadEngine {
                         edition?.current()==false||!sourceAllowed()
                     try{
                         if(!queue.isRunnable(job,oneOff))continue
-                        val retained=queue.retainedPublication(job)
-                        edition=com.asterion.nexus.NexusCloudPublication.editionLease(context,job,account,retained)
+                        retained=queue.retainedPublication(job)
+                        val retainedCopy=retained
+                        edition=com.asterion.nexus.NexusCloudPublication.editionLease(context,job,account,retainedCopy)
                         if(edition?.current(true)==false)continue
                         if(oneOff>0L)check(job.category=="phone-upload")
                         if(job.category=="phone-upload"){
@@ -244,7 +251,7 @@ object NduUploadEngine {
                             clients[account.scope]=it
                         }
                         if(stopped())continue
-                        val path=retained?.destination?:com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
+                        val path=retainedCopy?.destination?:com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val uri=Uri.parse(job.uri)
                         val nexus=uri.authority==context.packageName+".library"
                         var lastPhase:NduCloudQueue.TransferPhase?=null
@@ -304,14 +311,14 @@ object NduUploadEngine {
                             // account or worker authorization was withdrawn.
                             // Do not acknowledge completion in that case.
                             val allowed=!stopped()&&edition?.current(true)!=false
-                            accepted=if(retained!=null)queue.reverified(job,retained,proof,allowed) else queue.completed(job,proof,allowed)
+                            accepted=if(retainedCopy!=null)queue.reverified(job,retainedCopy,proof,allowed) else queue.completed(job,proof,allowed)
                             if(accepted){
                                 observePublication(context,account.browserScope,proof)
                                 if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                             }
                         }
-                        if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
-                            context,uri,account,retained,::stopped,::record,oneOff,::observe,edition?.original)
+                        if(retainedCopy!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
+                            context,uri,account,retainedCopy,::stopped,::record,oneOff,::observe,edition)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
                             oneOff,job.category=="phone-upload",::observe,edition)

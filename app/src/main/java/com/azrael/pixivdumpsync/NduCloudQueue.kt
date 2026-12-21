@@ -1024,7 +1024,8 @@ class NduCloudQueue(context: Context) :
     }
     internal fun publicationScopes(uri:String,category:String,name:String):List<String>{
         val scopes=mutableListOf<String>()
-        readableDatabase.rawQuery("SELECT DISTINCT account_scope FROM jobs WHERE content_uri=? AND category=? AND name=? AND account_scope<>''",
+        readableDatabase.rawQuery("SELECT DISTINCT account_scope FROM jobs WHERE content_uri=? AND category=? AND name=? AND account_scope<>''"+
+            " AND (category NOT IN ('images','videos') OR edition_location IS NULL)",
             arrayOf(uri,category,name)).use{c->while(c.moveToNext())scopes+=c.getString(0)}
         return scopes
     }

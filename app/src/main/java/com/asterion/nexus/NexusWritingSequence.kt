@@ -49,6 +49,7 @@ internal object NexusWritingSequence {
     class ExactPassage(val parent:Parent,private val previous:Plan,val section:Int){
         init{require(section in 1..previous.directions.size+1)}
         fun revision(correction:String)=previous.copy(section=section,correction=correction,through=null,parent=parent)
+        fun approvedRevision(correction:String)=revision(correction).copy(earlier=emptyList())
     }
     private fun location(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):File{
         require(pin.profile=="E07"&&pin.kind=="integrated")
@@ -136,22 +137,44 @@ internal object NexusWritingSequence {
     }
     private data class Prior(val rows:List<JSONObject>,val spans:Map<Pair<String,Long>,Span>)
 
-    private fun openParent(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,ref:Parent,plan:Plan,
-                           closure:JSONArray,signal:CancellationSignal):Prior{
-        require(project.isNotBlank()&&plan.section!=null)
+    private data class RetainedParent(val file:File,val saved:NexusIntegratedResults.Saved,val native:JSONObject,val index:JSONObject)
+
+    private fun retainedParent(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,ref:Parent):RetainedParent{
         val requested=NexusIntegratedResults.Saved(ref.id,"E07","","text/plain",ref.file,ref.bytes,ref.sha,0L)
         val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,requested))
         require(Parent.from(saved)==ref&&saved.producer==pin.sha&&saved.revision==pin.revision&&
-            saved.namespace==pin.namespace&&saved.project==project)
+            saved.namespace==pin.namespace&&saved.project.orEmpty()==project){
+            "This prior Writing document does not belong to the exact approved edition or workspace."
+        }
         val path=File(file.parentFile,"receipt.json")
         require(path.isFile&&path.canonicalFile==path&&path.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
         val root=JSONObject(path.readText())
         val native=root.getJSONObject("nativeResult")
-        require(root.getString("id")==saved.id&&!native.has("measuredProduction")&&p.canonical(native.getJSONArray("knowledge"))==p.canonical(closure)){
+        require(root.getString("id")==saved.id&&!native.has("measuredProduction"))
+        return RetainedParent(file,saved,native,NexusAnimationWriting.index(native,saved))
+    }
+
+    private fun signedRevision(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
+                               requested:NexusSignedWritingContract.PriorPassage,correction:String,signal:CancellationSignal):Plan{
+        signal.throwIfCanceled()
+        val ref=Parent(requested.id,requested.file,requested.bytes,requested.sha)
+        val retained=retainedParent(c,pin,project,ref)
+        val previous=plan(c,pin,project,retained.index.getString("plan"))
+        require(retained.index.getJSONArray("sections").length()==previous.directions.size+1)
+        signal.throwIfCanceled()
+        // Never reuse a previous correction, propagation or recalled sections.
+        return ExactPassage(ref,previous,requested.section).approvedRevision(correction)
+    }
+
+    private fun openParent(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,ref:Parent,plan:Plan,
+                           closure:JSONArray,signal:CancellationSignal,signed:Boolean=false):Prior{
+        require((signed||project.isNotBlank())&&plan.section!=null)
+        val (file,saved,native,planIndex)=retainedParent(c,pin,project,ref)
+        require(p.canonical(native.getJSONArray("knowledge"))==p.canonical(closure)){
             "Use the original general edition and its exact approved Knowledge."
         }
-        val index=NexusAnimationWriting.index(native,saved).getJSONArray("sections")
-        val before=this.plan(c,pin,project,native.getString("plan"))
+        val index=planIndex.getJSONArray("sections")
+        val before=this.plan(c,pin,project,planIndex.getString("plan"))
         require(before.brief==plan.brief&&before.directions==plan.directions&&index.length()==plan.directions.size+1){
             "Keep the earlier brief and ordered sections when revising an exact retained document."
         }
@@ -213,7 +236,8 @@ internal object NexusWritingSequence {
         task:NexusSignedWritingContract.Accepted,signal:CancellationSignal,check:()->Unit,
         readback:(NativePackage?)->Unit,progress:(String)->Unit):SignedResult{
         var saved:NexusIntegratedResults.Saved?=null
-        val plan=Plan(task.opening,task.continuations,null,"")
+        val plan=task.revision?.let{signedRevision(c,pin,project,it,task.opening,signal)}
+            ?:Plan(task.opening,task.continuations,null,"")
         val notice=runInternal(c,pin,project,plan,signal,null,SignedRun(task,check,readback){saved=it},progress)
         return SignedResult(checkNotNull(saved){"The exact Writing result could not be reopened."},notice)
     }
@@ -245,7 +269,11 @@ internal object NexusWritingSequence {
         }
         val provenance=signed?.accepted?.provenance()
         if(signed!=null){
-            require(route==null&&plan.parent==null&&plan.section==null&&plan.earlier.isEmpty())
+            require(route==null&&plan.through==null&&plan.earlier.isEmpty())
+            val exact=signed.accepted.revision
+            if(exact==null){require(plan.parent==null&&plan.section==null)}
+            else require(plan.parent==Parent(exact.id,exact.file,exact.bytes,exact.sha)&&
+                plan.section==exact.section&&plan.correction==signed.accepted.opening)
             val sources=List(closure.length()){i->
                 val role=closure.getJSONObject(i)
                 val row=NexusKnowledgeFiles.resolve(c,role.getString("namespace"),role.getString("sha256"))
@@ -282,6 +310,9 @@ internal object NexusWritingSequence {
         route?.mark(receipt)
         plan.parent?.let{receipt.put("parentResult",it.sha)}
         current()
+        // Reopened child results still require checking the exact retained
+        // parent bytes. An old child does not approve an unavailable parent.
+        val signedParent=if(signed==null)null else plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal,signed=true)}
         val visible=NexusIntegratedResults.reopenWritingCapture(c,pin,receipt,signal){retained,extent->
             val seal=NexusPhoneReview.load(assemblyFile(NexusWritingRetainedCapture.basis(retained)))
             NexusWritingRetainedCapture.matchSeal(seal,retained,extent)
@@ -291,7 +322,7 @@ internal object NexusWritingSequence {
             saved(visible)
             return@exclusive savedMessage(visible)
         }
-        val previous=plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
+        val previous=signedParent?:plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
         if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()

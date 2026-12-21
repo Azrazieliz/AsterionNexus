@@ -51,6 +51,55 @@ class NexusSignedWritingContractTest {
         )) assertThrows(Exception::class.java){read(reply().also(mutate))}
     }
 
+    private val passageId="a0000000-0000-3000-8000-000000000103"
+    private val extent=9007199254740993L
+    private fun correction()=reply().also {
+        it.getJSONObject("body").put("request",JSONObject().put("instruction","Keep the other passages.")
+            .put("section",2).put("revisionOf",JSONObject().put("id",passageId)
+                .put("file","output-0.txt").put("bytes",extent).put("sha256","f".repeat(64))))
+    }
+
+    @Test fun correctionPreservesTheExactPreviousDocumentAndDoesNotConvertToCompose(){
+        val selected=read(correction())
+        val prior=requireNotNull(selected.revision)
+        assertEquals(passageId,prior.id)
+        assertEquals("output-0.txt",prior.file)
+        assertEquals(extent,prior.bytes)
+        assertEquals(2,prior.section)
+        assertEquals("f".repeat(64),prior.sha)
+        assertEquals("Keep the other passages.",selected.opening)
+        assertTrue(selected.continuations.isEmpty())
+        assertTrue(p.same(prior.locator(),selected.provenance().getJSONObject("revisionOf")))
+        assertEquals(2,selected.provenance().getInt("section"))
+        assertNull(read().revision)
+        val alternative=read(correction().also {
+            it.getJSONObject("body").getJSONObject("request").getJSONObject("revisionOf")
+                .put("id","a0000000-0000-3000-8000-000000000104")
+        })
+        val scope=JSONObject().put("signedTask",selected.provenance())
+        val sibling=JSONObject().put("signedTask",alternative.provenance())
+        assertThrows(IllegalArgumentException::class.java){NexusWritingRetainedCapture.matchScope(scope,sibling)}
+    }
+
+    @Test fun correctionRejectsAmbiguousScopesAndNonExactLocatorFields(){
+        for(mutate in listOf<(JSONObject)->Unit>(
+            { it.remove("revisionOf") },{ it.remove("section") },
+            { it.put("continuations",JSONArray()) },{ it.put("carryThrough",3) },
+            { it.put("section",0) },{ it.put("section",2147483648L) },{ it.put("section",2.5) },
+            { it.getJSONObject("revisionOf").put("path","/a/retained/result") },
+            { it.getJSONObject("revisionOf").put("id","latest") },
+            { it.getJSONObject("revisionOf").put("file","../output-0.txt") },
+            { it.getJSONObject("revisionOf").put("file","output-1.txt") },
+            { it.getJSONObject("revisionOf").put("bytes",extent.toString()) },
+            { it.getJSONObject("revisionOf").put("bytes",0) },
+            { it.getJSONObject("revisionOf").put("sha256","not-an-identity") }
+        )){
+            val document=correction()
+            mutate(document.getJSONObject("body").getJSONObject("request"))
+            assertThrows(Exception::class.java){read(document)}
+        }
+    }
+
     @Test fun expiredOrNotYetValidRequestCannotRelaunchFromExistingChoice(){
         val selected=read()
         selected.requireCurrent(23)

@@ -24,8 +24,13 @@ internal object NexusSignedWritingContract {
         require(pin.get("profile") in profiles && p.uuid.matches(pin.getString("namespace")) && pin.long("bytes") > 0)
         listOf("revision", "sha256", "manifestChunk").forEach { require(p.sha.matches(pin.getString(it))) }
     }
+    data class PriorPassage(val id:String,val file:String,val bytes:Long,val sha:String,val section:Int){
+        init{require(p.uuid.matches(id)&&file=="output-0.txt"&&bytes>0L&&p.sha.matches(sha)&&section>0)}
+        fun locator()=JSONObject().put("id",id).put("file",file).put("bytes",bytes).put("sha256",sha)
+    }
     data class Accepted(val opening: String, val continuations: List<String>, private val receipt: String,
-                        private val pinnedSources: List<String>, val notBefore: Long, val expiresAt: Long) {
+                        private val pinnedSources: List<String>, val notBefore: Long, val expiresAt: Long,
+                        val revision:PriorPassage?=null) {
         fun provenance() = JSONObject(receipt)
         fun requireCurrent(now: Long) = require(now in notBefore until expiresAt) { "Choose a current approved Writing task." }
         fun requireSources(sources: List<JSONObject>) {
@@ -61,12 +66,23 @@ internal object NexusSignedWritingContract {
             p.canonical(carrier(row).put("role", "conditioning"))
         }
         val request = body.getJSONObject("request")
-        request.exact("instruction", "continuations")
-        val instructions = request.getJSONArray("continuations")
+        val revision=if(request.has("revisionOf")||request.has("section")){
+            request.exact("instruction","revisionOf","section")
+            val prior=request.getJSONObject("revisionOf")
+            prior.exact("id","file","bytes","sha256")
+            val ordinal=request.long("section")
+            require(ordinal in 1..Int.MAX_VALUE.toLong())
+            PriorPassage(prior.get("id") as String,prior.get("file") as String,prior.long("bytes"),
+                prior.get("sha256") as String,ordinal.toInt())
+        }else null
+        if(revision==null)request.exact("instruction","continuations")
+        val continuations=if(revision!=null)emptyList()else request.getJSONArray("continuations").let{rows->
+            List(rows.length()){i->literal(rows.get(i))}
+        }
         val receipt = JSONObject().put("schema", "nexus.retained-signed-task/1").put("task", id)
             .put("taskDigest", result.get("taskDigest")).put("issuer", issuer).put("expiresAt", expiry)
             .put("carrier", proved).put("receiver", receiver).put("project", project).put("sources", sources)
-        return Accepted(literal(request.get("instruction")), List(instructions.length()) { literal(instructions.get(it)) },
-            p.canonical(receipt), pinned, start, expiry)
+        revision?.let{receipt.put("revisionOf",it.locator()).put("section",it.section)}
+        return Accepted(literal(request.get("instruction")),continuations,p.canonical(receipt),pinned,start,expiry,revision)
     }
 }

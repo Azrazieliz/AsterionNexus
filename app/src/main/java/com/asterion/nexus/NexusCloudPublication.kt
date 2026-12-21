@@ -826,7 +826,7 @@ object NexusCloudPublication {
      * hash/read loops, use a short check interval, not a DB reopen for
      * every 128 KiB. Once withdrawn the current lease cannot revive. */
     internal class EditionLease(val job:NduCloudQueue.Job,val original:NexusRegistry.Item?=null,
-                               private val authorize:()->Boolean){
+                               val videoSelectionOrigin:String?=null,private val authorize:()->Boolean){
         private var nextCheck=0L
         var denied=false
             private set
@@ -853,6 +853,20 @@ object NexusCloudPublication {
         val id=job.editionLocation?:registry.publicationEdition(sha)
         if(job.category in setOf("images","videos")&&job.editionLocation!=null){
             val original=registry.findLocation(id,sha)
+            if(job.category=="videos"&&original?.sourceKind==com.asterion.videoflow.VideoPublication.KIND){
+                val pinned=registry.videoSelectionDestination(original)
+                return EditionLease(job,original,pinned?.originKey){
+                    val selected=registry.findLocation(id,sha)
+                    pinned!=null&&selected!=null&&NexusRegistry.sameDeviceChoice(original,selected)&&
+                        registry.videoSelectionDestination(selected)==pinned&&
+                        selected.accountKey==job.accountScope&&selected.displayName==job.name&&
+                        uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
+                        pinned.scope()==account.scope&&pinned.browser()==account.browserScope&&
+                        pinned.path()==job.destination&&pinned.folder()==job.destinationFolderId&&
+                        NduSettings.browserForReceipt(context,account.scope)==pinned.browser()&&
+                        registry.publicationEdition(sha)==0L
+                }
+            }
             return EditionLease(job,original){
                 val selected=registry.findLocation(id,sha)
                 val route=registry.galleryRouteForLocation(id)
@@ -1146,8 +1160,9 @@ object NexusCloudPublication {
     internal fun reverifyRetained(context:Context,uri:Uri,account:NduSettings.UploadAccount,
             retained:NduCloudQueue.RetainedPublication,cancelled:()->Boolean,
             record:(NduRemoteReceipt)->Unit={},oneOff:Long=0L,
-            observe:(TransferPhase,Long,Long)->Unit={_,_,_->},selected:NexusRegistry.Item?=null):NduRemoteReceipt{
-        fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)
+            observe:(TransferPhase,Long,Long)->Unit={_,_,_->},edition:EditionLease?=null):NduRemoteReceipt{
+        fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)||
+            edition?.current()==false
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,retained.remote.path.substringBeforeLast('/').ifEmpty{"/"},{stop()}){
             check(!stop()){"Publication authorization changed"}
             val cloud=FgTeraboxClient.forScope(context,account.browserScope)
@@ -1156,9 +1171,12 @@ object NexusCloudPublication {
             check(actual.fsId==old.fsId&&actual.bytes==old.size&&actual.md5.equals(old.remoteMd5,true)){"Retained remote object changed; original preserved"}
             val proof=if(uri.authority==context.packageName+".library"){
                 val sha=uri.lastPathSegment?:error("Missing original identity")
-                val item=selected?:NexusRegistry(context).find(sha)?:error("Registered original unavailable")
+                val exactMedia=edition?.job?.let{it.category in setOf("images","videos")&&it.editionLocation!=null}==true
+                val item=if(exactMedia)checkNotNull(edition?.original){"Selected original is unavailable"}
+                    else edition?.original?:NexusRegistry(context).find(sha)?:error("Registered original unavailable")
                 check(item.sha256==sha)
                 val at=verifyKnownOriginal(cloud,account.browserScope,old,item.sha256,item.length,::stop,observe)
+                check(!stop()&&edition?.current(true)!=false){"Publication authorization changed"}
                 recordLocation(context,item,account.browserScope,old,at)
                 old.withReadback(item.sha256,at)
             }else{

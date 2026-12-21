@@ -1509,7 +1509,8 @@ object UnifiedDownloadsUi {
         val labels=com.openlocal.office.core.FgTeraboxClient.accounts(activity).associate{it.scope to it.label}
         val browsers=publications.map{it.scope}.distinct().associateWith{NduSettings.browserForReceipt(activity,it)}
         val hashes=publications.filter{it.state=="VERIFIED"&&it.receiptValid}.mapNotNull{it.sha256}
-        val cleanup=com.asterion.nexus.NexusRegistry(activity).publicationCleanups(hashes).associateBy{it.sha256}
+        val registry=com.asterion.nexus.NexusRegistry(activity)
+        val cleanup=registry.publicationCleanups(hashes).associateBy{it.sha256}
         val automatic=NduSettings.enabled(activity)
         val epoch=NduSettings.policyEpoch(activity)
         val powered=AppPower.enabled(activity)
@@ -1518,7 +1519,8 @@ object UnifiedDownloadsUi {
             val phone=row.obligationKey.startsWith("phone-upload:")&&row.folderId!=null&&row.destination!=null
             val manual=phone&&!automatic
             val permissionNeeded=phone&&row.oneOffEpoch!=epoch
-            val browser=browsers[row.scope]?.takeIf{it in labels}
+            val browser=com.asterion.nexus.NexusPublicationSelection.boundBrowser(
+                activity,row,browsers[row.scope],registry)?.takeIf{it in labels}
             val reconnect=NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
@@ -1568,7 +1570,8 @@ object UnifiedDownloadsUi {
             }
             fun requireAccount(){
                 val id=checkNotNull(browser)
-                check(NduSettings.browserForReceipt(activity,row.scope)==id)
+                check(com.asterion.nexus.NexusPublicationSelection.boundBrowser(
+                    activity,row,NduSettings.browserForReceipt(activity,row.scope),registry)==id)
                 val account=checkNotNull(NduSettings.uploadAccount(activity,id))
                 check(account.scope==row.scope&&NduSettings.stillAuthorized(activity,account))
             }

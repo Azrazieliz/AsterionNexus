@@ -117,6 +117,13 @@ internal object NexusNativeCreator {
     private fun workRoot(c:Context,g:NexusNativeAcquisition.Grant)=directory(directory(root(c),"work"),g.revision)
     private fun hostRoot(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant)=directory(directory(directory(root(c),"host"),g.revision),grant.job)
     private fun targetFile(c:Context,grant:Grant)=File(directory(root(c),"targets"),P.digest(grant.namespace)+".asterion")
+    private fun syncReadbackDirectory(directory:File){
+        val fd=Os.open(directory.path,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC,0)
+        try{
+            require(OsConstants.S_ISDIR(Os.fstat(fd).st_mode))
+            Os.fsync(fd)
+        }finally{Os.close(fd)}
+    }
     private fun hash(file:File,max:Long,signal:CancellationSignal):String{
         val length=file.length();require(length in 1..max)
         val digest=MessageDigest.getInstance("SHA-256")
@@ -304,10 +311,10 @@ internal object NexusNativeCreator {
                 require(actual.getBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&
                     actual.getString("phase")=="complete"){"Complete signed publication and registration before export"}
                 checkReview(actual,grant)
-                val file=targetFile(c,grant)
                 val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes")
                 require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&
                     bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
+                val file=NexusPublishedRevisionStore.readback(root(c),P.digest(grant.namespace),sha,bytes)
                 NexusNativeHost.initialize(c)
                 inspectFile(file,g,grant,actual.getString("revision"))
                 NexusVerifiedNativeExport.copy(c,file,bytes,sha,uri,protected,signal,
@@ -402,11 +409,12 @@ internal object NexusNativeCreator {
             receipt.put("partitionAuditId",audit.receipt.getString("auditId")).put("nativeAuthority",true)
             if(result.getBoolean("published")){
                 val expected=result.getJSONObject("verification").getString("candidateSha256")
-                require(target.canonicalFile==target&&target.isFile&&hash(target,grant.limits.getLong("maximumCandidateBytes"),signal)==expected){
-                    "Native publication returned but exact target readback is not verified"
+                require(target==targetFile(c,grant)&&target.canonicalFile==target)
+                val published=NexusPublishedRevisionStore.retainReadback(root(c),P.digest(grant.namespace),expected,
+                    grant.limits.getLong("maximumCandidateBytes"),signal::throwIfCanceled,::syncReadbackDirectory){file->
+                    inspectFile(file,g,grant,result.getString("revision"))
                 }
-                inspectFile(target,g,grant,result.getString("revision"))
-                receipt.put("publicationReadbackVerified",true).put("publishedBytes",target.length()).put("publishedSha256",expected)
+                receipt.put("publicationReadbackVerified",true).put("publishedBytes",published.length()).put("publishedSha256",expected)
             }
     
             val saved=JSONObject().put("binding",scopeBinding).put("pending",JSONObject.NULL).put("receipt",receipt)

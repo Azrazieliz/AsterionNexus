@@ -24,6 +24,27 @@ class NexusWritingParentPlanTest{
         check(runCatching{NexusWritingSequence.ExactPassage(selected,prior,7)}.isFailure)
     }
 
+    @Test fun signedCorrectionChangesOnlyItsChosenEffectivePassageAndNeverCarriesRecall(){
+        val selected=NexusWritingSequence.Parent("00000000-0000-0000-0000-000000000003",
+            "output-0.txt",61L,"a".repeat(64))
+        val older=selected.copy(id="00000000-0000-0000-0000-000000000002",sha="b".repeat(64))
+        val archived=NexusWritingSequence.Plan("海\nA city",listOf("Harbour","Market","Canal","Palace","Return"),
+            2,"Old change",through=4,parent=older,earlier=listOf(2,3))
+        val corrected=NexusWritingSequence.ExactPassage(selected,archived,5).approvedRevision("Right only this passage.")
+        assertEquals(archived.brief,corrected.brief)
+        assertEquals(archived.directions,corrected.directions)
+        assertEquals(selected,corrected.parent)
+        assertEquals(5,corrected.section)
+        assertEquals("Right only this passage.",corrected.correction)
+        val wire=corrected.body(allowSingle=true)
+        check(!wire.has("carryThrough")&&!wire.has("earlierContinuity"))
+        assertEquals(older,archived.parent)
+        check(runCatching{NexusWritingSequence.ExactPassage(selected,archived,7)}.isFailure)
+        val one=NexusWritingSequence.Plan("One passage",emptyList(),null,"")
+        check(NexusWritingSequence.ExactPassage(selected,one,1).approvedRevision("Fix the date.")
+            .body(allowSingle=true).getInt("section")==1)
+    }
+
     @Test fun provenanceStaysInPlanAndSeparatesSuccessiveCorrections(){
         val id="00000000-0000-0000-0000-000000000001"
         val base=NexusWritingSequence.Parent(id,"output-0.txt",43L,"1".repeat(64))

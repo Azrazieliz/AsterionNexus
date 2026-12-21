@@ -52,14 +52,24 @@ internal object NexusSavedOriginal {
             return Evidence(State.UNAVAILABLE,binding=reservation.scope?.let{binding(context,it)}
                 ?.takeIf{reservation.browserScope==null||it.browser==reservation.browserScope})
         var exactBrowser=reservation.browserScope
+        var exactVideoSelection=false
         if(reservation.sharedVideoLocation!=null){
-            val route=registry.galleryRouteForLocation(item.locationId)
-            if(item.locationId!=reservation.sharedVideoLocation||route==null||route.accountScope!=reservation.scope||
-                route.category!=reservation.category||route.destination!=reservation.destination||
-                route.folderObject==null||route.folderObject!=reservation.folder)return unavailable
-            val adaptiveBrowser=registry.adaptiveGalleryBrowser(route.originKey)
-            if(exactBrowser!=null&&adaptiveBrowser!=null&&exactBrowser!=adaptiveBrowser)return unavailable
-            exactBrowser=adaptiveBrowser?:exactBrowser
+            if(item.locationId!=reservation.sharedVideoLocation)return unavailable
+            if(item.sourceKind==com.asterion.videoflow.VideoPublication.KIND){
+                val pinned=registry.videoSelectionDestination(item)?:return unavailable
+                if(reservation.category!="videos"||reservation.scope!=item.accountKey||
+                    pinned.scope()!=reservation.scope||pinned.path()!=reservation.destination||
+                    pinned.folder()!=reservation.folder||pinned.browser()!=exactBrowser)return unavailable
+                exactVideoSelection=true
+            }else{
+                val route=registry.galleryRouteForLocation(item.locationId)
+                if(route==null||route.accountScope!=reservation.scope||route.category!=reservation.category||
+                    route.destination!=reservation.destination||route.folderObject==null||
+                    route.folderObject!=reservation.folder)return unavailable
+                val adaptiveBrowser=registry.adaptiveGalleryBrowser(route.originKey)
+                if(exactBrowser!=null&&adaptiveBrowser!=null&&exactBrowser!=adaptiveBrowser)return unavailable
+                exactBrowser=adaptiveBrowser?:exactBrowser
+            }
         }
         // A valid local receipt does not depend on a working network, an
         // automatic-saving setting, or a temporarily unreadable outbox.
@@ -74,7 +84,7 @@ internal object NexusSavedOriginal {
                         !reservation.destination.isNullOrBlank()&&route!=null&&
                         route.accountScope==reservation.scope&&route.category==reservation.category&&
                         route.destination==reservation.destination
-                    if(!bound)throw changed
+                    if(!bound&&!exactVideoSelection)throw changed
                 }
                 false
             }

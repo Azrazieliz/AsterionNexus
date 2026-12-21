@@ -32,6 +32,23 @@ internal object NexusPublicationSelection {
             .also{it.requireDetails(details)}
     }
 
+    /** The saving board is another entry point to the same retained
+     * selection. A currently mapped account cannot replace its exact pin. */
+    internal fun boundBrowser(context:Context,row:NduCloudQueue.NexusPublication,
+                              current:String?,registry:NexusRegistry=NexusRegistry(context)):String?{
+        if(current==null)return null
+        val location=row.editionLocation
+        if(location==null||!row.obligationKey.startsWith("videos:"))return current
+        val uri=Uri.parse(row.uri)
+        val sha=uri.lastPathSegment?:return null
+        if(uri!=NexusLibraryProvider.uriFor(context,sha))return null
+        val item=registry.findLocation(location,sha)?:return null
+        if(item.sourceKind!=com.asterion.videoflow.VideoPublication.KIND)return current
+        val pinned=registry.videoSelectionDestination(item)?:return null
+        return current.takeIf{it==pinned.browser()&&pinned.scope()==row.scope&&item.accountKey==row.scope&&
+            item.displayName==row.name&&pinned.path()==row.destination&&pinned.folder()==row.folderId}
+    }
+
     internal fun resolve(context:Context,row:NduCloudQueue.NexusPublication,browser:String):Uri{
         val registry=NexusRegistry(context)
         val path=checkNotNull(row.path)
@@ -40,7 +57,7 @@ internal object NexusPublicationSelection {
         val md5=checkNotNull(row.md5).lowercase(Locale.ROOT)
         fun bound(){
             check(row.state=="VERIFIED"&&row.receiptValid&&row.uri==NexusLibraryProvider.uriFor(context,sha).toString())
-            check(NduSettings.browserForReceipt(context,row.scope)==browser)
+            check(boundBrowser(context,row,NduSettings.browserForReceipt(context,row.scope),registry)==browser)
             check(registry.hasVerifiedCloudLocation(browser,fsId,path,row.size,md5,sha))
         }
         bound()
