@@ -226,8 +226,13 @@ internal object NexusNativeMigration {
             .put("freezeReceipt",freeze).put("activationRevision",expected)
         return session(c,file,g,key,s,permission){runtime,status->
             require(status.getString("revision")==expected)
-            FusionArchiveMigration.rollback(runtime,expected,g.source).getString("revision")
-                .also{require(digest.matches(it)&&it!=expected)}
+            // Hold the installed writer reservations through the signed head switch,
+            // not just a preflight that releases them before native publication.
+            NexusK07WriterBoundary.whileProtected(c,freeze,s::throwIfCanceled){
+                NexusPhoneBudget.ready(c,s)
+                FusionArchiveMigration.rollback(runtime,expected,g.source).getString("revision")
+                    .also{require(digest.matches(it)&&it!=expected)}
+            }
         }
     }
     private fun recovering(g:Grant,statement:JSONObject)=JSONObject()

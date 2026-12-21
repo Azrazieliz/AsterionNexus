@@ -1,7 +1,10 @@
 package com.azrael.pixivdumpsync
 import android.app.Instrumentation
+import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 import com.asterion.nexus.NexusDonorSqliteMigration
+import com.asterion.nexus.NexusK07WriterBoundary
+import com.asterion.nexus.NexusLegacyKnowledgeSource
 import com.azrael.galleryflow.LegacyCatalogMigration
 import java.io.File
 import java.security.MessageDigest
@@ -10,6 +13,7 @@ internal object NexusMigrationSimulation {
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val context=instrumentation.targetContext
         verifyCoreRecovery(instrumentation,status)
+        verifyK07RollbackFence(instrumentation,status)
         val file=File(context.cacheDir,"nexus-donor-fixture.sqlite")
         file.delete()
         val userId="90000000000001"
@@ -39,6 +43,41 @@ internal object NexusMigrationSimulation {
             check(AppDb(context).use{it.artist(userId)}==null)
             status("DONOR_MIGRATION_OK actual SQLite dry run, disabled subscription, history, idempotency and rollback")
         }finally{file.delete()}
+    }
+
+    /** Scratch databases only. Missing one fence must stop the shared
+     * reservation primitive before any signed transition callback. */
+    private fun verifyK07RollbackFence(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        check(context.packageName=="com.asterion.nexus.testphone1111")
+        val dir=java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),"nexus-k07-fence-").toFile()
+        val scratch=object:ContextWrapper(context){
+            override fun getDatabasePath(name:String)=File(dir,name)
+        }
+        try{
+            val sources=NexusLegacyKnowledgeSource.canonicalWriters.entries.toList()
+            check(sources.size==2)
+            val freeze="a".repeat(64)
+            for((index,entry) in sources.withIndex()){
+                val (source,tables)=entry
+                val path=scratch.getDatabasePath(NexusLegacyKnowledgeSource.sourceFile(source))
+                SQLiteDatabase.openOrCreateDatabase(path,null).use{db->
+                    for(table in tables)db.execSQL("CREATE TABLE \"$table\" (id INTEGER PRIMARY KEY)")
+                    if(index==0)for(sql in NexusK07WriterBoundary.definitions(source,freeze).values)db.execSQL(sql)
+                }
+            }
+            var effects=0
+            fun attempt()=NexusK07WriterBoundary.whileProtected(scratch,freeze,{}){
+                effects++
+                "read-only head callback"
+            }
+            val missing=runCatching{attempt()}.exceptionOrNull()
+            check(missing is IllegalStateException&&missing.message.orEmpty().contains(sources[1].key)&&effects==0)
+            NexusK07WriterBoundary.retain(scratch,freeze,{})
+            check(attempt()=="read-only head callback"&&effects==1)
+            NexusK07WriterBoundary.verify(scratch,freeze,{})
+            status("K07_ROLLBACK_FENCE_OK both scratch writer guards required through the head-switch callback")
+        }finally{dir.deleteRecursively()}
     }
 
     /** Reproduce the reported same-version and upgraded legacy revision-table
