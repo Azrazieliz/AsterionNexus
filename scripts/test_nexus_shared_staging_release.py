@@ -13,6 +13,7 @@ ENGINE = (BASE / "app/src/main/java/com/azrael/pixivdumpsync/NduUploadEngine.kt"
 QUEUE = (BASE / "app/src/main/java/com/azrael/pixivdumpsync/NduCloudQueue.kt").read_text()
 REGISTRY_SQL = "".join(re.findall(r'"([^"\n]+)"',REG.split("private StagingRequirements stagingRequirements",1)[1]
                                  .split("new String[]{sha}",1)[0].split("db.rawQuery(",1)[1]))
+VIDEO_DESTINATION_DDL = re.search(r'db.execSQL\("(CREATE TABLE IF NOT EXISTS video_selection_destinations.*?)"\)', REG).group(1)
 NDU_DDL = re.search(r'db.execSQL\("""(CREATE TABLE jobs\(.*?)"""\)', QUEUE, re.S).group(1)
 SHA = "a"*64
 MD5 = "b"*32
@@ -34,6 +35,7 @@ class StagingEvidence(unittest.TestCase):
             CREATE TABLE shared_public_video(job TEXT PRIMARY KEY,origin_key TEXT);
             CREATE TABLE verified(account TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,md5 TEXT,sha TEXT);
         """)
+        self.db.execute(VIDEO_DESTINATION_DDL)
         self.db.execute(NDU_DDL)
         self.db.execute("ALTER TABLE jobs ADD COLUMN edition_location INTEGER")
         self.browser = {A: "browser-A", B: "browser-B"}
@@ -95,6 +97,18 @@ class StagingEvidence(unittest.TestCase):
         return self.db.execute("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND remote_fs_id=? "+
                      "AND remote_path=? AND "+selector+" AND "+valid,
                      (URI,scope,fsid,path)+((selected,) if selected is not None else ())+(MD5,SHA)).fetchone() is not None
+
+    def test_selected_video_needs_its_own_exact_folder_and_browser(self):
+        self.db.execute("INSERT INTO locations VALUES (?,?,?,?,?,?)",
+                        (91,SHA,"approved.mp4","downloader/video-selection",A,"source"))
+        self.db.execute("INSERT INTO video_selection_destinations VALUES (?,?,?,?)", (91,B,"/Videos",719))
+        self.obligation(location=91)
+        self.assertFalse(self.model())
+        self.browser[A]=B
+        self.db.execute("UPDATE verified SET account=?", (B,))
+        self.assertTrue(self.model())
+        self.db.execute("UPDATE video_selection_destinations SET folder_object=999")
+        self.assertFalse(self.model())
 
     def test_shared_only_cleans_with_local_activity_removed_but_exact_gallery_route_retained(self):
         self.registry()

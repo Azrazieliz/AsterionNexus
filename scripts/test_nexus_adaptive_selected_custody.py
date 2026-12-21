@@ -4,7 +4,7 @@ import re
 import sqlite3
 import tempfile
 import unittest
-from scripts.test_nexus_shared_staging_release import A, B, SHA, URI, MD5, REGISTRY_SQL, NDU_DDL
+from scripts.test_nexus_shared_staging_release import A, B, SHA, URI, MD5, REGISTRY_SQL, NDU_DDL, VIDEO_DESTINATION_DDL
 
 ROOT = Path(__file__).resolve().parents[1] / 'app/src/main/java/com'
 APP = ROOT / 'asterion/nexus'
@@ -37,6 +37,7 @@ class AdaptiveSelectedCustody(unittest.TestCase):
 
     def test_real_cleanup_projection_keeps_exact_kind_location_and_independent_legacy(self):
         with sqlite3.connect(':memory:') as db:
+            db.execute(VIDEO_DESTINATION_DDL)
             db.executescript('''CREATE TABLE locations(id,sha256,display_name,source_kind,account_key,origin_key);
                 CREATE TABLE gallery_routes(origin_key,account_scope,category,destination,folder_object);
                 CREATE TABLE adaptive_gallery_folders(origin_key,browser_scope);''')
@@ -88,10 +89,14 @@ class AdaptiveSelectedCustody(unittest.TestCase):
         self.assertIn('accountHoldCurrent(app,shown)', sheet)
         self.assertIn('NduSettings.browserForReceipt(app,pin.upload)!=pin.browser', sheet)
         self.assertIn('it.scope==pin.browser', sheet)
-        renew, retry = sheet.split('TextButton(enabled=!retrying,onClick={\n                                retrying=true', 1)
+        target, callback = sheet.split('},retry={', 1)
+        self.assertNotIn('retryAccountHold', target)
+        self.assertIn('GalleryRequestLedger.retryAccountHold(app,shown)', callback.split('})',1)[0])
+        shared = browser.split('fun showSavedDownloadAccountAccess(',1)[1]
+        renew, retry = shared.split('TextButton(enabled=!retrying,onClick={\n                                retrying=true', 1)
         self.assertIn('BrowseReconnect(account', renew)
-        self.assertNotIn('retryAccountHold', renew)
-        self.assertIn('GalleryRequestLedger.retryAccountHold(app,shown)', retry)
+        self.assertNotIn('retry()', renew)
+        self.assertIn('target();retry()', retry)
         svc = (GALLERY / 'SyncForegroundService.kt').read_text()
         self.assertIn('GalleryRequestLedger.ready(this)', svc)
         self.assertIn('result.selectedAccountHeld', svc)

@@ -23,10 +23,18 @@ migration = re.search(r'"(ALTER TABLE requests ADD COLUMN cloud_account_scope TE
 scope_fence = statement(ipc.split('put("cloud_account_scope",accountScope)\n        },', 1)[1]
                         .split(",arrayOf(id,originalId,accountScope)", 1)[0])
 selected = statement(ipc.split("fun inFlightCloud", 1)[1].split('arrayOf(limit', 1)[0])
-receipt_evidence = re.search(r'val receiptEvidence="([^"]+)"', remote)[1]
+def predicate(name):
+    return re.search(r'val '+name+r'="""(.*?)"""',remote,re.S)[1]
+
 protected_lookup = remote.split("fun hasVerifiedReceipt", 1)[1].split(".use{it.moveToFirst()}", 1)[0]
-receipt = statement(protected_lookup.replace("+receiptEvidence+", '+"' + receipt_evidence + '"+')
-                    .split("rawQuery(", 1)[1].split("arrayOf(id,account)", 1)[0])
+assert "if(account !in access.scopes)return false" in protected_lookup
+assert "(listOf(id,account)+access.bindings).toTypedArray()" in protected_lookup
+assert "slots.flatMap{listOf(it.scope,it.browserScope)}" in remote
+receipt = statement(protected_lookup.replace("+access.receipt+", '+"EVIDENCE"+')
+                    .split("rawQuery(", 1)[1].split("(listOf(id,account)", 1)[0])
+receipt = receipt.replace("EVIDENCE",predicate("receiptEvidence")+" AND "+predicate("nexusReceiptRevision")+
+                          " AND ("+" OR ".join([predicate("receiptAccountPair")]*2)+")")
+bindings=("A","browser-a","B","browser-b")
 assert routing.index("pinRemote(TeraBoxRemoteOriginals.identity(url),account)") < routing.index("TeraBoxRemoteQueue(context)")
 assert 'if(NexusBookOutputPolicy.required(module)!=null)' in routing
 assert "cloud.stateForId(job.originalId,job.accountScope)" in ipc
@@ -49,6 +57,7 @@ for account, state, fs_id in [("A", "SUBMITTED", None), ("B", "VERIFIED", 22)]:
                "state,remote_path,remote_size,remote_fs_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                (original, account, "sealed", "images", "exact.png", "/chosen", state,
                 "/chosen/exact.png", 91, fs_id, 1, 2))
+db.execute("UPDATE remote_originals SET remote_modified=1,remote_browser_scope='browser-'||lower(account_scope)")
 db.execute("INSERT INTO requests(id,secret,category,name,sender,last_update) "
            "VALUES('exact','sealed','ARTWORK','new','peer',8)")
 pin = "UPDATE requests SET cloud_original_id=?,cloud_account_scope=? WHERE " + scope_fence
@@ -63,12 +72,15 @@ assert db.execute(pin, (original, "B", "exact", original, "B")).rowcount == 0
 assert db.execute(pin, ("b" * 64, "A", "exact", "b" * 64, "A")).rowcount == 0
 db.execute("UPDATE requests SET state='QUEUED' WHERE id='exact'")
 assert db.execute(selected, (10,)).fetchall() == [("exact", original, "peer", "A")]
-assert db.execute(receipt, (original, "A")).fetchone() is None
-assert db.execute(receipt, (original, "B")).fetchone() == (1,)
+assert db.execute(receipt, (original, "A", *bindings)).fetchone() is None
+assert db.execute(receipt, (original, "B", *bindings)).fetchone() == (1,)
 db.execute("UPDATE remote_originals SET state='VERIFIED',remote_fs_id=11 WHERE account_scope='A'")
-assert db.execute(receipt, (original, "A")).fetchone() == (1,)
-db.execute("UPDATE remote_originals SET remote_path='/other/exact.png' WHERE account_scope='A'")
-assert db.execute(receipt, (original, "A")).fetchone() is None
+assert db.execute(receipt, (original, "A", *bindings)).fetchone() == (1,)
+assert db.execute(receipt,(original,"A","A","browser-b","B","browser-a")).fetchone() is None
+db.execute("UPDATE remote_originals SET remote_modified=0 WHERE account_scope='A'")
+assert db.execute(receipt,(original,"A",*bindings)).fetchone() is None
+db.execute("UPDATE remote_originals SET remote_modified=1,remote_path='/other/exact.png' WHERE account_scope='A'")
+assert db.execute(receipt, (original, "A", *bindings)).fetchone() is None
 # Android's special book path may return false without a submitted transfer.
 # The same original locator is not permission to attach another selection.
 staging = routing.split("if(NexusBookOutputPolicy.required(module)!=null)", 1)[1]

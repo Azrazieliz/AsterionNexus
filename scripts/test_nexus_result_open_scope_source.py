@@ -21,8 +21,9 @@ def check(source):
     exact = proof.index("NexusIntegratedResults.uri(applicationContext,file)")
     resolved = proof.index("val (current,source)=NexusIntegratedResults.resolve(applicationContext,exact)")
     verified = proof.index("require(current==file)")
-    director = proof.index("exact to NexusDirectorResultOpen.resolve(applicationContext,file,source)")
-    assert exact < resolved < verified < director, "Both viewers must use the exact selected Results receipt"
+    audio = proof.index("NexusGeneratedAudioPlayback.openUri(applicationContext,current) to")
+    director = proof.index("NexusDirectorResultOpen.resolve(applicationContext,file,source)")
+    assert exact < resolved < verified < audio < director, "Both viewers must use the exact selected Results receipt"
     live = action.index("if(!canOpenRetained())return@launch", read.end())
     for dispatch in ("startActivity(director.intent(", "NexusFileOpen.openPlaybackQueue(",
                      "startActivity(Intent(", "NexusFileOpen.open("):
