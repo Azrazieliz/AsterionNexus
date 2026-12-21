@@ -80,32 +80,37 @@ internal object NexusRasterSurvey {
         val dir=root(c,review)
         val tmp=File.createTempFile("capture-",".partial",dir)
         try{
-            val digest=MessageDigest.getInstance("SHA-256")
-            FileOutputStream(tmp).use{out->
-                checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
-                    val bytes=ByteArray(131072)
-                    var written=0L
-                    while(true){
-                        signal.throwIfCanceled()
-                        val n=input.read(bytes)
-                        if(n<0)break
-                        require(n<=limit-written){"The selected source exceeds the approved original byte limit"}
-                        require(n>0){"The original made no progress"}
-                        if(written%(8L shl 20)<bytes.size)require(NexusPhoneBudget.spendable(dir)>=minOf(limit-written,8L shl 20)){
-                            "Preserve the phone storage reserve"
+            val key=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+                require(tmp.delete())
+                NexusCloudOriginals.stage(c,uri,tmp,limit){signal.isCanceled}
+            }else{
+                val digest=MessageDigest.getInstance("SHA-256")
+                FileOutputStream(tmp).use{out->
+                    checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
+                        val bytes=ByteArray(131072)
+                        var written=0L
+                        while(true){
+                            signal.throwIfCanceled()
+                            val n=input.read(bytes)
+                            if(n<0)break
+                            require(n<=limit-written){"The selected source exceeds the approved original byte limit"}
+                            require(n>0){"The original made no progress"}
+                            if(written%(8L shl 20)<bytes.size)require(NexusPhoneBudget.spendable(dir)>=minOf(limit-written,8L shl 20)){
+                                "Preserve the phone storage reserve"
+                            }
+                            digest.update(bytes,0,n)
+                            out.write(bytes,0,n)
+                            written+=n
                         }
-                        digest.update(bytes,0,n)
-                        out.write(bytes,0,n)
-                        written+=n
+                        require(written>0)
                     }
-                    require(written>0)
+                    out.fd.sync()
                 }
-                out.fd.sync()
+                p.hex(digest.digest())
             }
             signal.throwIfCanceled()
             beforeRetain?.invoke(tmp)
             signal.throwIfCanceled()
-            val key=p.hex(digest.digest())
             val target=File(dir,"$key.source")
             synchronized(this){
                 if(!target.exists())require(tmp.renameTo(target))

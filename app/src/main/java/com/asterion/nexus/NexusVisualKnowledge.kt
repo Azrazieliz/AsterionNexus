@@ -65,6 +65,15 @@ internal object NexusVisualKnowledge {
 
     private fun <T> studyOriginal(c:Context,uri:Uri,signal:CancellationSignal,isolated:Boolean,
                                   use:(File,String)->T):T{
+        if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+            val home=(if(isolated)NexusRasterSurvey.isolated(c)else c.cacheDir).canonicalFile
+            return NexusPortableStage.open(home,signal::throwIfCanceled).use{held->
+                val original=File(held.directory,"visual-original")
+                val sha=NexusCloudOriginals.stage(c,uri,original){signal.isCanceled}
+                signal.throwIfCanceled()
+                use(original,sha)
+            }
+        }
         val tmp=File.createTempFile("study-",null,if(isolated)NexusRasterSurvey.isolated(c)else c.cacheDir)
         try{
             val digest=MessageDigest.getInstance("SHA-256")

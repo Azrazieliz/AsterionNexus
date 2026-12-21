@@ -1,0 +1,118 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.*
+
+@Composable
+internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSource.Binding,project:String?,
+                                        back:()->Unit,savedResults:()->Unit,open:(NexusIntegratedResults.Saved)->Unit){
+    val app=context.applicationContext
+    val scope=rememberCoroutineScope()
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
+    var source by remember(pin,project){mutableStateOf<NexusSignedVisualTask.Ready?>(null)}
+    var picking by rememberSaveable(pin.sha,project){mutableStateOf(false)}
+    var feedback by remember(pin,project){mutableStateOf("")}
+    var saved by remember(pin,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    DisposableEffect(pin,project,lifecycle){
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE)active?.cancel()}
+        lifecycle.addObserver(observer)
+        onDispose{
+            lifecycle.removeObserver(observer)
+            active?.cancel()
+            runCatching{source?.close()}
+        }
+    }
+    val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val requested=picking
+        picking=false
+        if(!requested||uri==null||active!=null||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))return@rememberLauncherForActivityResult
+        val signal=CancellationSignal()
+        active=signal
+        val old=source;source=null
+        feedback="Checking the selected original and signed task…"
+        scope.launch{
+            var pending:NexusSignedVisualTask.Ready?=null
+            try{
+                withContext(Dispatchers.IO){
+                    old?.close()
+                    pending=NexusSignedVisualTask.prepare(app,pin,project,uri,signal)
+                }
+                signal.throwIfCanceled()
+                if(active===signal&&lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
+                    source=pending
+                    pending=null
+                    feedback=""
+                }
+            }catch(cancel:CancellationException){signal.cancel();throw cancel}
+            catch(_:LinkageError){if(active===signal)feedback="This installation cannot run signed Knowledge tasks."}
+            catch(e:Exception){if(active===signal)feedback=when{
+                signal.isCanceled->"Stopped checking the task."
+                e is NexusSignedVisualTask.ReferencesUnavailable->"The task’s approved Knowledge references are not available."
+                e.message?.contains("E_UNAVAILABLE: no approved task export")==true->
+                    "This Knowledge is a reference, not an approved task for this tool."
+                else->"This file could not be verified as an approved task for this tool and project."
+            }}
+            finally{
+                try{withContext(NonCancellable+Dispatchers.IO){pending?.close()}}
+                finally{if(active===signal)active=null}
+            }
+        }
+    }
+    val chosen=source
+    val idle=active==null&&!picking
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)){
+        TextButton(onClick={active?.cancel();back()}){Text("‹  Workspace")}
+        Text(if(pin.profile=="E03")"Build from Knowledge" else "Create from Knowledge",style=MaterialTheme.typography.headlineMedium)
+        Text("Choose the signed Knowledge file that contains the task for this tool.")
+        OutlinedButton(enabled=idle,onClick={
+            if(!idle||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@OutlinedButton
+            picking=true
+            try{select.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
+            catch(_:Exception){picking=false;feedback="No Knowledge file picker is available."}
+        }){Text(if(chosen==null)"Choose Knowledge file" else "Choose another Knowledge file")}
+        if(chosen!=null){
+            Text("Approved task · "+chosen.revision.take(10))
+            Button(enabled=idle,onClick={
+                if(!idle||source!==chosen||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@Button
+                val signal=CancellationSignal()
+                active=signal
+                feedback="Checking the exact task…"
+                scope.launch{
+                    try{
+                        val result=withContext(Dispatchers.IO){
+                            chosen.run(app,signal){message->scope.launch{if(active===signal&&!signal.isCanceled)feedback=message}}
+                        }
+                        signal.throwIfCanceled()
+                        if(active===signal){saved=result;feedback="Saved. You can reopen this result."}
+                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                    catch(_:LinkageError){if(active===signal)feedback="This installation cannot run signed Knowledge tasks."}
+                    catch(_:Exception){if(active===signal)feedback=if(signal.isCanceled)
+                        "Stopped. Any earlier saved result is unchanged." else
+                        "This task could not run. Check the Knowledge access, approved tool and available storage."}
+                    finally{if(active===signal)active=null}
+                }
+            }){Text("Run")}
+        }
+        if(feedback.isNotBlank())Text(feedback)
+        if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
+        saved?.let{result->TextButton(enabled=idle,onClick={open(result)}){Text("Open saved result")}}
+        TextButton(onClick=savedResults,enabled=idle){Text("Saved results")}
+    }
+}

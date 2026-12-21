@@ -179,7 +179,9 @@ internal object NexusNativeAcquisitionJobs {
         return failures
     }
     @Synchronized fun enqueue(c:Context,f:File,g:NexusNativeAcquisition.Grant,grantUri:Uri,key:Uri,dependencies:List<Uri>,
-                              creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null,startInBackground:Boolean=false):String{
+                              creatorGrantUri:Uri?=null,creator:NexusNativeCreator.Selection?=null,startInBackground:Boolean=false,
+                              reviewed:NexusNativeRosterReview.Review,signal:CancellationSignal):String{
+        signal.throwIfCanceled()
         require((creatorGrantUri==null)==(creator==null))
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         NexusNativeAcquisition.requireLiveGrant(g)
@@ -194,9 +196,9 @@ internal object NexusNativeAcquisitionJobs {
             "Recover the exact retained start or cancellation instead of replacing its request"
         }
         require(previous==null||previous.optString("state") !in activeStates){"This exact native continuation is already scheduled; recover its activation instead"}
-        val signal=CancellationSignal()
         val selected=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,grantUri,signal))
-        require(grantPin(selected)==grantPin(g)){"The selected acquisition grant changed after authorization"}
+        require(grantPin(selected)==grantPin(g)&&grantPin(g)==reviewed.grantPin){"The selected acquisition grant changed after authorization"}
+        reviewed.requireSame(NexusNativeAcquisition.reviewRoster(c,selected,signal))
         val retained=NexusAcquisitionReceipts.retained(c,f,g,dependencies)
         val exactStart=retained?.optBoolean("exactNativeStartConfirmed")==true
         require((startInBackground&&creator==null)||exactStart){"Start the exact signed native acquisition before scheduling continuation"}
@@ -205,7 +207,7 @@ internal object NexusNativeAcquisitionJobs {
             .put("workingName",f.name).put("namespace",g.namespace).put("revision",g.revision).put("job",g.job)
             .put("targetNamespace",creator?.grant?.namespace?:g.request.getString("namespace"))
             .put("targetDerivative",creator?.grant?.profile?:g.request.getString("derivative"))
-            .put("evidenceSummary",evidenceSummary(g))
+            .put("evidenceSummary",reviewed.summary()).put("reviewedRosterPin",reviewed.pin)
             .put("grantUri",grantUri.toString()).put("grantPin",grantPin(g)).put("keyUri",key.toString())
             .put("dependencies",JSONArray(dependencies.map{it.toString()}))
             .put("generation",Math.addExact(previous?.optLong("generation",0L)?:0L,1L))
@@ -226,6 +228,8 @@ internal object NexusNativeAcquisitionJobs {
             previous?.optString("creatorGrantPin")==j.optString("creatorGrantPin")){
             previous?.optJSONObject("receipt")?.let{j.put("receipt",it)}
         }
+        signal.throwIfCanceled()
+        NexusNativeAcquisition.requireLiveGrant(g)
         write(c,j)
         previous?.let{cancelActivation(c,it)}
         schedule(c,j);return id
@@ -776,6 +780,10 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             // start is retried only for the same pinned request; the native
             // start operation is idempotent and verifies its binding.
             if(job.getString("mode")=="start"){
+                if(job.has("reviewedRosterPin")){
+                    val roster=NexusNativeAcquisition.reviewRoster(c,opening.grant,signal)
+                    require(roster.pin==job.getString("reviewedRosterPin")){"The reviewed native roster changed before start"}
+                }
                 if(!NexusNativeAcquisitionJobs.beginStart(c,id,generation))return Result.success()
                 val started=invoke("start")
                 if(!NexusNativeAcquisitionJobs.confirmStart(c,id,generation,started))return Result.success()

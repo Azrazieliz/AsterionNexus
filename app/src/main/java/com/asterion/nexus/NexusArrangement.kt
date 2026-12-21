@@ -39,12 +39,22 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         val sections=NexusSoundEstimate.sections(lines,bpm,beats,bars)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        approvedTask?.let{
+            require(route==null&&permit==null&&artist==null&&!search&&!barMemory)
+            it.sound(brief,lines,bpm,beats,bars,seed)
+        }
+        fun current(){
+            route?.check(c)
+            approvedTask?.current(c,pin,project,signal)
+        }
+        current()
         require(!barMemory||bars>=2){
             "Bar memory needs at least two bars per section."
         }
@@ -60,6 +70,7 @@ internal object NexusArrangement {
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge)
         route?.mark(record)
+        approvedTask?.let{record.put("signedTask",it.witness())}
         if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val inputs=p.copy(record)
@@ -81,7 +92,7 @@ internal object NexusArrangement {
                 RandomAccessFile(journal,"rw").use{log->
                     (log.channel.tryLock()?:error("Arrangement in use")).use{
                         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,previous,project,signal,
-                                {route?.check(c)},::checkSaved)){
+                                ::current,::checkSaved)){
                             if(linked==null)NexusSoundArrangementLookup.retain(c,basis,previous,signal)
                             if(barMemory)NexusSoundPulse.clear(dir)
                             log.setLength(0);log.fd.sync()
@@ -93,6 +104,7 @@ internal object NexusArrangement {
             }
         }
         return NexusVisualKnowledge.read(c,pin,signal){native->
+            approvedTask?.verifyNative(native,signal)
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 val response=JSONObject(native.request(q.put("method","nativeSoundSequence").put("instruction",brief)
@@ -179,7 +191,7 @@ internal object NexusArrangement {
                 return log.length()>0L||sealed.isFile||backup.isFile
             }
             val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
-            val selected=NexusSoundWorkIdentity.select(candidates,!barMemory&&route==null,::retained)
+            val selected=NexusSoundWorkIdentity.select(candidates,!barMemory&&route==null&&approvedTask==null,::retained)
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work
@@ -190,7 +202,7 @@ internal object NexusArrangement {
             RandomAccessFile(journal,"rw").use{log->
                 (log.channel.tryLock()?:error("Arrangement in use")).use lease@{
                     if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,
-                            {route?.check(c)},::checkSaved)){
+                            ::current,::checkSaved)){
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         if(barMemory)NexusSoundPulse.clear(dir)
                         log.setLength(0);log.fd.sync()
@@ -305,11 +317,12 @@ internal object NexusArrangement {
                             "Keep the completed journal and free space for the retained WAV"
                         }
                         if(maximumWave!=NexusSoundWorkIdentity.DEFAULT_MAX_WAVE)record.put("maximumWaveBytes",maximumWave)
-                        route?.check(c)
+                        current()
+                        approvedTask?.verifyNative(native,signal)
                         checkSaved(record,waveBytes)
                         NexusAudioPublication.seal(c,pin,dir,wave,key,record,project,signal)
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)
-                        NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
+                        NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project,::current)
                         // Retention may share this immutable inode. Never
                         // truncate it after publication.
                     }

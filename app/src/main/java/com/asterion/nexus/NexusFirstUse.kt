@@ -199,9 +199,15 @@ internal fun NexusFirstUsePanel(
                 val revision = withContext(Dispatchers.IO) {
                     // Reconcile inspects the active edition and resolves
                     // generalUse, never the isolated measured producer.
-                    NexusFirstUse.openImage(imageOpen,
+                    val chosenEdition=if(simpleTask&&profile=="E03"){
+                        // Ordinary Geometry can open only the current saved
+                        // general edition; never prepare a candidate here.
+                        signal.throwIfCanceled()
+                        NexusIntegratedExecutables.retained(app,NexusControlAssetWork.general(app,profile))
+                    }else NexusFirstUse.openImage(imageOpen,
                         reopenSaved={NexusIntegratedExecutables.reopenSavedImageEdition(app,profile,signal)},
-                        reconcile={NexusIntegratedExecutables.reconcile(app,profile,signal)})?.also { chosen ->
+                        reconcile={NexusIntegratedExecutables.reconcile(app,profile,signal)})
+                    chosenEdition?.also { chosen ->
                         if (selectedForm!=null) NexusMeasuredProduction.current(app, chosen.binding, null)
                     }
                 }
@@ -246,7 +252,10 @@ internal fun NexusFirstUsePanel(
     val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
     if (ordinary && !inLearning && imageTool) {
         Text("Create from signed Knowledge", style = MaterialTheme.typography.bodyMedium)
-        Text(NexusImageEntry.SIGNED_INPUT_NOTICE, style = MaterialTheme.typography.bodySmall)
+        Button(enabled=free,onClick={verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.SAVED_EDITION)}){
+            Text("Choose Knowledge")
+        }
+        if(problem.isNotEmpty()&&!expertOpen)Text(problem,color=MaterialTheme.colorScheme.error)
         TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))},
             enabled=free){Text("Saved images")}
         TextButton(onClick={expertOpen=!expertOpen},enabled=free){

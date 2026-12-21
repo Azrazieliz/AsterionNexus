@@ -579,13 +579,14 @@ internal object NexusIntegratedResults {
         "Arrangement · ${record.getInt("bars")} bars" else "Voice · ${record.getJSONArray("phrases").length()} phrases"
 
     fun recoverAudioCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
-                             sourceAvailable:Boolean,signal:CancellationSignal,project:String?):Boolean{
+                             sourceAvailable:Boolean,signal:CancellationSignal,project:String?,
+                             beforePublish:()->Unit={}):Boolean{
         val id=audioId(pin,record)
         if(pin.profile=="E05")NexusSoundRetake.bound(record,pin.sha,pin.revision,project)
         require(extent in 1..streamLimit(pin.profile,"audio/wav",record)&&record.optString("productionProject")==project.orEmpty())
         NexusIntegratedExecutables.retained(c,pin)
         val stage=File(root(c),"pending-$id")
-        if(File(stage,"receipt.json").isFile)recover(c,id,signal)
+        if(File(stage,"receipt.json").isFile)recover(c,id,signal,beforePublish)
         signal.throwIfCanceled()
         val directory=File(root(c),id)
         val sha=record.getString("waveSha256")
@@ -610,6 +611,7 @@ internal object NexusIntegratedResults {
             val file=Saved(id,pin.profile,audioTitle(pin.profile,record),"audio/wav",wav.name,extent,sha,0)
             verify(wav,file,signal)
             signal.throwIfCanceled()
+            beforePublish();signal.throwIfCanceled()
             publishStreamReceipt(c,pin,stage,id,wav,record,file.name,file.mime,sha,project)
             return true
         }
@@ -620,15 +622,17 @@ internal object NexusIntegratedResults {
         require(stage.delete())
         return false
     }
-    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null){
+    fun retainSound(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal?=null,project:String?=null,
+                    beforePublish:()->Unit={}){
         require(pin.kind=="integrated"&&pin.profile=="E05")
         val id=if(record.has("audioWork"))audioId(pin,record)else UUID.randomUUID().toString()
-        retainStream(c,pin,source,record,"wav","audio/wav",audioTitle("E05",record),signal,id,project)
+        retainStream(c,pin,source,record,"wav","audio/wav",audioTitle("E05",record),signal,id,project,beforePublish=beforePublish)
     }
-    fun retainPhrases(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal,project:String?=null){
+    fun retainPhrases(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal,project:String?=null,
+                    beforePublish:()->Unit={}){
         require(pin.kind=="integrated"&&pin.profile=="E06"&&record.getString("schema")=="nexus.vocal-phrases/1")
         val id=if(record.has("audioWork"))audioId(pin,record)else UUID.randomUUID().toString()
-        retainStream(c,pin,source,record,"wav","audio/wav",audioTitle("E06",record),signal,id,project)
+        retainStream(c,pin,source,record,"wav","audio/wav",audioTitle("E06",record),signal,id,project,beforePublish=beforePublish)
     }
     private fun surfaceOwner(c:Context,pin:NexusPrivateReviewSource.Binding,work:NexusSurfacePublication.Work){
         require(pin.kind=="integrated"&&pin.profile=="E03"&&p.uuid.matches(work.id)&&
@@ -935,7 +939,8 @@ internal object NexusIntegratedResults {
     }
     private fun retainStream(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,
                              suffix:String,mime:String,title:String,signal:CancellationSignal?=null,
-                             id:String=UUID.randomUUID().toString(),project:String?=null,expectedStreamSha:String?=null){
+                             id:String=UUID.randomUUID().toString(),project:String?=null,expectedStreamSha:String?=null,
+                             beforePublish:()->Unit={}){
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         if(expectedStreamSha!=null)require(pin.profile=="E03"&&mime==NexusSurfacePublication.MIME&&
             p.sha.matches(expectedStreamSha)&&record.has("surfaceWork"))
@@ -1058,6 +1063,7 @@ internal object NexusIntegratedResults {
             if(isAnimation)require(sha==record.getString("encodedApngSha256")){"The exact completed APNG changed during retention"}
             if(expectedStreamSha!=null)require(sha==expectedStreamSha){"The exact completed GLB changed during retention"}
             signal?.throwIfCanceled()
+            beforePublish();signal?.throwIfCanceled()
             publishStreamReceipt(c,pin,dir,id,target,record,title,mime,sha,project)
         }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}
     }
@@ -1112,7 +1118,7 @@ internal object NexusIntegratedResults {
         }
     }
     fun recover(c:Context)=recover(c,null)
-    private fun recover(c:Context,only:String?,signal:CancellationSignal?=null){
+    private fun recover(c:Context,only:String?,signal:CancellationSignal?=null,beforePublish:()->Unit={}){
         val base=root(c)
         fun candidate(directory:File){
             val id=directory.name.removePrefix("pending-")
@@ -1156,6 +1162,7 @@ internal object NexusIntegratedResults {
                 signal?.throwIfCanceled()
                 if(retained!=null)require(p.integer(retained,"written",1,maximum)==maximum-left)
                 sync(directory)
+                beforePublish();signal?.throwIfCanceled()
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
                 NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}

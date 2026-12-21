@@ -5,6 +5,8 @@ import android.os.CancellationSignal
 import org.asterion.runtime.NativePackage
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 /**
  * Runs only Core's named, admitted file-owned operation through the actual
@@ -22,12 +24,11 @@ internal object NexusCoreAnalysisNative {
     fun analyse(context: Context, packageFile: File, grant: NexusCoreAnalysisContract.Grant,
                 originalFile: File, original: NexusCoreAnalysisContract.Original,
                 signal: CancellationSignal, current: () -> Unit): NexusCoreAnalysisContract.Result {
-        require(originalFile.absoluteFile == originalFile.canonicalFile && originalFile.isFile &&
-            originalFile.length() == original.bytes)
+        val selected = exactOriginalFile(context.cacheDir, originalFile, original.bytes)
         return open(context, packageFile, grant, signal, current) { native ->
             fun checkLive() { signal.throwIfCanceled(); current() }
             checkLive()
-            val imported = JSONObject(native.request(protocol.requestImport(original, originalFile.path, grant).toString()))
+            val imported = JSONObject(native.request(protocol.requestImport(original, selected.path, grant).toString()))
             // Invocation inputs contain only the exact short-lived native
             // original lease. No Android path, content URI, account or trust
             // options can reach the file-owned program.
@@ -40,6 +41,23 @@ internal object NexusCoreAnalysisNative {
         // Closing the native handle ends the owned temporary clip and its
         // directory even if the request was cancelled or failed validation.
         // The Core staging owner, not the native adapter, cleans its copy.
+    }
+
+    /** Android may expose its own cache through a parent-directory alias.
+     * Permit only that one known staged-original location, not a redirected
+     * staging directory or a symlink chosen in place of the exact file. */
+    internal fun exactOriginalFile(cacheDir: File, originalFile: File, bytes: Long): File {
+        val candidate = originalFile.absoluteFile
+        val canonical = candidate.canonicalFile
+        if (candidate != canonical) {
+            val staging = File(cacheDir.absoluteFile, "remote_ai")
+            val resolvedStaging = File(cacheDir.canonicalFile, "remote_ai")
+            require(candidate.parentFile == staging && canonical.parentFile == resolvedStaging &&
+                candidate.name == canonical.name)
+        }
+        require(bytes > 0 && Files.isRegularFile(candidate.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            canonical.length() == bytes)
+        return canonical
     }
 
     private fun <T> open(context: Context, packageFile: File, grant: NexusCoreAnalysisContract.Grant,

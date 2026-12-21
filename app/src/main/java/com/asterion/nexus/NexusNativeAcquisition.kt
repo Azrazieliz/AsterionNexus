@@ -168,6 +168,39 @@ internal object NexusNativeAcquisition {
         }
         return result
     }
+    /** Local, cancellable preflight of a selected owner plan. Verifies the
+     * actual durable admitted metadata, without invoking native computation,
+     * opening a protected original, reading a key, or creating a grant. */
+    fun reviewRoster(c:Context,g:Grant,signal:CancellationSignal):NexusNativeRosterReview.Review{
+        signal.throwIfCanceled()
+        requireLiveGrant(g)
+        val construction=frontiers(c,g)
+        val evaluation=JSONObject()
+        for(role in g.evaluationBindings.keys()){
+            signal.throwIfCanceled()
+            evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
+        }
+        NexusNativeHost.initialize(c)
+        val entries=NexusCorpusClient.embedded(c).use{client->
+            NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+                NexusCorpusPartition.reviewAdmissions(construction,evaluation,true,signal::throwIfCanceled){inventory,snapshot->
+                    store.requireObservedAdmission(client,inventory,snapshot)
+                }
+            }
+        }
+        // Verify leases/retained source frontiers at both boundaries. This
+        // does not claim that the actual independent audit has run yet.
+        signal.throwIfCanceled()
+        requireLiveGrant(g)
+        require(NexusCorpusProtocol.same(frontiers(c,g),construction)){"Construction catalogue changed during review"}
+        for(role in evaluation.keys())
+            require(NexusCorpusProtocol.same(frontiers(c,g.evaluationBindings.getJSONObject(role)),evaluation.getJSONObject(role))){
+                "Independent review catalogue changed during review"
+            }
+        signal.throwIfCanceled()
+        return NexusNativeRosterReview.projection(NexusNativeAcquisitionJobs.grantPin(g),entries)
+    }
+
     private fun requireCurrentEvaluation(c:Context,g:Grant,audit:NexusCorpusPartition.Stamp,
                                          client:NexusCorpusClient,store:NexusCorpusStore,signal:CancellationSignal){
         signal.throwIfCanceled()

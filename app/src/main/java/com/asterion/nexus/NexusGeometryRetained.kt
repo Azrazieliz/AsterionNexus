@@ -11,7 +11,7 @@ internal object NexusGeometryRetained {
     private val p=NexusCorpusProtocol
 
     data class Proof(val operation:String,val resource:String,val bytes:Long,val sha:String,val namespace:String,
-                     val revision:String,val producer:String,val request:String,val knowledge:String,val route:String){
+                     val revision:String,val producer:String,val request:String,val knowledge:String,val route:String,val task:String?){
         fun checkSaved(item:NexusIntegratedResults.Saved,id:String,project:String?){
             require(item.id==id&&item.profile=="E03"&&item.file==FILE&&item.mime==MIME&&item.bytes==bytes&&item.sha==sha&&
                 item.namespace==namespace&&item.revision==revision&&item.producer==producer&&item.project.orEmpty()==project.orEmpty()){
@@ -39,7 +39,16 @@ internal object NexusGeometryRetained {
         val direction=request.getString("instructionDigest")
         val knowledge=request.getString("knowledgeDigest")
         require(listOf(operation,sha,direction,knowledge).all(p.sha::matches))
-        return Proof(operation,resource,p.integer(a,"size",36L,0xffff_ffffL),sha,namespace,revision,producer,direction,knowledge,route)
+        val task=if(!result.has("signedTask"))null else result.getJSONObject("signedTask").let{binding->
+            val receiver=binding.getJSONObject("receiver")
+            require(route=="nexus.direct-geometry/1"&&binding.get("schema")=="nexus.retained-signed-task/1"&&
+                p.sha.matches(binding.getString("taskDigest"))&&p.uuid.matches(binding.getString("issuer"))&&
+                binding.get("issuer")!=namespace&&binding.get("issuer")!=binding.getJSONObject("carrier").get("namespace")&&
+                receiver.get("profile")=="E03"&&receiver.get("namespace")==namespace&&
+                receiver.get("revision")==revision&&receiver.get("sha256")==producer)
+            p.digest(binding)
+        }
+        return Proof(operation,resource,p.integer(a,"size",36L,0xffff_ffffL),sha,namespace,revision,producer,direction,knowledge,route,task)
     }
 
     /** The signed producer emits one v2 JSON chunk and one embedded BIN chunk.

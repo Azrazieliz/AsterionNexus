@@ -19,7 +19,16 @@ class NexusArrangementActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
         require(pin.kind=="integrated"&&pin.profile in setOf("E05","E06"))
-        setContent{NexusSkin{if(pin.profile=="E06")NexusVoicePhraseEditor(this@NexusArrangementActivity,pin) else Arrange(pin)}}
+        val claimsReview=intent.hasExtra(NexusMeasuredProduction.EXTRA)||intent.hasExtra(NexusControlAssetWork.EXTRA)
+        val ordinary=intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+        if(ordinary&&claimsReview){finish();return}
+        setContent{NexusSkin{
+            when{
+                ordinary->NexusApprovedAudioScreen(this@NexusArrangementActivity,pin,intent.getStringExtra("project").orEmpty())
+                pin.profile=="E06"->NexusVoicePhraseEditor(this@NexusArrangementActivity,pin)
+                else->Arrange(pin)
+            }
+        }}
     }
     @Composable private fun Arrange(pin:NexusPrivateReviewSource.Binding){
         val scope=rememberCoroutineScope()

@@ -14,17 +14,29 @@ assert "selected=selected.filter" not in canvas[begin:end]
 assert "NexusVisualKnowledge.list(applicationContext,pin.profile,unavailable=" in canvas
 home = first[first.index("if (ordinary && !inLearning && imageTool) {"):]
 notice = home[:home.index("if(!expertOpen)return")]
-assert "NexusImageEntry.SIGNED_INPUT_NOTICE" in notice
+assert 'Text("Choose Knowledge")' in notice
+assert "verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.SAVED_EDITION)" in notice
 assert "NexusExecutableResultsActivity.intent(activity,profile,project)" in notice
-assert "verify(" not in notice and "OutlinedTextField" not in notice
+assert "OutlinedTextField" not in notice
 assert "if (imageTool && !imageManualOptions) return@LaunchedEffect" in first
-assert "verify(directTarget,simpleTask=true,imageOpen=" not in first
-start = canvas.index("NexusImageEntry.SIGNED_INPUT_UNAVAILABLE->CanvasUnavailable")
+start = canvas.index("NexusImageEntry.SIGNED_KNOWLEDGE->NexusSignedVisualTaskPanel")
 end = canvas.index("@Composable private fun CanvasForm",start)
 ordinary = canvas[start:end]
 assert "NexusImageEntry.MANUAL,NexusImageEntry.REVIEWED->CanvasForm(pin,permit)" in ordinary
-assert "NexusExecutableResultsActivity.intent(this@NexusCanvasActivity,profile,project)" in ordinary
-assert "OutlinedTextField" not in ordinary and "NexusProgressiveCanvas.run" not in ordinary
+assert "OutlinedTextField" not in ordinary
+task = (source / "NexusSignedVisualTask.kt").read_text()
+pane = (source / "NexusSignedVisualTaskPanel.kt").read_text()
+geometry = (source / "NexusMeasuredGeometryActivity.kt").read_text()
+assert 'NexusSignedCarrierStage.stage(c,uri,binding,profiles(binding.profile),signal)' in task
+assert 'put("method","nexusSignedTask")' in task
+assert 'put("method","nexusRunSignedGeometry")' in task
+assert task.count("stage.requireCurrent(c)") >= 3
+assert 'NexusProgressiveCanvas.run' in task and 'NexusIntegratedResults.retainMeasuredGeometry' in task
+assert 'NexusSignedVisualTaskPanel' in geometry and 'else Editor(pin,permit)' in geometry
+assert 'OutlinedTextField' not in pane and 'Text("Run")' in pane
+assert 'source=pending' in pane and pane.index('NexusSignedVisualTask.prepare(') < pane.index('source=pending')
+assert 'record.put("signedTask",p.copy(it))' in production
+assert production.count("checkSignedTask?.invoke(") == 2
 assert "permit!=null&&NexusCorpusProtocol.sha.matches(permit)" in canvas
 assert 'Text("Knowledge files"' in canvas[end:]
 assert "OutlinedTextField(brief" in canvas[end:]

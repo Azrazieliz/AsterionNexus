@@ -38,7 +38,8 @@ internal object NexusVoicePhrases {
 
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
-                literalText:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
+                literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,
+                progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(!literalText||permit==null){"Reviewed Voice uses its existing signed phrase format."}
@@ -47,24 +48,34 @@ internal object NexusVoicePhrases {
             NexusListeningReview.requireReference(it)
         }else null
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        if(approvedTask!=null)require(route==null&&permit==null&&literalText&&character!=null&&!listening&&!reopenOnly)
+        fun current(){
+            route?.check(c)
+            approvedTask?.current(c,pin,project,signal)
+        }
+        current()
         if(route!=null){
             require(character==null&&seed=="0"){"Only seed 0 and the reviewed Knowledge are available here."}
             NexusVoiceScore.reviewedScript(lines,gapMs,route.phraseSequence)
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
+        approvedTask?.voice(script,gapMs,seed,knowledge)
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         route?.mark(identity)
+        approvedTask?.let{identity.put("signedTask",it.witness())}
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"phrases.wav")
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-        if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,{route?.check(c)}){record,length->
+        if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
                 checkPublication(record,length,maximumWave,reference)
+                if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask"))&&
+                    p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
             }){
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
             progress("Recovered the exact retained Voice performance")
@@ -73,6 +84,7 @@ internal object NexusVoicePhrases {
         require(!reopenOnly){"No completed take for these settings. Recheck the Voice inventory to render."}
         NexusAudioPublication.beforeWriting(wave)
         NexusVisualKnowledge.read(c,pin,signal){native->
+            approvedTask?.verifyNative(native,signal)
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 val raw=native.request(q.put("method","nativeVoicePhrase").put("expected",pin.revision).toString())
@@ -160,7 +172,7 @@ internal object NexusVoicePhrases {
                         require(p.sha.matches(expected))
                         if(NexusVoicePhraseAudio.diskDigest(out,offset,next,block,check)!=expected){
                             progress("Restoring phrase ${index+1} from its original native render")
-                            route?.check(c)
+                            current()
                             NexusPhoneBudget.ready(c,signal)
                             val restored=invoke(request)
                             val samples=separate(restored)
@@ -168,7 +180,7 @@ internal object NexusVoicePhrases {
                                 "This phrase no longer matches its checkpoint. The original progress was kept."
                             }
                             NexusVoicePhraseAudio.restore(out,offset,next,silence,samples,block,expected,check){
-                                route?.check(c)
+                                current()
                             }
                         }
                     }else{
@@ -201,9 +213,10 @@ internal object NexusVoicePhrases {
             identity.put("chain",chain).put("phrases",records).put("frames",frames).put("sampleRate",rate)
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
-            route?.check(c)
+            current()
+            approvedTask?.verifyNative(native,signal)
             NexusAudioPublication.seal(c,pin,dir,wave,key,identity,project,signal)
-            NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project)
+            NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project,::current)
             NexusAudioPublication.releaseWorkAlias(wave)
             // Cleanup follows durable retention. Only this run's private
             // windows are disposable. A stopped run reopens the same prefix.

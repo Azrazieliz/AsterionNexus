@@ -25,7 +25,20 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
         val pin=intent.data?.let{runCatching{NexusPrivateReviewSource.parse(this,it)}.getOrNull()}
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
         if(pin==null||pin.kind!="integrated"||pin.profile!="E03"){finish();return}
-        setContent{NexusSkin{Editor(pin,permit)}}
+        val project=intent.getStringExtra("project")
+        val ordinary=intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+        setContent{NexusSkin{
+            if(ordinary&&!intent.hasExtra(NexusMeasuredProduction.EXTRA))
+                NexusSignedVisualTaskPanel(this,pin,project,::finish,
+                    {startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))},
+                    {model->
+                        try{
+                            check(NexusFileOpen.openNative(this,NexusIntegratedResults.uri(this,model),model.mime,model.name+".glb",-1L))
+                        }catch(_:Exception){startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))}
+                    })
+            else if(ordinary)Text("This model task could not be reopened.")
+            else Editor(pin,permit)
+        }}
     }
 
     private fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?,brief:String,

@@ -16,16 +16,39 @@ final class FgSafPackageSelection {
     /** Keep a failed-to-pin package visible, but never turn its newly selected
      * row into a path-only read. Existing ordinary IDs still use plain length. */
     static String listedExtent(String path,String name,long fileSize,JSONObject row){
-        if(!packageName(name)&&!packageName(path))return Long.toString(Math.max(0L,fileSize));
+        final boolean protectedPackage=packageName(name)||packageName(path);
+        final FgCloudRevision.Selection revision=listedRevision(path,fileSize,row);
+        if(protectedPackage){
+            if(!packageName(path)||revision==null)return MISSING+Math.max(0L,fileSize);
+            return revision.suffix();
+        }
+        // Recent image/visual study choices retain the listing's exact
+        // witness. An old document ID remains readable for old consumers,
+        // but the visual study receiver does not accept a path-only image.
+        if(visualOriginal(path)&&revision!=null)return revision.suffix();
+        return Long.toString(Math.max(0L,fileSize));
+    }
+
+    private static boolean visualOriginal(String path){
+        if(path==null)return false;
+        int extension=path.lastIndexOf('.');
+        if(extension<=path.lastIndexOf('/'))return false;
+        return switch(path.substring(extension+1).toLowerCase(Locale.ROOT)){
+            case "avif","bmp","gif","heic","heif","jpeg","jpg","png","webp" -> true;
+            default -> false;
+        };
+    }
+
+    private static FgCloudRevision.Selection listedRevision(String path,long fileSize,JSONObject row){
         long object=FgCloudRevision.number(row,"fs_id",0L);
         long modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0L));
         Object field=row.opt("md5");
         String checksum=FgCloudRevision.checksum(field instanceof String?(String)field:null);
         boolean supplied=field!=null&&field!=JSONObject.NULL&&!"".equals(field);
-        if(!packageName(path)||fileSize<=0L||FgCloudRevision.number(row,"size",-1L)!=fileSize||
+        if(path==null||fileSize<=0L||FgCloudRevision.number(row,"size",-1L)!=fileSize||
             !path.equals(row.opt("path"))||FgCloudRevision.number(row,"isdir",-1L)!=0L||object<=0L||modified<=0L||
-            supplied&&checksum==null)return MISSING+Math.max(0L,fileSize);
-        return new FgCloudRevision.Selection(path,object,fileSize,modified,checksum).suffix();
+            supplied&&checksum==null)return null;
+        return new FgCloudRevision.Selection(path,object,fileSize,modified,checksum);
     }
 
     static long length(String extent,boolean scoped){

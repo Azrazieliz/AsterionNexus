@@ -388,7 +388,10 @@ internal object NexusProgressiveCanvas {
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
             selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,
             retainedEdit:NexusCanvasOriginal?=null,onSaved:((NexusIntegratedResults.Saved)->Unit)?=null,
-            progress:(String)->Unit){
+            signedTask:JSONObject?=null,checkSignedTask:((NativePackage?)->Unit)?=null,
+            checkSignedConditioning:((JSONArray)->Unit)?=null,progress:(String)->Unit){
+        require((signedTask==null)==(checkSignedTask==null)&&(signedTask==null)==(checkSignedConditioning==null))
+        if(signedTask!=null)require(permit==null&&measurement==null&&uri==null&&rect==null&&retainedEdit==null)
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
@@ -417,6 +420,7 @@ internal object NexusProgressiveCanvas {
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
         val rules=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
+        checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)
         val regional=JSONArray()
         for(i in 0 until rules.length()){
@@ -431,6 +435,10 @@ internal object NexusProgressiveCanvas {
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
+        signedTask?.let{
+            require(it.get("schema")=="nexus.retained-signed-task/1"&&it.get("project")==project.orEmpty())
+            record.put("signedTask",p.copy(it))
+        }
         // A new native refinement rule starts a separate window journal.
         // Old saved PNGs and uncompleted old journals are not rewritten.
         NexusCanvasRefinement.bind(record)
@@ -464,6 +472,7 @@ internal object NexusProgressiveCanvas {
                         it.isFile&&it.canonicalFile==it.absoluteFile&&it.length()>0
                     }
                     route?.check(c)
+                    checkSignedTask?.invoke(null)
                     val recovered=NexusIntegratedResults.recoverCanvasResult(c,pin,retained,extent,
                         finished||resumable,signal,project)
                     if(recovered!=null||finished){
@@ -688,6 +697,8 @@ internal object NexusProgressiveCanvas {
                                 require(bounds.outWidth==width&&bounds.outHeight==height)
                                 signal.throwIfCanceled()
                                 route?.check(c)
+                                checkSignedTask?.invoke(native)
+                                signal.throwIfCanceled()
                                 record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
                                 val retained=if(previousPublication==null){
                                     NexusPhoneReview.save(publish,JSONObject().put("schema","nexus.canvas-publication/1")

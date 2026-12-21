@@ -99,25 +99,32 @@ internal object NexusCorpusPartition {
         edges("content_relations")
         if(NexusCorpusEvidence.pdfReceiptsAvailable(registry))edges("pdf_source_receipts")
     }
-    private fun admissions(client:NexusCorpusClient,store:NexusCorpusStore,role:String,frontiers:JSONObject):List<Admission>{
+    private fun admissions(role:String,frontiers:JSONObject,check:()->Unit,
+                           read:(String,String)->JSONObject):List<Admission>{
         return frontiers.keys().asSequence().sorted().map{name->
+            check()
             val f=frontiers.getJSONObject(name)
             val inventory=f.getJSONObject("inventory").getString("inventoryId")
             val snapshot=f.getString("snapshotId")
             val retained=f.getJSONObject("admission")
             Admission(role,name,inventory,snapshot,retained.getString("revision"),retained.getString("digest"),
                 retained.getLong("count")).also{expected->
-                expected.requireCurrent(store.requireObservedAdmission(client,inventory,snapshot))
+                expected.requireCurrent(read(inventory,snapshot))
             }
         }.toList()
     }
-    @Synchronized fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,
-                            protected:JSONArray,signal:CancellationSignal,evaluation:JSONObject=JSONObject()):Stamp{
-        signal.throwIfCanceled()
-        val excluded=protectedKeys(protected)
-        val admitted=admissions(client,store,"construction",frontiers)+
-            admissions(client,store,"development",evaluation.optJSONObject("development")?:JSONObject())+
-            admissions(client,store,"sealed",evaluation.optJSONObject("sealed")?:JSONObject())
+
+    /** Preview the exact durable admissions. This is not the independent
+     * source-work/duplicate/derivative audit and never opens originals. */
+    internal fun reviewAdmissions(frontiers:JSONObject,evaluation:JSONObject,requireIndependent:Boolean,
+                                  check:()->Unit,read:(String,String)->JSONObject):List<Admission>{
+        check()
+        P.require(evaluation.length()==0&&!requireIndependent||
+            evaluation.keys().asSequence().toSet()==setOf("development","sealed"),
+            "INCOMPLETE","Both independent evaluation populations must be admitted")
+        val admitted=admissions("construction",frontiers,check,read)+
+            admissions("development",evaluation.optJSONObject("development")?:JSONObject(),check,read)+
+            admissions("sealed",evaluation.optJSONObject("sealed")?:JSONObject(),check,read)
         val completePartitions=admitted.any{it.role=="development"}&&admitted.any{it.role=="sealed"}
         P.require(evaluation.length()==0||completePartitions,"INCOMPLETE","Both independent evaluation populations must be admitted")
         P.require(admitted.any{it.role=="construction"},"INCOMPLETE","No construction evidence")
@@ -125,6 +132,18 @@ internal object NexusCorpusPartition {
         admitted.groupBy{Triple(it.inventory,it.snapshot,it.digest)}.values.forEach{rows->
             P.require(rows.map{it.role}.distinct().size==1,"PERMISSION","One native selection occurs in multiple partitions")
         }
+        check()
+        return admitted
+    }
+
+    @Synchronized fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,
+                            protected:JSONArray,signal:CancellationSignal,evaluation:JSONObject=JSONObject()):Stamp{
+        signal.throwIfCanceled()
+        val excluded=protectedKeys(protected)
+        val admitted=reviewAdmissions(frontiers,evaluation,false,signal::throwIfCanceled){inventory,snapshot->
+            store.requireObservedAdmission(client,inventory,snapshot)
+        }
+        val completePartitions=admitted.any{it.role=="development"}&&admitted.any{it.role=="sealed"}
         val stamp=NexusRegistry(c).corpusReadDatabase().use{registry->
             if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()
             else registry.beginTransactionNonExclusive()

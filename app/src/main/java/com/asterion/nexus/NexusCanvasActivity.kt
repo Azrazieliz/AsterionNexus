@@ -47,7 +47,12 @@ class NexusCanvasActivity:ComponentActivity(){
             val unavailable="This image route could not be reopened. No image was started."
             if(pin==null)CanvasUnavailable(unavailable)
             else when(route){
-                NexusImageEntry.SIGNED_INPUT_UNAVAILABLE->CanvasUnavailable(NexusImageEntry.SIGNED_INPUT_NOTICE,pin.profile,project)
+                NexusImageEntry.SIGNED_KNOWLEDGE->NexusSignedVisualTaskPanel(this,pin,project,::finish,
+                    {startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))},
+                    {result->
+                        try{NexusFileOpen.open(this,NexusIntegratedResults.uri(this,result),result.mime,result.name+".png")}
+                        catch(_:Exception){startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))}
+                    })
                 NexusImageEntry.MANUAL,NexusImageEntry.REVIEWED->CanvasForm(pin,permit)
                 NexusImageEntry.INVALID->CanvasUnavailable(unavailable)
             }

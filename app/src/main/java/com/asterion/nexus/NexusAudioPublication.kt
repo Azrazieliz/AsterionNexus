@@ -87,10 +87,10 @@ internal object NexusAudioPublication {
         recheck();signal.throwIfCanceled()
         checkRequest(record,length)
         val workComplete=wave.canonicalFile==wave&&wave.isFile&&wave.parentFile==dir&&wave.length()==length
-        if(!NexusIntegratedResults.recoverAudioCapture(c,pin,record,length,workComplete,signal,project)){
+        if(!NexusIntegratedResults.recoverAudioCapture(c,pin,record,length,workComplete,signal,project,recheck)){
             if(!workComplete)return false
-            if(pin.profile=="E05")NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
-            else NexusIntegratedResults.retainPhrases(c,pin,wave,record,signal,project)
+            if(pin.profile=="E05")NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project,recheck)
+            else NexusIntegratedResults.retainPhrases(c,pin,wave,record,signal,project,recheck)
         }
         releaseWorkAlias(wave)
         return true

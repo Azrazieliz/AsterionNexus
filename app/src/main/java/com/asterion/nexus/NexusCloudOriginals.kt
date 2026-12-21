@@ -103,10 +103,14 @@ internal object NexusCloudOriginals {
      * check the selected object both before and after the last byte. The
      * final filename cannot replace another file, even on a duplicate job. */
     @WorkerThread
-    fun stage(context: Context, uri: Uri, destination: File, stop: () -> Boolean = { false }): String {
+    fun stage(context: Context, uri: Uri, destination: File, maximumBytes: Long = Long.MAX_VALUE,
+              stop: () -> Boolean = { false }): String {
         val source = FgTeraboxDocumentsProvider.scopedFile(uri)
         val requested = FgTeraboxDocumentsProvider.revisionForUri(uri)
             ?: throw IOException("Refresh the folder to recover this file’s exact revision")
+        require(requested.size==source.size&&source.size in 1..maximumBytes){
+            "The exact original is empty or exceeds the approved original byte limit."
+        }
         val dir = checkNotNull(destination.parentFile).canonicalFile
         val root = context.dataDir.canonicalFile
         require(dir.path.startsWith(root.path + File.separator) && dir.isDirectory &&
@@ -134,14 +138,17 @@ internal object NexusCloudOriginals {
                         throw IOException("Free space to read this original")
                     reader.open(whole = complete) { current() }.use { input ->
                         val buffer = ByteArray(256 * 1024)
+                        var received=0L
                         while (true) {
                             active()
                             val n = input.read(buffer)
                             if (n < 0) break
                             if (n == 0) throw IOException("TeraBox original stalled")
+                            if(n>source.size-received)throw IOException("TeraBox returned more than the selected original")
                             sha.update(buffer, 0, n)
-                            out.write(buffer, 0, n)
+                            out.write(buffer, 0, n);received+=n
                         }
+                        if(received!=source.size)throw IOException("The exact TeraBox original was incomplete")
                     }
                     out.fd.sync()
                 }
