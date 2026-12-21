@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -61,9 +62,18 @@ class NexusFirstFilesActivity:ComponentActivity(){
         var entries by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var loaded by remember{mutableStateOf(false)}
         var generation by remember{mutableLongStateOf(0L)}
-        var genesis by remember{mutableStateOf(intent.getStringExtra(ROLE)?.takeIf { it in NexusExecutableStream.roles })}
-        var exact by remember{mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
-        var selected by remember{mutableStateOf<String?>(null)}
+        var genesis by rememberSaveable{mutableStateOf(intent.getStringExtra(ROLE)?.takeIf { it in NexusExecutableStream.roles })}
+        // Saved state contains only the read-only, exact edition address. A grant,
+        // signer, pending approval or destination must be chosen again after recreation.
+        var editionAddress by rememberSaveable{mutableStateOf<String?>(null)}
+        val exact=remember(editionAddress){editionAddress?.let{
+            try{NexusPrivateReviewSource.parse(applicationContext,Uri.parse(it)).takeIf{pin->pin.kind=="first"}}
+            catch(_:Exception){null}
+        }}
+        val selected=exact?.key
+        fun selectEdition(pin:NexusPrivateReviewSource.Binding?){
+            editionAddress=pin?.let{NexusPrivateReviewSource.uri(applicationContext,it).toString()}
+        }
         val firstCharacter=intent.getBooleanExtra(FIRST_CHARACTER,false)
         var editing by remember{mutableStateOf(false)}
         var approvalDetails by remember{mutableStateOf(false)}
@@ -93,8 +103,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
         if (attached != null) {
             NexusFirstGenesisPage(attached.takeIf { it.isNotEmpty() }, protect = { inputs.add(it) }) { pin ->
                 genesis = null
-                exact = pin
-                selected = pin?.key
+                selectEdition(pin)
                 message = ""
                 generation++
                 loaded = false
@@ -142,7 +151,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
         fun export(uri:Uri?,resume:Boolean){
             val row=destination?:return
             destination=null
-            if(uri==null||busy||selected!=row.getString("key"))return
+            if(uri==null||busy||exact==null||exact!=NexusFirstFiles.binding(row))return
             val protected=inputs.toList()
             work{s->
                 val b=NexusFirstFiles.binding(row)
@@ -159,13 +168,13 @@ class NexusFirstFilesActivity:ComponentActivity(){
         fun back(){
             if(busy)running?.cancel()
             else if(editing){closePlan();message=""}
-            else if(selected!=null){selected=null;exact=null;message=""}
+            else if(editionAddress!=null){selectEdition(null);message=""}
             else finish()
         }
         BackHandler{back()}
         val visible=if(firstCharacter)entries.filter{!it.optBoolean("incomplete")&&it.optString("profile")=="K01"}else entries
         val current=visible.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete") &&
-            (exact == null || NexusFirstFiles.binding(it) == exact)}
+            NexusFirstFiles.binding(it) == exact}
         val any=arrayOf("*/*")
         val position=rememberLazyListState()
         LaunchedEffect(editing,selected){position.scrollToItem(0)}
@@ -279,20 +288,20 @@ class NexusFirstFilesActivity:ComponentActivity(){
                     }
                 }else{
                     item{
-                        if (exact != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
+                        if (editionAddress != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         if(firstCharacter){
                             if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
                             else if(visible.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file or motion test is needed.")
                             else Text("Open a saved Character, or review a separate approval to create another.")
-                            Button(enabled=!busy,onClick={selected=null;exact=null;editing=true;message=""}){
+                            Button(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){
                                 Text("Review first-file approval")
                             }
                         }else{
                             Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")
-                            Button(enabled=!busy,onClick={generation++;selected=null;exact=null;genesis="";message=""}){
+                            Button(enabled=!busy,onClick={generation++;selectEdition(null);genesis="";message=""}){
                                 Text("Create from a full acquisition")
                             }
-                            OutlinedButton(enabled=!busy,onClick={selected=null;exact=null;editing=true;message=""}){Text("Create from signed plan")}
+                            OutlinedButton(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){Text("Create from signed plan")}
                             OutlinedButton(enabled=!busy,onClick={
                                 startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
                             }){Text("Import or open an Executable pack")}
@@ -302,8 +311,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         val incomplete=row.optBoolean("incomplete")
                         Card(Modifier.fillMaxWidth().clickable(enabled=!busy){
                             message=""
-                            exact=null
-                            if(incomplete){selected=null;editing=true}else selected=row.getString("key")
+                            if(incomplete){selectEdition(null);editing=true}else selectEdition(NexusFirstFiles.binding(row))
                         }){
                             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 if(incomplete){
@@ -336,7 +344,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                 val source=chunks;val capability=signer
                 work{s->
                     val row=withContext(Dispatchers.IO){NexusFirstFiles.create(applicationContext,next,g,l,source,capability,s)}
-                    closePlan();selected=row.getString("key")
+                    closePlan();selectEdition(NexusFirstFiles.binding(row))
                 }
             }){Text(if(recovery)"Recover" else "Create privately")}})
     }

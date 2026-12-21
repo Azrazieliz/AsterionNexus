@@ -18,4 +18,10 @@ assert 'val visible=if(firstCharacter)entries.filter{!it.optBoolean("incomplete"
 assert 'Text("Review first-file approval")' in issue
 assert "if(!firstCharacter||approvalDetails)item" in issue
 assert "No existing Knowledge file or motion test is needed." in issue
+# Only an immutable read locator may survive activity/process recreation.
+assert "var editionAddress by rememberSaveable" in issue
+assert "selectEdition(NexusFirstFiles.binding(row))" in issue
+assert "NexusFirstFiles.binding(it) == exact" in issue and "exact == null ||" not in issue
+for field in ("grant","lowering","chunks","signer","confirm","destination"):
+    assert "var "+field+" by remember{" in issue and "var "+field+" by rememberSaveable" not in issue
 print("Ordinary Creator can review the first independent K01 approval without an existing Knowledge file.")
