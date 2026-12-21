@@ -214,7 +214,7 @@ private fun AnimationLink(f:Artifact,plan:String){
     if(binding!=null&&opened!=null){
         var editReview by rememberSaveable(plan){mutableStateOf(false)}
         TextButton(onClick={editReview=!editReview}){Text(if(editReview)"Close cut review" else "Review the saved cuts")}
-        if(editReview)NexusAnimationEditorialPanel(binding,plan,f)
+        if(editReview)NexusAnimationEditorialPanel(binding,plan,opened.selection)
         else AnimationPlayback(binding,plan,0,true,expectedSaved=f,expectedSelection=opened.selection)
         TextButton(onClick={
             try{

@@ -30,9 +30,10 @@ internal object NexusAnimationEditorial{
     enum class Action{ACCEPT_CUT,REOPEN_CUT,ACCEPT_TAKE,WITHDRAW_TAKE}
 
     fun open(c:Context,pin:NexusPrivateReviewSource.Binding,plan:String,claimed:NexusIntegratedResults.Saved,
-             signal:CancellationSignal,verifyMedia:Boolean=true):Take{
+             signal:CancellationSignal,verifyMedia:Boolean=true,expected:NexusDirectorResultOpen.Selection?=null):Take{
         val saved=NexusIntegratedResults.sequence(c,pin,plan)
         require(saved.saved==claimed)
+        expected?.requireExact(saved)
         if(verifyMedia)NexusIntegratedResults.verify(saved.file,claimed,signal)
         val movie=if(saved.take.cues.isEmpty())"" else {
             if(verifyMedia)NexusAnimationMovie.verified(NexusAnimationTakes.base(c,pin),saved,signal)
@@ -124,10 +125,11 @@ internal object NexusAnimationEditorial{
     }
 }
 
-@Composable internal fun NexusAnimationEditorialPanel(pin:NexusPrivateReviewSource.Binding,plan:String,artifact:NexusIntegratedResults.Saved){
+@Composable internal fun NexusAnimationEditorialPanel(pin:NexusPrivateReviewSource.Binding,plan:String,selection:NexusDirectorResultOpen.Selection){
+    val artifact=selection.saved
     val context=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    val signal=remember(plan,artifact.sha){CancellationSignal()}
+    val signal=remember(pin,plan,selection){CancellationSignal()}
     DisposableEffect(signal){onDispose{signal.cancel()}}
     var take by remember(signal){mutableStateOf<NexusAnimationEditorial.Take?>(null)}
     var status by remember(signal){mutableStateOf<NexusAnimationEditorial.Status?>(null)}
@@ -137,7 +139,7 @@ internal object NexusAnimationEditorial{
     var busy by remember(signal){mutableStateOf(false)}
     LaunchedEffect(signal){
         try{
-            val opened=readResultWindow{NexusAnimationEditorial.open(context,pin,plan,artifact,signal)}
+            val opened=readResultWindow{NexusAnimationEditorial.open(context,pin,plan,artifact,signal,expected=selection)}
             status=readResultWindow{NexusAnimationEditorial.status(context,opened)}
             take=opened
         }catch(cancel:CancellationException){throw cancel}
@@ -165,7 +167,7 @@ internal object NexusAnimationEditorial{
                 TextButton(enabled=!busy&&cut+1<current.cuts.size,onClick={cut++}){Text("Next cut")}
             }
             key(cut){
-                AnimationPlayback(pin,plan,cut,!busy,expectedSaved=artifact,onVerifiedShot={proof->if(proof.shot==cut)view=proof})
+                AnimationPlayback(pin,plan,cut,!busy,expectedSaved=artifact,expectedSelection=selection,onVerifiedShot={proof->if(proof.shot==cut)view=proof})
             }
             view?.let{seen->Text("Displayed ${seen.displayed} of ${seen.frames} checked frames.",
                 style=MaterialTheme.typography.bodySmall)}

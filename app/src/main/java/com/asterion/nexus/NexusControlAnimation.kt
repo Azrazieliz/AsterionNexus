@@ -64,6 +64,7 @@ internal object NexusControlAnimation {
         val inputs:Map<String,NexusControlStaging.Input>){
         fun take(project:String)=request.plan(project,prior,inputs)
         val output get()=result?.let{joined(it)}
+        val selection=result?.let{NexusDirectorResultOpen.capture(edition,it.record.getString("plan"),it).selection}
     }
 
     /** Do not create a request-selected directory, activate a candidate, or

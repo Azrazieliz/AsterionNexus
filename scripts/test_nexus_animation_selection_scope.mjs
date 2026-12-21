@@ -17,8 +17,10 @@ function check(playback, result, editorial, director, consent, assert) {
     const decode = playback.indexOf("NexusIntegratedResults.verify(result.file,result.saved,signal)", reopen);
     assert(reopen >= 0 && identity > reopen && identity < decode, "check the selected output before decoding or playing it");
     assert(result.includes("AnimationPlayback(binding,plan,0,true,expectedSaved=f,expectedSelection=opened.selection)"), "Saved results must carry the selected artifact");
-    assert(editorial.includes("expectedSaved=artifact,onVerifiedShot="), "Cut review must carry the selected artifact");
-    assert(consent.includes('AnimationPlayback(review.edition, result.record.getString("plan"), 0, !busy, expectedSaved = result.saved)'), "Control preview must be the exact result shown for consent");
+    assert(result.includes("NexusAnimationEditorialPanel(binding,plan,opened.selection)"));
+    assert(editorial.includes("expected=selection)") && editorial.includes("expected?.requireExact(saved)"));
+    assert(editorial.includes("expectedSaved=artifact,expectedSelection=selection,onVerifiedShot="), "Cut review must pin pictures and soundtrack");
+    assert(/AnimationPlayback\(review\.edition, result\.record\.getString\("plan"\), 0, !busy, expectedSaved = result\.saved,\s*expectedSelection = checkNotNull\(review\.selection\)\)/.test(consent), "Control preview must pin the reviewed soundtrack");
     assert(director.includes("AnimationPlayback(pin,takeDigest,selected,idle,"), "Director must pass the selected cut");
 }
 
