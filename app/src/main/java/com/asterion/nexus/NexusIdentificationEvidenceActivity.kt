@@ -3,7 +3,9 @@ package com.asterion.nexus
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 
 class NexusIdentificationEvidenceActivity:ComponentActivity(){
@@ -37,15 +42,30 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
     }
     @Composable private fun SignedTask(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
+        val lifecycle=LocalLifecycleOwner.current.lifecycle
+        var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+        var pendingUri by remember(pin,project){mutableStateOf<Uri?>(null)}
+        fun foreground()=!isFinishing&&!isDestroyed&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         var choice by remember(pin,project){mutableStateOf<NexusSignedIdentification.Choice?>(null)}
         var current by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
         var message by remember(pin,project){mutableStateOf("")}
         var savedToken by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
         val liveChoice by rememberUpdatedState(choice)
         val liveRun by rememberUpdatedState(current)
-        DisposableEffect(pin,project){onDispose{liveRun?.cancel();runCatching{liveChoice?.close()}}}
+        DisposableEffect(lifecycle,pin,project){
+            val observer=LifecycleEventObserver{_,event->
+                when(event){
+                    Lifecycle.Event.ON_RESUME->resumed=true
+                    Lifecycle.Event.ON_PAUSE->{resumed=false;liveRun?.cancel()}
+                    else->Unit
+                }
+            }
+            lifecycle.addObserver(observer)
+            onDispose{lifecycle.removeObserver(observer);liveRun?.cancel();runCatching{liveChoice?.close()}}
+        }
+        BackHandler(enabled=current!=null){current?.cancel()}
         fun checkSelection(open:(CancellationSignal)->NexusSignedIdentification.Choice){
-            if(current==null){
+            if(current==null&&foreground()){
                 val previous=choice
                 choice=null
                 val signal=CancellationSignal()
@@ -59,22 +79,30 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                             acquired=open(signal)
                         }
                         signal.throwIfCanceled()
+                        if(current!==signal||!foreground())return@launch
                         choice=checkNotNull(acquired)
                         acquired=null
                         message="Approved task and bound original are ready."
                     }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                    catch(_:OperationCanceledException){message="Selection cancelled."}
                     catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
                         runCatching{choice?.close()};choice=null;message="Identification has a different active edition. Go back, reopen it, and choose Knowledge approved for that edition."
                     }
                     catch(_:LinkageError){message="Identification needs the matching native runtime."}
                     catch(_:Exception){message=if(signal.isCanceled)"Selection cancelled." else
                         "This file is not an approved task for this edition and project, or its exact revision is unavailable."}
-                    finally{runCatching{acquired?.close()};current=null}
+                    finally{runCatching{acquired?.close()};if(current===signal)current=null}
                 }
             }
         }
-        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null)checkSelection{signal->NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)}
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->pendingUri=uri}
+        // Android may return the SAF result before the activity resumes.
+        // Consume it once in the foreground, not while approvals are hidden.
+        LaunchedEffect(pendingUri,resumed,current==null){
+            val uri=pendingUri?:return@LaunchedEffect
+            if(!resumed||!foreground()||current!=null)return@LaunchedEffect
+            pendingUri=null
+            checkSelection{signal->NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)}
         }
         var shelf by remember(pin,project){mutableStateOf(false)}
         if(shelf)RetainedCharacters(project,{shelf=false}){selected->
@@ -94,7 +122,7 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                 Text(chosen.task.brief,style=MaterialTheme.typography.bodyMedium)
                 Text("Original bound to this task · " + chosen.task.carrierRevision.take(12),style=MaterialTheme.typography.labelMedium)
                 Button(enabled=current==null,onClick={
-                    if(current!=null||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@Button
+                    if(current!=null||!foreground())return@Button
                     val signal=CancellationSignal()
                     current=signal
                     message="Examining the exact original…"
@@ -103,9 +131,13 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                             val exact=withContext(Dispatchers.IO){
                                 NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)
                             }
-                            savedToken=NexusResultReference.save(applicationContext,exact.output)
-                            message=exact.message
+                            signal.throwIfCanceled()
+                            if(current===signal&&foreground()){
+                                savedToken=NexusResultReference.save(applicationContext,exact.output)
+                                message=exact.message
+                            }
                         }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                        catch(_:OperationCanceledException){message="Observation cancelled. Any already saved result remains in Saved evidence."}
                         catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
                             runCatching{chosen.close()};choice=null;message="Identification has a different active edition. Go back, reopen it, and choose Knowledge approved for that edition."
                         }
@@ -113,7 +145,7 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                         catch(_:Exception){
                             message=if(signal.isCanceled)"Observation cancelled." else
                                 "This exact task could not run. Recheck its approval, original and available space; no substitute was used."
-                        }finally{current=null}
+                        }finally{if(current===signal)current=null}
                     }
                 }){Text("Run")}
             }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -21,7 +22,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicReference
 
 /** The ordinary E07 surface chooses a file; it never exposes an editable
@@ -34,12 +34,13 @@ internal fun NexusSignedWritingView(activity:Activity,pin:NexusPrivateReviewSour
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
     var notice by remember(pin,project){mutableStateOf("")}
-    var candidates by remember(pin,project){mutableStateOf<List<JSONObject>?>(null)}
+    var candidates by remember(pin,project){mutableStateOf<List<NexusSignedWritingTask.CarrierChoice>?>(null)}
     var failedList by remember(pin,project){mutableStateOf(false)}
     var missing by remember(pin,project){mutableIntStateOf(0)}
     var refresh by remember(pin,project){mutableIntStateOf(0)}
     var selected by remember(pin,project){mutableStateOf<NexusSignedWritingTask.Selection?>(null)}
-    var result by remember(pin,project){mutableStateOf<Pair<NexusSignedWritingTask.Selection,NexusWritingSequence.SignedResult>?>(null)}
+    var savedToken by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
+    var latestSelection by remember(pin,project){mutableStateOf<NexusSignedWritingTask.Selection?>(null)}
     var stage by remember(pin,project){mutableStateOf<NexusSignedCarrierStage?>(null)}
     var pendingUri by remember(pin,project){mutableStateOf<Uri?>(null)}
     var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
@@ -60,17 +61,17 @@ internal fun NexusSignedWritingView(activity:Activity,pin:NexusPrivateReviewSour
     BackHandler(enabled=active!=null){active?.cancel()}
     LaunchedEffect(pin,project,refresh){
         failedList=false
+        val reading=CancellationSignal()
         try{
             val known=runInterruptible(Dispatchers.IO){
                 var unavailable=0
-                val rows=NexusKnowledgeFiles.entries(app,unavailable={unavailable++}).filter{
-                    it.getString("profile") in NexusSignedWritingContract.profiles
-                }
+                val rows=NexusSignedWritingTask.retained(app,project,reading){unavailable++}
                 rows to unavailable
             }
             candidates=known.first;missing=known.second
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){failedList=true}
+        finally{reading.cancel()}
     }
     fun action(label:String,blocked:String,work:suspend (CancellationSignal)->Unit){
         if(active!=null||!foreground())return
@@ -114,26 +115,35 @@ internal fun NexusSignedWritingView(activity:Activity,pin:NexusPrivateReviewSour
                 Text("Create writing from Knowledge",style=MaterialTheme.typography.headlineSmall)
                 Text("Choose a Knowledge file with an approved Writing task for this edition. Nexus uses the instructions in the file.")
                 OutlinedButton(enabled=active==null,onClick={pick.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
-                    Text("Choose a Knowledge file from Library")
+                    Text("Choose a Knowledge file from device or cloud")
                 }
                 if(failedList){
                     Text("Couldn’t read saved Knowledge.")
                     TextButton(onClick={refresh++},enabled=active==null){Text("Retry")}
                 }else if(candidates==null)LinearProgressIndicator(Modifier.fillMaxWidth())
-                else if(candidates.orEmpty().isEmpty())Text("No saved Writing Knowledge in this Library.")
+                else if(candidates.orEmpty().isEmpty())Text("No saved Writing Knowledge in this project.")
+                else Text("Saved Knowledge",style=MaterialTheme.typography.titleMedium)
+                if(!failedList&&candidates!=null)TextButton(onClick={refresh++},enabled=active==null){
+                    Text("Refresh saved Knowledge")
+                }
                 if(missing>0)Text("Some saved Knowledge is unavailable.")
             }
-            items(candidates.orEmpty(),key={it.getString("sha256")}){row->
+            items(candidates.orEmpty(),key={it.pin.kind+":"+it.pin.namespace+":"+it.pin.revision+":"+it.pin.sha}){row->
                 OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=active==null,onClick={
                     clearSelection()
                     action("Checking this Knowledge file…","This file doesn’t have an approved Writing task for the current edition and scope."){signal->
                         val checked=runInterruptible(Dispatchers.IO){
-                            NexusSignedWritingTask.inspect(app,pin,NexusSignedWritingTask.Source.Retained(row),project,signal)
+                            NexusSignedWritingTask.inspect(app,pin,NexusSignedWritingTask.Source.Retained(row,project),project,signal)
                         }
                         signal.throwIfCanceled()
                         if(active===signal&&foreground()){selected=checked;notice="Approved Writing task selected."}
                     }
-                }){Text(row.optString("title").ifBlank{"Writing Knowledge"})}
+                }){
+                    Column{
+                        Text(row.label,maxLines=2)
+                        Text(row.pin.profile+" · revision "+row.pin.revision.take(12),style=MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
             item{
                 if(active!=null){
@@ -151,15 +161,33 @@ internal fun NexusSignedWritingView(activity:Activity,pin:NexusPrivateReviewSour
                                 }
                             }
                             signal.throwIfCanceled()
-                            if(active===signal&&foreground()){result=exact to saved;notice=saved.notice}
+                            if(active===signal&&foreground()){
+                                savedToken=NexusResultReference.save(app,saved.saved)
+                                latestSelection=exact
+                                notice=saved.notice
+                            }
                         }
                     }){Text(if(exact.accepted.revision==null)"Run Writing" else "Run correction")}
                 }
-                result?.let{(source,completed)->
+                savedToken?.let{token->
                     TextButton(enabled=active==null,onClick={
-                        if(foreground())NexusFileOpen.open(activity,NexusIntegratedResults.uri(app,completed.saved),
-                            completed.saved.mime,completed.saved.name)
-                    }){Text(if(source===selected)"Open saved document" else "Open previous saved document")}
+                        action("Checking the saved document…","The exact saved document could not be opened. No other document was substituted."){signal->
+                            val reopened=runInterruptible(Dispatchers.IO){
+                                val exact=NexusResultReference.reopen(app,"E07",token)
+                                require(exact.producer==pin.sha&&exact.namespace==pin.namespace&&exact.revision==pin.revision&&
+                                    exact.project.orEmpty()==project&&exact.mime=="text/plain")
+                                val (live,file)=NexusIntegratedResults.resolve(app,NexusIntegratedResults.uri(app,exact))
+                                require(live==exact)
+                                NexusIntegratedResults.verify(file,exact,signal)
+                                exact
+                            }
+                            signal.throwIfCanceled()
+                            if(active===signal&&foreground()){
+                                activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(reopened)))
+                                notice=""
+                            }
+                        }
+                    }){Text(if(selected!=null&&latestSelection!==selected)"Open previous saved document" else "Open saved document")}
                 }
                 TextButton(enabled=active==null,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E07",project))}){
                     Text("Saved documents")

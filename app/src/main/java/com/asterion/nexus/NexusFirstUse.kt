@@ -346,6 +346,9 @@ internal fun NexusFirstUsePanel(
         if (problem.isNotEmpty()) {
             Text(problem,color = MaterialTheme.colorScheme.error)
         }
+        if(profile=="E07")TextButton(onClick={
+            activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
+        },enabled=free){Text("Saved documents")}
         if(profile=="E09"){
             TextButton(onClick={
                 activity.startActivity(NexusCreatorActivity.forApprovedRuns(activity))

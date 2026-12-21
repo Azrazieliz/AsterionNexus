@@ -28,6 +28,12 @@ assert 'Text("Choose saved Character")' in ordinary_form
 assert 'NexusSignedIdentification.choose(applicationContext,pin,project,selected,signal)' in ordinary_form
 assert 'verify(directTarget,simpleTask=true)' in ordinary
 assert 'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)' in ordinary_form
+assert 'ActivityResultContracts.OpenDocument()){uri->pendingUri=uri}' in ordinary_form
+resume = ordinary_form.index('LaunchedEffect(pendingUri,resumed,current==null)')
+assert resume < ordinary_form.index('if(!resumed||!foreground()||current!=null)',resume) < ordinary_form.index(
+    'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)')
+assert 'Lifecycle.Event.ON_PAUSE->{resumed=false;liveRun?.cancel()}' in ordinary_form
+assert 'if(current===signal&&foreground())' in ordinary_form
 assert ordinary_form.index("choice=null") < ordinary_form.index("NexusSignedIdentification.choose")
 assert 'savedToken=null' not in ordinary_form
 assert 'NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)' in ordinary_form

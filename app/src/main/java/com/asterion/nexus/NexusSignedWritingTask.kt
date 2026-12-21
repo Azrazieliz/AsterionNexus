@@ -14,14 +14,52 @@ internal object NexusSignedWritingTask {
     private fun receiver(pin: NexusPrivateReviewSource.Binding) = JSONObject().put("profile", pin.profile)
         .put("namespace", pin.namespace).put("revision", pin.revision).put("sha256", pin.sha)
 
+    internal data class CarrierChoice(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val label:String){
+        init{
+            require(pin.kind in setOf("first","knowledge")&&
+                pin.profile in NexusSignedWritingContract.profiles&&p.sha.matches(manifest))
+        }
+        fun locator(c:Context,project:String):JSONObject{
+            val row=if(pin.kind=="first")NexusFirstFiles.receipt(c,pin.key).also{
+                require(NexusFirstFiles.binding(it)==pin)
+            }else files.metadata(c,pin).also{
+                require(files.requireStudySelection(c,it)==pin)
+            }
+            require(row.getString("manifestChunk")==manifest&&row.optString("project").let{it.isEmpty()||it==project}){
+                "The saved Knowledge revision or project changed. Choose it again."
+            }
+            return NexusSignedWritingContract.carrier(row).put("path",NexusPrivateReviewSource.file(c,pin).path)
+        }
+    }
+
+    /** Retained rows are only locators, not proof of a task or approval. A
+     * locally retained first package should not require exporting its bytes. */
+    fun retained(c:Context,project:String,signal:CancellationSignal,unavailable:()->Unit):List<CarrierChoice>{
+        fun allowed(row:JSONObject)=row.optString("profile") in NexusSignedWritingContract.profiles&&
+            row.optString("project").let{it.isEmpty()||it==project}
+        fun choice(row:JSONObject,pin:NexusPrivateReviewSource.Binding)=
+            CarrierChoice(pin,row.getString("manifestChunk"),row.optString("title").trim().take(100)
+                .ifEmpty{"Knowledge "+pin.profile})
+        val current=files.entries(c,signal,unavailable).filter(::allowed).mapNotNull{row->
+            signal.throwIfCanceled()
+            try { choice(row,files.binding(row)) }
+            catch(_:IllegalArgumentException){unavailable();null}
+            catch(_:org.json.JSONException){unavailable();null}
+        }
+        val first=NexusFirstFiles.entries(c).mapNotNull{row->
+            signal.throwIfCanceled()
+            if(!allowed(row))null
+            else try { choice(row,NexusFirstFiles.binding(row)) }
+            catch(_:IllegalArgumentException){unavailable();null}
+            catch(_:org.json.JSONException){unavailable();null}
+        }
+        return (current+first).distinctBy{it.pin}
+    }
+
     sealed interface Source {
         fun locator(c:Context):JSONObject
-        class Retained(row:JSONObject):Source {
-            private val exact=p.copy(row)
-            override fun locator(c:Context):JSONObject {
-                val pin=files.requireStudySelection(c,exact)
-                return NexusSignedWritingContract.carrier(exact).put("path",files.file(c,pin).path)
-            }
+        class Retained(private val exact:CarrierChoice,private val project:String):Source {
+            override fun locator(c:Context)=exact.locator(c,project)
         }
         class Picked(private val staged:NexusSignedCarrierStage):Source {
             override fun locator(c:Context):JSONObject {

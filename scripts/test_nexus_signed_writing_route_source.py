@@ -14,7 +14,10 @@ def verify(activity, view, task, sequence, results):
     assert 'NexusSignedCarrierStage.stage(app,uri,pin,NexusSignedWritingContract.profiles,signal)' in view
     assert 'NexusSignedWritingTask.Source.Picked(original)' in view and 'pending.getAndSet(null)?.close()' in view
     assert '.put("method","nexusSignedTask")' in task and '.put("expected",pin.revision)' in task
-    assert 'staged.requireCurrent(c)' in task and 'files.requireStudySelection(c,exact)' in task
+    assert 'staged.requireCurrent(c)' in task and 'files.requireStudySelection(c,it)==pin' in task
+    assert 'NexusFirstFiles.entries(c)' in task and 'NexusFirstFiles.binding(it)==pin' in task
+    assert 'row.getString("manifestChunk")==manifest' in task and 'it.isEmpty()||it==project' in task
+    assert 'NexusPrivateReviewSource.file(c,pin).path' in task
     assert 'NexusControlAssetWork.general(c,"E07")==pin' in task
     native = sequence.split('private fun runInternal(',1)[1]
     assert 'task.revision?.let{signedRevision(c,pin,project,it,task.opening,signal)}' in sequence
@@ -36,7 +39,10 @@ def verify(activity, view, task, sequence, results):
     assert beginning < execute < final < publish
     assert native.count('if(provenance!=null)put("signedTask",provenance)') == 3
     assert 'NexusIntegratedResults.savedSignedWriting(c,pin,result,signal)' in native
-    assert 'NexusIntegratedResults.uri(app,completed.saved)' in view
+    assert 'rememberSaveable(pin.sha,project)' in view and 'NexusResultReference.save(app,saved.saved)' in view
+    assert 'NexusResultReference.reopen(app,"E07",token)' in view
+    assert 'exact.producer==pin.sha' in view and 'exact.project.orEmpty()==project' in view
+    assert view.index('NexusIntegratedResults.verify(file,exact,signal)') < view.index('NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(reopened))')
     saved = results.split('internal fun savedSignedWriting(',1)[1].split('fun reopenWritingCapture(',1)[0]
     assert 'val (item,file)=resolve(c,uri(c,stub))' in saved and 'verify(file,item,signal)' in saved
 
@@ -50,6 +56,9 @@ class SignedWritingRoute(unittest.TestCase):
 
     def test_exact_native_and_retained_route(self):
         verify(*self.source)
+        launcher = (SOURCE / "NexusFirstUse.kt").read_text()
+        ordinary = launcher.split("} else if (ordinary && !inLearning && !hasCreatorStudy) {",1)[1]
+        assert 'if(profile=="E07")TextButton(onClick={' in ordinary and 'Text("Saved documents")' in ordinary
 
     def test_manual_bypass_or_dropped_current_recheck_do_not_pass(self):
         for index,before,after in [(0,'if(ordinary)NexusSignedWritingView(','if(false)NexusSignedWritingView('),
