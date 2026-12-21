@@ -2,5 +2,5 @@
 # Preserve repository bytes identically in Windows and Linux worktrees and APKs.
 fusion/src/main/assets/nexus_reference_knowledge/** -text
 
-# The private E07 composer verifies these exact build-time operator bytes.
-app/src/main/assets/asterion/writing-graphs-v1.json -text
+# All nine executable intakes and the APK verifier pin these exact graph bytes.
+app/src/main/assets/asterion/*-graphs-v1.json -text
