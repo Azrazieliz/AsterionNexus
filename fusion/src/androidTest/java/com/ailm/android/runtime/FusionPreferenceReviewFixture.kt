@@ -52,13 +52,22 @@ object FusionPreferenceReviewFixture {
             }
             LocalDatabase(context,name).use { fixture ->
                 val db=fixture.writableDatabase
-                val review=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs))
+                var edition:CoreOwnerArtworkAnalysis.Selection=CoreOwnerArtworkAnalysis.Selection.Unselected
+                val review=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs)){edition}
                 @Suppress("UNCHECKED_CAST")
                 fun rows(kept:Boolean=false,after:Int=0,limit:Int=12)=
                     review.page(25,after,limit,kept,null)["suggestions"] as List<Map<String,Any>>
                 check(rows().map{it["image_id"]}==listOf(1,6,8))
                 val learned=rows().last()
                 check(learned["rating_source"]=="automatic")
+                edition=CoreOwnerArtworkAnalysis.Selection.Selected(CoreOwnerArtworkAnalysis.Ref("d".repeat(64),2L))
+                check(rows().map{it["image_id"]}==listOf(1,6))
+                check(runCatching{review.decide(learned)}.isFailure)
+                edition=CoreOwnerArtworkAnalysis.Selection.Held
+                check(rows().map{it["image_id"]}==listOf(1,6))
+                check(runCatching{review.decide(learned)}.isFailure)
+                edition=CoreOwnerArtworkAnalysis.Selection.Unselected
+                check(rows().map{it["image_id"]}==listOf(1,6,8))
                 db.execSQL("UPDATE fusion_automation_state SET needs_review=1 WHERE image_id=8")
                 check(runCatching { review.decide(learned) }.isFailure)
                 check(rows().map{it["image_id"]}==listOf(1,6))

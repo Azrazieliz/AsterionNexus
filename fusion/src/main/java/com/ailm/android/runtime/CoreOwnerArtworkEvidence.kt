@@ -1,6 +1,7 @@
 package com.ailm.android.runtime
 
 import android.content.ContentValues
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import org.json.JSONArray
@@ -45,7 +46,8 @@ internal object CoreOwnerArtworkEvidence {
              passOwner: Long?, step: AutomationSourcePolicy.CompletionStep?) {
         check(db.inTransaction())
         require(result.edition == ref.edition && sourceRevision.matches(Regex("[a-f0-9]{64}")) &&
-            result.receiptSha.matches(Regex("[a-f0-9]{64}")) && (result.aesthetic == null || result.aesthetic in 0.0..100.0))
+            result.receiptSha.matches(Regex("[a-f0-9]{64}")) && (result.aesthetic == null || result.aesthetic in 0.0..100.0) &&
+            (!result.abstained || result.aesthetic == null))
         upsert(db, "fusion_owner_analysis_evidence", ContentValues().apply {
             put("image_id", imageId); put("source_revision", sourceRevision)
             put("edition", ref.edition); put("authority", ref.authority)
@@ -72,8 +74,18 @@ internal object CoreOwnerArtworkEvidence {
             WHERE image_id=? AND source_revision=? AND edition=? AND authority=?
         """.trimIndent(), arrayOf(imageId.toString(),revision,ref.edition,ref.authority.toString())).use { row ->
             if (!row.moveToFirst()) return@use null
+            val proof=row.getString(2)
+            if(!proof.matches(Regex("[a-f0-9]{64}"))||row.getType(3)!=Cursor.FIELD_TYPE_INTEGER||
+                row.getLong(3) !in 0L..1L)return@use null
+            val abstained=row.getInt(3)==1
+            val score=when(row.getType(0)){
+                Cursor.FIELD_TYPE_NULL->null
+                Cursor.FIELD_TYPE_FLOAT,Cursor.FIELD_TYPE_INTEGER->row.getDouble(0).takeIf{!abstained&&it.isFinite()&&it in 0.0..100.0}
+                    ?:return@use null
+                else->return@use null
+            }
             val labels = JSONArray(row.getString(1))
-            Saved(if (row.isNull(0)) null else row.getDouble(0),List(labels.length(),labels::getString),row.getString(2),row.getInt(3)==1)
+            Saved(score,List(labels.length(),labels::getString),proof,abstained)
         }
 
     data class Receipt(val step: AutomationSourcePolicy.CompletionStep, val sourceRevision: String)

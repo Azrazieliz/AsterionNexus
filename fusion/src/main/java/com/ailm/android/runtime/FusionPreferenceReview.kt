@@ -14,6 +14,7 @@ import java.util.UUID
 internal class FusionPreferenceReview(
     private val database: LocalDatabase,
     private val learning: ArtworkPreferenceLearning,
+    private val selectedEdition:()->CoreOwnerArtworkAnalysis.Selection,
 ) {
     private val resolution=FusionResolutionStore(database)
 
@@ -25,7 +26,7 @@ internal class FusionPreferenceReview(
         val source:String, val score:Int, val undo:Boolean, val evidence:String
     )
     private data class Page(val rows:List<Map<String,Any>>,val cursor:Int,val more:Boolean,
-                            val scanned:Int,val examples:Int)
+                            val scanned:Int,val examples:Int,val legacyAutomatic:Boolean)
 
     private fun digest(raw:String):String = android.util.Base64.encodeToString(
         MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)),
@@ -74,6 +75,8 @@ internal class FusionPreferenceReview(
                      exact:Int?=null):Page {
         require(threshold in 1..100 && after>=0 && limit in 1..25)
         val rows=mutableListOf<Map<String,Any>>()
+        val edition=if(kept)null else selectedEdition()
+        val legacyAutomatic=edition==CoreOwnerArtworkAnalysis.Selection.Unselected
         val samples=learning.examples()
         val predict by lazy { learning.visualPredictor() }
         var cursor=after
@@ -122,7 +125,7 @@ internal class FusionPreferenceReview(
                         source="manual"
                         if(!ArtworkDeletionSuggestionPolicy.eligible(score,threshold,samples,0,0,true))continue
                     } else {
-                        if(samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES)continue
+                        if(!legacyAutomatic||samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES)continue
                         val base=ArtworkDeletionSuggestionPolicy.automaticBase(metadata,row.getInt(15)==1) ?: continue
                         if(base>=threshold+50)continue
                         val tags=learning.evidence(resolution.preferenceTagIds(cursor))
@@ -156,7 +159,8 @@ internal class FusionPreferenceReview(
             }
         }
         signal?.throwIfCanceled()
-        return Page(rows,cursor,more,scanned,samples)
+        check(kept||selectedEdition()==edition){"The approved Analysis edition changed. Refresh the list."}
+        return Page(rows,cursor,more,scanned,samples,legacyAutomatic)
     }
 
     fun page(threshold:Int,after:Int,limit:Int,kept:Boolean,signal:CancellationSignal?):Map<String,Any> {
@@ -166,6 +170,8 @@ internal class FusionPreferenceReview(
             "scanned" to result.scanned,"next_cursor" to result.cursor,"has_more" to result.more,
             "suggestions" to result.rows,
             "message" to if(kept)"Keeps linked to current originals. Undo only removes the dismissal."
+                else if(!result.legacyAutomatic)
+                    "Reviewing your saved ratings only. The selected Analysis edition does not use older preference scores."
                 else "Review only. No image is deleted, moved or queued for deletion.")
     }
 

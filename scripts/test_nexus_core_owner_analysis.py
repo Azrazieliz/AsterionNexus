@@ -58,6 +58,28 @@ class CoreOwnerAnalysisSqlTest(unittest.TestCase):
         self.assertIsNone(self.pending())
         self.assertIsNone(self.db.execute(READ,exact).fetchone())
 
+    def test_new_abstention_stays_distinct_from_an_older_number(self):
+        new = (111, self.rev, self.pin, 9)
+        self.db.execute("INSERT INTO fusion_owner_analysis_evidence VALUES (111, ?, ?, 9, ?, NULL, '[]', 1)",
+                        (self.rev, self.pin, "d" * 64))
+        self.assertEqual(self.db.execute(READ, new).fetchone(), (None, "[]", "d" * 64, 1))
+        self.assertEqual(self.db.execute(READ, (111, self.rev, self.pin, 8)).fetchone()[0], 78)
+        self.assertIsNone(self.db.execute(READ, (111, "f" * 64, self.pin, 9)).fetchone())
+
+    def test_mounted_rating_routes_do_not_fall_through_for_a_selected_edition(self):
+        quick = RUNTIME.split("fun nexusRetainedRatingSuggestion(", 1)[1].split("fun artworkRating(", 1)[0]
+        self.assertLess(quick.index("owner.project().caption()?.let{return checked(it)}"),
+                        quick.index("fun retained()"))
+        full = RUNTIME.split("fun artworkRating(", 1)[1].split("fun lowRatingDeletionSuggestions(", 1)[0]
+        for branch in ("if(ownerRating.permitsLegacy", "takeIf{ownerRating.permitsLegacy"):
+            self.assertIn(branch, full)
+        self.assertIn('retainedOwnerArtworkRating(database.readableDatabase,imageId,pinned.uri)==ownerEvidence', full)
+        self.assertIn('"manual_score" to (manual ?: -1)', full)
+        review = (FUSION / "FusionPreferenceReview.kt").read_text()
+        self.assertIn('val legacyAutomatic=edition==CoreOwnerArtworkAnalysis.Selection.Unselected', review)
+        self.assertIn('if(!legacyAutomatic||samples<ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES)continue', review)
+        self.assertIn('check(kept||selectedEdition()==edition)', review)
+
     def test_production_worker_proves_authority_and_original_before_publishing(self):
         route = RUNTIME.split("private fun runOwnerArtworkAnalysis(",1)[1].split("private fun ownerArtworkReview(",1)[0]
         self.assertLess(route.index("port.verify(ref,signal,::current)"), route.index("stageAiImageSource("))

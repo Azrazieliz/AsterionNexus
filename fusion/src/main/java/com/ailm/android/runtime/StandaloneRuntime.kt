@@ -6100,6 +6100,22 @@ object StandaloneRuntime {
         return stored.takeIf { port.selected() == choice && readNexusRatingSource(db,imageId) == original }
     }
 
+    private fun selectedArtworkRatingEdition():CoreOwnerArtworkAnalysis.Selection =
+        ownerArtworkAnalysis?.selected()?:CoreOwnerArtworkAnalysis.Selection.Unselected
+
+    private data class OwnerRatingRead(val choice:CoreOwnerArtworkAnalysis.Selection,
+                                       val evidence:CoreOwnerArtworkEvidence.Saved?){
+        fun project()=CoreOwnerArtworkRating.project(choice,
+            evidence?.let{CoreOwnerArtworkRating.Observation(it.score,it.abstained)})
+    }
+
+    private fun retainedOwnerArtworkRating(db:SQLiteDatabase,imageId:Int,uri:String):OwnerRatingRead{
+        val choice=selectedArtworkRatingEdition()
+        val observed=if(choice is CoreOwnerArtworkAnalysis.Selection.Selected)retainedOwnerArtworkEvidence(db,imageId,uri)else null
+        check(selectedArtworkRatingEdition()==choice){"The approved Analysis edition changed. Retry from the original."}
+        return OwnerRatingRead(choice,observed)
+    }
+
     /** A different URI is acceptable only for a verified content lookup.
      * A stale fingerprint is not evidence that a replacement is the original. */
     fun nexusLocalRatingSource(imageId:Int,uri:String,sha256:String?):NexusRatingSource? =
@@ -6149,9 +6165,14 @@ object StandaloneRuntime {
         require(imageId > 0 && sourceUri.isNotBlank())
         val library = libraryDatabase(context)
         val db = library.readableDatabase
-        val score = retainedOwnerArtworkEvidence(db,imageId,sourceUri)?.score
-        if (score != null)
-            return "Asterion Analysis suggestion: " + kotlin.math.round(score).toInt() + "/100"
+        val owner=retainedOwnerArtworkRating(db,imageId,sourceUri)
+        fun checked(label:String):String{
+            check(retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){
+                "The approved Analysis evidence changed. Retry from the original."
+            }
+            return label
+        }
+        owner.project().caption()?.let{return checked(it)}
         data class Retained(val metadata:String,val source:NexusRatingSource,val reviewedOriginal:Boolean)
         fun retained(): Retained? = db.rawQuery(
             """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
@@ -6177,13 +6198,13 @@ object StandaloneRuntime {
                     row.getString(4),row.getString(5),row.getString(6),number(7),row.getString(8)),row.getInt(9)==1)
             }
         }
-        val record = retained() ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
+        val record = retained() ?: return checked(ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap()))
         val data = JSONObject(record.metadata.ifBlank { "{}" })
         val basis=ArtworkPrecisionRatingPolicy.retainedBasis(data,record.reviewedOriginal)
-            ?:return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
+            ?:return checked(ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap()))
         if(!basis.learnedInput){
             check(retained()==record){"Selected artwork evidence changed. Retry from the original."}
-            return basis.fallbackLabel()
+            return checked(basis.fallbackLabel())
         }
         val observations = FusionResolutionStore(library)
         val features = observations.preferenceTagIds(imageId)
@@ -6197,13 +6218,13 @@ object StandaloneRuntime {
         check(observations.preferenceTagIds(imageId)==features && retained()==record) {
             "Selected artwork evidence changed. Retry from the original."
         }
-        return ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
+        return checked(ArtworkPrecisionRatingPolicy.suggestionLabel(mapOf(
             "automatic_score" to predicted, "automatic_base_score" to basis.base,
             "automatic_model" to basis.origin, "automatic_reviewed_original" to true,
             "preference_matching_tags" to tags.matchingTags,
             "visual_model_confidence" to pixels.confidence, "visual_training_examples" to pixels.examples,
             "visual_evidence_available" to visual.isNotEmpty(),
-        ))
+        )))
     }
 
     /** High-precision quality score, never confused with RT classification. */
@@ -6226,9 +6247,10 @@ object StandaloneRuntime {
         var snapshot=profile() ?: return mapOf("rating_scale" to 100,"manual_score" to -1,
             "automatic_score" to -1,"dimension_scores" to emptyMap<String,Int>())
         val json=JSONObject(snapshot.metadata.ifBlank{"{}"})
-        val ownerEvidence = retainedOwnerArtworkEvidence(database.readableDatabase,imageId,pinned.uri)
-        val ownerScore = ownerEvidence?.score?.let { kotlin.math.round(it).toInt() }
-        if(ownerScore == null && !json.optDouble("aesthetic_score",Double.NaN).isFinite()){
+        val ownerEvidence=retainedOwnerArtworkRating(database.readableDatabase,imageId,pinned.uri)
+        val ownerRating=ownerEvidence.project()
+        val ownerScore=ownerRating.score
+        if(ownerRating.permitsLegacy&&!json.optDouble("aesthetic_score",Double.NaN).isFinite()){
             val record=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull{it.uri==pinned.uri}
             val file=record?.let{ item ->
                 repository.durableThumbnailUri(item.uri)?.let(::File)?.takeIf(File::isFile)
@@ -6238,6 +6260,9 @@ object StandaloneRuntime {
             val preview=file?.let(ArtworkTechnicalScorer::analyzeFile)
             if(preview!=null)synchronized(ratingEditLock){
                 check(profile()==snapshot){"Rating profile changed. Retry."}
+                check(retainedOwnerArtworkRating(database.readableDatabase,imageId,pinned.uri)==ownerEvidence){
+                    "The approved Analysis edition changed. Retry."
+                }
                 // Thumbnail-derived quality is only a display estimate. Do
                 // not fill any missing original vector from preview pixels.
                 json.put("aesthetic_score",(preview.score/10.0).coerceIn(0.0,10.0))
@@ -6249,7 +6274,7 @@ object StandaloneRuntime {
             }
         }
         val basis=ArtworkPrecisionRatingPolicy.retainedBasis(json,snapshot.reviewedOriginal)
-            ?.takeIf{ownerScore == null && !nexusArtworkCatalogStore().hasSourceConflict(imageId)}
+            ?.takeIf{ownerRating.permitsLegacy&&!nexusArtworkCatalogStore().hasSourceConflict(imageId)}
         val reviewed=basis?.learnedInput==true
         val features=if(reviewed)resolutionStore.preferenceTagIds(imageId)else emptyList()
         val visualFeatures=if(reviewed)artworkVisualFeatures(json)else emptyList()
@@ -6266,7 +6291,7 @@ object StandaloneRuntime {
             dims?.optInt(id, -1)?.takeIf { it in 0..100 }?.let { id to it }
         }.toMap()
         check(nexusRatingSource(imageId)==pinned&&profile()==snapshot&&
-            retainedOwnerArtworkEvidence(database.readableDatabase,imageId,pinned.uri)==ownerEvidence&&
+            retainedOwnerArtworkRating(database.readableDatabase,imageId,pinned.uri)==ownerEvidence&&
             (!reviewed||resolutionStore.preferenceTagIds(imageId)==features)){
             "Rating evidence changed. Reopen the original."
         }
@@ -6280,6 +6305,7 @@ object StandaloneRuntime {
             "rating_source" to (if (manual != null) "manual"
                 else if (automatic != null) "automatic" else "unrated"),
             "automatic_model" to if (ownerScore != null) "Asterion Analysis" else basis?.origin.orEmpty(),
+            "owner_analysis_status" to ownerRating.status.name,
             "automatic_base_score" to (automaticBase ?: -1),
             "automatic_reviewed_original" to reviewed,
             "preference_adjustment_points" to (evidence?.first?.points ?: 0.0),
@@ -6312,7 +6338,7 @@ object StandaloneRuntime {
     private fun preferenceReview():FusionPreferenceReview {
         ensureInitialized()
         return FusionPreferenceReview(database, ArtworkPreferenceLearning(appContext.getSharedPreferences(
-            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE)))
+            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE)),::selectedArtworkRatingEdition)
     }
 
     internal fun reviewRatingPreview(item:Map<String,Any>):String? =
