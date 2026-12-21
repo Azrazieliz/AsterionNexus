@@ -18,7 +18,7 @@ internal object NexusSignedVisualTask {
     private fun receiver(binding:NexusPrivateReviewSource.Binding)=JSONObject()
         .put("profile",binding.profile).put("namespace",binding.namespace)
         .put("revision",binding.revision).put("sha256",binding.sha)
-    private fun profiles(profile:String)=when(profile){
+    internal fun profiles(profile:String)=when(profile){
         "E01","E02"->setOf("K01","K02","K03","K04")
         "E03"->setOf("K02","K03","K04")
         else->error("Unsupported visual tool")
@@ -146,10 +146,20 @@ internal object NexusSignedVisualTask {
             }
     }
 
-    fun prepare(c:Context,binding:NexusPrivateReviewSource.Binding,project:String?,uri:Uri,signal:CancellationSignal):Ready{
+    fun prepare(c:Context,binding:NexusPrivateReviewSource.Binding,project:String?,uri:Uri,signal:CancellationSignal):Ready=
+        prepare(c,binding,project,signal){NexusSignedCarrierStage.stage(c,uri,binding,profiles(binding.profile),signal)}
+
+    fun prepare(c:Context,binding:NexusPrivateReviewSource.Binding,project:String?,
+                choice:NexusSignedCarrierStage.RetainedChoice,signal:CancellationSignal):Ready=
+        prepare(c,binding,project,signal){
+            NexusSignedCarrierStage.fromRetained(c,choice,binding,project.orEmpty(),profiles(binding.profile),signal)
+        }
+
+    private fun prepare(c:Context,binding:NexusPrivateReviewSource.Binding,project:String?,signal:CancellationSignal,
+                        acquire:()->NexusSignedCarrierStage):Ready{
         require(binding.kind=="integrated")
         val trust=current(c,binding)
-        val stage=NexusSignedCarrierStage.stage(c,uri,binding,profiles(binding.profile),signal)
+        val stage=acquire()
         return try{
             stage.requireCurrent(c)
             val locator=stage.descriptor()

@@ -104,29 +104,38 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
 
         fun choices(c:Context,project:String,profiles:Set<String>,signal:CancellationSignal):RetainedList{
             var unavailable=0
-            val rows=NexusKnowledgeFiles.entries(c,signal){unavailable++}.mapNotNull{row->
+            fun choice(row:JSONObject,first:Boolean):RetainedChoice?{
                 signal.throwIfCanceled()
-                val pin=NexusKnowledgeFiles.binding(row)
+                if(row.optBoolean("incomplete")){unavailable++;return null}
                 val scope=row.optString("project")
+                if(row.optString("profile") !in profiles||(scope.isNotEmpty()&&scope!=project))return null
                 val manifest=row.optString("manifestChunk")
-                when{
-                    pin.profile !in profiles || (scope.isNotEmpty()&&scope!=project)->null
-                    !p.sha.matches(manifest)->{unavailable++;null}
-                    else->RetainedChoice(pin,manifest,scope,NexusVisualKnowledge.label(row))
-                }
-            }.sortedWith(compareBy({it.label},{it.pin.namespace}))
+                if(!p.sha.matches(manifest)){unavailable++;return null}
+                return try{
+                    val pin=if(first)NexusFirstFiles.binding(row)else NexusKnowledgeFiles.binding(row)
+                    val label=if(first)pin.profile+" First edition" else NexusVisualKnowledge.label(row)
+                    RetainedChoice(pin,manifest,scope,label)
+                }catch(_:org.json.JSONException){unavailable++;null}
+                catch(_:IllegalArgumentException){unavailable++;null}
+            }
+            val saved=NexusKnowledgeFiles.entries(c,signal){unavailable++}.mapNotNull{choice(it,false)}
+            val issued=NexusFirstFiles.entries(c).mapNotNull{choice(it,true)}
             signal.throwIfCanceled()
-            return RetainedList(rows,unavailable)
+            return RetainedList((saved+issued).distinctBy{it.pin}
+                .sortedWith(compareBy({it.label},{it.pin.namespace},{it.pin.revision})),unavailable)
         }
 
         private fun retainedFile(c:Context,choice:RetainedChoice):File{
-            val store=NexusKnowledgeFiles
-            val row=store.resolve(c,choice.pin.namespace,choice.pin.sha)
-            require(store.requireStudySelection(c,row)==choice.pin&&
-                row.getString("manifestChunk")==choice.manifest&&row.optString("project")==choice.project){
+            val pin=choice.pin
+            val row=if(pin.kind=="first")NexusFirstFiles.receipt(c,pin.key).also{
+                require(NexusFirstFiles.binding(it)==pin)
+            }else NexusKnowledgeFiles.metadata(c,pin).also{
+                require(NexusKnowledgeFiles.requireStudySelection(c,it)==pin)
+            }
+            require(row.getString("manifestChunk")==choice.manifest&&row.optString("project")==choice.project){
                 "The saved Knowledge changed. Choose it again."
             }
-            return store.file(c,choice.pin)
+            return NexusPrivateReviewSource.file(c,pin)
         }
 
         fun fromRetained(c:Context,choice:RetainedChoice,receiver:NexusPrivateReviewSource.Binding,project:String,

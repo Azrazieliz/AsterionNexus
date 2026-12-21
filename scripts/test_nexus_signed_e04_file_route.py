@@ -22,7 +22,7 @@ retained = stage.split("fun fromRetained(", 1)[1].split("private fun probe", 1)[
 assert "NexusOriginalStore.matches" in retained and "probe(c,local,pin.sha,pin.bytes,admission,profiles,signal)" in retained
 assert 'pin.profile in profiles&&(choice.project.isEmpty()||choice.project==project)' in retained
 assert 'NexusSignedCarrierStage(local,null,null,descriptor,choice)' in retained
-assert 'require(retainedFile(c,it)==current)' in stage and 'store.requireStudySelection(c,row)==choice.pin' in stage
+assert 'require(retainedFile(c,it)==current)' in stage and 'NexusKnowledgeFiles.requireStudySelection(c,it)==pin' in stage
 assert 'lease?.close()' in stage
 assert "OutlinedTextField" not in view and "NexusDirectorReview" not in auth
 assert 'put("method","nexusSignedTask")' in auth and "requireStudySelection" in auth

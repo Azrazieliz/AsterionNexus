@@ -26,10 +26,17 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
     var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
     var source by remember(pin,project){mutableStateOf<NexusSignedVisualTask.Ready?>(null)}
     var picking by rememberSaveable(pin.sha,project){mutableStateOf(false)}
+    var pendingUri by remember(pin,project){mutableStateOf<android.net.Uri?>(null)}
+    var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    fun foreground()=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     var feedback by remember(pin,project){mutableStateOf("")}
     var saved by remember(pin,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     DisposableEffect(pin,project,lifecycle){
-        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE)active?.cancel()}
+        val observer=LifecycleEventObserver{_,event->when(event){
+            Lifecycle.Event.ON_RESUME->resumed=true
+            Lifecycle.Event.ON_PAUSE->{resumed=false;active?.cancel()}
+            else->Unit
+        }}
         lifecycle.addObserver(observer)
         onDispose{
             lifecycle.removeObserver(observer)
@@ -37,24 +44,22 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
             runCatching{source?.close()}
         }
     }
-    val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        val requested=picking
-        picking=false
-        if(!requested||uri==null||active!=null||
-            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))return@rememberLauncherForActivityResult
+    fun chooseSource(prepare:(CancellationSignal)->NexusSignedVisualTask.Ready){
+        if(active!=null||!foreground())return
         val signal=CancellationSignal()
         active=signal
-        val old=source;source=null
+        var old=source;source=null
         feedback="Checking the selected original and signed task…"
         scope.launch{
             var pending:NexusSignedVisualTask.Ready?=null
             try{
                 withContext(Dispatchers.IO){
-                    old?.close()
-                    pending=NexusSignedVisualTask.prepare(app,pin,project,uri,signal)
+                    val previous=old;old=null
+                    previous?.close()
+                    pending=prepare(signal)
                 }
                 signal.throwIfCanceled()
-                if(active===signal&&lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){
+                if(active===signal&&foreground()){
                     source=pending
                     pending=null
                     feedback=""
@@ -69,10 +74,23 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
                 else->"This file could not be verified as an approved task for this tool and project."
             }}
             finally{
-                try{withContext(NonCancellable+Dispatchers.IO){pending?.close()}}
+                try{withContext(NonCancellable+Dispatchers.IO){
+                    try{old?.close()}finally{pending?.close()}
+                }}
                 finally{if(active===signal)active=null}
             }
         }
+    }
+    val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val requested=picking
+        picking=false
+        if(requested)pendingUri=uri
+    }
+    LaunchedEffect(pendingUri,resumed,active==null){
+        val uri=pendingUri?:return@LaunchedEffect
+        if(!resumed||!foreground()||active!=null)return@LaunchedEffect
+        pendingUri=null
+        chooseSource{signal->NexusSignedVisualTask.prepare(app,pin,project,uri,signal)}
     }
     val chosen=source
     val idle=active==null&&!picking
@@ -81,12 +99,15 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
         TextButton(onClick={active?.cancel();back()}){Text("‹  Workspace")}
         Text(if(pin.profile=="E03")"Build from Knowledge" else "Create from Knowledge",style=MaterialTheme.typography.headlineMedium)
         Text("Choose the signed Knowledge file that contains the task for this tool.")
-        OutlinedButton(enabled=idle,onClick={
-            if(!idle||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return@OutlinedButton
+        NexusApprovedCarrierPicker(idle,project.orEmpty(),NexusSignedVisualTask.profiles(pin.profile)){choice->
+            chooseSource{signal->NexusSignedVisualTask.prepare(app,pin,project,choice,signal)}
+        }
+        TextButton(enabled=idle,onClick={
+            if(!idle||!foreground())return@TextButton
             picking=true
             try{select.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
             catch(_:Exception){picking=false;feedback="No Knowledge file picker is available."}
-        }){Text(if(chosen==null)"Choose Knowledge file" else "Choose another Knowledge file")}
+        }){Text("Choose a Knowledge file from storage")}
         if(chosen!=null){
             Text("Approved task · "+chosen.revision.take(10))
             Button(enabled=idle,onClick={

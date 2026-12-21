@@ -340,6 +340,9 @@ internal fun NexusFirstUsePanel(
                 }
             }
         ) { Text(if(profile=="E09")"Choose Knowledge type" else "Choose Knowledge") }
+        if (observed!=null&&!canOpen&&!browseCreator&&active==null)TextButton(onClick={
+            activity.startActivity(Intent(activity,NexusExecutablePackActivity::class.java))
+        },enabled=free){Text("Open approved executable packs")}
         if (active != null) {
             TextButton(onClick = { active?.cancel() }) { Text("Cancel opening") }
         }

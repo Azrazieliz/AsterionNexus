@@ -40,9 +40,13 @@ internal fun NexusApprovedCarrierPicker(enabled:Boolean,project:String,profiles:
                     current==null->Text("Reading saved Knowledge…")
                     current.rows.isEmpty()->Text("No compatible saved Knowledge in this project. You can still choose a file.")
                     else->LazyColumn(Modifier.heightIn(max=300.dp)){
-                        items(current.rows,key={it.pin.namespace}){row->
+                        items(current.rows,key={it.pin.kind+":"+it.pin.namespace+":"+it.pin.revision+":"+it.pin.sha}){row->
                             TextButton(modifier=Modifier.fillMaxWidth(),onClick={show=false;select(row)}){
-                                Text(row.label)
+                                Column(Modifier.fillMaxWidth()){
+                                    Text(row.label)
+                                    Text(row.pin.profile+" · revision "+row.pin.revision.take(12),
+                                        style=MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
