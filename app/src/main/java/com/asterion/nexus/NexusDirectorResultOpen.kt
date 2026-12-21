@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.content.Intent
+import android.os.CancellationSignal
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -33,6 +34,46 @@ internal object NexusDirectorResultOpen{
         require(plan(exact.saved,exact.record)==key&&
             exact.saved.producer==pin.sha&&exact.saved.revision==pin.revision&&exact.saved.namespace==pin.namespace)
         return Target(pin,exact.take.project,key,Selection(exact.saved,soundtrack(exact)))
+    }
+
+    /** Saved UI state is only an immutable locator. Never save a selected
+     * task, approval, file URI lease, or permission to run Animation. */
+    internal data class SavedAddress(val plan:String,val reference:String,val movieSha:String?){
+        init{
+            require(NexusCorpusProtocol.sha.matches(plan)&&reference.length in 1..8192&&
+                (movieSha==null||NexusCorpusProtocol.sha.matches(movieSha)))
+        }
+        fun encode()=JSONObject().put("plan",plan).put("result",reference)
+            .put("movie",movieSha.orEmpty()).toString()
+        companion object{
+            fun decode(token:String):SavedAddress{
+                require(token.length in 1..16_384)
+                val value=JSONObject(token)
+                require(value.keys().asSequence().toSet()==setOf("plan","result","movie"))
+                return SavedAddress(value.get("plan") as String,value.get("result") as String,
+                    (value.get("movie") as String).takeIf{it.isNotEmpty()})
+            }
+        }
+    }
+
+    fun saveSigned(c:Context,target:Target):String=
+        SavedAddress(target.plan,NexusResultReference.save(c,target.selection.saved),target.selection.movieSha).encode()
+
+    /** Reads a published cut, not the current project head or a new run.
+     * Its soundtrack identity is rechecked here; playback and export still
+     * verify the actual associated movie and PCM before handing them out. */
+    fun reopenSigned(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,token:String,
+                     signal:CancellationSignal):Target{
+        require(pin.profile=="E04"&&pin.kind=="integrated")
+        signal.throwIfCanceled()
+        val address=SavedAddress.decode(token)
+        val selected=Selection(NexusResultReference.reopen(c,"E04",address.reference),address.movieSha)
+        val exact=NexusIntegratedResults.sequence(c,pin,address.plan)
+        require(exact.take.project==project&&exact.take.signedTask!=null)
+        selected.requireExact(exact)
+        NexusIntegratedResults.verify(exact.file,selected.saved,signal)
+        signal.throwIfCanceled()
+        return capture(pin,address.plan,exact)
     }
 
     /** Old authored plans opened without a result reference remain editable.

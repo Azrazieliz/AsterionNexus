@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -23,8 +24,9 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
     val pending=remember(pin,project){AtomicReference<NexusSignedE04File.Ready?>(null)}
     var selected by remember(pin,project){mutableStateOf<NexusSignedE04File.Ready?>(null)}
     var busy by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
-    var saved by remember(pin,project){mutableStateOf<NexusDirectorResultOpen.Target?>(null)}
-    var savedFrom by remember(pin,project){mutableStateOf<NexusSignedE04File.Ready?>(null)}
+    // Only the finished receipt address survives activity recreation or a
+    // change of tab. A staged Knowledge file and its approval never do.
+    var saved by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
     var status by remember(pin,project){mutableStateOf("")}
     val running by rememberUpdatedState(busy)
     DisposableEffect(pin,project){
@@ -91,7 +93,8 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
                     NexusDirectorResultOpen.capture(pin,key,retained)
                 }
                 signal.throwIfCanceled()
-                saved=plan;savedFrom=exact;status="Animation saved."
+                saved=NexusDirectorResultOpen.saveSigned(app,plan)
+                status="Animation saved."
             }catch(stop:CancellationException){signal.cancel();throw stop}
             catch(_:LinkageError){status="This task needs the matching native runtime."}
             catch(_:OutOfMemoryError){status="Not enough memory. Close other apps and resume the same task."}
@@ -102,9 +105,27 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding,project
     }){Text("Run")}
     if(busy!=null)TextButton(onClick={busy?.cancel()}){Text("Stop")}
     if(status.isNotBlank())Text(status)
-    saved?.let{result->
-        Button(onClick={open(result)}){
-            Text(if(savedFrom===selected)"Open saved animation" else "Open previous saved animation")
-        }
+    saved?.let{token->
+        Button(enabled=busy==null,onClick={
+            if(busy!=null||!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@Button
+            val signal=CancellationSignal()
+            busy=signal;status="Opening the saved animation…"
+            scope.launch{
+                try{
+                    val result=withContext(Dispatchers.IO){
+                        NexusDirectorResultOpen.reopenSigned(app,pin,project,token,signal)
+                    }
+                    signal.throwIfCanceled()
+                    if(owner.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+                        status=""
+                        open(result)
+                    }
+                }catch(stop:CancellationException){signal.cancel();throw stop}
+                catch(_:LinkageError){status="This animation needs the matching native runtime."}
+                catch(_:Exception){status=if(signal.isCanceled)"Stopped." else
+                    "This saved cut could not be opened. No other cut was opened."}
+                finally{if(busy===signal)busy=null}
+            }
+        }){Text("Open saved animation")}
     }
 }

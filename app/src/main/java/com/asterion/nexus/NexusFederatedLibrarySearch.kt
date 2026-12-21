@@ -423,7 +423,12 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     val access=rememberLibraryAccess(epoch,routes.terabox||menu,routes.device||menu)
     val cloudResult=access.cloud
     val folderResult=access.folders
-    val accounts=if(cloudResult.epoch==epoch)cloudResult.entries else emptyList()
+    // The directory effect keeps its last checked entries while a fresh
+    // foreground check runs. Keep those exact source objects and their pages
+    // alive, but never render or operate on a source until that check returns.
+    val cloudAccessCurrent=cloudResult.epoch==epoch&&cloudResult.problem.isBlank()
+    val retainedAccounts=cloudResult.entries.filter{routes.permits(it.scope)}
+    val currentAccounts=if(cloudAccessCurrent)retainedAccounts else emptyList()
     val roots=remember(routes,folderResult.entries){
         folderResult.entries.filter{(tree,grant)->routes.permitsFolder(tree.toString(),grant)}
     }
@@ -492,12 +497,16 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     // the remembered source is replaced, not reopened under its old key.
     val visibleDevices=if(folderResult.epoch==epoch)devices else emptyList()
     var cloudRetry by remember{mutableIntStateOf(0)}
-    val selectedAccounts=accounts.filter{routes.permits(it.scope)}
-    val clouds=remember(selectedAccounts.map{it.scope},query,cloudRetry,order,metadata){
-        selectedAccounts.mapNotNull{account->runCatching{ScopedFolderSearch(context,account,"All",order,metadata)}.getOrNull()}
+    val retainedClouds=remember(retainedAccounts.map{it.scope},query,cloudRetry,order,metadata){
+        retainedAccounts.mapNotNull{account->runCatching{ScopedFolderSearch(context,account,"All",order,metadata)}.getOrNull()}
     }
-    DisposableEffect(clouds){clouds.forEach{it.search(query)};onDispose{clouds.forEach{it.close()}}}
-    RecheckBrowseAccess(clouds)
+    DisposableEffect(retainedClouds){onDispose{retainedClouds.forEach{it.close()}}}
+    val started=remember(retainedClouds){mutableSetOf<ScopedFolderSearch>()}
+    LaunchedEffect(retainedClouds,cloudAccessCurrent){
+        if(cloudAccessCurrent)retainedClouds.forEach{if(started.add(it))it.search(query)}
+    }
+    RecheckBrowseAccess(retainedClouds)
+    val clouds=if(cloudAccessCurrent)retainedClouds else emptyList()
     fun choose(hit:LibraryHit){
         if(!activity.isFinishing && !activity.isDestroyed &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))opening.select(hit)
@@ -565,13 +574,14 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         selectedScope==null->sourceFilter
                         routes.device->visibleDevices.singleOrNull()?.label?:if(sourcesReady)"Check device folder" else sourceFilter
                         !sourcesReady||cloudResult.problem.isNotBlank()->sourceFilter
-                        else->selectedAccounts.firstOrNull()?.label?:"Disconnected account"
+                        else->currentAccounts.firstOrNull()?.label?:"Disconnected account"
                     }
                     Text(sourceLabel+(if(order!="Relevance")" · "+order else "")+(if(metadata.active)" · Filtered" else ""),
                         maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
                 DropdownMenu(menu,{menu=false}){
-                    LibrarySourceChoices(access){group,slot->opening.cancel();chooseSource(group,slot);menu=false}
+                    LibrarySourceChoices(access.copy(cloud=if(cloudAccessCurrent)cloudResult
+                        else LibrarySources(emptyList()))){group,slot->opening.cancel();chooseSource(group,slot);menu=false}
                     HorizontalDivider()
                     DropdownMenuItem(text={Text("Sort · "+order)},onClick={menu=false;orderMenu=true})
                     if(metadata.active)DropdownMenuItem(text={Text("Clear filters")},onClick={menu=false;metadata=NexusFolderMetadataFilter()})
@@ -585,14 +595,14 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 opening.cancel()
                 epoch++
                 frontiers.filterNot{it.busy}.forEach{it.refresh()}
-                if((sourceFilter=="TeraBox"||sourceFilter=="All sources")&&clouds.size!=selectedAccounts.size)cloudRetry++
+                if(cloudAccessCurrent&&routes.terabox&&clouds.size!=currentAccounts.size)cloudRetry++
             }
         }
         if(sourceError.isNotBlank()||opening.error.isNotBlank())Text(listOf(sourceError,opening.error).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(opening.busy||!sourcesReady&&frontiers.isEmpty())LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
             fun visible(group:String)=sourceFilter=="All sources"||sourceFilter==group
-            val unavailable=visible("TeraBox")&&clouds.size!=selectedAccounts.size
+            val unavailable=visible("TeraBox")&&cloudAccessCurrent&&clouds.size!=currentAccounts.size
             val blocked=unavailable||sourceError.isNotBlank()||frontiers.any{it.problem.isNotBlank()}
             val searching=!sourcesReady||frontiers.any{it.busy}
             val incomplete=frontiers.any{it.pending}
@@ -603,6 +613,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 signIn!=null->signIn.account.label+" · verify access"
                 affected!=null->affected.label+" · coverage incomplete"
                 blocked->"Some sources are unavailable"
+                routes.terabox&&cloudResult.epoch!=epoch->"Checking TeraBox access"
                 searching->"Checking connected sources"
                 incomplete->"Indexing · available matches shown"
                 else->"Source details"
@@ -613,10 +624,10 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                     if(!showEvidence&&affected!=null)TextButton(enabled=!affected.busy,onClick=affected.retry){Text("Retry")}
                 }
             }
-            if(visible("TeraBox")&&selectedAccounts.isNotEmpty()&&
+            if(visible("TeraBox")&&currentAccounts.isNotEmpty()&&
                 (sourceFilter=="TeraBox"||unavailable||clouds.any{it.problem.isNotBlank()||it.blockedPages>0}))
                 item(key="browse-reconnect"){
-                    BrowseReconnectAction(selectedAccounts){previous,verified->
+                    BrowseReconnectAction(currentAccounts){previous,verified->
                         if(previous==verified.scope){
                             clouds.firstOrNull{it.account.scope==previous}?.refreshCatalogue()?:run{cloudRetry++}
                         }else{
@@ -698,12 +709,13 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 Text(if(selectedScope!=null)"Selected folder changed or disconnected. Choose it again."
                     else "No authorized device folders.",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
             }
-            if(visible("TeraBox")&&selectedAccounts.isEmpty()&&cloudResult.epoch==epoch&&cloudResult.problem.isBlank()&&
+            if(visible("TeraBox")&&currentAccounts.isEmpty()&&cloudAccessCurrent&&
                 (showEvidence||sourceFilter=="TeraBox"))item{
                 Text(if(selectedScope!=null)"Selected account disconnected. Choose another source." else "No connected TeraBox account.",
                     modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
             }
-            if(visible("TeraBox")&&clouds.size!=selectedAccounts.size)item{TextButton(onClick={cloudRetry++}){Text("Retry unavailable TeraBox accounts")}}
+            if(visible("TeraBox")&&cloudAccessCurrent&&clouds.size!=currentAccounts.size)
+                item{TextButton(onClick={cloudRetry++}){Text("Retry unavailable TeraBox accounts")}}
         }
     }
 }

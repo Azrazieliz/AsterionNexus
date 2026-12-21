@@ -44,6 +44,18 @@ class OrdinaryEdition(unittest.TestCase):
         self.assertIn('Text("Open .asterion file")', pane)
         self.assertIn('NexusEmbeddedNativeWorkspace(Uri.parse(openedUri),mode.profile,selectedRevision', pane)
 
+    def test_visual_saved_result_survives_relayout_without_history_substitution(self):
+        panel = (app / "NexusSignedVisualTaskPanel.kt").read_text()
+        self.assertIn('var savedToken by rememberSaveable(pin.sha,project)', panel)
+        self.assertIn('savedToken=NexusResultReference.save(app,result)', panel)
+        self.assertIn('NexusResultReference.reopen(app,pin.profile,token)', panel)
+        self.assertIn('exact.revision==pin.revision&&exact.project.orEmpty()==project.orEmpty()', panel)
+        self.assertIn('NexusIntegratedResults.verify(file,exact,signal)', panel)
+        self.assertIn('if(active===signal&&foreground()&&savedToken==token)', panel)
+        for file, result in (("NexusCanvasActivity.kt", "result"), ("NexusMeasuredGeometryActivity.kt", "model")):
+            source = (app / file).read_text().split("NexusSignedVisualTaskPanel(", 1)[1].split("})", 1)[0]
+            self.assertIn(f"NexusExecutableResultsActivity.focus(this,NexusResultIndex.media({result}))", source)
+
     def test_only_advanced_preparation_can_lower_pending_learning(self):
         launcher = (app / "NexusFirstUse.kt").read_text()
         direct = launcher.split("if(simpleTask&&imageOpen==null){", 1)[1].split("}else NexusFirstUse.openImage", 1)

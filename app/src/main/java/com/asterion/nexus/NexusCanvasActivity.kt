@@ -50,8 +50,11 @@ class NexusCanvasActivity:ComponentActivity(){
                 NexusImageEntry.SIGNED_KNOWLEDGE->NexusSignedVisualTaskPanel(this,pin,project,::finish,
                     {startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))},
                     {result->
-                        try{NexusFileOpen.open(this,NexusIntegratedResults.uri(this,result),result.mime,result.name+".png")}
-                        catch(_:Exception){startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))}
+                        try{
+                            check(NexusFileOpen.openNative(this,NexusIntegratedResults.uri(this,result),result.mime,result.name+".png",-1L))
+                        }catch(_:Exception){
+                            startActivity(NexusExecutableResultsActivity.focus(this,NexusResultIndex.media(result)))
+                        }
                     })
                 NexusImageEntry.MANUAL,NexusImageEntry.REVIEWED->CanvasForm(pin,permit)
                 NexusImageEntry.INVALID->CanvasUnavailable(unavailable)

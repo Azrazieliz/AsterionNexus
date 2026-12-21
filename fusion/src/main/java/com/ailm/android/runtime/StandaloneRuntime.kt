@@ -3596,13 +3596,27 @@ object StandaloneRuntime {
                 if (retryReview != null) return mapOf("ok" to false, "status" to "unreadable_image",
                     "message" to "The original was retained; its format is not supported by this Analysis.")
                 return withOwnerArtworkAnalysis(ref,generation) {
+                    if (Thread.currentThread().isInterrupted || signal.isCanceled)
+                        return@withOwnerArtworkAnalysis interruptedAutomationResult()
+                    val pass = if (generation != null && completionStep != null)
+                        completionPassOwner(generation,remember=true) else null
                     database.writableDatabase.transaction(exclusive = false) {
-                        if (!input.matchesRevision(nexusRatingSource(imageId))) return@transaction automationFingerprintSourceChanged()
+                        val live = readNexusRatingSource(this,imageId)
+                        if (input != live || nexusArtworkCatalogStore().hasSourceConflict(imageId))
+                            return@transaction automationFingerprintSourceChanged()
+                        val revision = ReviewProcessing.revision(imageId,input)
+                            ?: return@transaction automationFingerprintSourceChanged()
                         resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt(
-                            "unreadable_image",ReviewProcessing.revision(imageId,input),emptySet(),
+                            "unreadable_image",revision,emptySet(),
                             mapOf("decode" to "unsupported_native_original"),
                             "The selected Analysis edition needs a supported image format. Original retained."))
                         resolutionStore.markAutomationState(imageId,"review_pending",false,false,true)
+                        // This exits before native inference. If Android stops
+                        // before the prefs cursor write, the row is no longer
+                        // eligible, so preserve the referral with that write.
+                        if (pass != null && completionStep != null)
+                            CoreAutomationCompletionStore.save(this,pass,completionStep,
+                                CoreAutomationCompletionStore.bindUnsupportedOwnerOriginal(revision,ref))
                         ownerArtworkReview("Selected original has no supported Analysis format.")
                     }
                 } ?: interruptedAutomationResult()
@@ -5104,11 +5118,17 @@ object StandaloneRuntime {
                     if (primary is CoreOwnerArtworkAnalysis.Selection.Selected && primary.ref == verifiedPrimary &&
                         ownerArtworkAnalysisCurrent(primary.ref,generation)) {
                         val receipt = CoreOwnerArtworkEvidence.pending(this,completionOwner,before,primary.ref)
-                        val image = receipt?.step?.imageId ?: return@transaction
-                        val source = nexusRatingSource(image) ?: return@transaction
-                        if (ReviewProcessing.revision(image,source) != receipt.sourceRevision)
-                            return@transaction
-                        publishRecoveredCoreStep(generation,receipt.step,reviewed = !hasCompletedFiling(this,image,source))
+                        if (receipt != null) {
+                            val image = receipt.step.imageId
+                            val source = readNexusRatingSource(this,image)
+                            if (source != null && ReviewProcessing.revision(image,source) == receipt.sourceRevision) {
+                                publishRecoveredCoreStep(generation,receipt.step,reviewed = !hasCompletedFiling(this,image,source))
+                                return@transaction
+                            }
+                        }
+                        val referred = pendingUnsupportedOwnerReferral(this,completionOwner,before,primary.ref)
+                            ?: return@transaction
+                        publishRecoveredCoreStep(generation,referred,reviewed = true)
                     }
                     return@transaction
                 }
@@ -5128,6 +5148,21 @@ object StandaloneRuntime {
         }
     }
 
+    private fun pendingUnsupportedOwnerReferral(
+        db: SQLiteDatabase, owner: Long, before: AutomationSourcePolicy.Cursor,
+        ref: CoreOwnerArtworkAnalysis.Ref,
+    ): AutomationSourcePolicy.CompletionStep? {
+        val referral = CoreAutomationCompletionStore.pending(db,owner,before)
+            ?.takeIf { it.reviewed } ?: return null
+        val image = referral.step.imageId
+        val original = readNexusRatingSource(db,image)?.takeIf { it.sha256 != null } ?: return null
+        if (nexusArtworkCatalogStore().hasSourceConflict(image)) return null
+        val revision = ReviewProcessing.revision(image,original) ?: return null
+        return referral.step.takeIf {
+            referral.revision == CoreAutomationCompletionStore.bindUnsupportedOwnerOriginal(revision,ref)
+        }
+    }
+
     /** Recheck a pending owner's exact package outside the generation lock.
      * This never opens an original or repeats inference. Publication below
      * rechecks the same selection and both cursor predecessors. */
@@ -5138,8 +5173,10 @@ object StandaloneRuntime {
         val saved = automationCheckpoint()
         if (!AutomationStartPolicy.savedPageScope(saved)) return null
         val owner = completionPassOwner(generation) ?: return null
-        if (CoreOwnerArtworkEvidence.pending(database.readableDatabase,owner,
-                AutomationSourcePolicy.cursor(saved),selected.ref) == null) return null
+        val db = database.readableDatabase
+        val before = AutomationSourcePolicy.cursor(saved)
+        if (CoreOwnerArtworkEvidence.pending(db,owner,before,selected.ref) == null &&
+            pendingUnsupportedOwnerReferral(db,owner,before,selected.ref) == null) return null
         val port = ownerArtworkAnalysis ?: return null
         return try {
             port.verify(selected.ref,android.os.CancellationSignal()) {

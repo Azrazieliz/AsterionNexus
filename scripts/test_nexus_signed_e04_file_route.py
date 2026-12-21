@@ -7,7 +7,8 @@ read = lambda name: (root / f"{name}.kt").read_text()
 activity = read("NexusAnimationSequenceActivity")
 view, auth, engine, results = (read("NexusSignedE04FileView"), read("NexusSignedE04File"),
                                read("NexusAnimationSequence"), read("NexusIntegratedResults"))
-assert "else NexusSignedE04FileView(pin,project,::openSignedResult)" in activity
+assert 'else fileState.SaveableStateProvider("signed-knowledge")' in activity
+assert "NexusSignedE04FileView(pin,project,::openSignedResult)" in activity
 assert "if(retainedPlans)NexusSignedAnimationTask(pin,project,::openSignedResult)" in activity
 assert "private fun openSignedResult(target:NexusDirectorResultOpen.Target)" in activity
 assert "startActivity(target.intent(this))" in activity

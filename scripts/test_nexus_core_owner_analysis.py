@@ -91,8 +91,41 @@ class CoreOwnerAnalysisSqlTest(unittest.TestCase):
         self.assertNotIn("organizeAutonomousImage", route)
         recover = RUNTIME.split("internal fun recoverAutomationCompletion(",1)[1].split("fun updateAutomationStatus(",1)[0]
         self.assertLess(recover.index("verifyOwnerArtworkReceipt(generation)"),recover.index("automationRuns.mutate(generation)"))
-        self.assertLess(recover.index("!= receipt.sourceRevision"),recover.index("publishRecoveredCoreStep("))
+        self.assertLess(recover.index("== receipt.sourceRevision"),recover.index("publishRecoveredCoreStep("))
         self.assertIn('if (reviewed) 1 else 0',recover)
+
+    def test_unsupported_native_original_retains_exact_referral_before_worker_checkpoint(self):
+        route = RUNTIME.split('if (mime !in setOf("image/png","image/jpeg","image/webp")) {',1)[1]
+        branch = route.split('port.analyze(',1)[0]
+        self.assertLess(branch.index("if (retryReview != null)"), branch.index("completionPassOwner(generation,remember=true)"))
+        self.assertLess(branch.index("database.writableDatabase.transaction"),branch.index("CoreAutomationCompletionStore.save"))
+        self.assertLess(branch.index("recordProcessing("),branch.index("CoreAutomationCompletionStore.save"))
+        self.assertLess(branch.index("markAutomationState("),branch.index("CoreAutomationCompletionStore.save"))
+        self.assertIn("CoreAutomationCompletionStore.bindUnsupportedOwnerOriginal(revision,ref)",branch)
+        recovery = RUNTIME.split("private fun pendingUnsupportedOwnerReferral(",1)[1].split(
+            "private fun publishRecoveredCoreStep(",1)[0]
+        for guard in ("CoreAutomationCompletionStore.pending(db,owner,before)",
+                      "takeIf { it.reviewed }", "it.sha256 != null", "hasSourceConflict(image)",
+                      "bindUnsupportedOwnerOriginal(revision,ref)", "pendingUnsupportedOwnerReferral(db,owner,before,selected.ref)",
+                      "port.verify(selected.ref"):
+            self.assertIn(guard,recovery)
+        ledger = (FUSION / "CoreAutomationCompletionStore.kt").read_text()
+        ddl = re.search(r'"""(\s*CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt.*?)"""', ledger, re.S).group(1)
+        query = re.search(r'"""(\s*SELECT r.image_id, r.revision.*?)"""', ledger, re.S).group(1)
+        self.db.execute(ddl)
+        self.db.executescript("""
+            CREATE TABLE fusion_automation_state(image_id INT,state TEXT,pipeline_complete INT,organization_complete INT,needs_review INT);
+            INSERT INTO fusion_automation_state VALUES (111,'review_pending',0,0,1);
+        """)
+        proof = "owner-unsupported-original-v1:" + self.rev + ":" + self.pin + ":8"
+        self.db.execute("INSERT INTO fusion_core_completion_receipt VALUES (1,19,111,?,?,?,?,?,?,?,?,?)",
+                        (proof, *self.before, *self.after))
+        reopened = self.db.execute(query, (19, *self.before)).fetchone()
+        self.assertEqual(reopened, (111, proof, *self.after, "review_pending"))
+        self.assertIsNone(self.db.execute(query, (19, *self.after)).fetchone())
+        self.assertIsNone(self.db.execute(query, (20, *self.before)).fetchone())
+        self.db.execute("UPDATE fusion_automation_state SET state='pending' WHERE image_id=111")
+        self.assertIsNone(self.db.execute(query, (19, *self.before)).fetchone())
 
     def test_subjectless_review_survives_restart_but_legacy_orphan_retries(self):
         store = (FUSION / "FusionResolutionStore.kt").read_text()

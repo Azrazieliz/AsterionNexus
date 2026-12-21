@@ -34,7 +34,9 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
                     {model->
                         try{
                             check(NexusFileOpen.openNative(this,NexusIntegratedResults.uri(this,model),model.mime,model.name+".glb",-1L))
-                        }catch(_:Exception){startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))}
+                        }catch(_:Exception){
+                            startActivity(NexusExecutableResultsActivity.focus(this,NexusResultIndex.media(model)))
+                        }
                     })
             else if(ordinary)Text("This model task could not be reopened.")
             else Editor(pin,permit)

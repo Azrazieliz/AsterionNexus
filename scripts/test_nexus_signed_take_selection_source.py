@@ -16,7 +16,16 @@ assert 'mutableStateOf<NexusDirectorResultOpen.Target?>' in signed, "Do not reta
 assert signed.index("NexusAnimationSequence.run(")<signed.index("NexusDirectorResultOpen.capture(")
 assert "expectedSelection=result.selection" in signed and "open(result)" in signed
 assert 'open:(NexusDirectorResultOpen.Target)->Unit' in file_view
-assert 'mutableStateOf<NexusDirectorResultOpen.Target?>' in file_view
+assert 'var saved by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}' in file_view
+assert 'rememberSaveable(pin.sha,project){mutableStateOf<NexusSignedE04File.Ready' not in file_view
+assert 'fileState.SaveableStateProvider("signed-knowledge")' in director
+assert 'NexusDirectorResultOpen.saveSigned(app,plan)' in file_view
+assert 'NexusDirectorResultOpen.reopenSigned(app,pin,project,token,signal)' in file_view
+reopen = target.split("fun reopenSigned(",1)[1].split("fun restore(",1)[0]
+assert 'NexusIntegratedResults.sequence(c,pin,address.plan)' in reopen
+assert 'exact.take.project==project&&exact.take.signedTask!=null' in reopen
+assert reopen.index('selected.requireExact(exact)') < reopen.index('NexusIntegratedResults.verify(') < reopen.index('return capture(')
+assert 'address.movieSha' in reopen and 'recover' not in reopen.split('/**',1)[0]
 assert file_view.index("exact.run(app,signal)")<file_view.index("NexusIntegratedResults.verify(retained.file,retained.saved,signal)")<file_view.index("NexusDirectorResultOpen.capture(pin,key,retained)")
 assert "open(result)" in file_view and "open(pin,project,result)" not in file_view
 assert "NexusResultReference.save(c,selection.saved)" in target

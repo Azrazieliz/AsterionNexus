@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -85,7 +86,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val lifecycle=LocalLifecycleOwner.current.lifecycle
         var opening by remember(pin,project){mutableStateOf(false)}
         var problem by remember(pin,project){mutableStateOf("")}
-        var retainedPlans by remember(pin,project){mutableStateOf(false)}
+        var retainedPlans by rememberSaveable(pin.sha,project){mutableStateOf(false)}
+        val fileState=rememberSaveableStateHolder()
         Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Animation")}
@@ -94,7 +96,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text(if(retainedPlans)"Choose a Knowledge file instead" else "Previously approved plans")
             }
             if(retainedPlans)NexusSignedAnimationTask(pin,project,::openSignedResult)
-            else NexusSignedE04FileView(pin,project,::openSignedResult)
+            else fileState.SaveableStateProvider("signed-knowledge"){
+                NexusSignedE04FileView(pin,project,::openSignedResult)
+            }
             TextButton(onClick={
                 startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))
             }){Text("Saved animations")}

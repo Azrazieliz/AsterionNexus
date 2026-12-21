@@ -24,6 +24,12 @@ internal object CoreAutomationCompletionStore {
             .joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
+    /** Technical referral by an approved owner edition, not an analysed
+     * result or fallback receipt. This stores a fingerprint-derived
+     * revision, not the original's location or bytes. */
+    fun bindUnsupportedOwnerOriginal(sourceRevision: String, ref: CoreOwnerArtworkAnalysis.Ref): String =
+        "owner-unsupported-original-v1:" + sourceRevision + ":" + ref.encode()
+
     fun ensureSchema(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_core_completion_receipt (

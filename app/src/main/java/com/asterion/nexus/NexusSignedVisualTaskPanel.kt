@@ -30,7 +30,8 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
     var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     fun foreground()=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     var feedback by remember(pin,project){mutableStateOf("")}
-    var saved by remember(pin,project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    // Keep only an immutable locator when Android recreates the task.
+    var savedToken by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
     DisposableEffect(pin,project,lifecycle){
         val observer=LifecycleEventObserver{_,event->when(event){
             Lifecycle.Event.ON_RESUME->resumed=true
@@ -121,7 +122,10 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
                             chosen.run(app,signal){message->scope.launch{if(active===signal&&!signal.isCanceled)feedback=message}}
                         }
                         signal.throwIfCanceled()
-                        if(active===signal){saved=result;feedback="Saved. You can reopen this result."}
+                        if(active===signal){
+                            savedToken=NexusResultReference.save(app,result)
+                            feedback="Saved. You can reopen this result."
+                        }
                     }catch(cancel:CancellationException){signal.cancel();throw cancel}
                     catch(_:LinkageError){if(active===signal)feedback="This installation cannot run signed Knowledge tasks."}
                     catch(_:Exception){if(active===signal)feedback=if(signal.isCanceled)
@@ -133,7 +137,38 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
         }
         if(feedback.isNotBlank())Text(feedback)
         if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
-        saved?.let{result->TextButton(enabled=idle,onClick={open(result)}){Text("Open saved result")}}
+        savedToken?.let{token->
+            TextButton(enabled=idle,onClick={
+                if(!idle||!foreground()||savedToken!=token)return@TextButton
+                val signal=CancellationSignal()
+                active=signal
+                feedback="Checking the exact saved result…"
+                scope.launch{
+                    try{
+                        val result=runInterruptible(Dispatchers.IO){
+                            val exact=NexusResultReference.reopen(app,pin.profile,token)
+                            require(exact.producer==pin.sha&&exact.namespace==pin.namespace&&
+                                exact.revision==pin.revision&&exact.project.orEmpty()==project.orEmpty())
+                            val expectedMime=if(pin.profile=="E03")"model/gltf-binary" else "image/png"
+                            require(exact.mime==expectedMime)
+                            val (current,file)=NexusIntegratedResults.resolve(app,NexusIntegratedResults.uri(app,exact))
+                            require(current==exact)
+                            NexusIntegratedResults.verify(file,exact,signal)
+                            exact
+                        }
+                        signal.throwIfCanceled()
+                        if(active===signal&&foreground()&&savedToken==token){
+                            feedback=""
+                            open(result)
+                        }
+                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                    catch(_:Exception){if(active===signal)feedback=if(signal.isCanceled)
+                        "Stopped checking the saved result." else
+                        "The exact saved result could not be opened. No other result was substituted."}
+                    finally{if(active===signal)active=null}
+                }
+            }){Text("Open saved result")}
+        }
         TextButton(onClick=savedResults,enabled=idle){Text("Saved results")}
     }
 }
