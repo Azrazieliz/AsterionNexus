@@ -2838,9 +2838,9 @@ public final class NexusRegistry {
         try{return readBookmark(helper.getReadableDatabase(),sha,revisionKey);}
         finally{helper.close();}
     }
-    // A Library bookmark remains content-keyed, including its legacy
-    // import link. A directly opened file has only a private digest of
-    // the admitted revision; its URI alone can never address a bookmark.
+    // Historical edition bookmarks and their import links are content-keyed.
+    // The verified Reader copy uses a digest of its admitted selection/revision;
+    // a bare URI can never address the exact bookmark.
     private static String bookmarkKey(String sha,String revisionKey){
         if(sha!=null){requireRatingIdentity(sha);return "book:"+sha;}
         requireRatingIdentity(revisionKey);
@@ -2945,6 +2945,24 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
+    Bookmark boundRounderBookmark(String sha,String selection){
+        requireRatingIdentity(sha);
+        if(Item.selectionLocation(selection)<=0)throw new IllegalArgumentException("Invalid Reader location");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rounder_bookmark_sources'",null)){
+                if(!c.moveToFirst())return null;
+            }
+            // A moved import is eligible only for its currently bound copy.
+            try(Cursor c=db.rawQuery("SELECT b.chapter,b.fraction FROM reader_bookmarks b JOIN rounder_bookmark_sources s "+
+                "ON s.sha256=b.sha256 WHERE b.sha256=? AND s.selection=? AND b.legacy_export IS NOT NULL "+
+                "AND b.legacy_key IS NOT NULL",new String[]{sha,selection})){
+                return c.moveToFirst()?new Bookmark(c.getInt(0),c.getDouble(1)):null;
+            }
+        }finally{helper.close();}
+    }
+
     static final class RounderBinding {
         final String sha,selection;
         RounderBinding(String sha,String selection){this.sha=sha;this.selection=selection;}
@@ -3005,6 +3023,16 @@ public final class NexusRegistry {
         requireRatingIdentity(sha);
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT position FROM reading_progress WHERE sha256=?",new String[]{sha})){
+            return c.moveToFirst()?c.getInt(0):-1;
+        }finally{helper.close();}
+    }
+    int readingPositionForSelection(String sha,long location){
+        requireRatingIdentity(sha);
+        if(location<=0)throw new IllegalArgumentException("Invalid Reader location");
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT position FROM reading_progress WHERE sha256=? AND selected_location=?",
+            new String[]{sha,Long.toString(location)})){
             return c.moveToFirst()?c.getInt(0):-1;
         }finally{helper.close();}
     }

@@ -954,7 +954,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             String revision=readerRevision();
             // URI-only legacy positions are retained for recovery, not
             // applied to a different revision of a mutable provider path.
-            if(revision!=null)sourceKey=NexusOriginalStore.sourceKey("reader-revision:"+revision);
+            if(revision!=null)sourceKey=NexusOriginalStore.sourceKey("reader-revision:"+(registeredSelection==null?revision:registeredSelection));
             if(mode==1){
                 if(passwordChallengeRevision!=null&&!passwordChallengeRevision.equals(revision))
                     throw new IOException("Selected PDF revision changed during password entry");
@@ -1028,22 +1028,28 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(count<=0)throw new IOException("No readable pages in this source");
             if(indexedMatch!=null && (indexedChapter>=count || indexedMatch.crossesSection() &&
                 (mode!=4 || indexedChapter+1>=count)))throw new IOException("Indexed section no longer exists");
-            int saved=revision==null?0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
+            int saved=revision==null?-1:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,-1);
             if(cloudRevision!=null&&mode!=5&&mode!=7){
                 long retained=new NexusRegistry(this).cloudPosition(historySource,cloudRevision,false);
                 if(retained>=0&&retained<Integer.MAX_VALUE)saved=(int)retained;
             }
             if(deviceRevision!=null&&mode!=5&&mode!=7){
                 long retained=new NexusRegistry(this).devicePosition(source,deviceRevision.identity(),false);
-                saved=retained>=0&&retained<Integer.MAX_VALUE?(int)retained:0;
+                if(retained>=0&&retained<Integer.MAX_VALUE)saved=(int)retained;
             }
             NexusRegistry.Bookmark bookmark=null;
             int canonical=-1;
             if(canonicalSha!=null&&mode!=5&&mode!=7){
                 NexusRegistry registry=new NexusRegistry(this);
-                canonical=registry.readingPosition(canonicalSha);
-                if(canonical>=0)saved=canonical;
-                else bookmark=registry.bookmark(canonicalSha);
+                if(registeredSelection==null){
+                    canonical=registry.readingPosition(canonicalSha);
+                    if(canonical>=0)saved=canonical;
+                }else if(saved<0){
+                    // Legacy summary may restore only its recorded Library location.
+                    saved=registry.readingPositionForSelection(canonicalSha,
+                        NexusRegistry.Item.selectionLocation(registeredSelection));
+                }
+                if(registeredSelection==null?canonical<0:saved<0)bookmark=readerBookmark(registry);
             }
             int requested=restoredSession?(restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
             boolean reviewed=!restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
@@ -1063,7 +1069,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // The archive or PDF may have changed while its index opened.
             verifyOriginalRevision();
             final NexusRegistry.Bookmark initialBookmark=bookmark;
-            final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.available(mode,count);
+            final boolean useBookmark=requested<0&&initialBookmark!=null&&initialBookmark.available(mode,count);
             final int initial=Math.max(0,Math.min(count-1,requested>=0?requested:useBookmark?initialBookmark.chapter:saved));
             runOnUiThread(()->{
                 if(readerClosed||isDestroyed())return;
@@ -1380,6 +1386,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             web.getWidth()<=0||web.getHeight()<=0)return null;
         return new NexusRegistry.Bookmark(current,fraction(),mode,layoutMode,current);
     }
+    private String readerBookmarkSha(){return registeredSelection==null?canonicalSha:null;}
+    private NexusRegistry.Bookmark readerBookmark(NexusRegistry registry){
+        NexusRegistry.Bookmark mark=registry.bookmark(readerBookmarkSha(),sourceKey);
+        return mark!=null||registeredSelection==null?mark:
+            registry.boundRounderBookmark(canonicalSha,registeredSelection);
+    }
     private void saveVisibleBookmark(){
         NexusRegistry.Bookmark mark=visibleBookmark();
         if(mark==null){
@@ -1389,7 +1401,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         work.execute(()->{
             try{
                 verifyOriginalRevision();verifyPageScope();
-                new NexusRegistry(this).saveBookmark(canonicalSha,sourceKey,mark);
+                new NexusRegistry(this).saveBookmark(readerBookmarkSha(),sourceKey,mark);
                 runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark saved",Toast.LENGTH_SHORT).show();});
             }catch(Exception failure){
                 runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark not saved. Check the original and retry.",Toast.LENGTH_SHORT).show();});
@@ -1422,17 +1434,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         work.execute(()->{
             try{
                 verifyOriginalRevision();verifyPageScope();
-                NexusRegistry.Bookmark saved=new NexusRegistry(this).bookmark(canonicalSha,sourceKey);
+                NexusRegistry registry=new NexusRegistry(this);
+                NexusRegistry.Bookmark saved=readerBookmark(registry);
+                NexusRegistry.Bookmark old=saved==null&&registeredSelection!=null?registry.bookmark(canonicalSha):null;
                 runOnUiThread(()->{
                     if(isDestroyed()||isFinishing()||!bookmarkSource())return;
                     boolean available=saved!=null&&saved.available(mode,count);
+                    boolean historical=old!=null&&old.available(mode,count);
                     android.app.AlertDialog.Builder d=new android.app.AlertDialog.Builder(this).setTitle("Reading bookmark")
-                        .setMessage(saved==null?"No saved bookmark for this edition.":!available?
-                            "The saved bookmark does not match these pages. Saving will replace it.":
+                        .setMessage(saved==null?(historical?"An older edition bookmark is available. It isn’t saved for this copy.":"No saved bookmark for this copy."):!available?
+                            "The saved bookmark does not match these pages.":
                             (mode==0?"Saved chapter ":"Saved page ")+(saved.chapter+1)+(saved.layout>0?" · Continuous":""))
-                        .setPositiveButton(saved==null?"Save position":"Replace bookmark",(dialog,which)->saveVisibleBookmark())
+                        .setPositiveButton("Save bookmark",(dialog,which)->saveVisibleBookmark())
                         .setNegativeButton("Close",null);
                     if(available)d.setNeutralButton("Go to bookmark",(dialog,which)->goToBookmark(saved));
+                    else if(historical)d.setNeutralButton("View older position",(dialog,which)->goToBookmark(old));
                     d.show();
                 });
             }catch(Exception failure){runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark unavailable",Toast.LENGTH_SHORT).show();});}
