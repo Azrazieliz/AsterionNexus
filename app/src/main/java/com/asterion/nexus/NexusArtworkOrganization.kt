@@ -118,6 +118,11 @@ object NexusArtworkOrganization{
         val selected=runCatching{FgTeraboxDocumentsProvider.scopedFile(Uri.parse(r.sourceUri))}.getOrElse{return blocked("Explicitly scoped artwork source required")}
         val config=settings(c,selected.scope)
         if(!config.enabled)return blocked("Cloud artwork organization is not enabled")
+        val reviewed=r.reviewedSource
+        if (reviewed != null && (reviewed.account != selected.scope || reviewed.path != selected.path ||
+                reviewed.uri != r.sourceUri || reviewed.sha256 != r.sha || reviewed.bytes != r.bytes ||
+                config.ticket.isBlank() || r.decisionCurrent?.invoke() != true))
+            return blocked("The reviewed source or destination has changed. Check both folders.")
         val inSource=inside(selected.path,config.source)
         if(!inSource&&!inside(selected.path,config.destination))return blocked("Artwork outside the configured source and destination")
         val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
@@ -143,6 +148,18 @@ object NexusArtworkOrganization{
             checkRoots()
             val remote=NexusCloudOperations.inspect(c,selected.scope,selected.path)
             check(remote.bytes==r.bytes&&remote.md5.isNotEmpty()){"Remote identity or checksum unavailable"}
+            if (reviewed != null) {
+                check(remote.fsId==reviewed.remoteId && remote.md5.equals(reviewed.checksum,true)) {
+                    "TeraBox object differs from the reviewed original"
+                }
+                val name=selected.path.substringAfterLast('/')
+                val parent=selected.path.substringBeforeLast('/').ifEmpty { "/" }
+                val companions=NexusAutomaticOrganization.Companions(listOf(name))
+                NexusOrganizationListing.walk(c,cloud,selected.scope,parent,::stop,refresh=true) { _,row ->
+                    if (!row.folder && row.id!=remote.fsId) companions.observe(row.name)
+                }
+                if (companions.protects(name)) return blocked("This original has companion files. Review them together.")
+            }
             if(inSource)check(remote.fsId !in NexusCloudOperations.priorMoves(c,selected.scope,setOf(remote.fsId),::stop)){"Prior move requires review"}
             if(inSource){
                 val (sha,md5)=shaAndMd5(cloud,remote,::stop)
@@ -187,7 +204,9 @@ object NexusArtworkOrganization{
             val binding=NexusCloudOperations.ArtworkBinding(r.imageId,r.sourceUri,r.sha,r.sourceFolder,r.sourceRelative,
                 targetPath.removePrefix(config.destination+"/"))
             checkRoots()
-            val receipt=NexusCloudOperations.move(c,remote,target,filename,true,binding,canProceed={ !stop() })
+            val receipt=NexusCloudOperations.move(c,remote,target,filename,true,binding,canProceed={
+                !stop() && (reviewed == null || r.decisionCurrent?.invoke() == true)
+            })
             if(receipt.state!="MOVED")blocked("Remote move requires reconciliation: "+receipt.state)
             else mapOf("ok" to true,"status" to "organized","move_id" to receipt.id,"uri" to FgTeraboxDocumentsProvider.uriForAccount(selected.scope,targetPath,r.bytes).toString(),
                 "folder" to r.folders.joinToString("/"),"filename" to filename,"sequence" to counter,"source_cleanup_pending" to false)

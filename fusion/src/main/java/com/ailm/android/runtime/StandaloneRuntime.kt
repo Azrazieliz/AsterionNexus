@@ -43,7 +43,8 @@ object StandaloneRuntime {
     /** Optional host implementation for scoped cloud artwork. The same
      * Core workflow and path policy remain authoritative. Null means the
      * host does not own this URI. A non-null refusal never falls back to SAF. */
-    data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String,val automationGeneration:Long?=null)
+    data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String,val automationGeneration:Long?=null,
+        val reviewedSource:NexusRatingSource?=null, val decisionCurrent:(()->Boolean)?=null)
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
     @Volatile private var nexusArtworkCatalogPreparation: ((() -> Boolean) -> Map<String, Any>)? = null
     @Volatile private var nexusArtworkCatalogReconciliationProbe: ((Boolean, () -> Boolean) -> Boolean)? = null
@@ -102,7 +103,8 @@ object StandaloneRuntime {
         nexusCloudArtworkMover=mover
     }
 
-    private fun hostArtworkMove(record:LocalRepository.ImageRecord,folders:List<String>,prefix:String,extension:String,generation:Long?=null):Map<String,Any>? {
+    private fun hostArtworkMove(record:LocalRepository.ImageRecord,folders:List<String>,prefix:String,extension:String,generation:Long?=null,
+        reviewedSource:NexusRatingSource?=null, decisionCurrent:(()->Boolean)?=null):Map<String,Any>? {
         val mover=nexusCloudArtworkMover?:return null
         if(Uri.parse(record.uri).authority!="com.asterion.nexus.terabox.documents")return null
         if(generation!=null&&!automationRunIsCurrent(generation))return interruptedAutomationResult()
@@ -114,7 +116,7 @@ object StandaloneRuntime {
             arrayOf(record.imageId.toString(),size.toString(),record.uri)
         ).use{if(it.moveToFirst())it.getString(0).orEmpty() else ""}
         if(size<=0||!sha.matches(Regex("[a-f0-9]{64}")))return mapOf("ok" to false,"status" to "cloud_identity_missing","message" to "Verified source fingerprint required.")
-        return mover(NexusCloudArtworkRequest(record.imageId,record.uri,record.folderUri,record.relativePath,size,sha,folders.map(::safeAutomationPathSegment),prefix,extension,generation))
+        return mover(NexusCloudArtworkRequest(record.imageId,record.uri,record.folderUri,record.relativePath,size,sha,folders.map(::safeAutomationPathSegment),prefix,extension,generation,reviewedSource,decisionCurrent))
             ?:mapOf("ok" to false,"status" to "cloud_unavailable","message" to "Scoped cloud routing unavailable.")
     }
 
@@ -1307,6 +1309,13 @@ object StandaloneRuntime {
                     }
                 }
                 refreshArtworkPreference(imageId)
+                // No reads of the original and no move on the editing thread.
+                // Discovery still observes the saved Pause/Stop and account scope.
+                if (readyOwnerRoute(imageId) != null) {
+                    resolutionStore.markAutomationState(imageId,"pending",false,false,true)
+                    runCatching { com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(appContext) }
+                        .onFailure { Log.w("AsterionAutomation","Filing waits for the next discovery.",it) }
+                }
             }
             target != null
         }
@@ -1435,6 +1444,25 @@ object StandaloneRuntime {
                 val imageId = (review["image_id"] as? Number)?.toInt() ?: return false
                 val workflow = aiWorkflowCoordinator.applyReviewCorrection(imageId, correction)
                 if (workflow["accepted"] != true) return false
+                if (reviewType == "owner_analysis_review") {
+                    if (!currentOwnerReview(review,payload)) return false
+                    val key = payload["analysis_key"] as? String ?: return false
+                    val decision = ReviewedArtworkRoute.approved(key,workflow,resolutionStore.correctedSubjectIdentities(imageId))
+                    val stored = database.writableDatabase.transaction(exclusive = false) {
+                        val row = resolutionStore.getReviewItem(reviewId) ?: return@transaction false
+                        if (row["status"] != "pending" || (row["payload"] as? Map<*,*>)?.get("analysis_key") != key)
+                            return@transaction false
+                        val prior = JSONObject(row["correction"] as? Map<*,*> ?: emptyMap<Any,Any>())
+                        prior.remove("reviewed_route")
+                        if (decision != null) prior.put("reviewed_route",decision.encode())
+                        update("review_items", ContentValues().apply {
+                            put("correction_json",prior.toString())
+                            put("last_updated_ms",System.currentTimeMillis())
+                        },"review_id=? AND status='pending'",arrayOf(reviewId.toString())) == 1
+                    }
+                    if (!stored) return false
+                    if (decision == null && workflow["original_character"] != true) return true
+                }
                 val correctedProfile = aiWorkflowCoordinator.canonicalProfile(imageId)
                 val ratingCount = resolutionStore.currentImageCanonicalTags(imageId)
                     .count { it.tagId.startsWith("RT") &&
@@ -1446,8 +1474,19 @@ object StandaloneRuntime {
                 }
 
                 if (workflow["queued_for_review"] == true) return true
-                if (reviewType == "owner_analysis_review" && !currentOwnerReview(review,payload)) return false
-                val organization = organizeAutonomousImage(imageId, workflow)
+                val ownerReview = reviewType == "owner_analysis_review"
+                if (ownerReview && !currentOwnerReview(review,payload)) return false
+                val reviewedSource = if (ownerReview) nexusRatingSource(imageId) ?: return false else null
+                val organization = if (reviewedSource?.account != null)
+                    organizeAutonomousImage(imageId,workflow,reviewedSource=reviewedSource) {
+                        val pending = resolutionStore.getReviewItem(reviewId)
+                        pending != null && pending["status"] == "pending" && currentOwnerReview(pending,payload) &&
+                            aiWorkflowCoordinator.canonicalProfile(imageId).profileComplete &&
+                            resolutionStore.currentImageCanonicalTags(imageId).count {
+                                it.tagId.startsWith("RT") && it.scope != "character_reference"
+                            } == 1
+                    }
+                else organizeAutonomousImage(imageId, workflow)
                 // A review correction does not mean the file has been moved.
                 // In particular "unchanged" and "waiting_for_knowledge" are
                 // non-error states but must NOT be marked organized.
@@ -3431,6 +3470,21 @@ object StandaloneRuntime {
             if (generation != null) updateAutomationStage("Analysing exact original #$imageId with Asterion Analysis",generation)
             val output = port.analyze(ref,CoreOwnerArtworkAnalysis.Original(file,sha,bytes,mime),signal,::current)
             current()
+            // The retained decision was taken on this exact prior observation.
+            // A fresh abstention cannot dispatch that decision. Cloud I/O is
+            // outside the SQLite transaction and the generation lock.
+            val deferred = if (generation != null && completionStep != null && !output.abstained &&
+                output.sourceSha == sha && output.edition == ref.edition && output.receiptSha.matches(Regex("[0-9a-f]{64}")) &&
+                !hasCompletedFiling(database.readableDatabase,imageId,input)) readyOwnerRoute(imageId) else null
+            val plan = deferred?.plan()
+            val move = if (plan != null && generation != null && record.uri == input.uri) {
+                val prefix = plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - ")
+                current()
+                hostArtworkMove(record,plan.folderSegments,prefix,record.filename.substringAfterLast('.',""),generation,
+                    input) { scopeCurrent() && nexusRatingSource(imageId) == input && readyOwnerRoute(imageId) == deferred }
+            } else null
+            val committed = move != null && FusionOrganizationReceipt.committed(move) &&
+                !move["move_id"]?.toString().isNullOrBlank()
             var alreadyFiled = false
             val saved = withOwnerArtworkAnalysis(ref,generation) {
                 if (Thread.currentThread().isInterrupted || signal.isCanceled) return@withOwnerArtworkAnalysis false
@@ -3438,8 +3492,12 @@ object StandaloneRuntime {
                     completionPassOwner(generation,remember=true) else null
                 database.writableDatabase.transaction(exclusive = false) {
                     val live = nexusRatingSource(imageId)
-                    if (input != live || output.sourceSha != sha || output.edition != ref.edition ||
+                    if (input != live && !committed) return@transaction false
+                    if (live == null || output.sourceSha != sha || output.edition != ref.edition ||
                         nexusArtworkCatalogStore().hasSourceConflict(imageId)) return@transaction false
+                    if (committed && (move?.get("uri") != live.uri || input.account != live.account ||
+                            input.remoteId != live.remoteId || input.bytes != live.bytes || input.checksum != live.checksum ||
+                            live.sha256 != sha || (input.uri == live.uri && input != live))) return@transaction false
                     val revision = ReviewProcessing.revision(imageId,live) ?: return@transaction false
                     val labels = output.tags.filter { it.confidence.isFinite() && it.confidence in 0.65..1.0 }
                         .mapNotNull { fusionTaxonomy.tagById(it.id)?.takeUnless { tag -> tag.family == "RT" }?.name }
@@ -3448,10 +3506,16 @@ object StandaloneRuntime {
                     // Keep the full prior analysis/filing state if a
                     // selected-image request only adds new observations.
                     if (generation != null) {
-                        alreadyFiled = hasCompletedFiling(this, imageId, input)
-                        if (!alreadyFiled) {
+                        alreadyFiled = committed || hasCompletedFiling(this, imageId, live)
+                        if (committed) {
+                            resolutionStore.markAutomationState(imageId,"complete",true,true,false)
+                            execSQL("""UPDATE review_items SET status='auto_resolved',last_updated_ms=?
+                                WHERE image_id=? AND review_type='owner_analysis_review' AND status='pending'""",
+                                arrayOf(System.currentTimeMillis(),imageId))
+                        } else if (!alreadyFiled) {
                             resolutionStore.queueReview(imageId, "owner_analysis_review",
-                                if (output.abstained) "Analysis could not identify this original. Check its identity and required tags."
+                                if (move != null) move["message"]?.toString()?.take(240) ?: "Review the configured destination."
+                                else if (output.abstained) "Analysis could not identify this original. Check its identity and required tags."
                                 else "Check identity and required tags before filing. Analysis suggestions are unconfirmed.",
                                 mapOf("processing_revision" to revision,
                                     "analysis_key" to analysisReviewKey(revision, ref, output.receiptSha),
@@ -3463,6 +3527,10 @@ object StandaloneRuntime {
                 }
             } ?: false
             if (!saved) return interruptedAutomationResult()
+            if (committed && move != null) return mapOf(
+                "ok" to true, "status" to "owner_analysis_filed", "automation_state" to "complete",
+                "organization" to move, "workflow" to mapOf("queued_for_review" to false),
+                "message" to "Reviewed artwork filed and verified on TeraBox.")
             if (alreadyFiled || generation == null) return mapOf(
                 "ok" to true, "status" to "owner_analysis_retained",
                 "automation_state" to if (alreadyFiled) "complete" else "observation_saved",
@@ -3483,6 +3551,39 @@ object StandaloneRuntime {
             activeOwnerArtworkAnalysis.compareAndSet(request,null)
             temporary?.let { cleanupPreparedRemoteImage(mapOf("_asterion_staged_remote_path" to it.absolutePath)) }
         }
+    }
+
+    /** Reopen a pending, explicitly reviewed identity on its original bytes.
+     * A manual correction may outlive replacement bytes. A move grant may not. */
+    private fun readyOwnerRoute(imageId:Int): ReviewedArtworkRoute.Decision? {
+        val pin = nexusRatingSource(imageId) ?: return null
+        if (pin.account.isNullOrBlank() || pin.sha256 == null || nexusArtworkCatalogStore().hasSourceConflict(imageId)) return null
+        val choice = selectedArtworkRatingEdition() as? CoreOwnerArtworkAnalysis.Selection.Selected ?: return null
+        val db = database.readableDatabase
+        val json = db.rawQuery("""SELECT r.correction_json FROM review_items r
+            WHERE r.image_id=? AND r.status='pending' AND r.review_type='owner_analysis_review'
+              AND NOT EXISTS (SELECT 1 FROM review_items other WHERE other.image_id=r.image_id
+                  AND other.status='pending' AND other.review_id<>r.review_id)
+            LIMIT 1""",arrayOf(imageId.toString())).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: return null
+        val route = try { JSONObject(json).optJSONObject("reviewed_route") }
+            catch (_: org.json.JSONException) { null } ?: return null
+        val revision = ReviewProcessing.revision(imageId,pin) ?: return null
+        val saved = CoreOwnerArtworkEvidence.read(db,imageId,revision,choice.ref) ?: return null
+        if (saved.abstained || !resolutionStore.allSubjectIdentitiesResolved(imageId)) return null
+        val decision = ReviewedArtworkRoute.read(route,analysisReviewKey(revision,choice.ref,saved.receipt),
+            resolutionStore.correctedSubjectIdentities(imageId)) ?: return null
+        if (decision.subjects.any { subject ->
+            val character = fusionKnowledge.getCharacter(subject.id)
+            character == null || character.canonicalName != subject.name || character.primarySeriesCode != subject.series ||
+                fusionKnowledge.seriesByCode(subject.series)?.name != subject.title
+        }) return null
+        if (!aiWorkflowCoordinator.canonicalProfile(imageId).profileComplete ||
+            resolutionStore.currentImageCanonicalTags(imageId).count {
+                it.tagId.startsWith("RT") && it.scope != "character_reference"
+            } != 1) return null
+        return decision.takeIf { selectedArtworkRatingEdition() == choice && nexusRatingSource(imageId) == pin }
     }
 
     private fun hasCompletedFiling(db: SQLiteDatabase, imageId: Int, pin: NexusRatingSource): Boolean =
@@ -3751,7 +3852,9 @@ object StandaloneRuntime {
         )
     }
 
-    private fun organizeAutonomousImage(imageId: Int, workflow: Map<String, Any>, generation: Long? = null): Map<String, Any> {
+    private fun organizeAutonomousImage(imageId: Int, workflow: Map<String, Any>, generation: Long? = null,
+                                        reviewedSource: NexusRatingSource? = null,
+                                        decisionCurrent: (() -> Boolean)? = null): Map<String, Any> {
         if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
         if (workflow["queued_for_review"] == true) {
             return mapOf(
@@ -3840,7 +3943,9 @@ object StandaloneRuntime {
         )
 
         val cloudPrefix = pathPlan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - ")
-        hostArtworkMove(record,pathPlan.folderSegments,cloudPrefix,extension,generation)?.let { return it }
+        hostArtworkMove(record,pathPlan.folderSegments,cloudPrefix,extension,generation,reviewedSource,decisionCurrent)?.let { return it }
+        if (reviewedSource != null) return mapOf("ok" to false, "status" to "cloud_unavailable",
+            "message" to "The reviewed TeraBox original is unavailable.")
 
         var targetFolder = root
         val safeFolderSegments = mutableListOf<String>()
