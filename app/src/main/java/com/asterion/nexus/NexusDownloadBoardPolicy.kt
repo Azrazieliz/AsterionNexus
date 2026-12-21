@@ -14,7 +14,10 @@ internal object NexusDownloadBoardPolicy {
         val storageStage:Boolean=false,
         val hasAction:Boolean=false,
         val savedUri:String?=null,
-        val recordedAt:Long=0L
+        val recordedAt:Long=0L,
+        val downloadReceipt:Long?=null,
+        val originalLocations:Set<Long> = emptySet(),
+        val acquisitionPublication:Boolean=false
     )
 
     data class Read<T>(val rows:List<T>,val unavailable:Set<String>)
@@ -82,6 +85,10 @@ internal object NexusDownloadBoardPolicy {
         val saved=records.mapNotNull { (_,row) ->
             row.savedUri?.takeIf { !row.storageStage && row.state=="DONE" && it.isNotBlank() }
         }.toHashSet()
+        val completed=records.map{it.second}.filter{!it.storageStage&&it.state=="DONE"}
+        val completedReceipts=completed.mapNotNull{it.downloadReceipt}.toSet()
+        val countedLocations=completed.flatMapTo(mutableSetOf<Long>()){it.originalLocations}
+        val recoveredReceipts=mutableSetOf<Long>()
         val groups=filters.associateWith { mutableListOf<T>() }
         var storageActions=0
         var lastFailure:Pair<T,Long>?=null
@@ -91,6 +98,15 @@ internal object NexusDownloadBoardPolicy {
                 row.savedUri!=null && row.savedUri in saved) continue
             groups.getValue("All").add(item)
             if(row.storageStage) {
+                val receipt=row.downloadReceipt
+                // Recover a completed transfer from its exact storage receipt
+                // only when it is acquisition-owned and not already listed.
+                if(row.state=="DONE"&&row.acquisitionPublication&&receipt!=null&&
+                    row.originalLocations.isNotEmpty()&&receipt !in completedReceipts&&
+                    row.originalLocations.none{it in countedLocations}&&recoveredReceipts.add(receipt)) {
+                    countedLocations.addAll(row.originalLocations)
+                    groups.getValue("Downloaded").add(item)
+                }
                 if(row.state!="DONE" || row.hasAction) {
                     groups.getValue("Needs action").add(item)
                     storageActions++

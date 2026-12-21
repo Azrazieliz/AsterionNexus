@@ -49,6 +49,23 @@ internal object NexusPublicationSelection {
             item.displayName==row.name&&pinned.path()==row.destination&&pinned.folder()==row.folderId}
     }
 
+    /** Local ledger proof only: no provider request occurs during a board
+     * refresh. The existing explicit Open still resolves and pins live. */
+    internal fun acquisitionLocations(context:Context,registry:NexusRegistry,row:NduCloudQueue.NexusPublication,
+                                      browser:String?):Set<Long>{
+        if(browser==null||row.state!="VERIFIED"||!row.receiptValid||row.verifiedAt<=0L||row.size<=0L)return emptySet()
+        val category=row.obligationKey.substringBefore(':',"")
+        if(category.isBlank()||category=="phone-upload")return emptySet()
+        val sha=row.sha256?:return emptySet()
+        val fsId=row.fsId?:return emptySet()
+        val path=row.path?:return emptySet()
+        val destination=row.destination?:return emptySet()
+        val md5=row.md5?.lowercase(Locale.ROOT)?:return emptySet()
+        if(row.uri!=NexusLibraryProvider.uriFor(context,sha).toString()||
+            !registry.hasVerifiedCloudLocation(browser,fsId,path,row.size,md5,sha))return emptySet()
+        return registry.publicationDownloadLocations(sha,category,row.scope,row.name,destination,row.editionLocation)
+    }
+
     internal fun resolve(context:Context,row:NduCloudQueue.NexusPublication,browser:String):Uri{
         val registry=NexusRegistry(context)
         val path=checkNotNull(row.path)

@@ -161,7 +161,8 @@ object UnifiedDownloadsUi {
         val receivingOriginal:Boolean=false,
         val routeSite:String?=null,
         val video:com.asterion.videoflow.Video?=null,
-        val exactReceipt:Boolean=false
+        val exactReceipt:Boolean=false,
+        val downloadReceipt:Long?=null
     )
     private fun open(a:Activity,uri:String,mime:String,title:String){
         runCatching{
@@ -413,6 +414,7 @@ object UnifiedDownloadsUi {
                 transferStage=journal?.stage,
                 transferUpdated=journal?.updated?:0L,
                 posterPage=item.url.takeUnless{receipt!=null},exactReceipt=receipt!=null&&!missing,
+                downloadReceipt=receipt?.publication?.ledgerId,
                 // Project only the publisher key, never the signed address.
                 routeSite=if(!retired && item.status!="done" &&
                     (state==State.FAILED || state==State.HELD))
@@ -527,7 +529,7 @@ object UnifiedDownloadsUi {
                         State.ACTIVE,State.QUEUED->ChapterArchives.pause(a,item.id,item)
                         State.HELD->{}
                     }
-                },receipt?.local?.uri?.toString(),mime=mime,exactReceipt=receipt!=null,
+                },receipt?.local?.uri?.toString(),mime=mime,exactReceipt=receipt!=null,downloadReceipt=receipt?.publication?.ledgerId,
                     actionText=when(state){
                         State.DONE->if(receipt?.openable==true)"Open" else "Check access"
                         State.ACTIVE->"PAUSE"
@@ -627,7 +629,7 @@ object UnifiedDownloadsUi {
                         }
                         else->{}
                     }
-                },receipt?.local?.uri?.toString(),mime=mime,exactReceipt=receipt!=null,
+                },receipt?.local?.uri?.toString(),mime=mime,exactReceipt=receipt!=null,downloadReceipt=receipt?.publication?.ledgerId,
                     actionText=when{
                         receipt!=null->if(receipt.openable)"Open" else "Check access"
                         state==State.ACTIVE->"PAUSE"
@@ -683,7 +685,7 @@ object UnifiedDownloadsUi {
                         else->{}
                     }
                 },receipt?.local?.uri?.toString(),image=item.photo.takeIf{receipt==null},mime="image/*",
-                    exactReceipt=receipt!=null,
+                    exactReceipt=receipt!=null,downloadReceipt=receipt?.publication?.ledgerId,
                     actionText=when(state){
                         State.ACTIVE->"PAUSE"
                         State.QUEUED->if(item.state=="publication_pending")null else "HOLD"
@@ -777,7 +779,8 @@ object UnifiedDownloadsUi {
                         },receipt.local?.uri?.toString(),mime=saved.mime,
                         actionText=if(receipt.openable)"Open" else "Check access",
                         receivedBytes=if(receipt.openable)saved.bytes else 0L,
-                        key="gallery:"+saved.publisher+":"+saved.mediaId,exactReceipt=true)
+                        key="gallery:"+saved.publisher+":"+saved.mediaId,exactReceipt=true,
+                        downloadReceipt=receipt.publication?.ledgerId.takeIf{receipt.openable})
                 }
             }
         }
@@ -1483,7 +1486,9 @@ object UnifiedDownloadsUi {
         val destination:String?=null,val revision:Long=0L,
         val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null,
         val reconnectPublication:Boolean=false,val recordedAt:Long=0L,val exactReceipt:Boolean=false,
-        val publicationGeneration:Long=0L,val publicationApproval:Long=0L,val publicationEdition:Long?=null
+        val publicationGeneration:Long=0L,val publicationApproval:Long=0L,val publicationEdition:Long?=null,
+        val downloadReceipt:Long?=null,val acquisitionPublication:Boolean=false,
+        val publicationLocations:Set<Long> = emptySet()
     ) {
         /** Row keys and byte progress alone do not authorize a click from a
          * previous render. Rebind actions to the latest identical subject. */
@@ -1493,6 +1498,8 @@ object UnifiedDownloadsUi {
                 reconnectPublication==other.reconnectPublication && exactReceipt==other.exactReceipt &&
                 publicationGeneration==other.publicationGeneration&&publicationApproval==other.publicationApproval&&
                 publicationEdition==other.publicationEdition&&
+                downloadReceipt==other.downloadReceipt&&acquisitionPublication==other.acquisitionPublication&&
+                publicationLocations==other.publicationLocations&&
                 source==other.source && title==other.title && mime==other.mime &&
                 destination==other.destination && routeBlocked==other.routeBlocked &&
                 routeSite==other.routeSite && actionLabel==other.actionLabel
@@ -1506,6 +1513,14 @@ object UnifiedDownloadsUi {
         // Direct TeraBox imports are downloads themselves. Other storage
         // records represent a stage of an already selected download.
         val isStorageStage:Boolean get()=isPublication
+        fun downloadLocations(packageName:String):Set<Long>{
+            if(isStorageStage)return publicationLocations
+            if(!exactReceipt)return emptySet()
+            val uri=savedUri?.let(Uri::parse)?:return emptySet()
+            if(uri.scheme!="content"||uri.authority!=packageName+".library")return emptySet()
+            val exact=uri.getQueryParameter("location")?.toLongOrNull()?.takeIf{it>0L}?:return emptySet()
+            return setOf(exact)
+        }
         val isDownloading:Boolean get()=!isStorageStage&&state=="ACTIVE"&&receivingOriginal
     }
     /** Shared projection for both the small Downloads board and the full
@@ -1527,6 +1542,11 @@ object UnifiedDownloadsUi {
             val permissionNeeded=phone&&row.oneOffEpoch!=epoch
             val browser=com.asterion.nexus.NexusPublicationSelection.boundBrowser(
                 activity,row,browsers[row.scope],registry)?.takeIf{it in labels}
+            val acquisitionLocations=try{
+                com.asterion.nexus.NexusPublicationSelection.acquisitionLocations(activity,registry,row,browser)
+            }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
+            catch(interrupted:InterruptedException){throw interrupted}
+            catch(_:Exception){emptySet()}
             val reconnect=NexusPublicationIssue.mayReconnectPublication(browser!=null,row.state,row.error)
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
@@ -1610,7 +1630,8 @@ object UnifiedDownloadsUi {
                 publicationId=row.ledgerId,publicationBrowser=browser,cleanupRetryAt=pendingCleanup?.retryAfter,
                 publicationGeneration=row.authorityGeneration,publicationApproval=row.oneOffEpoch,
                 publicationEdition=row.editionLocation,
-                reconnectPublication=reconnect)
+                reconnectPublication=reconnect,recordedAt=row.verifiedAt,downloadReceipt=row.ledgerId,
+                acquisitionPublication=acquisitionLocations.isNotEmpty(),publicationLocations=acquisitionLocations)
         }
     }
     @JvmStatic
@@ -1775,7 +1796,8 @@ object UnifiedDownloadsUi {
                     row.actionText!="COOLDOWN")row.action else null,
                 row.onRemove,row.saved,row.mime,row.receivingOriginal,routeSite=row.routeSite,
                 revision=if(row.key?.startsWith("remote-acquisition:")==true)row.updated else 0L,
-                recordedAt=maxOf(row.updated,row.transferUpdated),exactReceipt=row.exactReceipt
+                recordedAt=maxOf(row.updated,row.transferUpdated),exactReceipt=row.exactReceipt,
+                downloadReceipt=row.downloadReceipt
             )
 
     /** Preserve each state's recent records independently. A large saved
