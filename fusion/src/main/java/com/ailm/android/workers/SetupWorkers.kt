@@ -1144,14 +1144,15 @@ class LibraryAutomationWorker(
         // admission is possible, without starting a concurrent worker.
         const val LIBRARY_DELTA_KEY="library_catalogue_delta"
         private const val DELTA_WORK_NAME="asterion_library_automation_catalogue_delta"
-        fun requestLibraryDiscovery(context:Context){
+        fun requestLibraryDiscovery(context:Context){ enqueueLibraryDiscovery(context) }
+        fun enqueueLibraryDiscovery(context:Context):androidx.work.Operation{
             val request=OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
                 .setInputData(workDataOf(LIBRARY_DELTA_KEY to true))
                 .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
                 .setInitialDelay(1,java.util.concurrent.TimeUnit.SECONDS)
                 .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL,10L,java.util.concurrent.TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
+            return WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
         }
         internal const val CONTINUATION_GENERATION = "core_retained_continuation_generation"
         internal const val CONTINUATION_PREDECESSOR = "core_retained_continuation_predecessor"

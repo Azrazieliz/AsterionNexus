@@ -73,6 +73,7 @@
             android:authorities="${applicationId}.download-events"
             android:exported="false"
             android:grantUriPermissions="false"/>
+        <receiver android:name=".CatalogueCommitReceiver" android:exported="false"/>
         <!-- Process-independent, app-private persistent audio preference. -->
         <provider android:name="com.asterion.nexus.NexusAudioPolicyProvider"
             android:authorities="${applicationId}.audio-policy"

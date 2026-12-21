@@ -542,11 +542,26 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
         retryAfter.remove(scope);
+        // Finalization can be the only state change in the last page. Wake
+        // the retained Core cursor even if no object bytes/metadata changed.
+        notifyCatalogueChanged();
         progress(scope,true);
         android.util.Log.i("FG_CLOUD_SEARCH","Pending directory metadata checks complete");
         return true;
     }
     private void notifyCatalogueChanged(){
+        // ContentObserver lives only in Nexus's main process. A document
+        // provider can commit with that process dead. A data-free explicit
+        // broadcast starts the private receiver; no provider identity, URI,
+        // credential, consent or changed-row payload crosses the boundary.
+        if(!context.getPackageName().equals(android.app.Application.getProcessName())){
+            try{
+                context.sendBroadcast(new android.content.Intent(context.getPackageName()+".CATALOGUE_COMMITTED")
+                    .setClassName(context.getPackageName(),"com.azrael.pixivdumpsync.CatalogueCommitReceiver"));
+            }catch(RuntimeException unavailable){
+                android.util.Log.d("FG_CLOUD_SEARCH","Private catalogue wake deferred");
+            }
+        }
         try{context.getContentResolver().notifyChange(
             android.net.Uri.parse("content://"+context.getPackageName()+".download-events/library-index"),null);}
         catch(Exception unavailable){android.util.Log.d("FG_CLOUD_SEARCH","Catalogue notification deferred");}
