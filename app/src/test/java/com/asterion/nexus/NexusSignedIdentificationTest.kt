@@ -50,6 +50,17 @@ class NexusSignedIdentificationTest {
         rejected{read(response().apply{getJSONObject("body").getJSONObject("request").getJSONObject("original").put("object",receiverNs+":copy")})}
         rejected{read(response().apply{getJSONObject("body").getJSONObject("request").getJSONObject("original").put("mime","text/plain")})}
     }
+    @Test fun savedCharacterMustMatchTheCompleteNativeCarrierBeforeTaskRead(){
+        val pin=NexusPrivateReviewSource.Binding("first","9".repeat(64),knowledge,"K01",
+            descriptor.getString("revision"),descriptor.getString("sha256"),descriptor.getLong("bytes"))
+        val selected=NexusSignedIdentification.Retained(pin,descriptor.getString("manifestChunk"))
+        selected.checkCarrier(descriptor)
+        for((field,other) in listOf("profile" to "K02","namespace" to receiverNs,"revision" to "1".repeat(64),
+            "sha256" to "2".repeat(64),"bytes" to 4097L,"manifestChunk" to "3".repeat(64))){
+            rejected{selected.checkCarrier(JSONObject(descriptor.toString()).put(field,other))}
+        }
+    }
+
     @Test fun independentlyPromotedReceiverUsesItsOwnApprovalNotPredecessorOrTrial(){
         val next=receiver.copy(key="1".repeat(64),revision="2".repeat(64),sha="1".repeat(64))
         val predecessorTask=response()

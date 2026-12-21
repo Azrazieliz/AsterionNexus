@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -42,8 +44,8 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         val liveChoice by rememberUpdatedState(choice)
         val liveRun by rememberUpdatedState(current)
         DisposableEffect(pin,project){onDispose{liveRun?.cancel();runCatching{liveChoice?.close()}}}
-        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-            if(uri!=null&&current==null){
+        fun checkSelection(open:(CancellationSignal)->NexusSignedIdentification.Choice){
+            if(current==null){
                 val previous=choice
                 choice=null
                 val signal=CancellationSignal()
@@ -54,7 +56,7 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                     try{
                         withContext(NonCancellable+Dispatchers.IO){runCatching{previous?.close()}}
                         withContext(Dispatchers.IO){
-                            acquired=NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)
+                            acquired=open(signal)
                         }
                         signal.throwIfCanceled()
                         choice=checkNotNull(acquired)
@@ -71,14 +73,23 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                 }
             }
         }
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null)checkSelection{signal->NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)}
+        }
+        var shelf by remember(pin,project){mutableStateOf(false)}
+        if(shelf)RetainedCharacters(project,{shelf=false}){selected->
+            shelf=false
+            checkSelection{signal->NexusSignedIdentification.choose(applicationContext,pin,project,selected,signal)}
+        }
         Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Identification")}
             Text("Identification from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
             Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE)
             OutlinedButton(enabled=current==null,onClick={pick.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
-                Text(if(choice==null)"Choose Knowledge" else "Change Knowledge")
+                Text(if(choice==null)"Choose Knowledge file" else "Change Knowledge file")
             }
+            OutlinedButton(enabled=current==null,onClick={shelf=true}){Text("Choose saved Character")}
             choice?.let{chosen->
                 Text(chosen.task.brief,style=MaterialTheme.typography.bodyMedium)
                 Text("Original bound to this task · " + chosen.task.carrierRevision.take(12),style=MaterialTheme.typography.labelMedium)
@@ -124,6 +135,43 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
             }
         }}
     }
+    @Composable private fun RetainedCharacters(project:String,dismiss:()->Unit,
+                                                 select:(NexusSignedIdentification.Retained)->Unit){
+        val signal=remember(project){CancellationSignal()}
+        DisposableEffect(signal){onDispose{signal.cancel()}}
+        var choices by remember(project){mutableStateOf<List<NexusSignedIdentification.Retained>?>(null)}
+        var unavailable by remember(project){mutableStateOf(false)}
+        LaunchedEffect(signal){
+            try{
+                choices=withContext(Dispatchers.IO){NexusSignedIdentification.retained(applicationContext,project,signal)}
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){unavailable=true}
+        }
+        AlertDialog(onDismissRequest=dismiss,title={Text("Saved Characters")},text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Choose the exact Character revision. Nexus checks whether it contains an Identification task approved for this edition and project.")
+                val rows=choices
+                when{
+                    unavailable->Text("Saved Characters could not be checked.")
+                    rows==null->LinearProgressIndicator(Modifier.fillMaxWidth())
+                    rows.isEmpty()->Text("No saved Characters are available here. You can choose a Knowledge file instead.")
+                    else->LazyColumn(Modifier.heightIn(max=320.dp)){
+                        items(rows,key={it.pin.kind+":"+it.pin.namespace+":"+it.pin.revision+":"+it.pin.sha}){row->
+                            TextButton(onClick={select(row)},modifier=Modifier.fillMaxWidth()){
+                                Column{
+                                    Text(row.label,maxLines=2)
+                                    Text((if(row.pin.kind=="first")"First edition" else "Selected Knowledge")+
+                                        " · "+row.pin.namespace.take(8)+" · revision "+row.pin.revision.take(12),
+                                        style=MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },confirmButton={TextButton(onClick=dismiss){Text("Close")}})
+    }
+
     @Composable private fun Evidence(pin:NexusPrivateReviewSource.Binding,project:String,permit:String?){
         val scope=rememberCoroutineScope()
         var brief by remember{mutableStateOf("")}

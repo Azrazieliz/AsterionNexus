@@ -24,6 +24,8 @@ start = form.index("private fun SignedTask")
 end = form.index("private fun Evidence",start)
 ordinary_form = form[start:end]
 assert "NexusExecutableResultsActivity.intent" in ordinary_form
+assert 'Text("Choose saved Character")' in ordinary_form
+assert 'NexusSignedIdentification.choose(applicationContext,pin,project,selected,signal)' in ordinary_form
 assert 'verify(directTarget,simpleTask=true)' in ordinary
 assert 'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)' in ordinary_form
 assert ordinary_form.index("choice=null") < ordinary_form.index("NexusSignedIdentification.choose")
@@ -36,6 +38,12 @@ for manual in ("OutlinedTextField", "NexusIdentificationEvidence.observe"):
 assert "putExtra(NexusMeasuredProduction.EXTRA,route.certificate)" in surface
 signed = (source / "NexusSignedIdentification.kt").read_text()
 assert '.put("method","nexusSignedTask")' in signed
+assert 'choose(c,pin,project,NexusPrivateReviewSource.uri(c,selected.pin),s,selected)' in signed
+share = signed[signed.index("private fun choose("):signed.index("    fun run(c:Context")]
+assert share.index("retained?.checkCurrent(c,project)") < share.index("NexusSignedCarrierStage.stage")
+assert share.index("NexusSignedCarrierStage.stage") < share.index("retained?.checkCarrier(descriptor)") < share.index("val chosen=read(")
+assert "NexusKnowledgeFiles.requireStudySelection(c,it)==pin" in signed
+assert "require(NexusFirstFiles.binding(it)==pin)" in signed
 assert 'require(current==selected.task)' in signed
 assert 'p.hex(digest.digest())==original.sha' in signed
 assert 'put("method","nativeResourceRead")' in signed
