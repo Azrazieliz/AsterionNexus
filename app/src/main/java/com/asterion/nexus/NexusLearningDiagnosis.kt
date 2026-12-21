@@ -50,12 +50,14 @@ internal object NexusLearningDiagnosis {
     }
     private fun expansion(c:Context,profile:String,action:JSONObject,signal:CancellationSignal):JSONObject {
         signal.throwIfCanceled()
-        val parent=NexusCreatorTraining.architectureSource(c,profile)
+        val origin=NexusCreatorTraining.architectureSelectionSource(c,profile)
+        val parent=origin.request
         val plan=action.getJSONObject("architecturePlan")
         val expanded=JSONObject(InitialAcquisition.expandArchitecture(NexusSymbolicRequest.value(parent.getJSONObject("proposal")),
             NexusSymbolicRequest.value(plan)).toString(Charsets.UTF_8))
         val growth=expanded.getJSONObject("architecture").getJSONObject("source").getJSONObject("nativeEvolution")
-        return JSONObject().put("plan",p.copy(plan)).put("parentRequest",NexusCreatorTraining.architectureSourceDigest(c,profile))
+        return JSONObject().put("plan",p.copy(plan)).put("parentRequest",origin.requestSha256)
+            .put("baselineSha256",origin.baselineSha256)
             .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description","Independently observed component expansion experiment")
     }
     // A prospectively controlled finding can drive a single intervention.

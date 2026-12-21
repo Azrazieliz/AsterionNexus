@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal fun NexusArchitectureGrowthUi(profile:String){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    var parent by remember(profile){mutableStateOf<JSONObject?>(null)}
+    var parent by remember(profile){mutableStateOf<NexusCreatorTraining.ArchitectureSource?>(null)}
     var retained by remember(profile){mutableStateOf(false)}
     var selected by remember(profile){mutableStateOf<JSONObject?>(null)}
     var expanded by remember(profile){mutableStateOf(false)}
@@ -34,8 +34,8 @@ internal fun NexusArchitectureGrowthUi(profile:String){
         retained=withContext(Dispatchers.IO){NexusIntegratedExecutables.hasRetainedState(c,profile)}
         selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.expansion(c,profile)}
         try{
-            val source=withContext(Dispatchers.IO){NexusCreatorTraining.architectureSource(c,profile)}
-            parent=source;edges=NexusArchitectureEvolution.edges(source)
+            val source=withContext(Dispatchers.IO){NexusCreatorTraining.architectureSelectionSource(c,profile)}
+            parent=source;edges=NexusArchitectureEvolution.edges(source.request)
             edge=edges.firstOrNull();edge?.let{width=(if(it.matrix!=null)it.maximumRank else it.channels).toString();spatialKernel=if(it.rank==4&&minOf(it.spatialWidth,it.spatialHeight)==1)"1" else "3"}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){parent=null}
@@ -91,7 +91,7 @@ internal fun NexusArchitectureGrowthUi(profile:String){
             }
             if(replace)Text("This removes the old activation. A new trainable bottleneck uses its input and supplies all downstream consumers. Behavior changes immediately. Keep the current edition until independent preservation and improvement checks pass.")
         }
-        val available=NexusArchitectureEvolution.mirrorEdges(checkNotNull(parent),current).filter{!replace||it.operator in nonlinear}
+        val available=NexusArchitectureEvolution.mirrorEdges(checkNotNull(parent).request,current).filter{!replace||it.operator in nonlinear}
         if(available.isNotEmpty()){
             Text("Shared graph connections use the same trained branch. Select at most one matching edge in each graph. Shared visual encoders and decoders must include every corresponding teaching path; native admission checks the complete production layout.")
             for(item in available){

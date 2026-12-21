@@ -78,11 +78,16 @@ internal object NexusCreatorTraining {
 
     fun architectureSourceDigest(c:Context,profile:String):String=
         checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"Recover the acquired learning origin first"}.getString("requestSha256")
-    fun architectureSource(c:Context,profile:String):JSONObject{
-        val parent=checkNotNull(NexusIntegratedExecutables.operationalJournal(c,profile)){"An authenticated acquired predecessor is required"}
+    internal data class ArchitectureSource(val baselineSha256:String,val requestSha256:String,val request:JSONObject)
+    internal fun architectureSelectionSource(c:Context,profile:String):ArchitectureSource{
+        val origin=checkNotNull(NexusIntegratedExecutables.architectureOrigin(c,profile)){"An authenticated acquired predecessor is required"}
+        val parent=origin.journal
+        val expected=parent.getString("requestSha256")
         val journal=Journal(c,parent.getString("job"),fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile))
-        return journal.read(0).also{require(sha(it.raw)==parent.getString("requestSha256"))}.json()
+        val request=journal.read(0).also{require(sha(it.raw)==expected)}.json()
+        return ArchitectureSource(origin.baselineSha256,expected,request)
     }
+    fun architectureSource(c:Context,profile:String):JSONObject=architectureSelectionSource(c,profile).request
 
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 

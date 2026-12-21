@@ -216,13 +216,19 @@ internal object NexusIntegratedExecutables {
         require(file.canonicalFile==file&&file.isFile&&file.length()==selected.bytes){"Retained parent needs integrity review"}
         selected
     }
-    fun operationalJournal(c:Context,profile:String):JSONObject?=locked(c,profile){dir->
-        val identity=state(dir,profile)
-        val list=identity.getJSONArray("revisions")
-        if(list.length()==0)return@locked null
-        val row=read(File(dir,list.getString(list.length()-1)+".json"))
-        row.optJSONObject("journal")
+    internal data class ArchitectureOrigin(val baselineSha256:String,val journal:JSONObject)
+    private fun architectureOrigin(dir:File,s:JSONObject):ArchitectureOrigin?{
+        val list=s.getJSONArray("revisions")
+        if(list.length()==0)return null
+        val head=list.getString(list.length()-1)
+        require(p.sha.matches(head))
+        val row=read(File(dir,"$head.json"))
+        return row.optJSONObject("journal")?.let{ArchitectureOrigin(head,it)}
     }
+    internal fun architectureOrigin(c:Context,profile:String):ArchitectureOrigin?=locked(c,profile){dir->
+        architectureOrigin(dir,state(dir,profile))
+    }
+    fun operationalJournal(c:Context,profile:String):JSONObject?=architectureOrigin(c,profile)?.journal
 
     data class Edition(val sha:String,val revision:String,val attached:Boolean)
     fun editions(c:Context,profile:String):List<Edition> = locked(c,profile){dir->
@@ -268,6 +274,7 @@ internal object NexusIntegratedExecutables {
             s.remove("retryBasis")
             s.remove("suggestedFocus")
             s.remove("refinementFocus")
+            s.remove("architectureExpansion")
             s.put("learning",JSONObject.NULL).put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
             list.remove(index)
             list.put(target)
@@ -378,7 +385,17 @@ internal object NexusIntegratedExecutables {
     fun focus(c:Context,profile:String):String?=locked(c,profile){dir->
         state(dir,profile).optString("refinementFocus").takeIf{it.isNotBlank()}
     }
-    fun expansion(c:Context,profile:String):JSONObject?=locked(c,profile){dir->state(dir,profile).optJSONObject("architectureExpansion")?.let(p::copy)}
+    // A selected plan is a locator for this one predecessor, not a grant or
+    // portable preference. Older selections have only the request digest.
+    internal fun expansionMatches(selection:JSONObject,baseline:String,request:String):Boolean=
+        p.sha.matches(baseline)&&p.sha.matches(request)&&selection.optString("parentRequest")==request&&
+            (!selection.has("baselineSha256")||selection.optString("baselineSha256")==baseline)
+    fun expansion(c:Context,profile:String):JSONObject?=locked(c,profile){dir->
+        val s=state(dir,profile)
+        val selected=s.optJSONObject("architectureExpansion")?:return@locked null
+        val origin=architectureOrigin(dir,s)?:return@locked null
+        selected.takeIf{expansionMatches(it,origin.baselineSha256,origin.journal.optString("requestSha256"))}?.let(p::copy)
+    }
     fun selectExpansion(c:Context,profile:String,selection:JSONObject?)=locked(c,profile){dir->
         val s=state(dir,profile);val revisions=s.getJSONArray("revisions")
         require(revisions.length()>0)
@@ -387,7 +404,12 @@ internal object NexusIntegratedExecutables {
             s.remove("architectureExpansion")
             if(s.optJSONObject("retryBasis")?.optString("kind")=="component-expansion")s.remove("retryBasis")
         }else{
-            require(p.sha.matches(selection.getString("parentRequest"))&&selection.getLong("parametersAdded")>0)
+            val origin=checkNotNull(architectureOrigin(dir,s)){"Recover the acquired learning origin first"}
+            require(selection.has("baselineSha256")&&
+                expansionMatches(selection,origin.baselineSha256,origin.journal.getString("requestSha256"))&&
+                selection.getLong("parametersAdded")>0){
+                "The learned predecessor changed. Reopen this screen before selecting an expansion."
+            }
             s.put("architectureExpansion",p.copy(selection));s.remove("refinementFocus");s.remove("retryBasis")
         }
         write(File(dir,"identity.json"),s)
@@ -1059,6 +1081,9 @@ internal object NexusIntegratedExecutables {
             if(identity.optJSONObject("activation")?.optString("candidate")==sha)require(row.has("baselineSha256"))
             restoreActivation(c,directory,identity,selected.binding,row,signal)
             identity.remove("monitorSuite");identity.remove("monitorResult")
+            if(revisions.getString(revisions.length()-1)!=sha){
+                identity.remove("architectureExpansion");identity.remove("refinementFocus");identity.remove("suggestedFocus")
+            }
             for(key in listOf("probeReview","imageReview"))identity.optJSONObject(key)?.apply{
                 put("baseline",sha).put("automatic",false)
             }
@@ -1345,7 +1370,8 @@ internal object NexusIntegratedExecutables {
             }
             "component-expansion"->{
                 val built=checkNotNull(expansion)
-                require(built.getString("parentRequest")==journal.getString("requestSha256")&&built.getLong("parametersAdded")>0&&
+                require(built.has("baselineSha256")&&expansionMatches(built,baseline,journal.getString("requestSha256"))&&
+                    built.getLong("parametersAdded")>0&&
                     p.same(built.getJSONObject("plan"),action.getJSONObject("architecturePlan")))
                 selected.put("architecturePlanDigest",p.digest(built.getJSONObject("plan")))
                 s.put("architectureExpansion",built);s.remove("refinementFocus")

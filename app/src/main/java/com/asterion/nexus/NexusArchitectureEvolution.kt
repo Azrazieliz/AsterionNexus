@@ -83,8 +83,9 @@ internal object NexusArchitectureEvolution {
     fun mirrorEdges(parent:JSONObject,edge:Edge):List<Edge> = (edges(parent)+edges(parent,true))
         .filter{edge.matrix==null&&it.matrix==null&&it.graph!=edge.graph&&it.channels==edge.channels&&it.rank==edge.rank}
 
-    fun select(c:Context,profile:String,parent:JSONObject,edge:Edge,width:Int,depth:Int,heads:Int,
+    fun select(c:Context,profile:String,origin:NexusCreatorTraining.ArchitectureSource,edge:Edge,width:Int,depth:Int,heads:Int,
                mirrors:List<Edge> = emptyList(),spatialKernel:Int=3,replace:Boolean=false,matchResponse:Boolean=false,gated:Boolean=false){
+        val parent=origin.request
         require(width>0&&depth>0&&heads>=0&&(heads==0||width%heads==0))
         require(edge in edges(parent))
         require(mirrors.all{it in mirrorEdges(parent,edge)}&&
@@ -116,7 +117,8 @@ internal object NexusArchitectureEvolution {
         val expanded=JSONObject(InitialAcquisition.expandArchitecture(NexusSymbolicRequest.value(parent.getJSONObject("proposal")),
             NexusSymbolicRequest.value(plan)).toString(Charsets.UTF_8))
         val growth=expanded.getJSONObject("architecture").getJSONObject("source").getJSONObject("nativeEvolution")
-        val selected=JSONObject().put("plan",plan).put("parentRequest",NexusCreatorTraining.architectureSourceDigest(c,profile))
+        val selected=JSONObject().put("plan",plan).put("parentRequest",origin.requestSha256)
+            .put("baselineSha256",origin.baselineSha256)
             .put("parametersAdded",growth.getLong("newLearnedParameters")).put("description",if(edge.matrix!=null){
                 val saved=edge.channels.toLong()*edge.inputChannels-growth.getLong("newLearnedParameters")
                 require(saved>0)
