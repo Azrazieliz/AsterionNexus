@@ -1897,7 +1897,9 @@ class LocalAiTaskDispatcher(
                 }
                 if (coreWd && CoreArtworkFallbackPolicy.installed(model?.toMap()) != ticket.pin) {
                     handleFailure(task = runningTask, sessionId = sessionId, status = "incompatible",
-                        message = "Core's exact approved WD ViT fallback changed. No inference was run.")
+                        message = "Core's exact approved WD ViT fallback changed. No inference was run.",
+                        details = emptyMap(),
+                    )
                     return
                 }
             }
