@@ -102,8 +102,24 @@ internal object NexusNativeCollectionContinuation {
         fun call(op:String,configure:(JSONObject)->Unit={}):JSONObject=
             invoke(scope.request(op).also(configure)).also(scope::check)
         var latest=scope.inspect(call("inspect"))
-        fun finish(end:NexusNativeContinuation.End)=NexusNativeContinuation.Outcome(end,latest)
-        fun save()=persist(latest)
+        // The native frontier is ordered by roster ordinal. A new inspection does
+        // not echo this host traversal cursor. Keep it through the very first
+        // checkpoint too: a deadline or process death can occur before recover().
+        var cursor:Long?=if(!cancel&&latest.getString("status")!="cancelled"&&
+            !latest.getBoolean("approvedSubsetComplete")&&prior!=null&&prior.has("recoveryAfter")){
+            val previous=scope.inspect(prior)
+            checkNotNull(ordinal(previous.get("recoveryAfter"))).also{after->
+                require(after in 0L until minOf(previous.getLong("entries"),latest.getLong("entries"))){
+                    "Native recovery cursor is outside this exact roster"
+                }
+            }
+        }else null
+        fun checkpoint():JSONObject{
+            if(cursor==null)latest.remove("recoveryAfter") else latest.put("recoveryAfter",cursor)
+            return latest
+        }
+        fun finish(end:NexusNativeContinuation.End)=NexusNativeContinuation.Outcome(end,checkpoint())
+        fun save()=persist(checkpoint())
         if(!save())return finish(NexusNativeContinuation.End.PAUSED)
         if(cancel){
             if(latest.getString("status")!="cancelled")latest=scope.inspect(call("cancel"))
@@ -127,24 +143,23 @@ internal object NexusNativeCollectionContinuation {
         // Recover interrupted native tasks in bounded native pages. The
         // host retains only a traversal cursor, never a second task state.
         if(latest.getJSONObject("counts").optLong("active")>0||latest.getJSONObject("counts").optLong("conflict")>0){
-            var cursor=prior?.opt("recoveryAfter")?.takeUnless{it==JSONObject.NULL}
             var recoveredAll=false
             for(page in 0 until 4){
                 if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
                 val recovery=call("recover"){q->q.put("limit",1);cursor?.let{q.put("after",it)}}
                 latest=scope.inspect(call("inspect"))
                 if(recovery.getBoolean("complete")){
-                    recoveredAll=true
+                    cursor=null;recoveredAll=true
                     if(!save())return finish(NexusNativeContinuation.End.PAUSED)
                     break
                 }
-                val next=recovery.getLong("after")
-                require(next>=0&&(cursor==null||next>(cursor as Number).toLong())){"Native collection recovery cursor regressed"}
-                cursor=next;latest.put("recoveryAfter",next)
+                val next=checkNotNull(ordinal(recovery.get("after")))
+                require(next in 0L until latest.getLong("entries")&&next>(cursor?:-1L)){"Invalid native collection recovery cursor"}
+                cursor=next
                 if(!save())return finish(NexusNativeContinuation.End.PAUSED)
             }
             if(!recoveredAll)return finish(NexusNativeContinuation.End.CONTINUE)
-        }
+        }else cursor=null
         repeat(12){
             if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
             if(!latest.getBoolean("enumerated")){

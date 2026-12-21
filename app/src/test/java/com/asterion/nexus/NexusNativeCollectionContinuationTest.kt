@@ -105,6 +105,39 @@ class NexusNativeCollectionContinuationTest {
         }
     }
 
+    @Test fun anInterruptedOpeningKeepsItsExactRecoveryFrontier(){
+        val active=inspect(counts=JSONObject().put("active",2))
+        val prior=JSONObject(active.toString()).put("recoveryAfter",0L)
+        val snapshots=mutableListOf<JSONObject>()
+        val first=NexusNativeCollectionContinuation.run(scope,false,{false},{q->
+            assertEquals("inspect",q.getString("operation"));JSONObject(active.toString())
+        },{snapshots.add(JSONObject(it.toString()));true},prior=prior)
+        assertEquals(NexusNativeContinuation.End.CONTINUE,first.end)
+        assertEquals(0L,snapshots.single().getLong("recoveryAfter"))
+        assertEquals(0L,first.receipt.getLong("recoveryAfter"))
+        var recovered=false
+        val second=NexusNativeCollectionContinuation.run(scope,false,{!recovered},{q->
+            when(q.getString("operation")){
+                "inspect"->if(recovered)inspect() else JSONObject(active.toString())
+                "recover"->{
+                    assertEquals(0L,q.getLong("after"));recovered=true
+                    base().put("complete",true).put("after",1L)
+                }
+                else->error("unexpected operation")
+            }
+        },{true},prior=snapshots.single())
+        assertTrue(recovered)
+        assertFalse(second.receipt.has("recoveryAfter"))
+    }
+    @Test fun recoveryNeverResumesAnOrdinalFromAnotherCollection(){
+        val current=inspect(counts=JSONObject().put("active",2))
+        val prior=JSONObject(current.toString()).put("recoveryAfter",0L).put("run","different-run")
+        assertThrows(IllegalArgumentException::class.java){
+            NexusNativeCollectionContinuation.run(scope,false,{true},{q->
+                assertEquals("inspect",q.getString("operation"));JSONObject(current.toString())
+            },{true},prior=prior)
+        }
+    }
     @Test fun cancellationNeedsNativeReadback(){
         val result=NexusNativeCollectionContinuation.run(scope,true,{true},{q->
             inspect(status=if(q.getString("operation")=="cancel")"cancelled" else "active")
