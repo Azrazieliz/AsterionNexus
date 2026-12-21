@@ -870,7 +870,7 @@ private fun NexusHome(
         "Library" to listOf("Home","Folders"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
         "Downloading" to listOf("Modules","Suggestions","Search","Transfers"),
-        "Astra" to listOf("Executables","Art","Sound","Writer","Foundry")
+        "Astra" to listOf("Art","Sound","Writer","Foundry","Executables")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
     var libraryContext by rememberSaveable { mutableStateOf(
@@ -1159,7 +1159,7 @@ private fun NexusHome(
             if(compact)TextButton(onClick=::open){Text("More")}
             else NexusFloatingAction("More","Current view options",::open)
             NexusAnchoredMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""},
-                title="Current view options",page=toolGroup){
+                title=if(toolGroup=="astra")"Astra" else "Current view options",page=toolGroup){
                 fun done(action:()->Unit){showTools=false;toolGroup="";action()}
                 if((!compact&&toolGroup.isEmpty())||toolGroup=="library-options")DropdownMenuItem(
                     text={Text(applicationAudio.label)},enabled=!applicationAudio.saving,
@@ -1167,16 +1167,19 @@ private fun NexusHome(
                 if(toolGroup.isNotEmpty()){
                     DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                 }
+                if(toolGroup.isEmpty())DropdownMenuItem(text={Text("Astra")},onClick={toolGroup="astra"})
                 if(compact&&toolGroup.isEmpty()){
                     DropdownMenuItem(text={Text("Home shelves")},onClick={done{onRoute(NEXUS_HOME_SHELVES)}})
                     DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                     DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
                     DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
                     DropdownMenuItem(text={Text("Core automation")},onClick={done{select("Organising","Activity")}})
-                    DropdownMenuItem(text={Text("Executables")},onClick={done{select("Astra","Executables")}})
                     DropdownMenuItem(text={Text("External search")},onClick={done{select("Downloading","Search")}})
                     DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library-options"})
                 }else when(toolGroup){
+                    "astra"->contexts.getValue("Astra").forEach{choice->
+                        DropdownMenuItem(text={Text(choice)},onClick={done{select("Astra",choice)}})
+                    }
                     "filters"->RegisteredFilterOptions{showTools=false;toolGroup=""}
                     "library"->{
                         DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
@@ -1240,7 +1243,6 @@ private fun NexusHome(
                                 }})
                         }
                         else->{
-                            DropdownMenuItem(text={Text("Learn and create in Astra")},onClick={done{select("Astra","Executables")}})
                             DropdownMenuItem(text={Text("Installed model tools")},onClick={done{openSpecialist("Core:PluginManager")}})
                             DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
                             DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
@@ -1379,6 +1381,9 @@ private fun NexusHome(
             if(!compactHome)add(CustomAccessibilityAction("Open navigation"){
                 revealFolderActions();showTools=false;toolGroup="";showMore=true;true
             })
+            if(destination!="Astra"&&!showSearch)add(CustomAccessibilityAction("Open Astra"){
+                revealFolderActions();showMore=false;toolGroup="astra";showTools=true;true
+            })
             if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
                 revealFolderActions();showMore=false;toolGroup="";showTools=true;true
             })
@@ -1438,7 +1443,7 @@ private fun NexusHome(
                     detailed=!compactHome,options={ViewOptions(true)},onAddLink=onAcquire,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(destination=="Astra"){
-                NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth()){specialist->
+                NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth()){specialist->
                     select("Astra",specialist)
                 }
             }else if(cloudContent){

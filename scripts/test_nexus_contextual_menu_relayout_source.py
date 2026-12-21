@@ -18,7 +18,7 @@ assert "var toolGroup by viewOptionsPage" in state
 assert "LaunchedEffect(section){requestChrome()}" in home
 assert 'if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome()}' in home
 assert 'NexusAnchoredMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}' in home
-assert 'title="Current view options",page=toolGroup' in home
+assert 'title=if(toolGroup=="astra")"Astra" else "Current view options",page=toolGroup' in home
 
 # Section choices mount in the same constrained popup, not the obsolete
 # Material dropdown. Back/outside dismissal or a choice closes that popup.

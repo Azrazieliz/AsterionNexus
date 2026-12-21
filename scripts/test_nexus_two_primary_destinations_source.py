@@ -26,7 +26,15 @@ assert 'selected=atHome' in nav and 'selected=atLibrary' in nav
 more = shell.split("if(compact&&toolGroup.isEmpty())", 1)[1].split("else when(toolGroup)", 1)[0]
 assert 'Text("Downloads")},onClick={done{select("Downloading","Transfers")}}' in more
 assert 'Text("Core automation")},onClick={done{select("Organising","Activity")}}' in more
-assert 'Text("Executables")},onClick={done{select("Astra","Executables")}}' in more
+# A contextual Astra submenu serves all four specialists. Opening the submenu
+# is not a navigation: only the chosen tool contributes a Back-stack frame.
+options = shell.split("@Composable fun ViewOptions(compact:Boolean)", 1)[1].split("@Composable fun ContextActions()", 1)[0]
+assert 'if(toolGroup.isEmpty())DropdownMenuItem(text={Text("Astra")},onClick={toolGroup="astra"})' in options
+assert 'select("Astra","Executables")' not in options
+assert '"Astra" to listOf("Art","Sound","Writer","Foundry","Executables")' in shell
+assert '"astra"->contexts.getValue("Astra").forEach{choice->' in options
+assert 'DropdownMenuItem(text={Text(choice)},onClick={done{select("Astra",choice)}})' in options
+assert 'NexusAstraPane(section.substringAfter("Astra:")' in shell
 assert 'Text("Collections")},onClick={done{onRoute("Collections")}}' in shell
 assert 'Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}}' in shell
 assert 'onReturn=::returnToPrevious' in shell and 'fun openPhoneRoot()' in shell
