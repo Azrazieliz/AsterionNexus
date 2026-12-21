@@ -12,7 +12,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 JAVA = ROOT / "rounder/src/main/java/com/openlocal/office/core/FgDirectoryOrder.java"
 HARNESS = r'''
-import com.openlocal.office.core.FgDirectoryOrder;
+package com.openlocal.office.core;
 import java.io.*;
 import java.util.Base64;
 public class DirectoryQueryHarness {
@@ -34,8 +34,12 @@ public class DirectoryQueryHarness {
       }
       String order=decode(p[1]);
       if(p[0].equals("order"))System.out.println(encode(FgDirectoryOrder.orderBy(order)));
+      else if(p[0].equals("cloudOrder")||p[0].equals("cloudAlias"))
+        System.out.println(encode(FgDirectoryOrder.cloudOrderBy(order,p[0].equals("cloudAlias"))));
       else{
-        FgDirectoryOrder.Predicate q=FgDirectoryOrder.after(order,decode(p[2]),decode(p[3]),p[4].equals("1"),Long.parseLong(p[5]),Long.parseLong(p[6]));
+        FgDirectoryOrder.Predicate q=p[0].equals("cloudAfter")?
+          FgDirectoryOrder.afterCloud(order,decode(p[2]),decode(p[3]),p[4].equals("1"),Long.parseLong(p[5]),Long.parseLong(p[6])):
+          FgDirectoryOrder.after(order,decode(p[2]),decode(p[3]),p[4].equals("1"),Long.parseLong(p[5]),Long.parseLong(p[6]));
         System.out.print(encode(q.sql));for(String arg:q.args)System.out.print("\t"+encode(arg));System.out.println();
       }
     }
@@ -55,7 +59,7 @@ class DirectoryOrderTest(unittest.TestCase):
         harness.write_text(HARNESS.replace("/* MIGRATION */",source[start:end]))
         compiler = ["javac"] if shutil.which("javac") else ["java", "com.sun.tools.javac.Main"]
         subprocess.run(compiler + ["-d", cls.temp.name, str(JAVA), str(harness)], check=True)
-        cls.java = subprocess.Popen(["java", "-cp", cls.temp.name, "DirectoryQueryHarness"],
+        cls.java = subprocess.Popen(["java", "-cp", cls.temp.name, "com.openlocal.office.core.DirectoryQueryHarness"],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     @classmethod
@@ -106,6 +110,44 @@ class DirectoryOrderTest(unittest.TestCase):
                     self.assertLessEqual(len(actual), len(expected))
                 self.assertEqual(expected, actual)
                 self.assertEqual(517, len({r[0] for r in actual}))
+
+    def test_cloud_chronology_normalizes_before_search_limit_and_folder_keyset(self):
+        def millis(value):
+            if value is None or value <= 0:
+                return 0
+            return value * 1000 if 1_000_000_000 <= value < 100_000_000_000 else value
+
+        choices = [None, -1, 0, 1700100000, 1700100000000, 1715600000, 1715600000000, 1740000000000]
+        rng = random.Random(901)
+        rows = [(f"/A/{i:04d}", rng.choice(["Same", "same", "x", "z"]), int(i % 11 == 0),
+                 10, choices[i % len(choices)]) for i in range(336)]
+        rng.shuffle(rows)
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE objects(path TEXT,name TEXT,folder INTEGER,size INTEGER,modified INTEGER)")
+            db.executemany("INSERT INTO objects VALUES(?,?,?,?,?)", rows)
+            for order, scale in (("Newest first", -1), ("Oldest first", 1)):
+                expected = sorted(rows, key=lambda row: (
+                    -row[2], millis(row[4]) == 0, millis(row[4]) * scale, row[1].lower(), row[0]))
+                clause = self.production("cloudOrder", order)[0]
+                alias = self.production("cloudAlias", order)[0]
+                self.assertEqual(expected[:19], db.execute("SELECT o.* FROM objects o ORDER BY " + alias + " LIMIT 19").fetchall())
+                raw = self.production("order", order)[0]
+                self.assertNotEqual(expected, db.execute("SELECT * FROM objects ORDER BY " + raw).fetchall())
+                actual = []
+                while True:
+                    where, args = "", []
+                    if actual:
+                        path, name, folder, size, modified = actual[-1]
+                        where, *args = self.production("cloudAfter", order, path, name, folder, size, millis(modified))
+                        where = " WHERE " + where
+                    batch = db.execute("SELECT * FROM objects" + where + " ORDER BY " + clause + " LIMIT 11", args).fetchall()
+                    if not batch:
+                        break
+                    actual.extend(batch)
+                    self.assertLessEqual(len(actual), len(expected))
+                self.assertEqual(expected, actual)
+            for order in ["Folder order", "Name A–Z", "Name Z–A", "Largest first", "Smallest first"]:
+                self.assertEqual(self.production("order", order), self.production("cloudOrder", order))
 
     def test_additive_migration_and_transactional_folder_invalidation(self):
         source=(JAVA.parent / "FgTeraboxSearchIndex.java").read_text()

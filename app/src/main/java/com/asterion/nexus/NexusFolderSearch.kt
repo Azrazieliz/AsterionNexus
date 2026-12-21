@@ -475,7 +475,7 @@ internal fun NexusFolderSearch(
     val results=if(order=="Relevance")available.sortedWith(compareBy<FolderMatch>{query.rank(it.name)}
         .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
         else if(searches.size==1)available else NexusFolderViewPolicy.ordered(available,order,globalOrderReady,
-            {it.name},{it.modified},{it.size},{it.key},{it.directory})
+            {it.name},{FgCloudRevision.canonicalMillis(it.modified)},{it.size},{it.key},{it.directory})
     LaunchedEffect(order,query.term,current.flatMap{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
         if(order!="Relevance"&&searches.size>1&&isCurrent())
             current.filter{it.serves(query)&&it.canPage&&it.observedScope==it.account.scope}.forEach(ScopedFolderSearch::more)

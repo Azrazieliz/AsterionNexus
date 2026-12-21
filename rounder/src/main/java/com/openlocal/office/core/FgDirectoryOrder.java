@@ -33,6 +33,25 @@ public final class FgDirectoryOrder {
         return "folder DESC," + (metric==null ? "" : unknown(order)+" ASC,"+metric+(descending(order)?" DESC,":" ASC,")) +
             "name COLLATE NOCASE"+(order.equals("Name Z–A")?" DESC,":" ASC,")+"path COLLATE BINARY ASC";
     }
+    static boolean chronological(String order){
+        return "Newest first".equals(order)||"Oldest first".equals(order);
+    }
+    /** Normalize historical TeraBox seconds before LIMIT, like the merged view. */
+    static String cloudOrderBy(String order,boolean qualified){
+        String sql=orderBy(order);
+        if(qualified)sql=sql.replaceAll("\\b(folder|name|path|size|modified)\\b","o.$1");
+        return cloudClock(sql,qualified?"o.modified":"modified");
+    }
+    /** The cursor has already been normalized by FgCloudRevision. */
+    static Predicate afterCloud(String order,String path,String name,boolean folder,long size,long clockMillis){
+        Predicate keyset=after(order,path,name,folder,size,clockMillis);
+        return new Predicate(cloudClock(keyset.sql,"modified"),keyset.args);
+    }
+    private static String cloudClock(String sql,String column){
+        // Keep this range identical to FgCloudRevision.canonicalMillis.
+        return sql.replace(column,"(CASE WHEN "+column+">=1000000000 AND "+column+
+            "<100000000000 THEN "+column+"*1000 ELSE "+column+" END)");
+    }
     /** Same observed-metadata order for sources containing only files. Column
      * expressions are host constants; the selected order is still whitelisted. */
     public static String files(String order,String name,String size,String modified,String key){

@@ -570,7 +570,7 @@ internal fun NexusCloudMediaPane(
         directory.errors.isEmpty()&&directory.refreshErrors.isEmpty()
     val anchorContext=org.json.JSONArray(if(defaultView)listOf(query,"All")else listOf(query,viewOrder,filterName,filterMinimum,filterMaximum)).toString()
     fun ordered(items:List<CloudMedia>)=if(indexedOrder)items else NexusFolderViewPolicy.ordered(items,viewOrder,orderReady,
-        {it.name},{it.modified},{it.size},{it.version},{it.folder})
+        {it.name},{FgCloudRevision.canonicalMillis(it.modified)},{it.size},{it.version},{it.folder})
     // Reorder only after metadata, visibility or user order changes. Scrolling
     // and completed thumbnail decodes must not re-sort the whole window.
     val folders by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){

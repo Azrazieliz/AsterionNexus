@@ -1104,7 +1104,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     if(maximum!=null){sql+=" AND (o.folder=1 OR o.size>=0 AND o.size<=?)";params.add(Long.toString(maximum));}
                     if("Relevance".equals(order)){
                         sql+=" ORDER BY "+column.relevance(text,params)+"o.needle,o.path";
-                    }else sql+=" ORDER BY "+FgDirectoryOrder.orderBy(order).replaceAll("\\b(folder|name|path|size|modified)\\b","o.$1");
+                    }else sql+=" ORDER BY "+FgDirectoryOrder.cloudOrderBy(order,true);
                     sql+=" LIMIT ? OFFSET ?";
                     params.add(Integer.toString(LIMIT+1));
                     params.add(Integer.toString(Math.max(0,offset)));
@@ -1650,8 +1650,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         RetainedDirectoryPage baseline=retainedDirectoryPage(directory,"",1,expectedGeneration);
         if(baseline==null)return null;
         String scope=connectedScope();cloud.requireScope(scope);
-        String binding=new JSONArray().put(corpusCatalogueIdentity()).put(scope).put(directory)
-            .put(baseline.generation).put(order).put(name).put(minimum).put(maximum).toString();
+        JSONArray cursorBinding=new JSONArray().put(corpusCatalogueIdentity()).put(scope).put(directory)
+            .put(baseline.generation).put(order).put(name).put(minimum).put(maximum);
+        if(FgDirectoryOrder.chronological(order))cursorBinding.put("cloud-clock-ms-v1");
+        String binding=cursorBinding.toString();
         SQLiteDatabase db=getReadableDatabase();
         db.beginTransactionNonExclusive();
         try{
@@ -1682,8 +1684,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     try(Cursor last=db.rawQuery("SELECT name,folder,size,modified FROM objects WHERE scope=? AND generation=? AND parent=? AND path=?",
                             new String[]{scope,Integer.toString(baseline.generation),directory,path})){
                         if(!last.moveToFirst())throw new java.io.IOException("Folder cursor is no longer available");
-                        FgDirectoryOrder.Predicate keyset=FgDirectoryOrder.after(order,path,last.getString(0),last.getInt(1)==1,
-                            last.isNull(2)?-1:last.getLong(2),last.isNull(3)?0:last.getLong(3));
+                        FgDirectoryOrder.Predicate keyset=FgDirectoryOrder.afterCloud(order,path,last.getString(0),last.getInt(1)==1,
+                            last.isNull(2)?-1:last.getLong(2),FgCloudRevision.canonicalMillis(last.isNull(3)?0:last.getLong(3)));
                         where+=" AND "+keyset.sql;args.addAll(keyset.args);
                     }
                 }catch(org.json.JSONException|IllegalArgumentException e){throw new java.io.IOException("Invalid folder continuation",e);}
@@ -1691,7 +1693,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             args.add(Integer.toString(limit+1));
             ArrayList<HomeMedia> rows=new ArrayList<>(limit);boolean more=false;
             try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects WHERE "+where+
-                    " ORDER BY "+FgDirectoryOrder.orderBy(order)+" LIMIT ?",args.toArray(new String[0]))){
+                    " ORDER BY "+FgDirectoryOrder.cloudOrderBy(order,false)+" LIMIT ?",args.toArray(new String[0]))){
                 while(c.moveToNext()){
                     if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Folder query cancelled");
                     if(rows.size()==limit){more=true;break;}
