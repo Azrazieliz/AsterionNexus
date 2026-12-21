@@ -20,11 +20,12 @@ class CoreSuccessContinuation(unittest.TestCase):
         self.assertIn("isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)", self.finish)
 
     def test_only_exact_fenced_fast_wake_follows_durable_terminal_publication(self):
-        self.assertLess(self.finish.index("status(label, message)"), self.finish.index('if (label == "more_pending") try'))
-        self.assertLess(self.finish.index("registerAutomationWork(generation)"), self.finish.index("requestLibraryDiscovery("))
-        self.assertIn("catch (cancelled: CancellationException)", self.finish)
-        self.assertIn("catch (failure: Exception)", self.finish)
-        self.assertIn("completed pass retained", self.finish)
+        self.assertLess(self.finish.index("status(label, message)"), self.finish.index('if (label == "more_pending") requestNextDiscovery()'))
+        wake = self.body.split("fun requestNextDiscovery()", 1)[1].split("suspend fun finishRun()", 1)[0]
+        self.assertLess(wake.index("registerAutomationWork(generation)"), wake.index("requestLibraryDiscovery("))
+        self.assertIn("catch (cancelled: CancellationException)", wake)
+        self.assertIn("catch (failure: Exception)", wake)
+        self.assertIn("saved status retained", wake)
 
     def test_final_telemetry_cannot_veto_saved_progress(self):
         branch = self.body.split("if (!finished && nextBatch(1).isEmpty())", 1)[1].split("} else {", 1)[0]

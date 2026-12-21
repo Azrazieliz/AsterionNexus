@@ -86,7 +86,7 @@ class CoreExactOriginalTest(unittest.TestCase):
             if independent is not None:
                 where, args = where + " AND (" + CLOUD + " OR " + AFTER + ")", args + (15, 15, 15, independent)
         predicate = "(" + PREDICATES[mode] + ") AND (" + SCOPE + ")"
-        sql = PAGE.replace("$joins", "" if mode == "all" else JOIN).replace("$predicate", predicate)
+        sql = PAGE.replace("$extra", "").replace("$joins", "" if mode == "all" else JOIN).replace("$predicate", predicate)
         sql = sql.replace("${selection.where}", where).replace("${FusionArtworkOrder.currentFingerprint}", CURRENT)
         rows = self.db.execute(sql, args + (64,)).fetchall()
         if not outage:
@@ -94,6 +94,23 @@ class CoreExactOriginalTest(unittest.TestCase):
             count = count.replace("$predicate", predicate).replace("$cursor", " AND " + where)
             self.assertEqual(self.db.execute(count, args).fetchone()[0], len(rows))
         return rows
+
+    def test_partial_account_page_retains_only_checked_cloud_and_independent_rows(self):
+        scope = "8776bc15-aa64-4cb7-b7bc-51ff0d451df8"
+        self.db.execute("INSERT INTO nexus_artwork_catalog_accounts(account,authorized) VALUES(?,1)", (scope,))
+        self.db.execute("UPDATE nexus_artwork_catalog_bindings SET account=? WHERE image_id=8", (scope,))
+        account = POLICY.split("fun checkedAccountSelection(", 1)[1].split("fun isCloud(", 1)[0]
+        clause = capture(r'return Selection\("(.*?)", arrayOf\(members\)', account)
+        clause = re.sub(r'"\s*\+\s*"', '', clause).replace("$cloudClause", "NOT " + CLOUD + " OR")
+        sql = PAGE.replace("$joins", JOIN).replace("$predicate", "(" + PREDICATES["pending"] + ") AND (" + SCOPE + ")")
+        sql = sql.replace("${selection.where}", AFTER).replace("${FusionArtworkOrder.currentFingerprint}", CURRENT)
+        sql = sql.replace("$extra", " AND " + clause)
+        def page(member):
+            return [r[0] for r in self.db.execute(sql, (15, 15, 15, 7, "|" + member + "|", 64))]
+        self.assertEqual(page(scope), [8, 9, 11])
+        self.assertEqual(page(scope[:-1] + "0"), [9, 11])
+        self.db.execute("UPDATE nexus_artwork_catalog_accounts SET authorized=0 WHERE account=?", (scope,))
+        self.assertEqual(page(scope), [9, 11])
 
     def test_exact_page_detects_same_uri_replacement_before_native_admission(self):
         before = self.deliverable("failed")[0]
@@ -208,7 +225,7 @@ class CoreExactOriginalTest(unittest.TestCase):
                       RESOLUTION)
 
     def test_source_wait_uses_the_exact_delayed_child_without_blocking_owner_control(self):
-        wait = WORKER.split("suspend fun waitForSource(", 1)[1].split("suspend fun finishRun(", 1)[0]
+        wait = WORKER.split("suspend fun waitForSource(", 1)[1].split("fun requestNextDiscovery()", 1)[0]
         self.assertLess(wait.index('status("queued"'), wait.index("runInterruptible(Dispatchers.IO)"))
         self.assertLess(wait.index("retryAtMs = sourceRetryAt"), wait.index("appendCurrentPass("))
         self.assertIn("appendCurrentPass(applicationContext, generation, forceAll, delayMillis", wait)
@@ -322,7 +339,7 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertLess(watchdog.index("accepted.result.get("),
                         watchdog.index("return StandaloneRuntime.automationRunIsCurrent(generation)"))
         self.assertNotIn("ensureRecoveryScheduled(applicationContext)", watchdog)
-        self.assertEqual(WORKER.count("if (!scheduleDeferredRecovery(generation)) return Result.success()"), 2)
+        self.assertEqual(WORKER.count("if (!scheduleDeferredRecovery(generation)) return Result.success()"), 1)
 
     def test_completed_native_row_has_one_receipt_after_crash_before_saved_cursor(self):
         # Original 11 completed in Fusion while SharedPreferences still names
@@ -343,7 +360,7 @@ class CoreExactOriginalTest(unittest.TestCase):
         revision = "f1" * 32
         self.db.execute("INSERT INTO fusion_core_completion_receipt VALUES (1,18,11,?,?,?,?,?,?,?,?,?)",
                         (revision, *before, *after))
-        self.assertEqual(pending(18, before), (11, revision, *after))
+        self.assertEqual(pending(18, before), (11, revision, *after, "complete"))
         self.assertIsNone(pending(18, after))  # committing the saved cursor consumes, no delete race
         self.assertIsNone(pending(18, (15, 8, 15, 8)))  # the other cursor is part of ownership
         self.assertIsNone(pending(19, before))  # a different pass cannot claim the exact old receipt
@@ -351,7 +368,7 @@ class CoreExactOriginalTest(unittest.TestCase):
         # Only the independent suffix moved while the cloud cursor held.
         retained = pending(18, before)
         self.assertIsNotNone(retained)
-        main_order, main_id, independent_order, independent_id = retained[2:]
+        main_order, main_id, independent_order, independent_id = retained[2:6]
         self.assertEqual((main_order, main_id), before[:2])
         self.assertEqual((independent_order, independent_id), after[2:])
         self.assertIsNone(pending(18, (main_order, main_id, independent_order, independent_id)))
@@ -381,9 +398,9 @@ class CoreExactOriginalTest(unittest.TestCase):
         self.assertLess(publication.index("resolutionStore.resolveAutomationReviews(imageId)"),
                         publication.index("CoreAutomationCompletionStore.save("))
         self.assertIn("published.account == input.account && published.remoteId == input.remoteId", publication)
-        self.assertIn("CoreAutomationCompletionStore.bindRevision(revision, ticket)", publication)
+        self.assertIn("CoreAutomationCompletionStore.bindRevision(revision, ticket, reviewed = referred)", publication)
         self.assertLess(handoff.index("if (!coreArtworkAuthorityCurrent(ticket))"), handoff.index("updateAutomationStatus("))
-        self.assertLess(handoff.index("receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket)"),
+        self.assertLess(handoff.index("receipt.revision != CoreAutomationCompletionStore.bindRevision(revision, ticket, reviewed = receipt.reviewed)"),
                         handoff.index("updateAutomationStatus("))
 
     def test_worker_guards_actual_dispatch_and_retry_before_accounting(self):
@@ -392,7 +409,12 @@ class CoreExactOriginalTest(unittest.TestCase):
                         body.index("runAutomationOriginal("))
         self.assertIn('outcome["status"] == "source_identity_conflict"', body)
         self.assertIn("!selected.matchesRevision(StandaloneRuntime.nexusRatingSource(imageId))", body)
-        retry = body.split('if (result["status"] in setOf("catalogue_row_displaced", "verified_stage_unavailable"))',
+        admission = SOURCE.split("internal fun runAutomationOriginal(", 1)[1].split("fun runSelectedArtworkWorkflow(", 1)[0]
+        self.assertIn('val stageMissing = result["status"] == "verified_stage_unavailable"', admission)
+        self.assertLess(admission.index('return@transaction mapOf<String, Any>("ok" to false, "status" to "catalogue_row_displaced")'),
+                        admission.index('resolutionStore.recordProcessing('))
+        self.assertIn('markAutomationState(imageId, "retry_required", false, false, true, message)', admission)
+        retry = body.split('if (result["status"] == "catalogue_row_displaced")',
                            1)[1].split("val cloud", 1)[0]
         self.assertIn("return waitForSource(outage)", retry)
         self.assertIn("return Result.retry()", retry)

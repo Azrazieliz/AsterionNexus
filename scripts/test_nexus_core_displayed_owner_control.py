@@ -20,7 +20,9 @@ class DisplayedOwnerControlTest(unittest.TestCase):
         dialog = pane.split("stopConfirmGeneration?.let{expected->", 1)[1]
         self.assertIn("vm.stopLibraryAutomation(context,expected)", dialog)
         self.assertNotIn("vm.stopLibraryAutomation(context,generation", dialog)
-        self.assertIn("generation?.let{vm.pauseLibraryAutomation(context,it)}", pane)
+        self.assertIn("vm.pauseLibraryAutomation(context,generation)", pane)
+        self.assertLess(pane.index("if(generation!=null && (AutomationStartPolicy.allowsDisplayedPause(status)"),
+                        pane.index("vm.pauseLibraryAutomation(context,generation)"))
 
     def test_legacy_controls_pass_the_generation_they_rendered(self):
         screen = LEGACY.split("private fun AiAutomationScreen(", 1)[1]
@@ -44,11 +46,14 @@ class DisplayedOwnerControlTest(unittest.TestCase):
 
     def test_displayed_resume_never_falls_back_to_new_scope_or_same_generation_phase(self):
         self.assertIn('resumeDisplayed(context, expected, "paused")', ADMISSION)
-        self.assertIn("if (displayedResumeStatus != null) check(exact)", ADMISSION)
-        self.assertIn("if (displayedResumeStatus != null) check(!policy.resetCheckpoint)", ADMISSION)
-        self.assertIn('observed["automation_status"] != displayedResumeStatus', ADMISSION)
-        self.assertIn("state != displayedResumeStatus", ADMISSION)
-        self.assertIn("expectedStatus = displayedResumeStatus", ADMISSION)
+        self.assertIn("if (displayedResumeStatus != null && !resumeDiscovery) check(exact)", ADMISSION)
+        self.assertIn("if (displayedResumeStatus != null && !resumeDiscovery) check(!policy.resetCheckpoint)", ADMISSION)
+        self.assertIn('observed["automation_status"] != displayedStatus', ADMISSION)
+        self.assertIn("state != displayedStatus", ADMISSION)
+        self.assertIn("expectedStatus = displayedStatus", ADMISSION)
+        self.assertIn("val displayedStatus = displayedResumeStatus ?: displayedRestartStatus", ADMISSION)
+        self.assertIn('previous["automation_held_between_passes"] == true', ADMISSION)
+        self.assertIn("!automatic && !forceAll && !failedOnly && !restart", ADMISSION)
         self.assertIn("automationRuns.begin(expectedGeneration, expectedStatus)", RUNTIME)
         self.assertIn("expectedStatus != null && old.status != expectedStatus", RUN)
 
