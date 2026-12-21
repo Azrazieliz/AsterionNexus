@@ -136,7 +136,10 @@ def check():
     opt_in = enrollment.split('if(automatic){',1)[1].split('}else{',1)[0]
     assert enrollment.count('NexusCloudPublication.selectAccount(')==1
     assert opt_in.index('check(linked.sameDownloadSettings(access.checked()))') < opt_in.index(selection)
-    assert 'NduSettings.enabled(ctx)||accounts.none{NexusCloudPublication.hasUploadAccount(ctx,it.scope)}' in cloud_body
+    access=(APP/"java/com/asterion/nexus/NexusCloudAccess.kt").read_text()
+    assert 'val firstAvailable=saved.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST' in cloud_body
+    assert 'val canAdd=uploadSettingsAvailable&&(accounts.isNotEmpty()||firstAvailable)' in cloud_body
+    assert '!automatic&&!previousUpload&&publicationScope.isBlank()&&available.isEmpty()&&uploadScopes.isEmpty()' in access
     history=(APP/"java/com/asterion/nexus/NexusPublicationHistory.kt").read_text(encoding="utf-8")
     manual=history.split('if(connecting)ConnectNexusAccount("Primary",false,',1)[1].split('fun act(',1)[0]
     assert 'NexusCloudPublication.addAccount(activity.applicationContext,name,session,firstOnly=true)' in manual
@@ -145,7 +148,7 @@ def check():
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
     add=publication.split('fun addAccount(',1)[1].split('internal fun stopAutomatic(',1)[0]
     assert 'FgTeraboxClient.addAccount(context,label,"ndus="+token)' in add and 'NduTeraboxClient' not in add
-    assert 'if(firstOnly)check(FgTeraboxClient.accounts(context).isEmpty())' in add
+    assert 'if(firstOnly)check(NexusCloudAccess(context.applicationContext,true).read().uploadChoice()== NexusCloudAccess.UploadChoice.CONNECT_FIRST)' in ' '.join(add.split())
     assert not any(effect in add for effect in ('activateAccount(', 'selectAccount(', 'setEnabled(', 'requestImmediate('))
     stop_auto=publication.split('internal fun stopAutomatic(',1)[1].split('fun selectAccount(',1)[0]
     assert stop_auto.index('expectedPolicy==NduSettings.policyEpoch(context)') < stop_auto.index('publicationScope(context)==expectedBrowser') < stop_auto.index('NduSettings.setEnabled(context,false)')
@@ -185,11 +188,14 @@ def check():
     registered=publication.split('private fun publishRegisteredLocked(',1)[1].split('internal fun <T:Any> reconcileMove(',1)[0]
     donor=publication.split('private fun publishDonorLocked(',1)[1].split('private fun recordLocation(',1)[0]
     assert 'client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,' in registered
-    assert 'destinationFolderId,safeName,::folderCheck,if(phoneSource) ::privateOriginal else null)' in registered
-    assert 'check(!phoneSource)' in registered and 'val plan=if(phoneSource)checkNotNull(localPlan)' in registered
+    assert 'destinationFolderId,safeName,::folderCheck,if(privateSource) ::privateOriginal else null,sharedVideoKey)' in registered
+    assert 'val privateSource=phoneSource||sharedVideo' in registered and 'check(!phoneSource||local)' in registered
+    assert 'val plan=if(privateSource)checkNotNull(localPlan)' in registered
+    assert 'check(!stop()&&privateSource&&edition?.current(true)==true&&' in registered
+    assert 'val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null' in registered
     assert 'check(registry.localPresent(item))' in registered and 'return registry.original(item).inputStream()' in registered
     assert 'client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,folderId,safeName,::folderCheck)' in donor
-    assert 'client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource)' in registered and 'client.verifyPinned(plan,safeName,folder,stop)' in donor
+    assert 'client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource,reviewedPhoneName=reviewedFinal)' in registered and 'client.verifyPinned(plan,safeName,folder,stop)' in donor
     assert 'verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop,observe)' in registered
     stage=registered.index('verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)')
     final=registered.index('verifyRemoteBytes(cloud,account.browserScope,final,plan,stop,observe)')
@@ -209,16 +215,21 @@ def check():
     scroll=shell.split("val scrollObserver=remember{",1)[1].split("LaunchedEffect(section)",1)[0]
     assert "override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset" in scroll
     assert "!searchOpen" in scroll and "abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f" in scroll
-    assert "source==NestedScrollSource.UserInput||afterMovement" in scroll and "afterMovement=true" in scroll
+    assert "source==NestedScrollSource.UserInput" in scroll and "afterMovement=true" in scroll
+    assert "if(inContact)hideAfterContact=true" in scroll and "immersiveWorkspace" in scroll
     assert "chromeVisible=false" in scroll and "return Offset.Zero" in scroll and "requestChrome()" not in scroll
     assert "afterMovement=false;chromeVisible=true;interaction++" in shell and "LaunchedEffect(section){requestChrome()" in shell
-    gesture=shell.split(".pointerInput(showSearch){",1)[1].split(".semantics{customActions=",1)[0]
-    assert "edge<24.dp.toPx()||edge>56.dp.toPx()" in gesture and "event.changes.singleOrNull()?:break" in gesture
-    assert "point.isConsumed)break" in gesture and "direction*delta.x>=48.dp.toPx()){requestChrome();break}" in gesture
+    gesture=shell.split(".pointerInput(section,showSearch,immersiveChrome){",1)[1].split(".semantics{customActions=",1)[0]
+    touch=(APP/"java/com/asterion/nexus/NexusTouchPolicy.kt").read_text()
+    assert "in 24f*pxPerDp..56f*pxPerDp" in touch and "event.changes.singleOrNull()" in gesture
+    assert 'gesture.cancel()' in gesture and 'point.id!=down.id' in gesture and 'point.isConsumed,point.pressed' in gesture
+    assert "if(consumed||" in touch and "dx*inward>=48f*pxPerDp" in touch
+    assert "requestChrome()" in gesture.split("NexusNavigationGesture.Action.INWARD->",1)[1].split("NexusNavigationGesture.Action.EMPTY_TAP",1)[0]
     assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must be reachable by accessibility and Back"
-    assert 'still&&!down.isConsumed' in gesture and 'viewConfiguration.touchSlop' in gesture
+    assert '!childPressed&&!moved&&release' in touch and 'viewConfiguration.touchSlop' in gesture and 'down.isConsumed' in gesture
     assert 'CustomAccessibilityAction("Open current view options")' in shell and 'KEYCODE_F10' in shell
-    assert 'select("Astra","Executables")' in shell and 'openSpecialist("Core:PluginManager")' in shell
+    assert '"Astra" to listOf("Art","Sound","Writer","Foundry","Executables")' in shell
+    assert 'select("Astra",choice)' in shell and 'openSpecialist("Core:PluginManager")' in shell
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
@@ -231,7 +242,8 @@ def check():
     assert 'implementation(project(":fusion"))' in gradle
     assert 'implementation(project(":rounder"))' in gradle
     assert 'onQueryChanged(value)' in shell
-    assert "FgTeraboxDocumentsProvider.PAGE_OFFSET" in workspace
+    device_folders=(APP/"java/com/asterion/nexus/NexusDeviceFolders.kt").read_text(encoding="utf-8")
+    assert "putInt(FgTeraboxDocumentsProvider.PAGE_OFFSET,offset)" in device_folders
     visual=(APP/"java/com/asterion/nexus/NexusVisual.kt").read_text(encoding="utf-8")
     icon=(APP/"res/drawable-nodpi/ic_asterion_nexus.png").read_bytes()
     palette = (ROOT/"fusion/src/main/java/com/ailm/android/ui/theme/AsterionTheme.kt").read_text(encoding="utf-8")
@@ -245,7 +257,14 @@ def check():
     for route in (APP/"java/com/asterion/nexus").glob("*.kt"):
         composition = route.read_text(encoding="utf-8")
         if re.search(r"\bsetContent\s*\{", composition):
-            assert not re.search(r"\bsetContent\s*\{(?!\s*NexusSkin\s*\{)", composition), route
+            # The exact-copy comparison is a transparent ComponentDialog. A full-size
+            # NexusSkin surface here would fill its transparent background.
+            if route.name == "NexusVisualComparison.kt":
+                assert "ComponentDialog(activity)" in composition and "Color.TRANSPARENT" in composition
+                assert re.search(r"setContent\s*\{\s*com\.ailm\.android\.ui\.theme\.AsterionTheme\{\s*com\.ailm\.android\.ui\.screens\.NexusSelectedExactCopies\(", composition)
+                assert len(re.findall(r"\bsetContent\s*\{(?!\s*NexusSkin\s*\{)", composition)) == 1
+            else:
+                assert not re.search(r"\bsetContent\s*\{(?!\s*NexusSkin\s*\{)", composition), route
     assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
     master = (ROOT / "branding/assets/nexus_icon_master.png").read_bytes()
     assert hashlib.sha256(master).hexdigest() == "c37f040a89abacf6ff579492245572cf63470c524b3479cd6b5efd14763412c0"
@@ -281,8 +300,9 @@ def check():
     # Each workspace is directly selectable; only the active one opens its context menu.
     for destination in ("Library","Organising","Downloading"):
         assert f'"{destination}" to listOf(' in shell, "Primary navigation must expose every destination"
-    assert 'onClick={showMore=false;select(target,choice)}' in nav
-    assert '"Transfers"->"Downloads"' in nav and '"Activity"->"Automation"' in nav
+    menu=shell.split('@Composable fun SectionMenu(target:String){',1)[1].split('@Composable fun DestinationNavigation()',1)[0]
+    assert 'onClick={showMore=false;select(target,choice,resume=target=="Library"&&choice=="Folders")}' in menu
+    assert '"Transfers"->"Downloads"' in menu and '"Activity"->"Automation"' in menu
     downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private fun NexusCloudContentTile(",1)[0]
     assert 'var localView by rememberSaveable{mutableStateOf("Board")}' in downloads
     assert 'val filter=host?.downloadView?:localView' in downloads
@@ -344,7 +364,9 @@ def check():
     assert 'var url by remember{mutableStateOf(initialAddress)}' in admit and 'onQuery' not in admit
     assert 'var url by rememberSaveable' not in admit and 'var receipt by rememberSaveable' in admit
     assert 'initialAddress=term.trim()' in search and 'ctx.openDirectDownload(id)' in search
-    assert 'var term by rememberSaveable(stateSaver=draftSaver)' in search and 'it.takeUnless(AsterionSearchHub::isDirectAddress)' in search
+    assert 'var term by rememberSaveable(stateSaver=draftSaver)' in search and search.count('it.takeIf(AsterionSearchHub::publicDraft)')>=2
+    hub=(APP/"java/com/azrael/pixivdumpsync/AsterionSearchHub.kt").read_text()
+    assert 'publicDraft(text:String)=text.length<=180&&publicText(text)' in hub and 'privateLocator.containsMatchIn(inspected)' in hub
     assert 'var reviewVideo by rememberSaveable' in search
     assert 'val area=module?:return@TextButton' in admit
     assert 'AdaptiveProviderActions.prepareWebsite(app,seed,area)' in admit
@@ -375,22 +397,26 @@ def check():
                    'NexusResearchReviewNotice.ACTION_OPEN_REVIEW', 'NexusReferenceInbox.ACTION_OPEN_REVIEW'):
         assert f'if(savedInstanceState==null&&intent?.action=={action})' in shell, "Recreation must not replay old startup notices over a restored job"
     assert 'fun select(target:String,choice:String,resume:Boolean=false)' in shell and 'onRoute("Cloud")' in shell and 'onRoute("CloudConnect")' in shell and '"CloudConnect","Review:files"->onRoute(target)' in shell, "Source workflows must remain reachable"
-    assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
-    assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
-    idle=shell.split('LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,interaction,timeout){',1)[1].split('@Composable fun ContextActions()',1)[0]
+    assert shell.count('AnimatedVisibility(visible=immersiveChrome&&!showSearch&&chromeVisible') >= 2
+    assert 'nestedScroll(scrollObserver)' in shell and 'fun closeMenus(){showMore=false;showTools=false;toolGroup=""}' in nav
+    idle=shell.split('LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,timeout){',1)[1].split('LaunchedEffect(immersiveChrome,',1)[0]
+    assert 'snapshotFlow{interaction to inContact}.collectLatest' in idle and 'if(!inContact&&epoch==interaction' in idle
     assert 'calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)' in shell
     assert 'chromeVisible&&!showMore&&!showTools&&!showSearch&&focused' in idle
     assert idle.index('delay(timeout)') < idle.index('chromeVisible=false') and 'requestChrome()' not in idle
-    assert 'safeDrawingPadding().nestedScroll(scrollObserver)' in shell and 'padding(bottom=transientBottom)' in shell
-    assert 'showSearch||!chromeVisible->0.dp' in shell and 'lastMovement.get()' not in shell, "No permanent idle reservation or scroll-stop reveal"
-    assert 'direction*delta.x>=48.dp.toPx()' in shell and 'CustomAccessibilityAction("Open navigation")' in shell
-    assert 'val destination=NexusNavigationFrame.destination(section)' in shell and 'visible=!showSearch&&chromeVisible&&destination!="Astra"' in shell
-    assert 'padding(top=if(folderTools)64.dp else 0.dp)' in cloud_media
-    device_folders=(APP/"java/com/asterion/nexus/NexusDeviceFolders.kt").read_text(encoding="utf-8")
-    assert 'if(atRoots)DevicePath()' in device_folders, "Retain the root path controls"
-    assert '@Composable fun BoxScope.DevicePath()' in device_folders
-    assert 'if(chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp))' in device_folders
-    assert 'if(selected.isEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp))' in device_folders
+    assert 'safeDrawingPadding()' in shell and 'Column(Modifier.fillMaxSize().nestedScroll(scrollObserver))' in shell
+    assert 'transientBottom' not in shell and 'lastMovement.get()' not in shell
+    assert 'modifier=Modifier.align(Alignment.BottomStart)' in shell and 'modifier=Modifier.align(Alignment.BottomEnd)' in shell
+    assert 'allowInward=!startedVisible' in gesture and 'CustomAccessibilityAction("Open navigation")' in shell
+    assert 'val destination=NexusNavigationFrame.destination(section)' in shell and 'visible=immersiveChrome&&!showSearch&&chromeVisible&&destination!="Astra"' in shell
+    assert 'val folderTools=canFloat&&LocalNexusChromeVisible.current' in cloud_media
+    assert 'padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)' in cloud_media
+    assert 'if(folderTools){ NexusFloatingPill(Modifier.align(Alignment.TopEnd)' in ' '.join(cloud_media.split())
+    # The device path is now in a dedicated layout row outside the tile grid.
+    assert '@Composable fun RowScope.DevicePath()' in device_folders and 'Text("Connect folder")' in device_folders
+    folder_bar=device_folders.split('else if(!selecting)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp)',1)[1]
+    assert folder_bar.index('NexusFloatingAction("Back","Parent folder")') < folder_bar.index('DevicePath()')
+    assert 'if(shown.isNotEmpty())TextButton(onClick=' in folder_bar and 'picking=true' in folder_bar
     assert 'contentPadding=PaddingValues(bottom=4.dp)' in device_folders, "Floating folder controls must not reserve a permanent top strip"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
@@ -409,7 +435,7 @@ def check():
     recovery=shell.split("internal fun NexusPreviewRecovery(",1)[1].split("private fun NexusContentCard(",1)[0]
     assert 'NexusAnimatedTile.isGif(item.mime,item.displayName)' in card and 'NexusAnimatedTile.Render(uri,item.displayName' in card
     assert 'val state=if(!animate)registeredPreview(item) else null' in card and 'val thumbnail=state?.image' in card
-    assert 'val visual=image||video' in card and card.index('else if(thumbnail!=null)') < card.index('else if(visual&&!selected&&state!=null)') < card.index('NexusPreviewRecovery(item.displayName,state)')
+    assert 'val visual=image||video' in card and card.index('else if(thumbnail!=null)') < card.index('else if(visual&&!selecting&&!selected&&state!=null)') < card.index('NexusPreviewRecovery(item.displayName,state)')
     assert 'TextButton(onClick=state.retry' in recovery
     assert not any(token in card for token in ('▶', 'PlayArrow', 'PlayCircle', 'NexusActionMark("Play"')), "No play glyph over the poster retry"
     assert 'NexusContentThumbnail.loadChecked(context,entry)' in home
@@ -431,12 +457,14 @@ def check():
     assert 'recentRegistry("Books",reading,cloudBooks)' in home
     strip=home.split('item(key="continuing")',1)[1].split('item(key="locations")',1)[0]
     assert 'if(mixed)historyFilter else HomeHistoryFilter.All' in strip
-    assert 'visibleFilter.includes(video)' in strip and '.sortedByDescending{it.first.updatedAt()}' in strip
+    assert 'visibleFilter.includes(video)' in strip and '.sortedByDescending{it.first.updatedAt()}' in home.split('val continuing=',1)[1].split('fun resume(',1)[0]
+    assert 'onOpen={resume(entry,video)}' in strip
+    resume=home.split('fun resume(entry:NexusRegistry.Continuation,video:Boolean){',1)[1].split('item(key="continuing")',1)[0]
     assert 'Text(resumeFailure' in strip and 'Text("Refresh history")' in strip
-    assert strip.index("homePlaybackBinding(activity,entry)") < strip.index("NexusPlaybackQueueStore.resume")
-    assert strip.index("NexusPlaybackQueueStore.resume") < strip.index("NexusFileOpen.openPlaybackQueue")
-    assert 'entries?:listOf(original)' in strip and 'queue?.continuation()' in strip
-    assert 'entry.position()' in strip and 'NexusFileOpen.resumeReading(activity,entry)' in strip
+    assert resume.index("homePlaybackBinding(activity,entry)") < resume.index("NexusPlaybackQueueStore.resume")
+    assert resume.index("NexusPlaybackQueueStore.resume") < resume.index("NexusFileOpen.openPlaybackQueue")
+    assert 'entries?:listOf(original)' in resume and 'queue?.continuation()' in resume
+    assert 'entry.position()' in resume and 'NexusFileOpen.resumeReading(activity,entry)' in resume
     assert 'NexusMediaCaption.resumePosition(video,entry.position(),entry.total())' in home
     assert 'val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)' in home
     assert 'it.item.sha256 !in continuingHashes&&(it.remoteKey==null||it.remoteKey !in excludedCloud)' in home
@@ -527,7 +555,7 @@ def check():
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
     assert 'originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}' in shared
-    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage)' in shared
+    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage,recovery)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
     observed=progressive.split('suspend fun observePreview(',1)[1].split('fun load(',1)[0]
@@ -537,15 +565,20 @@ def check():
     pane=(ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     assert "NexusMediaPreviews.observePreview(context,item.uri,item.version,item.size,item.modified," in pane
     assert "item.parent,item.listingPage,item.objectId,warm,allowOriginal,onFailure,publish)" in pane
-    assert pane.count("NexusPreviewRecovery(item.name,state)")>=2, "Cloud book and mixed grids need scoped retry"
+    assert pane.count("NexusPreviewRecovery(item.name,guardedRetry(item,state))")>=2, "Cloud book and mixed grids need scoped retry"
     original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
     viewer_pin=(APP/"java/com/asterion/nexus/NexusViewerOriginalPin.kt").read_text(encoding="utf-8")
-    assert 'client.openRangeStream(path,0L,revision.size,revision)' in shared and 'stageOriginal(context,checked,revision.size)' in shared, "Cloud staging must use a pinned original and the common bounded source lease"
+    verified=(APP/"java/com/asterion/nexus/NexusVerifiedImageSource.kt").read_text()
+    image_read=(APP/"java/com/asterion/nexus/NexusImageRead.kt").read_text()
+    assert 'NexusVerifiedImageSource(context,client,selected)' in shared and 'sourceReader.open(complete,byParts=recovery,confirm=::confirm)' in shared
+    assert 'client.openVerificationStream(revision.path, revision.size, revision)' in verified and 'stageOriginal(context,checked,revision.size)' in shared
+    assert 'client.readOriginalVerificationRange(revision, position, count)' in verified and 'client.openCompleteVerificationStream(revision.path, revision)' in verified
     assert 'FgTeraboxDocumentsProvider.revisionForUri(uri)' in shared and 'pin.bind(scope,path,hint,requested,row)' in shared
     assert 'client.requireScope(scope)' in shared and 'requested?.requireDetails(row)' in viewer_pin
     assert 'previous.revision.requireDetails(row)' in viewer_pin and 'previous.requireSame(scope, checksum)' in viewer_pin, "Retry must retain the original account, revision and digest"
-    assert 'FgTeraboxDocumentsProvider.uriForAccountVersion(' in shared and 'ImageDecoder.createSource(context.contentResolver,pinnedUri)' in shared, "Zoom and streaming may not reopen a length-only URI"
-    assert 'java.security.DigestInputStream(input,digest)' in shared and 'selected.verifyDigest(digest.digest())' in shared
+    assert 'FgTeraboxDocumentsProvider.uriForAccountSelection(selected.account,revision)' in shared and 'ImageDecoder.createSource(context.contentResolver,pinnedUri)' in shared
+    assert 'NexusImageRead.checked(raw, revision.size, selected.md5, row?.sha256' in verified
+    assert 'hex(provider.digest()) != md5' in image_read and 'hex(retained.digest()) != sha256' in image_read
     assert '!= md5' in viewer_pin and 'Original image checksum mismatch' in viewer_pin
     assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews
     assert 'tryLock()' in original_previews and 'slot<2' in original_previews and 'OriginalSourceLease' in original_previews
@@ -571,7 +604,11 @@ def check():
     assert "nexus_position_ms" in router and "openAt(" in router
     assert "NexusCloudContentTile(" in workspace and "NexusMediaPreviews.observePreview(ctx,uri,revisionKey,entry.size,entry.modified," in workspace
     assert "entry.objectId,warm,true,onFailure,publish)" in workspace and "NexusPreviewRecovery(entry.title,state)" in workspace
-    assert "FgTeraboxDocumentsProvider.uriForAccount(accountScope,it,entry.size)" in workspace
+    cloud_rows=(APP/"java/com/asterion/nexus/NexusSourceCloudRows.kt").read_text()
+    assert "uri=version?.let{FgTeraboxDocumentsProvider.uriForAccountSelection(scope,it)}" in cloud_rows
+    current=workspace.split("fun currentCloudFile(",1)[1].split("fun browseTree(",1)[0]
+    assert 'val uri=entry.uri' in current and 'entry.listingPage!=page' in current
+    assert 'canBrowse(entry.account,accountScope)!=true' in current and 'return uri' in current
     assert "FgTeraboxDocumentsProvider.clientForUri(context, uri)" in progressive and "cloud.requireScope(scope)" in progressive
     assert "NexusFileDetails.show(" in shared and "file_ratings" in registry
     registry_migration_regression(registry)
@@ -826,7 +863,10 @@ def catalogue_scope_regression():
     selection=source.split("private fun eligibleAutomationRows",1)[1].split("fun countAutomationImages",1)[0]
     pending=re.search(r'else -> """(.*?)"""',selection,re.S).group(1)
     count_method=source.split("fun countAutomationImages",1)[1].split("fun automationImageBatch",1)[0]
-    cursor=re.search(r'else\s*\n\s*"( AND i\.imported_order[^"\n]+)"',count_method).group(1)
+    policy=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AutomationSourcePolicy.kt").read_text()
+    assert 'val suffix = position?.selection()' in count_method and '" AND " + suffix.where' in count_method
+    assert 'args.addAll(listOf(order, order, order, position.id.toString()))' in policy
+    cursor=" AND "+re.search(r'return "(\(i.imported_order>=\? AND.*?)"',policy).group(1)
     with sqlite3.connect(":memory:") as db:
         db.executescript("""
         CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,folder_uri TEXT,imported_order INTEGER,modified_at_ms INTEGER,last_modified_ms INTEGER);
@@ -847,6 +887,7 @@ def catalogue_scope_regression():
         db.executemany("INSERT INTO fusion_automation_state VALUES(?,?,100)",[(2,"failed"),(3,"complete"),(8,"retry_required")])
         db.execute("ALTER TABLE images ADD COLUMN size_bytes INTEGER DEFAULT 50")
         db.execute("ALTER TABLE images ADD COLUMN scanned_at_ms INTEGER DEFAULT 150")
+        db.execute("ALTER TABLE fusion_automation_state ADD COLUMN updated_at_ms INTEGER DEFAULT 150")
         db.executemany("INSERT INTO fusion_image_fingerprints(image_id) VALUES(?)",[(2,),(3,),(8,)])
         joins=" LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id LEFT JOIN fusion_image_fingerprints fp ON fp.image_id=i.image_id "
         for base,expected,remaining in [(pending,3,1),("i.active=1",4,2),("i.active=1 AND s.state IN ('failed','retry_required')",2,1)]:
@@ -937,10 +978,15 @@ def preview_cursor_regression():
     assert "externalResults(context,search(" in refresh and "saveDiscovery(context,seed.term,seed.mode,answer)" in refresh
     assert "NexusSourceScope.registeredHosts(context)" in hub and "NexusSourceScope.covered(hosts,it.url,it.referer)" in hub
     save=hub.split("fun saveDiscovery(",1)[1].split("fun refreshPublicDiscovery(",1)[0]
-    assert "ProviderRetirement.isRetired(url)" in save and "it.upsertDiscovery(items)" in save
+    retained=hub.split('fun retainedResult(',1)[1].split('fun saveDiscovery(',1)[0]
+    assert 'ProviderRetirement.isRetired(url)||ProviderRetirement.isRetired(hit.referer)' in retained
+    assert 'retainedResult(hit,mode)' in retained and 'mapNotNull{savedMatch(it,term,mode,now)}' in save
+    assert "it.upsertDiscovery(items)" in save and 'it.upsertDiscovery(items,answer.watch)' in save
     upsert=source.split("fun upsertDiscovery(",1)[1].split("\n    }",1)[0]
-    assert 'put("discovery_only",1)' in upsert and '"url=? AND discovery_only=1"' in upsert
-    for part in (discovery,refresh,save,upsert):
+    assert "writeDiscoveryRows(db,items.asSequence(),watch)" in upsert
+    rows=source.split("fun writeDiscoveryRows(",1)[1].split("private val watchSelect",1)[0]
+    assert 'put("discovery_only",1)' in rows and '"url=? AND source=? AND area=? AND kind=? AND discovery_only=1 AND queued=0"' in rows
+    for part in (discovery,refresh,save,upsert,rows):
         assert not any(token in part for token in ("submitOriginal(","scanSourceNow(","addVideo(","VideoEngine.launch(","ResourceDownloads.")), "Public discovery must not submit acquisition"
     print("PASS: online discovery preserves backfill state and cannot submit originals")
 
@@ -960,7 +1006,10 @@ def automation_execution_regression():
     )), "Duplicate discovery cannot move or delete an original before owner approval"
     workflow=runtime.split("private fun runAutonomousImageWorkflowLocked(",1)[1].split("private fun automationImagePreflight(",1)[0]
     assert 'payload["automation_generation"]' in workflow and 'automationRunIsCurrent(generation)' in workflow
-    assert 'commitAutomationResult(generation)' in workflow
+    assert 'CoreArtworkFallbackPolicy.Ticket(fallback, authority, generation)' in workflow
+    assert 'commitOwnedResult(action: () -> T): T? = withCoreArtworkAuthority(ticket)' in workflow
+    assert 'val workflow = commitOwnedResult {' in workflow and 'input.matchesRevision(nexusRatingSource(imageId))' in workflow
+    assert 'if (ticket.generation != null && !state.isCurrent(ticket.generation)) return@inspect null' in runtime
     assert 'AutomationEnrichmentRunner.run(' in workflow
     assert 'AutomationContentRatingPolicy.stages(availableEarlyStages, fusionClassifier)' in workflow
     rating_policy=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AutomationContentRatingPolicy.kt").read_text(encoding="utf-8")
@@ -968,33 +1017,43 @@ def automation_execution_regression():
     assert 'availableEnrichment + "nsfw_classification"' in rating_policy, "Missing actual rating-head output cannot erase the safety obligation"
     assert 'AutomationContentRatingPolicy.missingModel(stages, nativeContentHeadAvailable)' in runtime
     worker=(ROOT/"fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt").read_text(encoding="utf-8")
-    assert '"automation_generation" to generation' in worker
+    assert 'StandaloneRuntime.runAutomationOriginal(imageId, generation, selected, completeStep)' in worker
+    original=runtime.split('fun runAutomationOriginal(',1)[1].split('fun runSelectedArtworkWorkflow(',1)[0]
+    assert '"automation_generation" to generation' in original and 'commitAutomationResult(generation)' in original
     assert 'expectedGeneration = generation' in worker
     assert 'registerAutomationWork(generation)' in worker
     assert 'finishAutomationControl(generation)' in worker
     recovery=worker.split("class AutomationRecoveryWorker(",1)[1].split("class LibraryAutomationWorker(",1)[0]
-    assert 'withAutomationAdmission' in recovery and 'fresh["automation_generation"] != requestedGeneration' in recovery
-    fresh_guard=recovery.split('val fresh = StandaloneRuntime.automationStatus()',1)[1].split('val priorTotal',1)[0]
-    assert 'fresh["automation_status"] != priorStatus ||' in fresh_guard
-    assert 'StandaloneRuntime.automationPauseRequested()) return@withAutomationAdmission Result.success()' in fresh_guard
-    assert 'if (activeWork()) return@withAutomationAdmission' in fresh_guard
+    assert 'AutomationAdmission.recoverContinuation(applicationContext, generation, predecessor, successor)' in recovery
+    assert 'AutomationAdmission.admit(applicationContext, automatic = true)' in recovery
+    admission=(ROOT/"fusion/src/main/java/com/ailm/android/workers/AutomationAdmission.kt").read_text()
+    start_gate=admission.split('suspend fun admit(',1)[1].split('suspend fun recoverContinuation(',1)[0]
+    resume=admission.split('suspend fun recoverContinuation(',1)[1].split('suspend fun restoreLostWorker(',1)[0]
+    assert 'StandaloneRuntime.withAutomationAdmission' in start_gate and 'StandaloneRuntime.withAutomationAdmission' in resume
+    assert 'previous["automation_generation"] != expected' in start_gate and 'observed["automation_status"] != displayedStatus' in start_gate
+    assert 'AutomationStartPolicy.backgroundPlan(state, StandaloneRuntime.automationPauseRequested(), saved)' in start_gate
+    assert 'if (active) return@withAutomationAdmission Outcome.ACTIVE' in start_gate
+    assert 'it["automation_generation"] == expected' in resume and '!StandaloneRuntime.automationPauseRequested()' in resume
+    assert resume.index('if (pending() == null)') < resume.index('liveWork(context)') < resume.index('val current = pending()')
     viewmodel=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
     start=viewmodel.split("fun startLibraryAutomation(",1)[1].split("fun pauseLibraryAutomation(",1)[0]
-    assert 'withAutomationAdmission' in start
-    assert start.index('ensureRecoveryScheduled(')<start.index('prepareAutomationRun(')
+    assert 'AutomationAdmission.admit(' in start and 'AutomationAdmission.resumePaused(app, generation)' in start
+    assert start_gate.index('ensureCurrentWatchdog(')<start_gate.index('prepareAutomationRun(')<start_gate.index('enqueueConfirmed(')
     assert 'prepareNexusArtworkCatalog(' not in start, "Remote catalogue intake must run after durable Start/WorkManager registration"
     library_worker=worker.split("class LibraryAutomationWorker(",1)[1]
     assert library_worker.index('prepareNexusArtworkCatalog(')<library_worker.index('val firstBatch =')
     assert library_worker.index('safeForeground(')<library_worker.index('prepareNexusArtworkCatalog(')
     assert 'if (total <= 0 && cursorId == 0)' not in library_worker, "A verified zero-match catalogue count must retain its exact saved scope"
     assert 'runInterruptible(Dispatchers.IO) { StandaloneRuntime.prepareNexusArtworkCatalog(generation) }' in library_worker
-    assert 'if (beforeCatalog["catalog_prepared"] != true)' in library_worker
+    assert 'beforeCatalog["catalog_prepared"] != true || catalogueNeedsReconciliation()' in library_worker
     assert 'failedOnly = beforeCatalog["failed_only"] == true' in library_worker
-    assert 'afterImportedOrder = (beforeCatalog["cursor_order"] as? Number)' in library_worker
+    assert 'pass = AutomationSourcePolicy.cursor(beforeCatalog)' in library_worker
+    policy=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AutomationSourcePolicy.kt").read_text()
+    assert all(f'checkpoint["{key}"]' in policy for key in ("cursor_order","cursor_id","independent_order","independent_id"))
     assert 'markAutomationCatalogPrepared(generation,' in library_worker
     preparation=runtime.split("fun prepareAutomationRun(",1)[1].split("fun requestAutomationPause(",1)[0]
     assert preparation.count('.commit()')==1
-    for token in ('automationRuns.begin(expectedGeneration)', 'automationControlEditor(state, message)',
+    for token in ('automationRuns.begin(expectedGeneration, expectedStatus)', 'automationControlEditor(state, message)',
                   'putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)', 'putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)',
                   'putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)',
                   'putBoolean("failed_only", failedOnly)', 'putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))'):
