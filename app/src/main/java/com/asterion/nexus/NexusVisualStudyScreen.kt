@@ -267,18 +267,24 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                 if(prior!=null)Text(if(earlier>0)"$earlier earlier pairs · comparison stays separate" else "Your saved comparison pair stays separate.")
                 if(uris.isNotEmpty())MeshOrder(uris,earlier,enabled,artist=true,continuing=prior!=null){uris=it}
             }else if(type=="K06"){
-                if(base!=null)Text("These frames follow the saved sequence. Its frame order, rate and selected regions stay fixed.")
-                else first?.let{uri->
-                    key(uri){
-                        MotionRegionPicker(c,uri,motionAreas,enabled,restore,{openingAreas=it}){selection->
-                            motionAreas=selection
-                            regionPin=selection?.let {
-                                NexusKnowledgeDraft.Regions(uri.toString(),it.sha,NexusCorpusProtocol.digest(it.rgba),it.mask)
+                val replay=prior?.optString("motionEvidence")==NexusOriginalMotionRasters.TRANSPORT
+                if(base!=null){
+                    Text(if(replay)"Select the saved original frames in order, then add the next frames. Keep the same rate."
+                        else "These frames follow the saved sequence. Its frame order, rate and selected regions stay fixed.")
+                }else{
+                    Text("The study tracks movement in the original frames. The small preview is just for choosing regions.")
+                    first?.let{uri->
+                        key(uri){
+                            MotionRegionPicker(c,uri,motionAreas,enabled,restore,{openingAreas=it}){selection->
+                                motionAreas=selection
+                                regionPin=selection?.let {
+                                    NexusKnowledgeDraft.Regions(uri.toString(),it.sha,NexusCorpusProtocol.digest(it.rgba),it.mask)
+                                }
                             }
                         }
                     }
                 }
-                val oldCount=prior?.optInt("motionFrames")?:0
+                val oldCount=if(replay)0 else prior?.optInt("motionFrames")?:0
                 var page by remember(prior){mutableStateOf(0)}
                 val start=page.coerceAtMost(uris.lastIndex.coerceAtLeast(0)/6)*6
                 val end=minOf(start+6,uris.size)
@@ -806,6 +812,7 @@ private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JS
                         }else Text("Open playback · $count frames. Motion ends at the last observed position.")
                     }
                     val regions=motion.optInt("regionMask",65535)
+                    val extent=NexusMotionObservationGeometry.extent(motion)
                     val selectedRegions=Integer.bitCount(regions)
                     motion.optJSONObject("drivers")?.let{drivers->
                         Text("${drivers.length()} of $selectedRegions selected regions tracked across every frame")
@@ -826,13 +833,13 @@ private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JS
                                 }
                                 for(key in drivers.keys()){
                                     val track=drivers.getJSONObject(key)
-                                    val origin=track.getJSONArray("originPixels")
+                                    val origin=extent.origin(track)
                                     val path=track.getJSONArray("controls")
                                     var last=Offset.Zero
                                     for(i in 0 until path.length()){
                                         val delta=path.getJSONArray(i)
-                                        val p=Offset(size.width*(origin.getInt(0)/32f+delta.getDouble(0).toFloat()),
-                                            size.height*(origin.getInt(1)/32f+delta.getDouble(1).toFloat()))
+                                        val p=Offset(size.width*(origin.first+delta.getDouble(0).toFloat()),
+                                            size.height*(origin.second+delta.getDouble(1).toFloat()))
                                         if(i==0)drawCircle(pathColor,4.dp.toPx(),p)
                                         else drawLine(pathColor,last,p,2.dp.toPx())
                                         last=p
@@ -855,7 +862,7 @@ private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JS
                         motion.optJSONArray("coordination")?.optJSONObject(i-1)?.let{record->
                             val drift=record.getJSONArray("medianDisplacement")
                             Text(String.format("Median shift %.2f, %.2f px · %d connected movement groups",
-                                32*drift.getDouble(0),32*drift.getDouble(1),record.getJSONArray("adjacentGroups").length()))
+                                extent.width*drift.getDouble(0),extent.height*drift.getDouble(1),record.getJSONArray("adjacentGroups").length()))
                         }
                         motion.optJSONArray("activity")?.optJSONObject(i-1)?.let{event->
                             if(event.optBoolean("moving"))Text(String.format("Activity centre %.2f, %.2f · directional agreement %.2f",

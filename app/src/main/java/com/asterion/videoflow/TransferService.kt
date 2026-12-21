@@ -309,7 +309,7 @@ object VideoEngine {
                             "native_deferred","Primary extractor required")
                         onStatus("Selected original returned to primary extractor")
                     }else if(t is VideoPublication.NeedsDestination){
-                        val reason=(if(t.reconnect)"Sign in · " else "")+(t.message?:"Check the saved TeraBox destination")
+                        val reason=VideoPublication.holdMessage(t)
                         if(!db.holdDestination(next,reason))continue
                         VideoTransferJournal.record(context,next.id,"held","Upload destination required")
                         onStatus("Upload destination required: "+next.title)

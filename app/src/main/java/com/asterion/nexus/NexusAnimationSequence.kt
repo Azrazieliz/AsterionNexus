@@ -105,6 +105,7 @@ internal object NexusAnimationSequence {
             consent:String?=null,permit:String?=null,draft:NexusAnimationDraft.Selection?=null,
             onSaved:(String)->Unit={},
             approvedTask:NexusSignedE04File.Authority?=null,
+            controlTask:NexusControlAnimation.OrdinaryRun?=null,
             report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
         draft?.check(take)
@@ -116,6 +117,10 @@ internal object NexusAnimationSequence {
         else{
             require(route==null&&permit==null&&consent==null&&draft==null)
             approvedTask.current(c,pin,take,signal)
+        }
+        if(controlTask!=null){
+            require(approvedTask==null&&route==null&&permit==null&&draft==null&&take.brief!=null)
+            controlTask.current(c,pin,take,signal)
         }
         if(draft!=null)require(route==null){"Open the general Director for picture drafts"}
         if(route!=null)require(consent==null&&take.seed=="0"&&(bracket||take.shots.all{it.from!=it.to&&'/' !in it.instruction})){
@@ -152,6 +157,7 @@ internal object NexusAnimationSequence {
         }
         fun current(){
             NexusPhoneBudget.ready(c,signal)
+            controlTask?.current(c,pin,take,signal)
             NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
             if(route!=null)route.check(c) else NexusMeasuredProduction.current(c,pin,null)
             if(approvedTask!=null){
@@ -160,6 +166,7 @@ internal object NexusAnimationSequence {
                 approvedTask.checkAssets(c,signal)
             }
         }
+        val beforePublish:()->Unit=if(approvedTask==null&&controlTask==null)({}) else ::current
         if(draft==null){
             fun authorize(recovered:NexusAnimationResult){
                 val record=recovered.record
@@ -178,7 +185,7 @@ internal object NexusAnimationSequence {
                 signal.throwIfCanceled()
             }
             val recovered=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal,
-                beforePublish=if(approvedTask==null)({}) else ::current)
+                beforePublish=beforePublish)
             if(recovered!=null){
                 authorize(recovered)
                 store.write(File(store.directory(base,"published"),key),p.utf8(recovered.saved.id))
@@ -191,7 +198,7 @@ internal object NexusAnimationSequence {
             if(sealed!=null){
                 report("Checking the finished pictures and sound before completing publication")
                 val id=NexusIntegratedResults.resumeSequenceCapture(c,pin,take,sealed,signal,::authorize,
-                    beforePublish=if(approvedTask==null)({}) else ::current)
+                    beforePublish=beforePublish)
                 val finished=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
                 require(finished!=null&&finished.saved.id==id&&p.same(finished.record,sealed.record))
                 store.write(File(store.directory(base,"published"),key),p.utf8(id))
@@ -469,7 +476,7 @@ internal object NexusAnimationSequence {
             }
             signal.throwIfCanceled()
             val id=NexusIntegratedResults.retainSequence(c,pin,checked,take.name,record,signal,
-                beforePublish=if(approvedTask==null)({}) else ::current)
+                beforePublish=beforePublish)
             store.write(File(store.directory(base,"published"),key),p.utf8(id))
             checked.delete()
             NexusAnimationPublication.complete(base,key)

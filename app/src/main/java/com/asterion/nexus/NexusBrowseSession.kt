@@ -481,15 +481,42 @@ internal fun showRemoteImportReconnect(owner:android.app.Activity,
 /** Existing owner consent and folder stay in the Gallery ledger. This
  * sheet only renews that exact account; Retry is a separate owner action. */
 internal fun showGalleryAccountAccess(owner:android.app.Activity,shown:com.azrael.galleryflow.GalleryRequestLedger.Request){
+    val app=owner.applicationContext
+    val pin=shown.destination?:return
+    showSavedDownloadAccountAccess(owner,target={
+        if(!com.azrael.galleryflow.GalleryRequestLedger.accountHoldCurrent(app,shown)||
+            NduSettings.browserForReceipt(app,pin.upload)!=pin.browser)throw ChangedPublication()
+        FgTeraboxClient.accounts(app).singleOrNull{it.scope==pin.browser}?:throw ChangedPublication()
+    },retry={
+        com.azrael.galleryflow.GalleryRequestLedger.retryAccountHold(app,shown)
+        null
+    })
+}
+
+/** A pre-publication VideoFlow hold still owns the original locator,
+ * request, upload slot and optional folder object. No chooser or enrollment. */
+internal fun showVideoAccountAccess(owner:android.app.Activity,shown:com.asterion.videoflow.Video,
+                                   pin:com.asterion.videoflow.VideoPublication.Target){
+    val app=owner.applicationContext
+    val browser=pin.browser?:return
+    showSavedDownloadAccountAccess(owner,target={
+        val live=com.asterion.videoflow.VideoDb(app).use{com.asterion.videoflow.VideoPublication.reconnectHold(it,shown)}
+        if(live!=pin||NduSettings.browserForReceipt(app,pin.scope)!=browser||
+            com.azrael.pixivdumpsync.ProviderRetirement.isRetired(shown.url))throw ChangedPublication()
+        FgTeraboxClient.accounts(app).singleOrNull{it.scope==browser}?:throw ChangedPublication()
+    },retry={
+        when(com.asterion.videoflow.VideoEngine.retrySelectedVideo(app,shown)){
+            com.asterion.videoflow.VideoEngine.RetryResult.UNCHANGED->throw ChangedPublication()
+            com.asterion.videoflow.VideoEngine.RetryResult.QUEUED->"Original queued. Check download power."
+            com.asterion.videoflow.VideoEngine.RetryResult.REQUESTED->null
+        }
+    })
+}
+
+private fun showSavedDownloadAccountAccess(owner:android.app.Activity,
+        target:()->FgTeraboxClient.Account,retry:()->String?){
     owner.runOnUiThread{
         if(owner.isFinishing||owner.isDestroyed)return@runOnUiThread
-        val app=owner.applicationContext
-        val pin=shown.destination?:return@runOnUiThread
-        fun target():FgTeraboxClient.Account{
-            if(!com.azrael.galleryflow.GalleryRequestLedger.accountHoldCurrent(app,shown)||
-                NduSettings.browserForReceipt(app,pin.upload)!=pin.browser)throw ChangedPublication()
-            return FgTeraboxClient.accounts(app).singleOrNull{it.scope==pin.browser}?:throw ChangedPublication()
-        }
         val sheet=androidx.activity.ComponentDialog(owner).apply{setOwnerActivity(owner)}
         sheet.setContentView(androidx.compose.ui.platform.ComposeView(owner).apply{
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -522,10 +549,8 @@ internal fun showGalleryAccountAccess(owner:android.app.Activity,shown:com.azrae
                                 retrying=true
                                 tasks.launch{
                                     try{
-                                        runInterruptible(Dispatchers.IO){
-                                            target()
-                                            com.azrael.galleryflow.GalleryRequestLedger.retryAccountHold(app,shown)
-                                        }
+                                        val status=runInterruptible(Dispatchers.IO){target();retry()}
+                                        status?.let{android.widget.Toast.makeText(owner,it,android.widget.Toast.LENGTH_LONG).show()}
                                         sheet.dismiss()
                                     }catch(cancelled:CancellationException){throw cancelled}
                                     catch(_:Exception){note="Could not confirm retry. Check Downloads; the original request is kept."}

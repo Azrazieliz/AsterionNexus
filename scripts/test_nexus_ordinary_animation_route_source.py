@@ -26,7 +26,10 @@ assert 'review.accepted&&review.edition==pin' in control
 assert 'store.read(base,key)' in control or 'p.digest(take.json())==choice.plan' in control
 assert 'val exact=NexusControlAnimation.openApprovedTask' in signed
 assert signed.index("val exact=NexusControlAnimation.openApprovedTask") < signed.index("NexusAnimationSequence.run(")
-assert 'NexusDirectorReview.gate(pin,exact)' in signed
+assert 'NexusDirectorReview.gate(pin,exact.take),controlTask=exact' in signed
+runner = (source / "NexusAnimationSequence.kt").read_text()
+assert 'controlTask.current(c,pin,take,signal)' in runner
+assert 'profiles.ordinaryOpening(c,pin,signal)' in control
 assert 'NexusAnimationMovie.verified' in playback
 assert 'NexusControlAnimation.accept(' not in signed
 assert 'review.request.timed==choice.timed&&take.cues.isNotEmpty()==choice.timed' in control

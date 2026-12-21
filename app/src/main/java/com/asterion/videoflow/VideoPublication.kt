@@ -52,6 +52,18 @@ internal object VideoPublication {
     internal data class Target(val request:String,val scope:String,val destination:String,val folderId:Long,
                                val browser:String?=null,val exact:Boolean=false)
     internal class NeedsDestination(message:String,val reconnect:Boolean=true):java.io.IOException(message)
+    private const val ACCOUNT_REQUIRED="Reconnect this video’s original TeraBox upload account and retry."
+    private const val SIGN_IN_PREFIX="Sign in · "
+    private const val LOGIN_HOLD=SIGN_IN_PREFIX+ACCOUNT_REQUIRED
+
+    internal fun holdMessage(problem:NeedsDestination):String =
+        (if(problem.reconnect)SIGN_IN_PREFIX else "")+(problem.message?:"Check the saved TeraBox destination")
+
+    private inline fun <T> destinationRead(read:()->T):T=try{read()}
+        catch(failed:FgTeraboxClient.MetadataFailure){
+            if(failed.sessionExpired)throw NeedsDestination(ACCOUNT_REQUIRED)
+            throw failed
+        }
 
     internal fun installBrowserPin(db:SQLiteDatabase){
         // Historical rows deliberately retain a null browser witness. Do
@@ -107,18 +119,29 @@ internal object VideoPublication {
 
     private const val RUNNING="id=? AND url=? AND lease=? AND state='running'"
     private fun args(item:Video)=arrayOf(item.id.toString(),item.url,item.lease.toString())
-    private fun claimTarget(db:VideoDb,item:Video):Target?=db.readableDatabase.rawQuery(
-        "SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser,publication_exact FROM videos WHERE "+RUNNING,
-        args(item)).use{c->
+    private fun target(db:VideoDb,condition:String,selection:Array<String>):Target?=db.readableDatabase.rawQuery(
+        "SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser,publication_exact FROM videos WHERE "+condition,
+        selection).use{c->
         if(c.moveToFirst())Target(c.getString(0).orEmpty(),c.getString(1).orEmpty(),c.getString(2).orEmpty(),c.getLong(3),c.getString(4),c.getInt(5)==1)
         else null
+    }
+    private fun claimTarget(db:VideoDb,item:Video):Target?=target(db,RUNNING,args(item))
+
+    /** Only our own typed destination hold projects a reconnect action.
+     * A missing or historical unpaired browser must not choose an account. */
+    internal fun reconnectHold(db:VideoDb,item:Video):Target?{
+        if(item.status!="error"||item.error!=LOGIN_HOLD)return null
+        return target(db,"""id=? AND url=? AND lease=? AND state='error' AND error=?
+            AND COALESCE(saved_uri,'')=? AND publication_request IS NOT NULL AND publication_browser IS NOT NULL""",
+            args(item)+arrayOf(LOGIN_HOLD,item.savedUri.orEmpty()))?.takeIf{it.request.isNotBlank()&&it.scope.isNotBlank()&&
+                it.browser?.isNotBlank()==true}
     }
 
     private fun account(app:Context,target:Target):NduSettings.UploadAccount{
         val selected=NduSettings.uploadAccounts(app).singleOrNull{it.scope==target.scope}
         if(selected==null||target.browser?.let{it!=selected.browserScope}==true||
             NduSettings.browserForReceipt(app,target.scope)!=selected.browserScope||!NduSettings.stillAuthorized(app,selected))
-            throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
+            throw NeedsDestination(ACCOUNT_REQUIRED)
         return selected
     }
 
@@ -130,9 +153,11 @@ internal object VideoPublication {
         if(folder>0L&&path.isNotBlank())return target
         val account=account(app,target)
         val client=FgTeraboxClient.forScope(app,account.browserScope)
-        val selected=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
-            else NexusPublicationFolders.requireExisting(client,account.browserScope,path)
-        val identity=client.directoryIdentity(account.browserScope,selected)
+        val (selected,identity)=destinationRead{
+            val folderPath=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
+                else NexusPublicationFolders.requireExisting(client,account.browserScope,path)
+            folderPath to client.directoryIdentity(account.browserScope,folderPath)
+        }
         check(identity>0L&&NduSettings.stillAuthorized(app,account)&&db.touchClaim(item.id,item.lease)){
             "Video folder or transfer authorization changed"
         }
@@ -153,15 +178,11 @@ internal object VideoPublication {
         current()
         val account=account(app,target)
         val cloud=FgTeraboxClient.forScope(app,account.browserScope)
-        val folder=try{cloud.directoryIdentity(account.browserScope,target.destination)}
-        catch(failed:FgTeraboxClient.MetadataFailure){
-            if(failed.sessionExpired)throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
-            throw failed
-        }
+        val folder=destinationRead{cloud.directoryIdentity(account.browserScope,target.destination)}
         if(folder!=target.folderId||folder<=0L)throw NeedsDestination(
             "The selected TeraBox folder was replaced or moved. No original was redirected.",reconnect=false)
         if(!NduSettings.stillAuthorized(app,account)||NduSettings.browserForReceipt(app,target.scope)!=account.browserScope)
-            throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
+            throw NeedsDestination(ACCOUNT_REQUIRED)
         current()
     }
 

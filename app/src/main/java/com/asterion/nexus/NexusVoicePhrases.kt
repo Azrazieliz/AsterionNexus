@@ -60,12 +60,14 @@ internal object NexusVoicePhrases {
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
         approvedTask?.voice(script,gapMs,seed,knowledge)
+        val requiredVoice=approvedTask?.requiredVocalSource()
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
         NexusVoiceScript.interpretation(script,literalText)?.let{identity.put("scriptInterpretation",it)}
         route?.mark(identity)
         approvedTask?.let{identity.put("signedTask",it.witness())}
+        if(requiredVoice!=null)identity.put("vocalConditionReadbackPolicy",NexusVoiceConditionReadback.POLICY)
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
@@ -74,8 +76,15 @@ internal object NexusVoicePhrases {
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
                 checkPublication(record,length,maximumWave,reference)
-                if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask"))&&
-                    p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
+                if(approvedTask!=null){
+                    require(p.same(approvedTask.witness(),record.getJSONObject("signedTask"))&&
+                        p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
+                    NexusVoiceConditionReadback.requirePolicy(record)
+                    val phrases=record.getJSONArray("phrases")
+                    require(phrases.length()==lines.size)
+                    for(i in 0 until phrases.length())NexusVoiceConditionReadback.requirePhrase(
+                        phrases.getJSONObject(i),checkNotNull(requiredVoice),knowledge)
+                }
             }){
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
             progress("Recovered the exact retained Voice performance")
@@ -87,8 +96,15 @@ internal object NexusVoicePhrases {
             approvedTask?.verifyNative(native,signal)
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
+                if(requiredVoice!=null)q.put("requiredVocalSource",requiredVoice).put("knowledge",knowledge)
                 val raw=native.request(q.put("method","nativeVoicePhrase").put("expected",pin.revision).toString())
-                return JSONObject(raw).also{require(it.getString("revision")==pin.revision)}
+                return JSONObject(raw).also{
+                    require(it.getString("revision")==pin.revision)
+                    if(requiredVoice!=null){
+                        if(q.get("mode")=="inspect")NexusVoiceConditionReadback.requirePolicy(it)
+                        else NexusVoiceConditionReadback.requirePhrase(it,requiredVoice,knowledge)
+                    }
+                }
             }
             val limits=invoke(JSONObject().put("mode","inspect"))
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
@@ -128,6 +144,7 @@ internal object NexusVoicePhrases {
                         invoke(request)
                     }else null
                     val record=prior?:checkNotNull(fresh)
+                    if(requiredVoice!=null)NexusVoiceConditionReadback.requirePhrase(record,requiredVoice,knowledge)
                     val n=record.getJSONObject("timeline").getInt("end")
                     val count=record.getInt("channels")
                     require(n in 1..maximum&&count in 1..8&&record.getInt("sampleRate")==rate&&record.getString("revision")==pin.revision)

@@ -341,7 +341,7 @@ internal object NexusVisualKnowledge {
             require(data.getString("schema") in when(pin.profile){
                 "K01"->setOf("asterion.character-regions/1")
                 "K05"->setOf("asterion.artist-contrast/1")
-                "K06"->setOf("asterion.visual-transfer/1","asterion.motion-phase/1")
+                "K06"->setOf("asterion.visual-transfer/1","asterion.motion-phase/1",NexusOriginalMotionRasters.TRANSPORT)
                 else->setOf("asterion.visual-transfer/1")
             })
             checkPins(metadata.getJSONArray("dependencies"),data.getJSONArray("parents"))
@@ -693,6 +693,71 @@ internal object NexusVisualKnowledge {
         }
     }
 
+    private fun originalMotion(c:Context,creator:NexusPrivateReviewSource.Binding,admission:NexusNativeTaskOptions.Admission,
+                               launch:NexusPrivateReviewSource.Binding,project:String?,brief:String,uris:List<Uri>,
+                               prior:JSONObject?,studyBase:NexusPrivateReviewSource.Binding?,previous:JSONObject?,model:JSONObject?,
+                               fps:Int,motion:NexusMotionAreas?,signal:CancellationSignal,progress:(String)->Unit):JSONObject {
+        val history=previous?.getJSONArray("originals")
+        val oldEvaluation=previous?.getJSONObject("evaluation")?.getJSONObject("motion")
+        if(history!=null){
+            require(uris.size>history.length()&&oldEvaluation?.getInt("clockHz")==fps){
+                "Select the saved original sequence in order, then add its next frames at the same rate."
+            }
+        }
+        val regions=oldEvaluation?.getInt("regionMask")?:motion?.mask?:65535
+        require(regions in 1..65535)
+        NexusMotionCapacity.check(c,admission,uris.size.toLong(),signal,originalRaster=true)
+        val namespace=prior?.getString("namespace")?:UUID.randomUUID().toString()
+        val originals=JSONArray()
+        val rasterPins=JSONArray()
+        val raw=NexusOriginalMotionRasters.open(c,creator,admission,signal).use{held->
+            for((i,uri) in uris.withIndex()){
+                if(i%8==0)NexusPhoneBudget.ready(c,signal)
+                progress("Reading original frame ${i+1} of ${uris.size}")
+                // Both the low-memory preview and the full exact frame use
+                // the same already-authorized staged Library original.
+                studyOriginal(c,uri,signal,false){file,hash->
+                    val frame=sample(file,hash,signal,false,false,null,null,c)
+                    if(history!=null&&i<history.length())
+                        require(history.getJSONObject(i).getString("sha256")==hash){"The earlier original frame order changed."}
+                    if(i==0&&motion!=null)
+                        require(motion.sha==hash&&motion.rgba==frame.getString("rgba")){"The opening frame changed. Select regions again."}
+                    val raster=held.append(file,hash,frame)
+                    if(history!=null&&i<history.length()){
+                        val proof=oldEvaluation?.getJSONObject("correspondence")?.getJSONArray("rasters")
+                            ?.getJSONObject(i)?:error("The saved original-resolution evidence is unavailable.")
+                        require(proof.getString("rasterSha256")==raster.getString("rasterSha256")&&
+                            proof.getInt("width")==raster.getInt("width")&&proof.getInt("height")==raster.getInt("height")){
+                            "The earlier original raster changed."
+                        }
+                    }
+                    originals.put(frame);rasterPins.put(raster)
+                }
+            }
+            val request=JSONObject().put("method","nativeVisualStudy").put("expected",creator.revision)
+                .put("derivative","K06").put("target",namespace).put("instruction",brief.trim()).put("fps",fps)
+                .put("originals",originals).put("parents",JSONArray()).put("motionRegions",regions)
+                .put("motionTransport",NexusOriginalMotionRasters.TRANSPORT)
+                .put("motionOriginalStage",held.witness()).put("motionOriginalRasters",rasterPins)
+            model?.let{request.put("predecessor",it)}
+            NexusPhoneBudget.ready(c,signal)
+            require(NexusIntegratedExecutables.creatorStudyPin(c,launch)==launch){"The selected File Creator changed."}
+            progress("Tracking movement at original resolution")
+            read(c,creator,signal){it.request(request.toString())}
+        }
+        NexusMotionCapacity.beforeParse(raw,signal)
+        val candidate=Json.parseToJsonElement(raw).jsonObject.toMutableMap()
+        require(candidate.getValue("namespace").jsonPrimitive.content==namespace&&
+            candidate.getValue("derivative").jsonPrimitive.content=="K06")
+        val report=candidate.getValue("comparison").jsonObject.getValue("motion").jsonObject.getValue("correspondence").jsonObject
+        require(report.getValue("schema").jsonPrimitive.content==NexusOriginalMotionRasters.TRANSPORT&&
+            report.getValue("previewUsedAsEvidence").jsonPrimitive.content=="false")
+        if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
+        progress("Signing and reopening the native Motion study")
+        return files.materialize(c,creator,JsonObject(candidate),raw,signal,JSONArray(),
+            NexusIntegratedResults.Delivery(creator,project),studyBase=studyBase)
+    }
+
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
                producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,progress:(String)->Unit):JSONObject{
@@ -714,6 +779,11 @@ internal object NexusVisualKnowledge {
         val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
         val predecessor=prior?.takeIf{it.optBoolean("visual")}?.let{require(it.getString("profile")==type);study(c,it,signal)}
         val previous=predecessor?.record
+        if(type=="K06"&&(previous==null||previous.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)){
+            require(reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty())
+            return originalMotion(c,creator.binding,creator.admission,producer,project,brief,uris,prior,studyBase,
+                previous,predecessor?.rule,fps,motion,signal,progress)
+        }
         val rebind=previous!=null&&reuse.isNotEmpty()
         if(rebind){
             require(type=="K02"||type=="K04")

@@ -862,8 +862,11 @@ class AsterionHomeActivity:Activity(){
     }
     private fun renderQueue(){
         section("Downloads","Queued, downloading, completed and failed files in one place.")
-        val videos=VideoDb(this).use{db->
-            db.listVideos(200).filterNot{ProviderRetirement.isRetired(it.url)}
+        val (videos,videoHolds)=VideoDb(this).use{db->
+            val items=db.listVideos(200).filterNot{ProviderRetirement.isRetired(it.url)}
+            items to items.mapNotNull{item->
+                com.asterion.videoflow.VideoPublication.reconnectHold(db,item)?.let{item.id to it}
+            }.toMap()
         }
         val comics=ChapterQueue(this).use{it.list()}
         val xphotos=XPhotoQueue(this).use{it.recent(100)}
@@ -899,8 +902,10 @@ class AsterionHomeActivity:Activity(){
             put(c,text("VIDEO  ·  ${v.status.uppercase()}  ·  ${v.progress}%",13f,theme.primary,true),0)
             put(c,text(v.title.take(120),13f))
             if(v.error!=null)put(c,text(v.error.take(150),11f,theme.danger))
-            if(v.status=="error")put(c,button("RETRY"){
-                VideoEngine.retrySelectedVideo(this,v);render()
+            val pin=videoHolds[v.id]
+            if(v.status=="error")put(c,button(if(pin==null)"RETRY" else "Check account"){
+                if(pin!=null)com.asterion.nexus.showVideoAccountAccess(this,v,pin)
+                else{VideoEngine.retrySelectedVideo(this,v);render()}
             })
             if(v.savedUri!=null)put(c,button("OPEN"){
                 openFile(v.savedUri,"video/*")

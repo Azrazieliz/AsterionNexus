@@ -20,6 +20,7 @@ import com.asterion.videoflow.SavedVideoEvidence
 import com.asterion.videoflow.DirectTransferIndex
 import com.asterion.videoflow.Video
 import com.asterion.videoflow.VideoHistory
+import com.asterion.videoflow.VideoPublication
 import com.asterion.videoflow.VideoEngine
 import com.asterion.videoflow.VideoRuntimeState
 import com.asterion.videoflow.VideoTransferJournal
@@ -234,6 +235,7 @@ object UnifiedDownloadsUi {
             }
             val retired=ProviderRetirement.isRetired(item.url)
             val publishing=item.status=="publication_pending"||item.status=="cloud_pending"
+            val videoAccountHold=VideoPublication.reconnectHold(db,item)
             val verifySelectedHoster=
                 com.asterion.videoflow.NetworkRoute.siteKey(item.url)=="mp4hentai.com" &&
                 item.error.orEmpty().let{reason->
@@ -305,7 +307,9 @@ object UnifiedDownloadsUi {
                     }else if(!retired)when(state){
                         State.DONE->Unit
                         State.FAILED,State.HELD->{
-                            if(missing){
+                            if(videoAccountHold!=null){
+                                com.asterion.nexus.showVideoAccountAccess(a,item,videoAccountHold)
+                            }else if(missing){
                                 kotlin.concurrent.thread(name="nexus-recheck-video-location"){
                                     val app=a.applicationContext
                                     val accepted=runCatching{VideoDb(app).use{it.retryMissingSaved(item)}}.getOrDefault(false)
@@ -359,7 +363,8 @@ object UnifiedDownloadsUi {
                     State.QUEUED->if(publishing)null else "HOLD"
                     State.PAUSED->if(item.error==PerformerQueueGrant.HELD)"REQUEST THIS VIDEO" else "RESUME"
                     State.HELD->if(uncertain)"Check access" else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
-                    State.FAILED->if(missing)"Retry original" else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    State.FAILED->if(videoAccountHold!=null)"Check account" else if(missing)"Retry original"
+                        else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
                     State.DONE->"Open"
                 },
                 onRemove=if(publishing||uncertain)null else if(state==State.DONE) ({

@@ -13,4 +13,9 @@ assert "NexusFirstFiles.create(applicationContext,next,g,l,source,capability,s)"
 assert 'require(!firstCharacter || next.profile=="K01")' in issue
 assert 'putExtra(FIRST_CHARACTER,true)' in issue
 assert 'You can create your first Character without an existing Knowledge file.' in study
+assert "var editing by remember{mutableStateOf(false)}" in issue
+assert 'val visible=if(firstCharacter)entries.filter{!it.optBoolean("incomplete")&&it.optString("profile")=="K01"}' in issue
+assert 'Text("Review first-file approval")' in issue
+assert "if(!firstCharacter||approvalDetails)item" in issue
+assert "No existing Knowledge file or motion test is needed." in issue
 print("Ordinary Creator can review the first independent K01 approval without an existing Knowledge file.")

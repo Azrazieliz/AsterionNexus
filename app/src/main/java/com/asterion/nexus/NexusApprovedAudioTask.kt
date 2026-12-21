@@ -112,6 +112,7 @@ internal object NexusApprovedAudioTask {
             current(c,pin,selected.project,signal)
             return voiceRow(c,checkNotNull(selected.voice),selected.project)
         }
+        fun requiredVocalSource()=checkNotNull(selected.voice).json()
         fun voice(script:String,gapMs:Int,seed:String,inputs:JSONArray){
             val exact=selected.plan as? NexusAudioTaskContract.Plan.Voice ?: error("No approved Voice task.")
             require(exact.script==script&&exact.pauseMs==gapMs&&exact.seed==seed&&inputs.length()==1)

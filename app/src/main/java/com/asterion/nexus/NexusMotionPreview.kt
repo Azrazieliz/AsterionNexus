@@ -151,8 +151,8 @@ internal fun MotionPreviewPane(c:Context,row:JSONObject,paths:JSONObject,enabled
     }
     Text("Choose a tracked starting area, then place its movement on your target. This read-only study does not train the tool or export an Animation.")
     val index=keys.indexOf(pose.key)
-    val origin=paths.getJSONObject(pose.key).getJSONArray("originPixels")
-    Text("Row ${origin.getInt(1)/8+1} · column ${origin.getInt(0)/8+1} · path ${index+1} of ${keys.size}")
+    val grid=pose.key.split('/')
+    Text("Row ${grid[1].toInt()+1} · column ${grid[2].toInt()+1} · path ${index+1} of ${keys.size}")
     if(keys.size>1)Row{
         TextButton(enabled=enabled&&index>0,onClick={select(pose.copy(key=keys[index-1]))}){Text("Previous path")}
         TextButton(enabled=enabled&&index<keys.lastIndex,onClick={select(pose.copy(key=keys[index+1]))}){Text("Next path")}

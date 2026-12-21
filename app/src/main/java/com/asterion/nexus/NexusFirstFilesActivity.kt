@@ -65,7 +65,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
         var exact by remember{mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
         var selected by remember{mutableStateOf<String?>(null)}
         val firstCharacter=intent.getBooleanExtra(FIRST_CHARACTER,false)
-        var editing by remember{mutableStateOf(firstCharacter)}
+        var editing by remember{mutableStateOf(false)}
+        var approvalDetails by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var grant by remember{mutableStateOf<Uri?>(null)}
@@ -78,7 +79,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
         var destination by remember{mutableStateOf<JSONObject?>(null)}
         val inputs=remember{mutableSetOf<Uri>()}
         fun closePlan(){
-            editing=false;grant=null;lowering=null;plan=null;chunks=null;signer=null;confirm=false;recovery=false
+            editing=false;approvalDetails=false;grant=null;lowering=null;plan=null;chunks=null;signer=null;confirm=false;recovery=false
         }
         fun refresh()=scope.launch{
             val version=++generation
@@ -162,7 +163,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
             else finish()
         }
         BackHandler{back()}
-        val current=entries.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete") &&
+        val visible=if(firstCharacter)entries.filter{!it.optBoolean("incomplete")&&it.optString("profile")=="K01"}else entries
+        val current=visible.firstOrNull{it.optString("key")==selected&&!it.optBoolean("incomplete") &&
             (exact == null || NexusFirstFiles.binding(it) == exact)}
         val any=arrayOf("*/*")
         val position=rememberLazyListState()
@@ -173,24 +175,37 @@ class NexusFirstFilesActivity:ComponentActivity(){
                 item{
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         TextButton(onClick={back()}){Text(if(busy)"Stop at boundary" else if(editing||selected!=null)"First editions" else "Files")}
-                        if(!editing)TextButton(enabled=!busy,onClick={
+                        if(!editing&&!firstCharacter)TextButton(enabled=!busy,onClick={
                             startActivity(Intent(this@NexusFirstFilesActivity,NexusInitialBaselinesActivity::class.java))
                         }){Text("Baselines & benchmark")}
                     }
-                    Text(when{editing->"Prepare an edition";current!=null->label(current.getString("profile"))
-                        else->"First editions"},style=MaterialTheme.typography.headlineSmall)
+                    Text(when{
+                        firstCharacter&&current!=null->"Saved Character"
+                        firstCharacter&&editing->"Review first-file approval"
+                        firstCharacter->"Create your first Character"
+                        editing->"Prepare an edition"
+                        current!=null->label(current.getString("profile"))
+                        else->"First editions"
+                    },style=MaterialTheme.typography.headlineSmall)
                     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                     if(message.isNotBlank())Text(message,style=MaterialTheme.typography.bodyMedium)
                 }
                 if(editing){
                     item{
-                        Text("Select the owner’s grant separately from the signed operative plan. Neither is an Asterion file.")
+                        Text(if(firstCharacter)"Choose the independent approval and the matching Character plan. No existing Asterion file is required."
+                            else "Select the owner’s grant separately from the signed operative plan. Neither is an Asterion file.")
                         OutlinedButton(enabled=!busy,onClick={pickGrant.launch(any)}){Text(if(grant==null)"Choose owner grant" else "Replace owner grant")}
                         OutlinedButton(enabled=!busy,onClick={pickPlan.launch(any)}){Text(if(lowering==null)"Choose signed plan" else "Replace signed plan")}
                     }
                     val ready=plan
                     if(ready!=null){
-                        item{
+                        if(firstCharacter)item{
+                            Text("The approval and plan match Character.")
+                            TextButton(enabled=!busy,onClick={approvalDetails=!approvalDetails}){
+                                Text(if(approvalDetails)"Hide verification details" else "Verification details")
+                            }
+                        }
+                        if(!firstCharacter||approvalDetails)item{
                             Card(Modifier.fillMaxWidth()){
                                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                                     Text(label(ready.profile),style=MaterialTheme.typography.titleMedium)
@@ -228,18 +243,20 @@ class NexusFirstFilesActivity:ComponentActivity(){
                 }else if(current!=null){
                     item{
                         Text("Private · unpublished · quality not evaluated")
-                        Text(current.getString("namespace"))
-                        Text(current.getLong("bytes").toString()+" bytes · "+current.getInt("operations")+" operations")
+                        if(!firstCharacter){
+                            Text(current.getString("namespace"))
+                            Text(current.getLong("bytes").toString()+" bytes · "+current.getInt("operations")+" operations")
+                        }
                         Button(enabled=!busy,onClick={
                             NexusPrivateReviewSource.launch(this@NexusFirstFilesActivity,NexusFirstFiles.binding(current),current.getJSONObject("trust"))
-                        }){Text("Inspect signed contents")}
+                        }){Text(if(firstCharacter)"Open Character" else "Inspect signed contents")}
                         OutlinedButton(enabled=!busy,onClick={
                             destination=current
                             save.launch(current.getString("profile")+"-"+current.getString("revision").take(16)+".asterion")
                         }){Text("Export verified copy")}
                         TextButton(enabled=!busy,onClick={destination=current;resume.launch(any)}){Text("Resume interrupted export")}
                     }
-                    item{
+                    if(!firstCharacter)item{
                         val binding=current.getJSONObject("binding")
                         Card(Modifier.fillMaxWidth()){
                             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -263,16 +280,25 @@ class NexusFirstFilesActivity:ComponentActivity(){
                 }else{
                     item{
                         if (exact != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
-                        Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")
-                        Button(enabled=!busy,onClick={generation++;selected=null;exact=null;genesis="";message=""}){
-                            Text("Create from a full acquisition")
+                        if(firstCharacter){
+                            if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
+                            else if(visible.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file or motion test is needed.")
+                            else Text("Open a saved Character, or review a separate approval to create another.")
+                            Button(enabled=!busy,onClick={selected=null;exact=null;editing=true;message=""}){
+                                Text("Review first-file approval")
+                            }
+                        }else{
+                            Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")
+                            Button(enabled=!busy,onClick={generation++;selected=null;exact=null;genesis="";message=""}){
+                                Text("Create from a full acquisition")
+                            }
+                            OutlinedButton(enabled=!busy,onClick={selected=null;exact=null;editing=true;message=""}){Text("Create from signed plan")}
+                            OutlinedButton(enabled=!busy,onClick={
+                                startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
+                            }){Text("Import or open an Executable pack")}
                         }
-                        OutlinedButton(enabled=!busy,onClick={selected=null;exact=null;editing=true;message=""}){Text("Create from signed plan")}
-                        OutlinedButton(enabled=!busy,onClick={
-                            startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
-                        }){Text("Import or open an Executable pack")}
                     }
-                    items(entries,key={it.getString("key")}){row->
+                    items(visible,key={it.getString("key")}){row->
                         val incomplete=row.optBoolean("incomplete")
                         Card(Modifier.fillMaxWidth().clickable(enabled=!busy){
                             message=""
@@ -285,9 +311,11 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                     Text("For a full acquisition, reopen that run above. For a signed plan, tap here and reselect the exact grant and plan. The file is untouched.")
                                 }else{
                                     val profile=row.getString("profile")
-                                    Text(label(profile),style=MaterialTheme.typography.titleMedium)
-                                    Text(row.getInt("operations").toString()+" operations · unpublished",style=MaterialTheme.typography.bodySmall)
-                                    Text(row.getString("namespace"))
+                                    Text(if(firstCharacter)"Character" else label(profile),style=MaterialTheme.typography.titleMedium)
+                                    if(!firstCharacter){
+                                        Text(row.getInt("operations").toString()+" operations · unpublished",style=MaterialTheme.typography.bodySmall)
+                                        Text(row.getString("namespace"))
+                                    }
                                     Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,row.getLong("bytes"))+
                                         " · revision "+row.getString("revision").take(16)+" · private")
                                 }

@@ -204,11 +204,27 @@ internal object NexusControlAnimation {
         return OrdinaryPage(rows.values.take(limit),rows.size>limit,damaged)
     }
 
+    /** Existing approval retains its exact plan and producer. It cannot be
+     * moved to a successor by sharing the same workspace or task title. */
+    internal class OrdinaryRun internal constructor(private val receiver:NexusPrivateReviewSource.Binding,
+                    val take:E04Take,private val opening:String){
+        internal fun check(pin:NexusPrivateReviewSource.Binding,exact:E04Take,readOpening:()->String){
+            require(pin==receiver&&take===exact){"This Control approval belongs to a different edition or plan."}
+            if(readOpening()!=opening)throw NexusIntegratedExecutables.OrdinaryEditionChanged()
+        }
+        fun current(c:Context,pin:NexusPrivateReviewSource.Binding,exact:E04Take,signal:CancellationSignal){
+            signal.throwIfCanceled()
+            check(pin,exact){profiles.ordinaryOpening(c,pin,signal)}
+            signal.throwIfCanceled()
+        }
+    }
+
     /** Re-resolve the exact signed brief and its original files from the
      * accepted ledger. No call here can create an approval or a grant. */
     fun openApprovedTask(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
-                         choice:OrdinaryChoice,signal:CancellationSignal):E04Take{
-        require(project.isBlank()||project==choice.project)
+                         choice:OrdinaryChoice,signal:CancellationSignal):OrdinaryRun{
+        require(pin.kind=="integrated"&&pin.profile=="E04"&&(project.isBlank()||project==choice.project))
+        val opening=profiles.ordinaryOpening(c,pin,signal)
         val record=load(at(c,"briefs",choice.approval))
         val wire=record.getString("wire")
         val review=inspect(c,NexusControlGrants.OWNER,wire,false,signal)
@@ -222,8 +238,7 @@ internal object NexusControlAnimation {
             review.request.timed==choice.timed&&take.cues.isNotEmpty()==choice.timed){
             "The approved Animation plan, clock or soundtrack changed."
         }
-        signal.throwIfCanceled()
-        return take
+        return OrdinaryRun(pin,take,opening).also{it.current(c,pin,take,signal)}
     }
 
     /** Reject a hidden extra parent even if it is valid for local projects. */

@@ -100,13 +100,17 @@ import kotlinx.coroutines.*
                                 ensureActive();signal.throwIfCanceled()
                                 // This consent is attached only to the exact
                                 // choice whose Run the owner just pressed.
-                                NexusAnimationSequence.run(app,pin,exact,signal,NexusDirectorReview.gate(pin,exact)){step->
+                                NexusAnimationSequence.run(app,pin,exact.take,signal,
+                                    NexusDirectorReview.gate(pin,exact.take),controlTask=exact){step->
                                     scope.launch{if(run===signal&&!signal.isCanceled)status=step}
                                 }
                             }
                             check(id==chosen.plan);finished=id;shot=0
                             status="Saved the exact animation. Play a shot to check the timing."
                         }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                        catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
+                            status="Animation has a different active edition. Go back and choose a plan approved for it. Earlier results are still in Saved animations."
+                        }
                         catch(_:LinkageError){status="This animation needs the matching native runtime."}
                         catch(_:OutOfMemoryError){status="Not enough memory. Close other apps and run the same task again."}
                         catch(_:Exception){

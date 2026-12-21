@@ -440,6 +440,8 @@ internal object NexusKnowledgeFiles {
                             row.put("clockHz",motion.getInt("clockHz")).put("motionFrames",motion.getJSONArray("phase").length())
                                 .put("motionRegions",motion.optInt("regionMask",65535))
                                 .put("motionCycle",motion.optJSONObject("cycle")?.optBoolean("allDriversPeriodic")==true)
+                            if(motion.optJSONObject("correspondence")?.optString("schema")==NexusOriginalMotionRasters.TRANSPORT)
+                                row.put("motionEvidence",NexusOriginalMotionRasters.TRANSPORT)
                         }
                         if(profile=="K02")comparison.optJSONObject("proportions")?.let{shape->
                             row.put("meshPairs",shape.getInt("pairCount"))
