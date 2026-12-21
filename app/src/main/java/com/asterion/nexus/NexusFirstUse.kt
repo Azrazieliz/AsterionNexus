@@ -40,6 +40,36 @@ internal object NexusFirstUse {
      * Each optional production command uses the same verified general pin. */
     fun phoneIntake(profile:String):Boolean=profile in setOf("E01","E02","E03","E04","E05","E06","E07","E08","E09")
 
+    fun inputProfiles(profile: String): Set<String> = when (profile) {
+        "E01", "E02", "E03" -> NexusSignedVisualTask.profiles(profile)
+        "E04" -> NexusSignedE04Contract.profiles
+        "E05", "E06" -> setOf(NexusApprovedAudioTask.carrierProfile(profile))
+        "E07" -> NexusSignedWritingContract.profiles
+        "E08" -> setOf("K01")
+        "E09" -> NexusSignedCreatorTask.carriers
+        else -> error("Unknown executable")
+    }
+
+    /** Count the actual picker's scoped metadata. Only its subsequent native
+     * readback can decide whether a task and the receiving edition match. */
+    fun inputSummary(c: Context, profile: String, project: String, signal: CancellationSignal): String {
+        var skipped = 0
+        val count = when (profile) {
+            "E07" -> NexusSignedWritingTask.retained(c,project,signal) { skipped++ }.size
+            "E08" -> NexusSignedIdentification.retained(c,project,signal).size
+            else -> NexusSignedCarrierStage.choices(c,project,inputProfiles(profile),signal)
+                .also { skipped = it.unavailable }.rows.size
+        }
+        signal.throwIfCanceled()
+        val found = when (count) {
+            0 -> "No saved match. Choose a signed Knowledge file."
+            1 -> "One saved file matches the input type."
+            else -> "$count saved files match the input types."
+        }
+        return found + (if (skipped > 0) " Some entries could not be read." else "") +
+            " The task and edition are checked when opened."
+    }
+
     fun offerWriting(state:State)=state.needsWriting && state.pending
 
     internal enum class ImageAction { CREATE, PREPARE, WRITING, REVIEW, LEARN, RESUME, CHECK }
@@ -247,12 +277,55 @@ internal fun NexusFirstUsePanel(
     val hasTrial = observed?.trial == true
     val needsPreparation = observed?.pending == true
     val browseCreator = NexusFirstUse.browseCreatorStudies(profile, inLearning, hasCreatorStudy, canOpen)
+    if (ordinaryStart) {
+        var summary by remember(profile,project,epoch) { mutableStateOf<String?>(null) }
+        val scan = remember(profile,project,epoch) { CancellationSignal() }
+        DisposableEffect(scan,lifecycle) {
+            val stop = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) scan.cancel()
+            }
+            lifecycle.addObserver(stop)
+            onDispose { lifecycle.removeObserver(stop); scan.cancel() }
+        }
+        LaunchedEffect(scan) {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    NexusFirstUse.inputSummary(app,profile,project.orEmpty(),scan)
+                }
+                if (!scan.isCanceled) summary = result
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                if (!scan.isCanceled) summary = "Saved files could not be checked. Choose a Knowledge file or reopen this tool."
+            }
+        }
+        Text("Knowledge · " + NexusFirstUse.inputProfiles(profile).joinToString(", ") {
+            NexusInitialBaselines.profiles.getValue(it)
+        }, style = MaterialTheme.typography.bodyMedium)
+        Text(summary ?: "Checking saved Knowledge…", style = MaterialTheme.typography.bodySmall)
+        if (!imageTool && canOpen) Text("Saved edition found. Verification pending.", style = MaterialTheme.typography.bodySmall)
+        if (profile == "E09") {
+            Text("Creating your first Character requires an approved plan and originals. Other Knowledge can use an existing signed task.",
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled=free,onClick={ activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity)) }) {
+                Text("Create first Character")
+            }
+        }
+    }
     if (ordinary && !inLearning && imageTool) {
         Text("Create from signed Knowledge", style = MaterialTheme.typography.bodyMedium)
         Button(enabled=free,onClick={verify(directTarget,simpleTask=true,imageOpen=NexusFirstUse.ImageOpen.SAVED_EDITION)}){
             Text("Choose Knowledge")
         }
-        if(problem.isNotEmpty()&&!expertOpen)Text(problem,color=MaterialTheme.colorScheme.error)
+        if (active != null && !expertOpen) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            TextButton(onClick={active?.cancel()}) { Text("Cancel opening") }
+        }
+        if (problem.isNotEmpty() && !expertOpen) {
+            Text(problem,color=MaterialTheme.colorScheme.error)
+            TextButton(enabled=free,onClick={activity.startActivity(Intent(activity,NexusExecutablePackActivity::class.java))}) {
+                Text("Open approved executable packs")
+            }
+        }
         TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))},
             enabled=free){Text("Saved images")}
         TextButton(onClick={expertOpen=!expertOpen},enabled=free){
@@ -313,7 +386,9 @@ internal fun NexusFirstUsePanel(
         if(ordinaryIdentification){
             Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE,style=MaterialTheme.typography.bodySmall)
             if(canOpen)Button(onClick={verify(directTarget,simpleTask=true)},enabled=free){Text("Choose Knowledge")}
+            else if (unavailable) TextButton(onClick={epoch++},enabled=free){Text("Retry edition check")}
             else if(observed!=null)Text("No approved Identification edition is ready for this task.")
+            else LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(onClick={
                 activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
             },enabled=free){Text("Saved evidence")}
@@ -360,11 +435,9 @@ internal fun NexusFirstUsePanel(
                 activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
             },enabled=free){Text("Saved File Creator work")}
         }
-        // Whole-Library training is not a synonym for the old small image
-        // study or signed expert intake. Keep those existing flows explicitly
-        // available below; do not show a Start action without a real runner.
-        Text("Train from Library isn’t available for this tool in this version.",
-            style = MaterialTheme.typography.bodySmall)
+        if (profile in setOf("E03","E04","E05","E06")) TextButton(onClick={
+            activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
+        },enabled=free){Text("Saved results")}
         TextButton(onClick = { expertOpen = !expertOpen }, enabled = free) {
             Text(if (expertOpen) "Hide advanced options" else "Advanced options")
         }

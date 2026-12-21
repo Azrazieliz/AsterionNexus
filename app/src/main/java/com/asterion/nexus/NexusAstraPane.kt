@@ -49,7 +49,7 @@ internal object NexusAstraProfiles {
 /** Application workflow context around the existing native derivative UI.
  * No specialist Activity, second renderer, copied native Laboratory or model
  * service is launched. Projects retain donor identities and are optional. */
-@Composable internal fun NexusAstraPane(specialist:String,modifier:Modifier=Modifier,onSpecialist:(String)->Unit){
+@Composable internal fun NexusAstraPane(specialist:String,modifier:Modifier=Modifier,cloudAccount:String="",onSpecialist:(String)->Unit){
     val activity=LocalContext.current as Activity
     val prefs=remember(activity){activity.getSharedPreferences("nexus_astra_workspaces",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
@@ -110,7 +110,9 @@ internal object NexusAstraProfiles {
     var resume by remember(workspace){mutableStateOf<NexusAstraRecents.Entry?>(null)}
     var chooseMode by remember{mutableStateOf(false)}
     var newKnowledge by remember(workspace){mutableStateOf(false)}
-    if(newKnowledge)NexusKnowledgeChoices(activity,projectId){newKnowledge=false}
+    if(newKnowledge)NexusKnowledgeChoices(activity,projectId,simpleTask=true){newKnowledge=false}
+    var cloudTraining by remember(workspace,cloudAccount){mutableStateOf(false)}
+    if (cloudTraining) NexusLibraryNativeTrainingChoice(activity,cloudAccount){cloudTraining=false}
     var chooseProject by remember{mutableStateOf(false)}
     var projectFilter by remember{mutableStateOf("")}
     var showProjectFiles by key(workspace){rememberSaveable{mutableStateOf(false)}}
@@ -425,6 +427,9 @@ internal object NexusAstraProfiles {
                     if(integrated){
                         NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},
                             {selected->useIntelligence(selected,explicit=true)},projectId,onChooseProject={projectFilter="";chooseProject=true})
+                        TextButton(onClick={cloudTraining=true},enabled=idle){Text("Train from TeraBox")}
+                        Text("Review this Library’s approved training setups and saved runs across tools.",
+                            style=MaterialTheme.typography.bodySmall)
                         if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                             Text("All project files and revisions")
                         }

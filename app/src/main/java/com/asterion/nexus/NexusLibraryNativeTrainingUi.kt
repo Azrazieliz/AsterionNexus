@@ -221,6 +221,13 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                 if(preparedNeedsReview)
                     Text("A saved setup for this account could not be verified. Check its approval, original catalogue and document access in Native work. Nothing was started.")
                 else if(problem.isNotBlank())Text(problem)
+                if ((preparedNeedsReview || problem.isNotBlank()) && reviews != null) {
+                    OutlinedButton(enabled=pending==null && preparing==null,onClick={
+                        if (active() && pending==null && preparing==null) {
+                            host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java))
+                        }
+                    }) { Text("Review training setup in Native work") }
+                }
                 if(preparedNote.isNotBlank())Text(preparedNote)
                 preparation?.let{shown->
                     Text("Preparing the catalogue reads names and file details only. It does not start training.")

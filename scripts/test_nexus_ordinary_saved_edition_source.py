@@ -11,12 +11,27 @@ class OrdinaryEdition(unittest.TestCase):
         launcher = (app / "NexusFirstUse.kt").read_text()
         self.assertIn("NexusIntegratedExecutables.hasIndexedGeneralSource(app,profile)", launcher)
         self.assertIn("val canOpen=observed?.edition==true||savedSourceIndexed||", launcher)
-        self.assertIn('if(profile=="E09")"Choose Knowledge type" else "Choose Knowledge"', launcher)
+        self.assertIn('if(browseCreator)"Review first Creator files" else "Choose Knowledge"', launcher)
         index = (app / "NexusIntegratedExecutables.kt").read_text().split("fun hasIndexedGeneralSource(", 1)[1]
         index = index.split("private fun currentGeneralEdition", 1)[0]
         self.assertIn("NexusExecutablePack.installed(c)", index)
         self.assertIn('!row.optBoolean("incomplete")', index)
         self.assertNotIn("install(c,", index)
+
+    def test_ordinary_metadata_uses_scoped_picker_without_running_or_installing(self):
+        launcher = (app / "NexusFirstUse.kt").read_text()
+        inputs = launcher.split("fun inputProfiles(",1)[1].split("fun offerWriting(",1)[0]
+        for tool in range(1,10):
+            self.assertIn(f'"E{tool:02}"', inputs)
+        for picker in ["NexusSignedWritingTask.retained", "NexusSignedIdentification.retained", "NexusSignedCarrierStage.choices"]:
+            self.assertIn(picker + "(c,project,", inputs)
+        self.assertIn("signal.throwIfCanceled()", inputs)
+        for forbidden in ("install(", "reconcile(", "enqueue(", "startActivity(", ".run("):
+            self.assertNotIn(forbidden, inputs)
+        pane = (app / "NexusAstraPane.kt").read_text()
+        self.assertIn("remember(workspace,cloudAccount)", pane)
+        self.assertIn("NexusLibraryNativeTrainingChoice(activity,cloudAccount)", pane)
+        self.assertNotIn("resumeFromCloudLibrary", pane)
 
     def test_only_advanced_preparation_can_lower_pending_learning(self):
         launcher = (app / "NexusFirstUse.kt").read_text()

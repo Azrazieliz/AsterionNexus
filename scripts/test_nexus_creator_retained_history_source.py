@@ -11,7 +11,7 @@ review = (src / "NexusObservationReview.kt").read_text()
 begin = first.index("} else if (ordinary && !inLearning && !hasCreatorStudy) {")
 ordinary = first[begin:first.index("if (observed != null)", begin)]
 assert ordinary.index("creatorHistory(activity,project)") < ordinary.index("if (!expertOpen) return")
-assert 'if(profile=="E09")TextButton(onClick={' in ordinary
+assert 'creatorHistory(activity,project)' in ordinary.split('if(profile=="E09"){',1)[1].split('if (profile in setOf',1)[0]
 assert "creatorHistory(activity,projectId)" in chooser and "dismissButton = if(simpleTask)" in chooser
 assert 'creatorHistory(c:Context,project:String?)=intent(c,"E09",project)' in results
 assert "ref.key==focused&&ref.sha==intent.getStringExtra" in results

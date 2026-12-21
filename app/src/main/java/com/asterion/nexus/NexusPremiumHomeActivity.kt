@@ -1443,7 +1443,7 @@ private fun NexusHome(
                     detailed=!compactHome,options={ViewOptions(true)},onAddLink=onAcquire,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(destination=="Astra"){
-                NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth()){specialist->
+                NexusAstraPane(section.substringAfter("Astra:"),Modifier.weight(1f).fillMaxWidth(),effectiveCloudScope){specialist->
                     select("Astra",specialist)
                 }
             }else if(cloudContent){
