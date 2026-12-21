@@ -2227,9 +2227,29 @@ object StandaloneRuntime {
         autonomousImageGate.lockInterruptibly()
         try {
             if (!selected.matchesRevision(nexusRatingSource(imageId))) return automationFingerprintSourceChanged()
-            return runAutonomousImageWorkflowLocked(
+            val result = runAutonomousImageWorkflowLocked(
                 mapOf("image_id" to imageId, "automation_generation" to generation), selected, completionStep,
             )
+            if (result["status"] != "verified_stage_unavailable") return result
+            // A missing private stage is not successful analysis and does not
+            // invalidate sibling rows. Record the exact original for a later
+            // pass before the worker advances. Do not retain or infer from a
+            // replacement if the catalogue changed while staging.
+            return commitAutomationResult(generation) {
+                val db = database.writableDatabase
+                db.transaction(exclusive = false) {
+                    val current = readNexusRatingSource(db, imageId)
+                    if (current == null || !selected.matchesRevision(current))
+                        return@transaction mapOf<String, Any>("ok" to false, "status" to "catalogue_row_displaced")
+                    val message = "Verified analysis input unavailable. Original retained for another pass."
+                    resolutionStore.recordProcessing(imageId, ReviewProcessing.Attempt("source_unavailable",
+                        ReviewProcessing.revision(imageId, current), emptySet(),
+                        mapOf("source_open" to "verified_stage_unavailable"), message))
+                    resolutionStore.markAutomationState(imageId, "retry_required", false, false, true, message)
+                    mapOf<String, Any>("ok" to false, "status" to "retry_required", "automation_state" to "retry_required",
+                        "automation_skipped" to 1, "message" to message)
+                }
+            } ?: interruptedAutomationResult()
         } finally { autonomousImageGate.unlock() }
     }
 

@@ -791,14 +791,11 @@ class LibraryAutomationWorker(
                     }
                     if (result["status"] == com.ailm.android.runtime.CoreArtworkFallbackPolicy.HOLD)
                         return holdForReadiness(result, AutomationStartPolicy.Decision.BLOCKED)
-                    if (result["status"] in setOf("catalogue_row_displaced", "verified_stage_unavailable")) {
-                        // Neither a changed row nor a lost exact local stage is
-                        // an image outcome. Re-page without moving either cursor.
+                    if (result["status"] == "catalogue_row_displaced") {
+                        // A different revision must be paged and selected again;
+                        // it is not an attempted or deferred original.
                         if (outage.isNotEmpty()) return waitForSource(outage)
-                        val message = if (result["status"] == "verified_stage_unavailable")
-                            "Verified original unavailable for analysis. Checking the same saved position again."
-                            else "Catalogue revision changed. Checking the same saved position again."
-                        status("queued", message, imageId)
+                        status("queued", "Catalogue revision changed. Checking the same saved position again.", imageId)
                         return Result.retry()
                     }
                     val cloud = AutomationSourcePolicy.isCloud(candidate.uri)
