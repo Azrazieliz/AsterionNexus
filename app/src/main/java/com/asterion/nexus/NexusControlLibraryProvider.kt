@@ -30,7 +30,8 @@ internal object NexusControlCaller {
     const val PACKAGE = "com.asterion.control"
     private const val CERTIFICATE = "9bc439712a0a460cc4703ebf254aaaf9bf3cc6e67b0ced6fc12162ed3ca3b9ad"
 
-    fun coreApprovalAvailable(c: Context): Boolean = runCatching {
+    // This verifies the installed peer, not support for a particular Binder exchange.
+    fun approvedCorePeerInstalled(c: Context): Boolean = runCatching {
         check(c, c.packageManager.getPackageUid(PACKAGE, 0)) == NexusControlGrants.OWNER
     }.getOrDefault(false)
 
@@ -98,9 +99,9 @@ class NexusControlLibraryProvider : ContentProvider() {
             val result = when (method) {
                 NexusCoreApproval.REQUEST -> {
                     if (extras != null && !extras.isEmpty) return failure("INVALID_REQUEST")
-                    val request = asNexus { NexusCoreAnalysisSelection.controlRequest(app()) }
-                        ?: return failure("NOT_APPROVED")
                     if (NexusControlCaller.check(app(), uid) != who) return failure("CALLER_DENIED")
+                    val request = asNexus { NexusCoreAnalysisSelection.controlRequest(app(), who) }
+                        ?: return failure("NOT_APPROVED")
                     request.encode().toString()
                 }
                 NexusCoreApproval.APPROVE -> {

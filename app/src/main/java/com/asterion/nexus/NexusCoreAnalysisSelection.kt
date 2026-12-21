@@ -22,6 +22,7 @@ internal object NexusCoreAnalysisSelection {
     private const val SELECTED = "selected"
     private const val AUTHORITY = "authority"
     private const val REQUEST = "control-request"
+    private const val READ_REQUEST = "control-read-request"
     private const val RECEIPT = "control-receipt"
     private val lock = Any()
     private val entropy = SecureRandom()
@@ -125,8 +126,9 @@ internal object NexusCoreAnalysisSelection {
     }
 
     data class LocalChoice(val state: State, val generation: Long, val authority: Long, val canWithdraw: Boolean)
-    data class Screen(val choice: LocalChoice, val enrolled: Boolean,
-                      val request: NexusCoreApproval.Request?, val receipt: NexusCoreApproval.Receipt?)
+    data class Screen(val choice: LocalChoice, val controlPeerPresent: Boolean, val canRequestReview: Boolean,
+                      val request: NexusCoreApproval.Request?, val receipt: NexusCoreApproval.Receipt?,
+                      val openedInControl: Boolean)
     private fun authority(values: Map<String, *>): Long? =
         if (values.containsKey(AUTHORITY)) (values[AUTHORITY] as? Long)?.takeIf { it >= 0 }
         else if (!values.containsKey(SELECTED)) 0L else null
@@ -135,6 +137,9 @@ internal object NexusCoreAnalysisSelection {
         .getInt(c.contentResolver, Settings.Global.BOOT_COUNT, -1).toLong()
         .also { if (it >= 0) bootAtProcessStart = it }
     private fun request(values: Map<String, *>) = (values[REQUEST] as? String)?.let {
+        NexusCoreApproval.Request.parse(NexusBaselineDocuments.parse(it))
+    }
+    private fun readRequest(values: Map<String, *>) = (values[READ_REQUEST] as? String)?.let {
         NexusCoreApproval.Request.parse(NexusBaselineDocuments.parse(it))
     }
     private fun receipt(values: Map<String, *>) = (values[RECEIPT] as? String)?.let {
@@ -148,14 +153,16 @@ internal object NexusCoreAnalysisSelection {
         val values = simpleState(c)
         val current = runCatching { request(values)?.takeIf { recheck(c, values, generation, it) } }.getOrNull()
         val arrived = runCatching { receipt(values)?.takeIf { it.request == current } }.getOrNull()
+        val opened = current != null && runCatching { readRequest(values) == current }.getOrDefault(false)
         val epoch = authority(values)
+        val peer = NexusControlCaller.approvedCorePeerInstalled(c)
         return Screen(LocalChoice(state(c),generation,epoch ?: -1,values.containsKey(SELECTED) && epoch != null),
-            NexusControlCaller.coreApprovalAvailable(c) && boot(c) >= 0, current, arrived)
+            peer, peer && boot(c) >= 0, current, arrived, opened)
     }
 
     /** Local foreground only. Starting a review never changes an active pass. */
     fun requestControlApproval(c: Context, expected: LocalChoice): Boolean {
-        require(NexusControlCaller.coreApprovalAvailable(c)) { "The authorized Asterion Control app is required." }
+        require(NexusControlCaller.approvedCorePeerInstalled(c)) { "The authorized Asterion Control app is required." }
         val host = receiver(c)
         val bootCount = boot(c)
         require(bootCount >= 0)
@@ -169,7 +176,8 @@ internal object NexusCoreAnalysisSelection {
                 if (existing == null || !existing.current(host, expected.authority, expected.generation, bootCount, now)) {
                     val next = NexusCoreApproval.Request(p.hex(ByteArray(32).also(entropy::nextBytes)),
                         host, expected.generation, expected.authority, bootCount, now)
-                    check(prefs(c).edit().putString(REQUEST, next.encode().toString()).remove(RECEIPT).commit())
+                    check(prefs(c).edit().putString(REQUEST, next.encode().toString()).remove(RECEIPT)
+                        .remove(READ_REQUEST).commit())
                 }
                 accepted = true
             }
@@ -180,13 +188,27 @@ internal object NexusCoreAnalysisSelection {
     /** Local exact-request cancellation also works after the approval expires. */
     fun cancelRequest(c: Context, expected: NexusCoreApproval.Request): Boolean = synchronized(lock) {
         if (request(simpleState(c)) != expected) false
-        else prefs(c).edit().remove(REQUEST).remove(RECEIPT).commit()
+        else prefs(c).edit().remove(REQUEST).remove(RECEIPT).remove(READ_REQUEST).commit()
     }
 
-    fun controlRequest(c: Context): NexusCoreApproval.Request? {
-        val values = simpleState(c)
-        val r = request(values) ?: return null
-        return r.takeIf { recheck(c, values, StandaloneRuntime.automationGeneration(), it) }
+    /** The existing authenticated Binder read is the only evidence that Control
+     * implements the request half of the exchange. This never approves anything. */
+    fun controlRequest(c: Context, caller: ControlPrincipal): NexusCoreApproval.Request? {
+        if (caller != NexusControlGrants.OWNER) return null
+        val expected = request(simpleState(c)) ?: return null
+        var opened: NexusCoreApproval.Request? = null
+        StandaloneRuntime.finishAutomationControl(expected.generation) {
+            synchronized(lock) {
+                val values = simpleState(c)
+                if (request(values) != expected || !recheck(c, values, expected.generation, expected)) return@synchronized
+                if (runCatching { readRequest(values) }.getOrNull() != expected) {
+                    // This is a display witness, never an input to receipt or selection admission.
+                    prefs(c).edit().putString(READ_REQUEST, expected.encode().toString()).apply()
+                }
+                opened = expected
+            }
+        }
+        return opened
     }
 
     /** Called only by the authenticated Control Binder method. The receipt is
@@ -251,7 +273,7 @@ internal object NexusCoreAnalysisSelection {
                     val epoch = if (values[SELECTED] == stored) expected.authority else Math.addExact(expected.authority, 1)
                     val chosen = Ref(grant.pin.identity, epoch)
                     swap() // already native-verified exact bytes; no provider I/O under the fence
-                    val edit = prefs(c).edit().remove(REQUEST).remove(RECEIPT)
+                    val edit = prefs(c).edit().remove(REQUEST).remove(RECEIPT).remove(READ_REQUEST)
                     if (values[SELECTED] != stored) edit.putString(SELECTED, stored).putLong(AUTHORITY, epoch)
                     check(edit.commit()) { "Could not save your Core Analysis selection." }
                     selection = chosen
@@ -309,7 +331,7 @@ internal object NexusCoreAnalysisSelection {
             synchronized(lock) {
                 val values = simpleState(c)
                 if (authority(values) != expected.authority || !values.containsKey(SELECTED)) return@synchronized
-                check(prefs(c).edit().remove(SELECTED).remove(REQUEST).remove(RECEIPT)
+                check(prefs(c).edit().remove(SELECTED).remove(REQUEST).remove(RECEIPT).remove(READ_REQUEST)
                     .putLong(AUTHORITY,Math.addExact(expected.authority,1)).commit())
                 changed = true
             }

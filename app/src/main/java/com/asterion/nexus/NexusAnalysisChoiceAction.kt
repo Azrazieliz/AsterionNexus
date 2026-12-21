@@ -45,7 +45,7 @@ internal fun NexusAnalysisChoiceAction() {
     }
     DisposableEffect(context) { onDispose { active?.cancel() } }
 
-    fun action(failure: String, operation: (CancellationSignal) -> String) {
+    fun action(failure: String, operation: (CancellationSignal) -> String?) {
         if (busy) return
         val signal = CancellationSignal()
         active = signal
@@ -91,16 +91,24 @@ internal fun NexusAnalysisChoiceAction() {
             NexusCoreAnalysisSelection.State.Unselected -> Text("No approved owner Analysis file is selected.")
         }
         if (request == null) {
-            if (!screen.enrolled) Text("The authorized Asterion Control app is required to approve a new exact Analysis edition. A selected file cannot approve itself.")
-            TextButton(enabled = screen.enrolled && !busy && screen.choice.authority >= 0, onClick = {
+            if (!screen.controlPeerPresent) {
+                Text("The authorized Asterion Control app is required to approve a new Analysis edition.")
+            } else if (!screen.canRequestReview) {
+                Text("Core couldn’t start a review right now. Reopen Core to try again.")
+            }
+            TextButton(enabled = screen.canRequestReview && !busy && screen.choice.authority >= 0, onClick = {
                 action("Could not request an independent review. Reopen Core and try again.") {
                     check(NexusCoreAnalysisSelection.requestControlApproval(context, screen.choice))
-                    "Review requested. Approve the exact Analysis grant in Asterion Control."
+                    null // Show only the current request status, not a lingering success message.
                 }
             }) { Text(if (screen.choice.canWithdraw) "Request a different Analysis edition" else "Request Analysis approval") }
         } else {
             if (receipt == null) {
-                Text("Waiting for Asterion Control to approve the exact signed Analysis grant.")
+                when {
+                    !screen.controlPeerPresent -> Text("This request is pending, but the authorized Asterion Control app is not available.")
+                    screen.openedInControl -> Text("Asterion Control opened this request. Independent approval is still pending.")
+                    else -> Text("Asterion Control hasn’t opened this request yet. Open Analysis review in Control. If it isn’t listed, use a Control release that supports Analysis review.")
+                }
             } else {
                 Text("Independent approval received · grant " + receipt.grantSha.take(16))
                 TextButton(enabled = !busy && picking == null, onClick = {

@@ -12,3 +12,12 @@ A Control release supporting this exchange uses the already installed certificat
 3. Nexus accepts only the currently pending challenge and retains at most one exact response. The peer cannot pick files, run native Analysis, read originals, change or remove the current selection, or enable WD ViT. The owner picks the two separate documents and confirms **Verify and use Analysis** in Nexus. The recipient checks exact signed grant and reviewer key, native package digest/edition/pure export, current run and choice, and consumes approval only when saving the local choice. Changing the run or selection, cancelling, a reboot, or expiration invalidates the challenge.
 
 Both calls are limited to the exact already authenticated Control app identity; client support and real independent approval must be present for product use. Missing approval does not mean the user's Analysis artifact is absent from TeraBox. There is no self-enrollment, automatic grant, developer fixture selection, generic model reclassification, or enrollment by matching filenames.
+
+Nexus checks the identity of the installed Control app before saving a review
+request. This check is not proof that the app supports the exchange. Nexus
+shows that Control opened a specific request only after the authenticated peer
+uses the request call while that challenge is still current. Opening it does
+not count as independent approval. An unread request can also mean Control was
+not opened; it is not a diagnosis of the installed version. An exact cache
+restore of an existing approved edition uses neither call and does not change
+the saved pass.
