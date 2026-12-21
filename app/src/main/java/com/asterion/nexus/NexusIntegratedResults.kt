@@ -56,7 +56,9 @@ internal object NexusIntegratedResults {
      * later object fails and the observer falls back to retaining the raw
      * result. Never take the producer or numerical allowance from its JSON. */
     class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null,
-                   val reviewedStudy:NexusMeasuredProduction.Route?=null){
+                   val reviewedStudy:NexusMeasuredProduction.Route?=null,
+                   val signedIdentification:NexusSignedIdentification.Task?=null,
+                   val checkSignedIdentification:()->Unit={}){
         // Assigned before Knowledge publication; not a claim that either publication succeeded.
         val outputId:String=UUID.randomUUID().toString()
         var knowledgeBytes=0L
@@ -289,8 +291,15 @@ internal object NexusIntegratedResults {
                     .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
             if(pin.profile=="E09")receipt.put("resultSha256",p.digest(raw))
+            delivery.signedIdentification?.let{task->
+                require(pin.profile=="E08"&&primary!=null&&primary.sha==task.original.sha&&
+                    pin.sha==task.receiverSha&&delivery.project.orEmpty()==task.project)
+                task.checkTime()
+                receipt.put("signedIdentification",task.receipt())
+            }
             val bytes=p.utf8(receipt.toString());require(bytes.size<=8*1024*1024)
             signal.throwIfCanceled()
+            if(delivery.signedIdentification!=null)delivery.checkSignedIdentification()
             publish(c,directory,id,bytes)
         }finally{if(directory.exists()&&!File(directory,"receipt.json").exists())directory.deleteRecursively()}
     }
@@ -393,6 +402,11 @@ internal object NexusIntegratedResults {
         val item=receiptRows(File(root(c),delivery.outputId)).single()
         require(item.id==delivery.outputId&&item.profile=="E08"&&item.mime=="application/json"&&item.file=="output-0.json"&&
             item.namespace==pin.namespace&&item.revision==pin.revision&&item.producer==pin.sha&&item.project.orEmpty()==delivery.project.orEmpty())
+        delivery.signedIdentification?.let{task->
+            val receipt=File(File(root(c),delivery.outputId),"receipt.json")
+            require(receipt.isFile&&receipt.length() in 1..8L*1024*1024)
+            require(p.same(JSONObject(receipt.readText()).getJSONObject("signedIdentification"),task.receipt()))
+        }
         val pages=observations(c,item,signal)
         val primary=checkNotNull(pages.identification)
         val source=NexusIdentificationRetained.source(primary,pages.verified(primary.page,signal).records.getJSONObject(0))
@@ -797,6 +811,21 @@ internal object NexusIntegratedResults {
             p.sha.matches(record.getString("plan"))&&record.getLong("maximumTextBytes")<=grant(c,pin))
         val count=record.getJSONArray("sections").length()
         return retainOrderedStream(c,pin,source,"Document · $count sections",record,signal,"txt","text/plain")
+    }
+    internal fun savedSignedWriting(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,
+                                    signal:CancellationSignal):Saved{
+        require(pin.profile=="E07"&&record.getJSONObject("signedTask").get("schema")=="nexus.retained-signed-task/1")
+        val plan=record.getString("plan")
+        val sha=record.getString("literalSha256")
+        require(p.sha.matches(plan)&&p.sha.matches(sha))
+        val id=UUID.nameUUIDFromBytes(p.utf8("E07/"+pin.sha+"/"+plan)).toString()
+        val stub=Saved(id,"E07","","text/plain","output-0.txt",1,sha,0L)
+        val (item,file)=resolve(c,uri(c,stub))
+        require(item.sha==sha&&item.project.orEmpty()==record.getString("project")&&item.namespace==pin.namespace&&
+            item.revision==pin.revision&&item.producer==pin.sha)
+        NexusAnimationWriting.index(record,item)
+        verify(file,item,signal)
+        return item
     }
     /** Reopen a visible ordered document from its existing signed assembly,
      * without loading the native producer or relying on per-section scratch. */

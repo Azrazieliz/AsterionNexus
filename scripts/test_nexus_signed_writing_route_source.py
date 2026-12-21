@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Mounted E07 uses approved task instructions and keeps the saved locator exact."""
+from pathlib import Path
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1] / 'app/src/main/java/com/asterion/nexus'
+
+
+def verify(activity, view, task, sequence, results):
+    assert 'if(ordinary)NexusSignedWritingView(' in activity and '}else ComposeDocument(pin,project)' in activity
+    assert 'if(ordinary&&(intent.hasExtra(NexusMeasuredProduction.EXTRA)' in activity
+    assert 'OutlinedTextField(' not in view
+    assert 'NexusSignedWritingTask.run(app,pin,project,exact,signal)' in view
+    assert 'NexusSignedCarrierStage.stage(app,uri,pin,NexusSignedWritingContract.profiles,signal)' in view
+    assert 'NexusSignedWritingTask.Source.Picked(original)' in view and 'pending.getAndSet(null)?.close()' in view
+    assert '.put("method","nexusSignedTask")' in task and '.put("expected",pin.revision)' in task
+    assert 'staged.requireCurrent(c)' in task and 'files.requireStudySelection(c,exact)' in task
+    assert 'NexusControlAssetWork.general(c,"E07")==pin' in task
+    native = sequence.split('private fun runInternal(',1)[1]
+    assert 'val plan=Plan(task.opening,task.continuations,null,"")' in sequence
+    assert 'signed.accepted.requireSources(sources)' in native
+    beginning = native.index('signed?.readback?.invoke(native)')
+    execute = native.index('val observed=JSONObject(native.request(wire))')
+    final = native.index('signed?.readback?.invoke(null)')
+    publish = native.index('NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)')
+    assert beginning < execute < final < publish
+    assert native.count('if(provenance!=null)put("signedTask",provenance)') == 3
+    assert 'NexusIntegratedResults.savedSignedWriting(c,pin,result,signal)' in native
+    assert 'NexusIntegratedResults.uri(app,completed.saved)' in view
+    saved = results.split('internal fun savedSignedWriting(',1)[1].split('fun reopenWritingCapture(',1)[0]
+    assert 'val (item,file)=resolve(c,uri(c,stub))' in saved and 'verify(file,item,signal)' in saved
+
+
+class SignedWritingRoute(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = [(SOURCE / name).read_text() for name in (
+            'NexusWritingSequenceActivity.kt','NexusSignedWritingView.kt','NexusSignedWritingTask.kt',
+            'NexusWritingSequence.kt','NexusIntegratedResults.kt')]
+
+    def test_exact_native_and_retained_route(self):
+        verify(*self.source)
+
+    def test_manual_bypass_or_dropped_current_recheck_do_not_pass(self):
+        for index,before,after in [(0,'if(ordinary)NexusSignedWritingView(','if(false)NexusSignedWritingView('),
+                                   (3,'signed?.readback?.invoke(native)','Unit')]:
+            copies=self.source[:]
+            self.assertIn(before,copies[index])
+            copies[index]=copies[index].replace(before,after,1)
+            with self.assertRaises((ValueError, AssertionError)):
+                verify(*copies)
+
+
+if __name__ == '__main__':
+    unittest.main()

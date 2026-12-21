@@ -59,15 +59,20 @@ internal object NexusIdentificationEvidence {
     data class SavedObservation(val output:NexusIntegratedResults.Saved,val message:String)
 
     fun observe(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,brief:String,
-                permit:String?,signal:CancellationSignal):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
+                permit:String?,signal:CancellationSignal,signed:NexusSignedIdentification.Task?=null,
+                checkSigned:()->Unit={}):SavedObservation=NexusPhoneBudget.exclusive(c,signal){
+        if(signed!=null)require(permit==null&&signed.receiverSha==pin.sha&&signed.project==project&&signed.brief==brief)
         val route=NexusMeasuredProduction.current(c,pin,permit)
-        val pins=store.productionKnowledge(c,pin)
+        val pins=if(signed==null)store.productionKnowledge(c,pin)else null
         val rules=if(pins!=null&&pins.length()>0)NexusJointActivation.production(c,pin,pins,signal) else JSONArray()
         fun current(){
             NexusPhoneBudget.ready(c,signal)
             route?.check(c)
-            require(p.same(pins?:JSONObject(),store.productionKnowledge(c,pin)?:JSONObject())){
+            if(signed==null)require(p.same(pins?:JSONObject(),store.productionKnowledge(c,pin)?:JSONObject())){
                 "Character references changed. Reopen Identification."
+            }else{
+                signed.checkTime()
+                checkSigned()
             }
         }
         current()
@@ -81,6 +86,10 @@ internal object NexusIdentificationEvidence {
             require(brief.isNotBlank()&&p.utf8(brief).size<=contract.getLong("maximumBrief")){"Shorten the observation brief."}
             val max=contract.getLong("maximumBytes")
             capture(c,uri,c.cacheDir.canonicalFile,max,signal){file,row->
+                if(signed!=null)require(row.get("sha256")==signed.original.sha&&
+                    row.getLong("size")==signed.original.bytes&&row.get("mime")==signed.original.mime){
+                    "The complete image differs from the signed Identification task."
+                }
                 // Keep the measured route's opaque-image admission without reopening
                 // the provider or substituting the review projection for native input.
                 if(route!=null)NexusProductionComparison.localizationTensor(
@@ -103,7 +112,7 @@ internal object NexusIdentificationEvidence {
                 }
                 route?.mark(result)
                 current()
-                val delivery=NexusIntegratedResults.Delivery(pin,project)
+                val delivery=NexusIntegratedResults.Delivery(pin,project,signedIdentification=signed,checkSignedIdentification=::current)
                 NexusIntegratedResults.retain(c,pin,native,result.toString(),signal,delivery)
                 val saved=NexusIntegratedResults.savedIdentification(c,pin,delivery,original,signal)
                 val support=result.getJSONArray("appearanceSupport").length()

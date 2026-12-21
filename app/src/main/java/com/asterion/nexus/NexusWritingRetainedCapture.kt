@@ -11,7 +11,7 @@ internal object NexusWritingRetainedCapture {
     private val p=NexusCorpusProtocol
     const val ASSEMBLY="nexus.writing-assembly/1"
     private val scope=setOf("schema","plan","project","executable","revision","maximumTextBytes","knowledge",
-        "qualityAccepted","canonicalWrite","measuredProduction","parentResult")
+        "qualityAccepted","canonicalWrite","measuredProduction","parentResult","signedTask")
 
     fun basis(record:JSONObject)=p.digest(p.copy(record).apply{remove("literalSha256")})
 

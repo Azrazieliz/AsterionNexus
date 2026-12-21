@@ -38,7 +38,7 @@ internal object NexusSavedOriginal {
         }
     }
     data class Reservation(val scope:String?,val category:String,val destination:String?=null,val folder:Long?=null,
-                           val sharedVideoLocation:Long?=null)
+                           val sharedVideoLocation:Long?=null,val browserScope:String?=null)
     val unavailable=Evidence(State.UNAVAILABLE)
     fun localReceipt(context:Context,item:NexusRegistry.Item):Uri=NexusLibraryProvider.uriForLocalReceipt(context,item)
 
@@ -49,14 +49,17 @@ internal object NexusSavedOriginal {
                    bytes:Long?,reservation:Reservation,preferLocal:Boolean=true,
                    outbox:(()->NduCloudQueue)?=null):Evidence{
         if(item==null||item.sha256!=sha||item.length<=0||bytes!=null&&item.length!=bytes)
-            return Evidence(State.UNAVAILABLE,binding=reservation.scope?.let{binding(context,it)})
-        var exactBrowser:String?=null
+            return Evidence(State.UNAVAILABLE,binding=reservation.scope?.let{binding(context,it)}
+                ?.takeIf{reservation.browserScope==null||it.browser==reservation.browserScope})
+        var exactBrowser=reservation.browserScope
         if(reservation.sharedVideoLocation!=null){
             val route=registry.galleryRouteForLocation(item.locationId)
             if(item.locationId!=reservation.sharedVideoLocation||route==null||route.accountScope!=reservation.scope||
                 route.category!=reservation.category||route.destination!=reservation.destination||
                 route.folderObject==null||route.folderObject!=reservation.folder)return unavailable
-            exactBrowser=registry.adaptiveGalleryBrowser(route.originKey)
+            val adaptiveBrowser=registry.adaptiveGalleryBrowser(route.originKey)
+            if(exactBrowser!=null&&adaptiveBrowser!=null&&exactBrowser!=adaptiveBrowser)return unavailable
+            exactBrowser=adaptiveBrowser?:exactBrowser
         }
         // A valid local receipt does not depend on a working network, an
         // automatic-saving setting, or a temporarily unreadable outbox.

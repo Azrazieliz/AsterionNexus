@@ -270,10 +270,12 @@ object VideoEngine {
                     if(!db.ownsClaim(next.id,next.lease))continue
                     VideoTransferJournal.record(context,next.id,"preparing")
                     val target=retainingLease(db,next,attempt){VideoPublication.prepare(context,db,next)}
-                    val original=retainingLease(db,next,attempt){VideoPublication.retained(context,target,next)} ?:
-                        downloadOne(context,db,next,target,attempt,nativeOnly=nativeOnly) { percent ->
+                    val original=retainingLease(db,next,attempt){VideoPublication.retained(context,target,next)} ?: run{
+                        retainingLease(db,next,attempt){VideoPublication.requireFetchTarget(context,db,next,target)}
+                        downloadOne(context,db,next,target,attempt,nativeOnly=nativeOnly){percent->
                             onStatus("${next.title}: $percent%")
                         }
+                    }
                     if(attempt.stopped||!VideoPublication.commit(context,db,next,target,original))
                         throw java.util.concurrent.CancellationException(
                             "Transfer cancelled or superseded before publication")
@@ -307,7 +309,8 @@ object VideoEngine {
                             "native_deferred","Primary extractor required")
                         onStatus("Selected original returned to primary extractor")
                     }else if(t is VideoPublication.NeedsDestination){
-                        db.failClaim(next,"Sign in · "+(t.message?:"Connect the saved TeraBox destination"))?:continue
+                        val reason=(if(t.reconnect)"Sign in · " else "")+(t.message?:"Check the saved TeraBox destination")
+                        if(!db.holdDestination(next,reason))continue
                         VideoTransferJournal.record(context,next.id,"held","Upload destination required")
                         onStatus("Upload destination required: "+next.title)
                     }else if(t is FullVersionUnavailable) {

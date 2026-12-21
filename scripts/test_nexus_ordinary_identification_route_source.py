@@ -17,14 +17,31 @@ assert "NexusExecutableResultsActivity.intent(activity,profile,project)" in ordi
 assert "if (!expertOpen) return" in ordinary
 
 assert "NexusIdentificationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),permit!=null)" in form
-assert "NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE->SignedInputsUnavailable(project)" in form
+assert "NexusIdentificationEntry.SIGNED_TASK->SignedTask(pin,project)" in form
 assert "NexusIdentificationEntry.ADVANCED->Evidence(pin,project,null)" in form
 assert "NexusIdentificationEntry.REVIEWED->Evidence(pin,project,permit)" in form
-start = form.index("private fun SignedInputsUnavailable")
+start = form.index("private fun SignedTask")
 end = form.index("private fun Evidence",start)
 ordinary_form = form[start:end]
 assert "NexusExecutableResultsActivity.intent" in ordinary_form
-for manual in ("rememberLauncherForActivityResult", "OutlinedTextField", "NexusIdentificationEvidence.observe"):
+assert 'verify(directTarget,simpleTask=true)' in ordinary
+assert 'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)' in ordinary_form
+assert 'NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)' in ordinary_form
+assert 'NexusResultReference.reopen(applicationContext,"E08",token)' in ordinary_form
+assert 'arrayOf(NexusAsterionPackage.MIME,"application/octet-stream")' in ordinary_form
+for manual in ("OutlinedTextField", "NexusIdentificationEvidence.observe"):
     assert manual not in ordinary_form and manual in form[end:]
 assert "putExtra(NexusMeasuredProduction.EXTRA,route.certificate)" in surface
+signed = (source / "NexusSignedIdentification.kt").read_text()
+assert '.put("method","nexusSignedTask")' in signed
+assert 'require(current==selected.task)' in signed
+assert 'p.hex(digest.digest())==original.sha' in signed
+assert 'put("method","nativeResourceRead")' in signed
+assert 'knowledgeRun' not in signed and 'mode","signed-task' not in signed
+production = (source / "NexusIdentificationEvidence.kt").read_text()
+assert 'if(signed==null)store.productionKnowledge(c,pin)else null' in production
+assert production.index('row.get("sha256")==signed.original.sha') < production.index('.put("method","nativeImport")')
+retention = (source / "NexusIntegratedResults.kt").read_text()
+assert 'receipt.put("signedIdentification",task.receipt())' in retention
+assert 'getJSONObject("signedIdentification"),task.receipt()' in retention
 print("Ordinary E08 cannot enter the advanced prompt or invent a signed task")

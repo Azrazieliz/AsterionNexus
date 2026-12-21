@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "071395d879e6987fdb137bf76134a17a5adb683b"
-FILES_TREE = "b2125d746bc5a99f7eca62a5e4a123eee7a6ce97"
+FILES_COMMIT = "447dcdec32684626e5184929ea1e8e81a6b3acf7"
+FILES_TREE = "0cb0173c9898f616151d2a52d89d233f65bff969"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -166,10 +166,9 @@ RESOLVER_NATIVE = {b"lower0": b"([B[B[BJ[B[B[BJ[B[B[BLjava/io/OutputStream;)[B"}
 RESOLVER_VERIFY = {b"verifyPairedStored": PAIR_INPUTS + b"[B[B[B[B)[B"}
 RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
-# This pin descends directly from the reviewed Creator implementation. Its only
-# code changes are cloud-original binding in NexusAcquisition/NexusCorpusClient;
+# The verified pin includes exact cloud-original binding and signed task dispatch.
 # Creator Java/JNI, projection and mapped export checks remain mandatory.
-CREATOR_PAIR = ("071395d879e6987fdb137bf76134a17a5adb683b", "b2125d746bc5a99f7eca62a5e4a123eee7a6ce97")
+CREATOR_PAIR = ("447dcdec32684626e5184929ea1e8e81a6b3acf7", "0cb0173c9898f616151d2a52d89d233f65bff969")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",

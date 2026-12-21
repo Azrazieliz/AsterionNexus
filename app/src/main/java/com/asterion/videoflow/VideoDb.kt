@@ -13,7 +13,7 @@ import com.azrael.pixivdumpsync.CreatorTransferGrant
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 10) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 11) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
@@ -57,6 +57,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX video_queue ON videos(state, updated)")
         VideoPublication.install(db)
+        VideoPublication.installBrowserPin(db)
         CreatorTransferGrant.install(db)
         CreatorTransferGrant.installRoutes(db)
         VideoEpisodeIndex.install(db)
@@ -94,6 +95,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(oldVersion<8)CreatorTransferGrant.install(db)
         if(oldVersion<9)CreatorTransferGrant.installRoutes(db)
         if(oldVersion<10)VideoEpisodeIndex.install(db)
+        if(oldVersion<11)VideoPublication.installBrowserPin(db)
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
@@ -568,8 +570,18 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     internal fun markPublished(uri:String,scope:String)=
         VideoPublication.repair(appContext,this,uri,scope)
 
-    internal fun publicationAllowed(job:com.azrael.pixivdumpsync.NduCloudQueue.Job):Boolean=
-        VideoPublication.allowed(this,job)
+    internal fun publicationAllowed(job:com.azrael.pixivdumpsync.NduCloudQueue.Job,browser:String):Boolean=
+        VideoPublication.allowed(this,job,browser)
+
+    /** Local destination backpressure. Do not spend a publisher retry when
+     * the worker has not been allowed to request any original bytes. */
+    internal fun holdDestination(item:Video,reason:String):Boolean{
+        val row=ContentValues().apply{
+            put("state","error");put("error",reason);put("updated",System.currentTimeMillis())
+        }
+        return writableDatabase.update("videos",row,"id=? AND url=? AND lease=? AND state='running'",
+            arrayOf(item.id.toString(),item.url,item.lease.toString()))==1
+    }
 
     fun hasPublishedNexusOriginal(context:Context,url:String):Boolean =
         context.packageName==appContext.packageName&&WebDiscovery.normalize(url)?.let{

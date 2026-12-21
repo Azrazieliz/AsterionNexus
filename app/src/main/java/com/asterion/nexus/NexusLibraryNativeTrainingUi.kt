@@ -44,6 +44,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     var epoch by remember(host,account){mutableIntStateOf(0)}
     var problem by remember(host,account){mutableStateOf("")}
     var reviews by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.Review>?>(null)}
+    var saved by remember(host,account){mutableStateOf<List<NexusLibraryNativeTraining.SavedRun>>(emptyList())}
     var preparation by remember(host,account){mutableStateOf<NexusLibraryNativeTraining.Preparation?>(null)}
     var preparing by remember(host,account){mutableStateOf<Job?>(null)}
     var preparedNote by remember(host,account){mutableStateOf("")}
@@ -61,7 +62,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
     DisposableEffect(host,account,lifecycle){
         val watch=LifecycleEventObserver{_,event->
             when(event){
-                Lifecycle.Event.ON_STOP->{pending?.cancel();preparing?.cancel();preparation=null;picked=null;reviews=null}
+                Lifecycle.Event.ON_STOP->{pending?.cancel();preparing?.cancel();preparation=null;picked=null;reviews=null;saved=emptyList()}
                 Lifecycle.Event.ON_RESUME->epoch++
                 else->Unit
             }
@@ -80,13 +81,16 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
         try{
             problem=""
             preparation=null
+            saved=emptyList()
             val ready=runInterruptible(Dispatchers.IO){NexusLibraryNativeTraining.available(host.applicationContext,account,read)}
             if(active()){
                 reviews=ready.choices
+                saved=ready.saved
                 preparation=ready.preparation
                 problem=when(ready.missing){
                     NexusLibraryNativeTraining.Missing.ACCOUNT->"The exact saved TeraBox account is unavailable. Reopen that account in Library; another account cannot be used."
                     NexusLibraryNativeTraining.Missing.CATALOGUE->"No verified, completed catalogue for this TeraBox connection is available. The saved source inventory must finish or be recovered first."
+                    NexusLibraryNativeTraining.Missing.RETAINED_REVIEW->"The saved training is still here. Review what’s missing before continuing."
                     NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"No paused or interrupted training request was verified for this account and catalogue. Starting a new run requires a live owner grant for the exact originals and separate evaluation populations. Library browsing permission is not a training grant."
                     null->""
                 }
@@ -136,6 +140,26 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
             }finally{if(pending===signal)pending=null}
         }
     }
+    fun openSaved(entry:NexusLibraryNativeTraining.SavedRun){
+        if(!active()||pending!=null||preparing!=null||saved.none{it===entry})return
+        val signal=CancellationSignal()
+        pending=signal
+        scope.launch{
+            try{
+                val id=withContext(Dispatchers.IO){
+                    NexusLibraryNativeTraining.requireSavedCurrent(host.applicationContext,entry,signal)
+                }
+                if(active()&&pending===signal&&saved.any{it===entry}){
+                    host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
+                        .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
+                    close()
+                }
+            }catch(e:CancellationException){throw e}
+            catch(_:OperationCanceledException){/* The exact progress view was dismissed. */}
+            catch(_:Exception){if(active()&&pending===signal)problem="Couldn’t open this exact run. Check Train again."}
+            finally{if(pending===signal)pending=null}
+        }
+    }
     val confirmation=picked
     AlertDialog(
         onDismissRequest={if(pending==null){if(confirmation!=null)picked=null else close()}},
@@ -158,12 +182,26 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
                 val entries=reviews
                 when {
                     entries==null -> Text("Checking saved training…")
-                    entries.isEmpty() && problem.isEmpty() -> Text("No existing authorized training run matches this Cloud Library catalogue.")
-                    entries.isNotEmpty() -> LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    entries.isEmpty() && saved.isEmpty() && problem.isEmpty() -> Text("No existing authorized training run matches this Cloud Library catalogue.")
+                    (entries.isNotEmpty()||saved.isNotEmpty()) -> LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){
                         items(entries,key={it.job.id}){entry->
                             OutlinedButton(onClick={if(active()&&pending==null)picked=entry},
                                 modifier=Modifier.fillMaxWidth()){
                                 Text(entry.job.name+" · "+entry.originals+" verified originals"+if(entry.retained)" · saved catalogue" else "")
+                            }
+                        }
+                        items(saved,key={it.job.id}){entry->
+                            Column{
+                                Text(entry.job.name+" · "+when(entry.blocker){
+                                    NexusLibraryNativeTraining.Blocker.ORIGINAL_CONNECTION->"The original TeraBox connection needs review."
+                                    NexusLibraryNativeTraining.Blocker.TEACHING_APPROVAL->"The saved teaching approval needs review."
+                                    NexusLibraryNativeTraining.Blocker.ORIGINAL_CATALOGUE->"The approved catalogue can’t be reopened."
+                                    NexusLibraryNativeTraining.Blocker.INDEPENDENT_REVIEW->"The separate evaluation sources need review."
+                                    NexusLibraryNativeTraining.Blocker.DOCUMENT_ACCESS->"The saved training documents or review need attention."
+                                })
+                                TextButton(enabled=pending==null&&preparing==null,onClick={openSaved(entry)}){
+                                    Text("Open saved progress")
+                                }
                             }
                         }
                     }
@@ -172,7 +210,7 @@ internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClo
         },
         confirmButton={
             if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text(if(confirmation.job.start)"Retry approved start" else "Continue training")}
-            else if(problem.isNotBlank())TextButton(enabled=preparing==null,onClick={epoch++;reviews=null}){Text("Check again")}
+            else if(problem.isNotBlank())TextButton(enabled=preparing==null,onClick={epoch++;reviews=null;saved=emptyList()}){Text("Check again")}
         },
         dismissButton={TextButton(enabled=pending==null,onClick={if(confirmation==null)close() else picked=null}){Text("Cancel")}}
     )

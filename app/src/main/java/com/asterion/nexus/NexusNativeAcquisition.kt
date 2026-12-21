@@ -128,13 +128,19 @@ internal object NexusNativeAcquisition {
             NexusNativePreparation.requireLiveConnection(c,record,true,catalogue.id,catalogue.capture)
         }
         val count=NexusLibraryNativeTraining.populationCount(construction,catalogue.id)
+        requireLibraryEvaluation(c,g,catalogue.id,signal)
+        signal.throwIfCanceled()
+        return count
+    }
+
+    /** Verify independently retained metadata; never open evaluator
+     * originals or add evaluation to the construction population. */
+    fun requireLibraryEvaluation(c:Context,g:Grant,construction:String,signal:CancellationSignal){
         require(g.evaluationBindings.keys().asSequence().toSet()==setOf("development","sealed")){
             "Independent development and sealed sources are required"
         }
         fun evaluator(role:String)=frontiers(c,g.evaluationBindings.getJSONObject(role)){_,_,_->signal.throwIfCanceled()}
-        NexusLibraryNativeTraining.requireIndependentInventories(catalogue.id,evaluator("development"),evaluator("sealed"))
-        signal.throwIfCanceled()
-        return count
+        NexusLibraryNativeTraining.requireIndependentInventories(construction,evaluator("development"),evaluator("sealed"))
     }
 
     private fun frontiers(c:Context,bindings:JSONObject,

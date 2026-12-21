@@ -8,8 +8,8 @@ public class NexusIdentificationEntryTest {
         assertTrue(NexusIdentificationEntry.requiresSignedInput("E08"));
         assertFalse(NexusIdentificationEntry.requiresSignedInput("E07"));
         assertFalse(NexusIdentificationEntry.requiresSignedInput("E09"));
-        assertSame(NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE,NexusIdentificationEntry.from(true,false));
-        assertSame(NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE,NexusIdentificationEntry.from(true,true));
+        assertSame(NexusIdentificationEntry.SIGNED_TASK,NexusIdentificationEntry.from(true,false));
+        assertSame(NexusIdentificationEntry.SIGNED_TASK,NexusIdentificationEntry.from(true,true));
     }
 
     @Test public void explicitAdvancedAndReviewedEvidenceRemainSeparate(){

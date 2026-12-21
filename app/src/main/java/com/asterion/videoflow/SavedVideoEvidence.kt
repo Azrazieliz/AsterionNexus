@@ -13,7 +13,7 @@ internal enum class SavedVideoEvidence {
 
     companion object {
         private data class Owner(val request:String?,val scope:String?,val location:Long,
-                                 val name:String?,val destination:String?,val folder:Long)
+                                 val name:String?,val destination:String?,val folder:Long,val browser:String?)
 
         fun inspect(app:Context,db:VideoDb,id:Long,url:String,lease:Long,saved:String?):SavedVideoEvidence=
             valueOf(selection(app,db,id,url,lease,saved).state.name)
@@ -37,11 +37,11 @@ internal enum class SavedVideoEvidence {
             val sha=uri.lastPathSegment?:return unavailable
             if(uri!=NexusLibraryProvider.uriFor(app,sha))return unavailable
             val owner=db.readableDatabase.rawQuery("""SELECT publication_request,publication_scope,publication_location,
-                    publication_name,publication_destination,publication_folder_id FROM videos
+                    publication_name,publication_destination,publication_folder_id,publication_browser FROM videos
                     WHERE id=? AND url=? AND lease=? AND state='done' AND saved_uri=?""",
                 arrayOf(id.toString(),url,lease.toString(),uri.toString())).use{c->
                 if(!c.moveToFirst())return unavailable
-                Owner(c.getString(0),c.getString(1),c.getLong(2),c.getString(3),c.getString(4),c.getLong(5))
+                Owner(c.getString(0),c.getString(1),c.getLong(2),c.getString(3),c.getString(4),c.getLong(5),c.getString(6))
             }
             val registry=NexusRegistry(app)
             val destination=owner.destination?.takeIf{it.isNotBlank()}
@@ -62,7 +62,7 @@ internal enum class SavedVideoEvidence {
             // there is one. Not today's account, arbitrary retained same-SHA
             // eviction, or the latest of two matching published objects.
             return NexusSavedOriginal.registered(app,registry,item,sha,null,
-                NexusSavedOriginal.Reservation(scope,"videos",destination,folder),preferLocal)
+                NexusSavedOriginal.Reservation(scope,"videos",destination,folder,browserScope=owner.browser),preferLocal)
         }
     }
 }

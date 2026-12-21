@@ -42,12 +42,22 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}.getOrNull()
         if(pin==null||pin.profile!="E07"||pin.kind!="integrated"){finish();return}
-        setContent{NexusSkin{ComposeDocument(pin,intent.getStringExtra("project").orEmpty())}}
+        val project=intent.getStringExtra("project").orEmpty()
+        val ordinary=intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+        if(ordinary&&(intent.hasExtra(NexusMeasuredProduction.EXTRA)||intent.hasExtra(PRIOR)||intent.hasExtra(NexusControlAssetWork.EXTRA))){
+            finish();return
+        }
+        setContent{NexusSkin{
+            if(ordinary)NexusSignedWritingView(this@NexusWritingSequenceActivity,pin,project){
+                startActivity(Intent(this@NexusWritingSequenceActivity,NexusWritingSequenceActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(this@NexusWritingSequenceActivity,pin)).putExtra("project",project))
+            }else ComposeDocument(pin,project)
+        }}
     }
     @Composable private fun ComposeDocument(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
-        val simpleTask=permit==null&&intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+        val simpleTask=false // Ordinary tasks never enter the editor.
         var details by remember { mutableStateOf(false) }
         val showDetails=!simpleTask||details
         var brief by remember{mutableStateOf("")}

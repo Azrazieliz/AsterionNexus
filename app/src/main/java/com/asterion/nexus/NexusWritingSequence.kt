@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import android.util.AtomicFile
+import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -26,8 +27,8 @@ internal object NexusWritingSequence {
     }
     data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String,val through:Int?=null,
                     val parent:Parent?=null,val earlier:List<Int> = emptyList()){
-        fun body():JSONObject{
-            require(brief.isNotBlank()&&directions.isNotEmpty()&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
+        fun body(allowSingle:Boolean=false):JSONObject{
+            require(brief.isNotBlank()&&(allowSingle||directions.isNotEmpty())&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
             require(if(section==null)correction.isBlank() else section in 1..directions.size+1&&correction.isNotBlank()){
                 "Provide a valid section number and its correction together"
             }
@@ -97,7 +98,8 @@ internal object NexusWritingSequence {
             if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction"),
             if(latest.has("carryThrough"))latest.getInt("carryThrough")else null,
             latest.optJSONObject("parentResult")?.let{Parent.read(it)},
-            latest.optJSONArray("earlierContinuity")?.let{rows->List(rows.length()){rows.get(it) as Int}}?:emptyList()).also{it.body()}
+            latest.optJSONArray("earlierContinuity")?.let{rows->List(rows.length()){rows.get(it) as Int}}?:emptyList())
+            .also{it.body(allowSingle=latest.optJSONObject("signedTask")?.get("schema")=="nexus.retained-signed-task/1")}
     }
     /** Downstream readers must consume the effective literal, not treat
      * an optional continuity revision as merely annotations on old text. */
@@ -200,8 +202,24 @@ internal object NexusWritingSequence {
         }}
     }
 
+    data class SignedResult(val saved:NexusIntegratedResults.Saved,val notice:String)
+    private class SignedRun(val accepted:NexusSignedWritingContract.Accepted,val check:()->Unit,
+                            val readback:(NativePackage?)->Unit,val saved:(NexusIntegratedResults.Saved)->Unit)
+
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
-            permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
+            permit:String?=null,progress:(String)->Unit):String=runInternal(c,pin,project,plan,signal,permit,null,progress)
+
+    internal fun runSigned(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
+        task:NexusSignedWritingContract.Accepted,signal:CancellationSignal,check:()->Unit,
+        readback:(NativePackage?)->Unit,progress:(String)->Unit):SignedResult{
+        var saved:NexusIntegratedResults.Saved?=null
+        val plan=Plan(task.opening,task.continuations,null,"")
+        val notice=runInternal(c,pin,project,plan,signal,null,SignedRun(task,check,readback){saved=it},progress)
+        return SignedResult(checkNotNull(saved){"The exact Writing result could not be reopened."},notice)
+    }
+
+    private fun runInternal(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
+            permit:String?,signed:SignedRun?,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
             require(plan.parent==null&&(plan.earlier.isEmpty()||route.earlierWriting&&NexusWritingContinuity.supports(plan))){
@@ -225,17 +243,30 @@ internal object NexusWritingSequence {
                 for(k in listOf("profile","namespace","revision","sha256","manifestChunk"))put(k,source.getString(k))
             })
         }
+        val provenance=signed?.accepted?.provenance()
+        if(signed!=null){
+            require(route==null&&plan.parent==null&&plan.section==null&&plan.earlier.isEmpty())
+            val sources=List(closure.length()){i->
+                val role=closure.getJSONObject(i)
+                val row=NexusKnowledgeFiles.resolve(c,role.getString("namespace"),role.getString("sha256"))
+                val exact=NexusSignedWritingContract.carrier(row)
+                require(role.keys().asSequence().all{role.get(it)==exact.get(it)})
+                exact.put("role","conditioning")
+            }
+            signed.accepted.requireSources(sources)
+        }
         fun current(){
             signal.throwIfCanceled()
             route?.check(c)
+            signed?.check?.invoke()
             require(p.same(store.productionKnowledge(c,pin)?:JSONObject(),selected?:JSONObject())){
                 "The signed writing dependencies changed. Reopen the workspace."
             }
         }
         val max=minOf(NexusCreatorSpans.STORAGE_LIMIT,
             NexusNativeTaskOptions.positiveInteger(store.retained(c,pin).admission.resources,"output_bytes"))
-        val owner=plan.body().put("schema",SCHEMA).put("project",project).put("executable",pin.sha)
-            .put("revision",pin.revision).put("knowledge",closure)
+        val owner=plan.body(allowSingle=signed!=null).put("schema",SCHEMA).put("project",project).put("executable",pin.sha)
+            .put("revision",pin.revision).put("knowledge",closure).apply{if(provenance!=null)put("signedTask",provenance)}
         val id=p.digest(owner)
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
         fun assemblyFile(digest:String)=AtomicFile(File(base,"$digest.assembly"))
@@ -244,6 +275,10 @@ internal object NexusWritingSequence {
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
+            .apply{if(provenance!=null)put("signedTask",provenance)}
+        fun saved(result:JSONObject){
+            if(signed!=null)signed.saved(NexusIntegratedResults.savedSignedWriting(c,pin,result,signal))
+        }
         route?.mark(receipt)
         plan.parent?.let{receipt.put("parentResult",it.sha)}
         current()
@@ -253,10 +288,11 @@ internal object NexusWritingSequence {
         }
         if(visible!=null){
             current()
+            saved(visible)
             return@exclusive savedMessage(visible)
         }
         val previous=plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
-        remember(base,id,owner)
+        if(signed==null)remember(base,id,owner) else archive(base,id,owner)
         val original=JSONArray()
         val vm=Runtime.getRuntime()
         fun admit(bytes:Long){
@@ -321,6 +357,7 @@ internal object NexusWritingSequence {
             }
         }
         NexusVisualKnowledge.read(c,pin,signal){native->
+            signed?.readback?.invoke(native)
             fun render(mode:String,index:Int,direction:String?,opening:String?,previousText:String?,draft:String?,change:String?=null,
                        earlier:JSONArray?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
@@ -330,7 +367,8 @@ internal object NexusWritingSequence {
                         if(change!=null)put("change",change)
                         if(earlier!=null&&earlier.length()>0)put("earlierContinuity",earlier).put("sectionOrdinal",index+1)
                     }
-                val key=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request))
+                val key=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request)
+                    .apply{if(provenance!=null)put("signedTask",provenance)})
                 val grant=AtomicFile(File(base,"$key.signed"))
                 val existing=NexusPhoneReview.load(grant)
                 if(existing!=null){
@@ -417,6 +455,7 @@ internal object NexusWritingSequence {
                 }
             }
         }
+        signed?.readback?.invoke(null)
         current()
         receipt.put("sections",original)
         val effective=effectiveSections(receipt)
@@ -431,8 +470,10 @@ internal object NexusWritingSequence {
                 p.sha.matches(prior.getString("sha256")))
             current()
             val verified=p.copy(receipt).put("literalSha256",prior.getString("sha256"))
-            if(NexusIntegratedResults.recoverWritingCapture(c,pin,verified,prior.getLong("bytes"),signal))
+            if(NexusIntegratedResults.recoverWritingCapture(c,pin,verified,prior.getLong("bytes"),signal)){
+                saved(verified)
                 return@exclusive message
+            }
         }
         val output=File.createTempFile("document-",null,base)
         try{
@@ -477,6 +518,7 @@ internal object NexusWritingSequence {
             if(prior==null)NexusPhoneReview.save(assembly,JSONObject().put("schema",NexusWritingRetainedCapture.ASSEMBLY)
                 .put("basis",assemblyKey).put("sha256",outputSha).put("bytes",extent))
             NexusIntegratedResults.retainWriting(c,pin,output,receipt,signal)
+            saved(receipt)
             message
         }finally{output.delete()}
     }

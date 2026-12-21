@@ -557,9 +557,15 @@ internal object NexusNativeAcquisitionJobs {
         require(records(c).none{it.getString("family")==j.getString("family")&&it.getString("id")!=id&&
             it.getString("state") in setOf("queued","running","waiting")}){"Pause the other continuation for this exact native job first"}
         requirePermissions(c,j)
-        val old=P.copy(j)
-        j.put("generation",Math.addExact(j.getLong("generation"),1L)).put("state","queued").remove("error")
-        j.put("updated",System.currentTimeMillis());write(c,j);cancelActivation(c,old);schedule(c,j)
+        val next=resumedRow(j,System.currentTimeMillis())
+        write(c,next);cancelActivation(c,j);schedule(c,next)
+    }
+    /** Requeue only its host activation. Retain the exact source binding,
+     * job and numerical receipt even if the current Library has changed. */
+    internal fun resumedRow(previous:JSONObject,now:Long):JSONObject{
+        require(previous.getString("state") in setOf("paused","blocked","waiting"))
+        return P.copy(previous).put("generation",Math.addExact(previous.getLong("generation"),1L))
+            .put("state","queued").put("updated",now).also{it.remove("error")}
     }
     /** Stop scheduling advances immediately. Only an actual native cancel
      * receipt changes the visible state to cancelled. Expired authority can
@@ -704,11 +710,19 @@ internal object NexusNativeAcquisitionJobs {
     }
     data class Opening(val file:File,val grant:NexusNativeAcquisition.Grant,val key:Uri,val dependencies:List<Uri>,
                        val creator:NexusNativeCreator.Selection?)
-    fun opening(c:Context,j:JSONObject,signal:CancellationSignal,requireLive:Boolean=true):Opening{
+    /** Reopen just the pinned plan to locate existing progress even when a
+     * separate key/read lease or reviewer has expired. No activation here. */
+    fun retainedAcquisitionGrant(c:Context,j:JSONObject,signal:CancellationSignal):NexusNativeAcquisition.Grant{
         require(j.optString("kind") in setOf("acquisition","creator")){"Wrong retained native operation"}
-        requirePermissions(c,j)
-        val g=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,Uri.parse(j.getString("grantUri")),signal))
+        val uri=Uri.parse(j.getString("grantUri"))
+        require(NexusRetainedRead.has(c,uri)){"The saved acquisition approval is unavailable"}
+        val g=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,uri,signal))
         require(grantPin(g)==j.getString("grantPin")){"The retained public acquisition grant changed; no new authority was inferred"}
+        return g
+    }
+    fun opening(c:Context,j:JSONObject,signal:CancellationSignal,requireLive:Boolean=true):Opening{
+        requirePermissions(c,j)
+        val g=retainedAcquisitionGrant(c,j,signal)
         if(requireLive)NexusNativeAcquisition.requireLiveGrant(g)
         val rows=j.getJSONArray("dependencies")
         val dependencies=(0 until rows.length()).map{Uri.parse(rows.getString(it))}

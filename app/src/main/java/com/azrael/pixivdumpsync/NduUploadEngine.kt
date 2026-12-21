@@ -208,7 +208,7 @@ object NduUploadEngine {
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
                         attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
-                            "videos"->if(job.editionLocation!=null)edition?.current()==true else videos.publicationAllowed(job)
+                            "videos"->if(job.editionLocation!=null)edition?.current()==true else videos.publicationAllowed(job,account.browserScope)
                             "images"->job.editionLocation==null||edition?.current()==true
                             "comics"->ChapterPublication.allowed(chapters,job)
                             "books"->runCatching{NovelPublication.allowed(novels,job)}.getOrDefault(false)

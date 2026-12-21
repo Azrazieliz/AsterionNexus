@@ -132,4 +132,65 @@ class NexusLibraryNativeTrainingTest {
         assertFalse(NexusLibraryNativeTraining.canPrepare(source,observed.copy(kind="device-tree")))
         assertFalse(NexusLibraryNativeTraining.canPrepare(source.copy(inherited=false),observed))
     }
+
+    private fun trainingObservation()=JSONObject().put("collection",source.id).put("connectionEpoch",source.connectionEpoch)
+        .put("inventoryKey","key").put("reviewedInventoryId","inventory").put("reviewedCatalogue",cap.json())
+
+    @Test fun missingReviewMayShowOnlyTheSamePreviouslyStartedAccountObservation(){
+        val observed=trainingObservation()
+        val native=checkNotNull(NexusLibraryNativeTraining.job(row()))
+        assertTrue(NexusLibraryNativeTraining.sameSavedSource(source,native,listOf("inventory" to observed)))
+        for(invalid in listOf(other to listOf("inventory" to observed),
+            source to listOf("another" to observed),
+            source to emptyList(),
+            source to listOf("inventory" to JSONObject(observed.toString()).apply{remove("reviewedCatalogue")}))){
+            assertFalse(NexusLibraryNativeTraining.sameSavedSource(invalid.first,native,invalid.second))
+        }
+        assertFalse(NexusLibraryNativeTraining.sameSavedSource(source,native.copy(start=true),listOf("inventory" to observed)))
+    }
+
+    @Test fun anInvalidEarlierReviewRetainsTheExactJobAndRejectsLateNavigation(){
+        val paused=row().put("receipt",JSONObject().put("checkpoint",JSONObject().put("step",16)))
+        val exact=review(paused)
+        val blocked=NexusLibraryNativeTraining.SavedRun(source.account,source,exact.job,
+            NexusLibraryNativeTraining.Blocker.INDEPENDENT_REVIEW)
+        val listing=NexusLibraryNativeTraining.Listing(emptyList(),NexusLibraryNativeTraining.Missing.RETAINED_REVIEW,
+            saved=listOf(blocked))
+        assertEquals(exact.job.id,listing.saved.single().job.id)
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryNativeTraining.Listing(listOf(exact),null,saved=listOf(blocked))
+        }
+        NexusLibraryNativeTraining.requireSavedIdentity(blocked,blocked,source,JSONObject(paused.toString()))
+        for(changed in listOf(JSONObject(paused.toString()).put("generation",9L),JSONObject(paused.toString()).put("job","changed"),
+            JSONObject(paused.toString()).put("mode","cancel"))){
+            assertThrows(IllegalArgumentException::class.java){
+                NexusLibraryNativeTraining.requireSavedIdentity(blocked,blocked,source,changed)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryNativeTraining.requireSavedIdentity(blocked,blocked,source.copy(connectionEpoch="new-connection"),paused)
+        }
+    }
+
+    @Test fun olderSameAccountReviewRequeuesItsOwnPersistedCursorNotTheNewCatalogue(){
+        val record=trainingObservation()
+        val observed=NexusCorpusInventory.RetainedObservation("inventory","key","READY",cap)
+        val old=NexusLibraryNativeTraining.recoveredObservation(source,"inventory",record,observed)
+        val paused=row().put("receipt",JSONObject().put("job","saved")
+            .put("checkpoint",JSONObject().put("step",16).put("bankRevision","original-duty-roster")))
+        val exact=review(paused).copy(catalogue=old,retained=true)
+        val newer=old.copy(id="fresh",capture=cap.copy(revision=12L))
+        assertThrows(IllegalArgumentException::class.java){
+            NexusLibraryNativeTraining.requireReviewedIdentity(exact,source,newer,paused)
+        }
+        NexusLibraryNativeTraining.requireReviewedIdentity(exact,source,old,JSONObject(paused.toString()))
+        val queued=NexusNativeAcquisitionJobs.resumedRow(paused,1800L)
+        assertEquals("paused",paused.getString("state"))
+        assertEquals("queued",queued.getString("state"))
+        assertEquals(exact.job.id,queued.getString("id"))
+        assertEquals("saved",queued.getString("job"))
+        assertEquals(9L,queued.getLong("generation"))
+        assertEquals("original-duty-roster",queued.getJSONObject("receipt").getJSONObject("checkpoint").getString("bankRevision"))
+        assertEquals(16,queued.getJSONObject("receipt").getJSONObject("checkpoint").getInt("step"))
+    }
 }

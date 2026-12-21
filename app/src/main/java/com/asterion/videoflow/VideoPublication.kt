@@ -48,8 +48,15 @@ internal object VideoPublication {
         check(NduTeraboxClient.safeFileName(result)==result)
         return result
     }
-    internal data class Target(val request:String,val scope:String,val destination:String,val folderId:Long)
-    internal class NeedsDestination(message:String):java.io.IOException(message)
+    internal data class Target(val request:String,val scope:String,val destination:String,val folderId:Long,
+                               val browser:String?=null)
+    internal class NeedsDestination(message:String,val reconnect:Boolean=true):java.io.IOException(message)
+
+    internal fun installBrowserPin(db:SQLiteDatabase){
+        // Historical rows deliberately retain a null browser witness. Do
+        // not infer their original account from today's active uploader.
+        db.execSQL("ALTER TABLE videos ADD COLUMN publication_browser TEXT CHECK(publication_browser IS NULL OR length(publication_browser)=36)")
+    }
 
     fun install(db:SQLiteDatabase){
         for(field in listOf("publication_request","publication_scope","publication_destination","publication_name"))
@@ -67,7 +74,9 @@ internal object VideoPublication {
     fun begin(context:Context,row:ContentValues){
         row.put("publication_request",fresh())
         val (scope,path)=NexusCloudPublication.videoDestination(context)?:return
+        val browser=NduSettings.browserForReceipt(context,scope)?:return
         row.put("publication_scope",scope)
+        row.put("publication_browser",browser)
         if(path!=null)row.put("publication_destination",path)
     }
 
@@ -82,27 +91,37 @@ internal object VideoPublication {
      * change a valid account/folder, even after a reconnect or retry. */
     fun bindMissing(context:Context,db:SQLiteDatabase,id:Long){
         val selected=NexusCloudPublication.videoDestination(context)?:return
+        val browser=NduSettings.browserForReceipt(context,selected.first)?:return
         db.execSQL("""UPDATE videos SET publication_request=COALESCE(publication_request,?),
-             publication_scope=?,publication_destination=? WHERE id=? AND state='queued'
-             AND request_origin='user' AND publication_scope IS NULL""",
-             arrayOf(fresh(),selected.first,selected.second,id))
+             publication_scope=?,publication_destination=?,publication_browser=? WHERE id=? AND state='queued'
+             AND request_origin='user' AND publication_scope IS NULL AND publication_browser IS NULL""",
+             arrayOf(fresh(),selected.first,selected.second,browser,id))
+    }
+
+    private const val RUNNING="id=? AND url=? AND lease=? AND state='running'"
+    private fun args(item:Video)=arrayOf(item.id.toString(),item.url,item.lease.toString())
+    private fun claimTarget(db:VideoDb,item:Video):Target?=db.readableDatabase.rawQuery(
+        "SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser FROM videos WHERE "+RUNNING,
+        args(item)).use{c->
+        if(c.moveToFirst())Target(c.getString(0).orEmpty(),c.getString(1).orEmpty(),c.getString(2).orEmpty(),c.getLong(3),c.getString(4))
+        else null
+    }
+
+    private fun account(app:Context,target:Target):NduSettings.UploadAccount{
+        val selected=NduSettings.uploadAccounts(app).singleOrNull{it.scope==target.scope}
+        if(selected==null||target.browser?.let{it!=selected.browserScope}==true||
+            NduSettings.browserForReceipt(app,target.scope)!=selected.browserScope||!NduSettings.stillAuthorized(app,selected))
+            throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
+        return selected
     }
 
     fun prepare(app:Context,db:VideoDb,item:Video):Target{
-        val where="id=? AND lease=? AND state='running'"
-        val args=arrayOf(item.id.toString(),item.lease.toString())
-        val (request,scope,path,folder)=db.readableDatabase.rawQuery(
-            "SELECT publication_request,publication_scope,publication_destination,publication_folder_id FROM videos WHERE "+where,
-            args).use{c->
-            check(c.moveToFirst()){"Video claim changed"}
-            Target(c.getString(0).orEmpty(),c.getString(1).orEmpty(),c.getString(2).orEmpty(),c.getLong(3))
-        }
+        val target=checkNotNull(claimTarget(db,item)){"Video claim changed"}
+        val (request,scope,path,folder,browser)=target
         if(scope.isBlank()||request.isBlank())throw NeedsDestination(
             "Connect a TeraBox upload destination, then retry this video. Browsing alone does not choose a destination.")
-        if(folder>0L&&path.isNotBlank())return Target(request,scope,path,folder)
-        val account=NduSettings.uploadAccounts(app).singleOrNull{it.scope==scope}
-            ?:throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
-        check(NduSettings.stillAuthorized(app,account)){"Reconnect the original TeraBox destination"}
+        if(folder>0L&&path.isNotBlank())return target
+        val account=account(app,target)
         val client=FgTeraboxClient.forScope(app,account.browserScope)
         val selected=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
             else NexusPublicationFolders.requireExisting(client,account.browserScope,path)
@@ -114,9 +133,29 @@ internal object VideoPublication {
             put("publication_destination",selected);put("publication_folder_id",identity)
         }
         check(db.writableDatabase.update("videos",row,
-            where+" AND publication_request=? AND publication_scope=? AND publication_folder_id=0",
-            args+arrayOf(request,scope))==1){"Video destination was superseded"}
-        return Target(request,scope,selected,identity)
+            RUNNING+" AND publication_request=? AND publication_scope=? AND publication_folder_id=0 AND COALESCE(publication_browser,'')=?",
+            args(item)+arrayOf(request,scope,browser.orEmpty()))==1){"Video destination was superseded"}
+        return target.copy(destination=selected,folderId=identity)
+    }
+
+    /** Called only on a retained-byte miss. A saved local original can still
+     * repair its exact handoff offline, but a new publisher request cannot
+     * use a vanished account, a replacement folder, or a stale claim. */
+    fun requireFetchTarget(app:Context,db:VideoDb,item:Video,target:Target){
+        fun current(){if(claimTarget(db,item)!=target)throw java.util.concurrent.CancellationException("Video claim changed")}
+        current()
+        val account=account(app,target)
+        val cloud=FgTeraboxClient.forScope(app,account.browserScope)
+        val folder=try{cloud.directoryIdentity(account.browserScope,target.destination)}
+        catch(failed:FgTeraboxClient.MetadataFailure){
+            if(failed.sessionExpired)throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
+            throw failed
+        }
+        if(folder!=target.folderId||folder<=0L)throw NeedsDestination(
+            "The selected TeraBox folder was replaced or moved. No original was redirected.",reconnect=false)
+        if(!NduSettings.stillAuthorized(app,account)||NduSettings.browserForReceipt(app,target.scope)!=account.browserScope)
+            throw NeedsDestination("Reconnect this video’s original TeraBox upload account and retry.")
+        current()
     }
 
     /** Crash between verified intake and linking that location to the queue:
@@ -124,7 +163,21 @@ internal object VideoPublication {
     fun retained(app:Context,target:Target,video:Video):NexusRegistry.Item?{
         val registry=NexusRegistry(app)
         val item=registry.findSourceIdentity(KIND,target.scope,target.request)
-        if(item!=null)return item.takeIf{registry.verifyOriginal(it)}
+        if(item!=null){
+            val local=if(registry.localPresent(item))try{registry.verifyOriginal(item)}catch(problem:java.io.IOException){
+                if(problem is java.io.InterruptedIOException||Thread.currentThread().isInterrupted)throw problem
+                false
+            }else false
+            if(local)return item
+            val exact=com.asterion.nexus.NexusSavedOriginal.registered(app,registry,item,item.sha256,item.length,
+                com.asterion.nexus.NexusSavedOriginal.Reservation(target.scope,CATEGORY,target.destination,
+                    target.folderId,browserScope=target.browser),preferLocal=false)
+            if(exact.state==com.asterion.nexus.NexusSavedOriginal.State.CLOUD_RECEIPT)return item
+            // A source-identified Registry row proves intake was attempted.
+            // Corrupt local bytes or an uncertain cloud receipt is a hold,
+            // not permission to retrieve the publisher body again.
+            throw NeedsDestination("The retained video could not be verified. Its original receipt was kept.",reconnect=false)
+        }
         // Owner retried a pre-migration, unassigned publication. Keep its
         // original if the exact old URL + URI + local digest still agree.
         val saved=video.savedUri?:return null
@@ -148,9 +201,9 @@ internal object VideoPublication {
         }
         if(db.writableDatabase.update("videos",row,
             """id=? AND lease=? AND state='running' AND publication_request=? AND publication_scope=?
-                AND publication_destination=? AND publication_folder_id=?""",
+                AND publication_destination=? AND publication_folder_id=? AND COALESCE(publication_browser,'')=?""",
             arrayOf(video.id.toString(),video.lease.toString(),target.request,target.scope,
-                target.destination,target.folderId.toString()))!=1)return false
+                target.destination,target.folderId.toString(),target.browser.orEmpty()))!=1)return false
         // This CAS is a durable intent, not completion. If enqueue fails the
         // worker and NDU's next pass can both repair it without retransferring.
         runCatching{reconcile(app,db,video.id)}
@@ -160,15 +213,15 @@ internal object VideoPublication {
 
     private data class Pending(val id:Long,val source:String,val uri:String,val scope:String,
         val location:Long,val name:String,val destination:String,val folderId:Long,val request:String,
-        val origin:String)
+        val origin:String,val browser:String?)
 
     private fun read(db:VideoDb,id:Long):Pending?=db.readableDatabase.rawQuery(
         """SELECT id,url,saved_uri,publication_scope,publication_location,publication_name,
-            publication_destination,publication_folder_id,publication_request,request_origin
+            publication_destination,publication_folder_id,publication_request,request_origin,publication_browser
             FROM videos WHERE id=? AND state='publication_pending'""",arrayOf(id.toString())).use{c->
         if(c.moveToFirst())Pending(c.getLong(0),c.getString(1),c.getString(2).orEmpty(),
             c.getString(3).orEmpty(),c.getLong(4),c.getString(5).orEmpty(),c.getString(6).orEmpty(),
-            c.getLong(7),c.getString(8).orEmpty(),c.getString(9)) else null
+            c.getLong(7),c.getString(8).orEmpty(),c.getString(9),c.getString(10)) else null
     }
 
     internal fun accepts(proof:NduRemoteReceipt?,sha:String,bytes:Long):Boolean=
@@ -203,7 +256,7 @@ internal object VideoPublication {
             if(!legacy){
                 if(scope.isBlank()||item.sourceKind!=KIND||item.accountKey!=scope||
                     row.name!=item.displayName||row.destination.isBlank()||row.folderId<=0L)return
-                if(!db.allowed(row.origin))return
+                if(!db.allowed(row.origin)||row.browser?.let{NduSettings.browserForReceipt(app,scope)!=it}==true)return
                 // Enqueue is idempotent and cannot unpause or revive a
                 // cancelled obligation. A folder move retains its numeric ID.
                 queue.enqueueScoped(CATEGORY,row.name,uri,scope,row.destination,row.folderId)
@@ -211,6 +264,14 @@ internal object VideoPublication {
             }
             val proof=queue.receiptForPublication(row.uri,scope,CATEGORY,item.displayName,path,folder)
             if(!accepts(proof,sha,item.length))return
+            // The NDU receipt and Library object must attest the same
+            // retained account, original extent and verified remote bytes.
+            if(row.browser!=null){
+                val checked=checkNotNull(proof)
+                if(NduSettings.browserForReceipt(app,scope)!=row.browser||!registry.hasVerifiedCloudLocation(
+                    row.browser,checked.fsId,checked.path,checked.size,
+                    checkNotNull(checked.remoteMd5).lowercase(java.util.Locale.ROOT),sha))return
+            }
             val done=ContentValues().apply{
                 put("state","done");put("progress",100);putNull("error")
                 put("publication_scope",scope);put("publication_location",item.locationId)
@@ -241,19 +302,29 @@ internal object VideoPublication {
         }
     }
 
-    fun allowed(db:VideoDb,job:NduCloudQueue.Job):Boolean{
+    fun allowed(db:VideoDb,job:NduCloudQueue.Job,browser:String):Boolean{
         val id=job.destinationFolderId?:return true
         return db.readableDatabase.rawQuery(
-            """SELECT request_origin,state FROM videos WHERE saved_uri=? AND publication_scope=?
+            """SELECT request_origin,state,publication_browser FROM videos WHERE saved_uri=? AND publication_scope=?
                 AND publication_name=? AND publication_folder_id=? AND publication_request IS NOT NULL""",
             arrayOf(job.uri,job.accountScope,job.name,id.toString())).use{c->
             var found=false
+            var bound=false
+            var legacyAllowed=false
+            var boundAllowed=false
             while(c.moveToNext()){
                 found=true
-                if(c.getString(1)=="done"||c.getString(1)=="publication_pending"&&db.allowed(c.getString(0)))
-                    return@use true
+                val allowed=c.getString(1)=="done"||c.getString(1)=="publication_pending"&&db.allowed(c.getString(0))
+                if(c.isNull(2))legacyAllowed=legacyAllowed||allowed
+                else{
+                    bound=true
+                    // Another indistinguishable legacy/same-folder outbox
+                    // entry cannot make an explicit browser pin disappear.
+                    if(c.getString(2)!=browser)return@use false
+                    boundAllowed=boundAllowed||allowed
+                }
             }
-            !found // Not a VideoFlow obligation. Other donor queues retain their own authority.
+            if(bound)boundAllowed else !found||legacyAllowed // Other donor queues keep their own authority.
         }
     }
 }

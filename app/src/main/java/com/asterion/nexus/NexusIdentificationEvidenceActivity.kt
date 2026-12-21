@@ -27,18 +27,90 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         val route=NexusIdentificationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),permit!=null)
         setContent{NexusSkin{
             when(route){
-                NexusIdentificationEntry.SIGNED_INPUT_UNAVAILABLE->SignedInputsUnavailable(project)
+                NexusIdentificationEntry.SIGNED_TASK->SignedTask(pin,project)
                 NexusIdentificationEntry.ADVANCED->Evidence(pin,project,null)
                 NexusIdentificationEntry.REVIEWED->Evidence(pin,project,permit)
             }
         }}
     }
-    @Composable private fun SignedInputsUnavailable(project:String){
-        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
+    @Composable private fun SignedTask(pin:NexusPrivateReviewSource.Binding,project:String){
+        val scope=rememberCoroutineScope()
+        var choice by remember(pin,project){mutableStateOf<NexusSignedIdentification.Choice?>(null)}
+        var current by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
+        var message by remember(pin,project){mutableStateOf("")}
+        var savedToken by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
+        val liveChoice by rememberUpdatedState(choice)
+        val liveRun by rememberUpdatedState(current)
+        DisposableEffect(pin,project){onDispose{liveRun?.cancel();runCatching{liveChoice?.close()}}}
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null&&current==null){
+                val signal=CancellationSignal()
+                current=signal
+                message="Checking the selected approval…"
+                scope.launch{
+                    var acquired:NexusSignedIdentification.Choice?=null
+                    try{
+                        withContext(Dispatchers.IO){
+                            acquired=NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)
+                        }
+                        signal.throwIfCanceled()
+                        runCatching{choice?.close()}
+                        choice=checkNotNull(acquired)
+                        acquired=null
+                        message="Approved task and bound original are ready."
+                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                    catch(_:LinkageError){message="Identification needs the matching native runtime."}
+                    catch(_:Exception){message=if(signal.isCanceled)"Selection cancelled." else
+                        "This file is not an approved task for this edition and project, or its exact revision is unavailable."}
+                    finally{runCatching{acquired?.close()};current=null}
+                }
+            }
+        }
+        Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Identification")}
             Text("Identification from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
             Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE)
+            OutlinedButton(enabled=current==null,onClick={pick.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
+                Text(if(choice==null)"Choose Knowledge" else "Change Knowledge")
+            }
+            choice?.let{chosen->
+                Text(chosen.task.brief,style=MaterialTheme.typography.bodyMedium)
+                Text("Original bound to this task · " + chosen.task.carrierRevision.take(12),style=MaterialTheme.typography.labelMedium)
+                Button(enabled=current==null,onClick={
+                    if(current!=null||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@Button
+                    val signal=CancellationSignal()
+                    current=signal
+                    message="Examining the exact original…"
+                    scope.launch{
+                        try{
+                            val exact=withContext(Dispatchers.IO){
+                                NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)
+                            }
+                            savedToken=NexusResultReference.save(applicationContext,exact.output)
+                            message=exact.message
+                        }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                        catch(_:LinkageError){message="Identification needs the matching native runtime."}
+                        catch(_:Exception){
+                            message=if(signal.isCanceled)"Observation cancelled." else
+                                "This exact task could not run. Recheck its approval, original and available space; no substitute was used."
+                        }finally{current=null}
+                    }
+                }){Text("Run")}
+            }
+            if(current!=null)TextButton(onClick={current?.cancel()}){Text("Cancel")}
+            if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.primary)
+            savedToken?.let{token->
+                TextButton(enabled=current==null,onClick={
+                    scope.launch{
+                        try{
+                            val exact=readResultWindow{NexusResultReference.reopen(applicationContext,"E08",token)}
+                            startActivity(NexusExecutableResultsActivity.focus(this@NexusIdentificationEvidenceActivity,NexusResultIndex.media(exact)))
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(_:Exception){message="The exact saved observation could not be opened."}
+                    }
+                }){Text("Open saved result")}
+            }
             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusIdentificationEvidenceActivity,"E08",project))}){
                 Text("Saved evidence")
             }
