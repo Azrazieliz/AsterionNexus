@@ -68,14 +68,19 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
             intent.getStringExtra(NexusMeasuredProduction.EXTRA)!=null)
         setContent{NexusSkin{
             when(entry){
-                NexusAnimationEntry.SIGNED_TASK_UNAVAILABLE->SignedTaskUnavailable(pin,project)
+                NexusAnimationEntry.SIGNED_TASK->SignedTask(pin,project)
                 NexusAnimationEntry.ADVANCED,NexusAnimationEntry.REVIEWED->Director(pin,project)
             }
         }}
     }
 
-    /** This surface cannot author a shot or consume a reference as intent. */
-    @Composable private fun SignedTaskUnavailable(pin:NexusPrivateReviewSource.Binding,project:String){
+    private fun openSignedResult(pin:NexusPrivateReviewSource.Binding,project:String,plan:String){
+        startActivity(NexusDirectorResultOpen.Target(pin,project,plan).intent(this))
+    }
+
+    /** This surface can run the exact previously approved plan; it cannot
+     * author a shot or promote a reference or a brief into an approval. */
+    @Composable private fun SignedTask(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
         val lifecycle=LocalLifecycleOwner.current.lifecycle
         var opening by remember(pin,project){mutableStateOf(false)}
@@ -84,7 +89,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Animation")}
             Text("Animation from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
-            Text(NexusAnimationEntry.SIGNED_TASK_NOTICE)
+            NexusSignedAnimationTask(pin,project,::openSignedResult)
             TextButton(onClick={
                 startActivity(NexusExecutableResultsActivity.intent(this@NexusAnimationSequenceActivity,"E04",project))
             }){Text("Saved animations")}

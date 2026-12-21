@@ -3,15 +3,21 @@ package com.asterion.nexus
 /** Reference Knowledge is not an executable shot plan. A Control or
  * measured-production claim must never redirect an ordinary launch. */
 internal enum class NexusAnimationEntry {
-    SIGNED_TASK_UNAVAILABLE, ADVANCED, REVIEWED;
+    SIGNED_TASK, ADVANCED, REVIEWED;
 
     companion object {
         const val SIGNED_TASK_NOTICE =
-            "This build can’t start a Knowledge-only animation. It needs a compatible signed task that binds " +
-            "the scene, shot directions, frame timing and exact Knowledge revisions. A Motion or reference file alone is not that task."
+            "No approved signed shot plan matches this Animation edition and project. Approve the exact Animation brief in Asterion Control first. " +
+            "The brief must bind the scene, authored frames, and corresponding Knowledge and audio. A Motion file alone cannot start a render."
+
+        /** A plan accepted for one signed project cannot be re-used after its
+         * exact owner claim or workspace mapping is removed or replaced. */
+        fun approved(approval:String,producer:String,project:String,actualApproval:String,
+                     actualProducer:String,actualProject:String,sameScope:Boolean):Boolean=
+            project.isNotBlank()&&sameScope&&approval==actualApproval&&producer==actualProducer&&project==actualProject
 
         fun from(ordinary:Boolean,reviewed:Boolean):NexusAnimationEntry=when{
-            ordinary->SIGNED_TASK_UNAVAILABLE
+            ordinary->SIGNED_TASK
             reviewed->REVIEWED
             else->ADVANCED
         }
