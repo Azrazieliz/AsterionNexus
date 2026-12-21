@@ -1,7 +1,9 @@
 package com.azrael.pixivdumpsync
 
 import android.app.Instrumentation
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.database.DatabaseErrorHandler
@@ -16,7 +18,13 @@ internal object PixivPublicationSimulation {
         private val prefix="pixiv-publication-test-"+UUID.randomUUID()+"-"
         private val root=File(base.cacheDir,prefix).apply{check(mkdirs())}
         private val preferences=linkedSetOf<String>()
+        var foregroundStart:((Intent)->ComponentName)?=null
         override fun getApplicationContext():Context=this
+        override fun getNoBackupFilesDir():File=root
+        override fun startForegroundService(service:Intent):ComponentName{
+            val intercept=checkNotNull(foregroundStart){"Fixture never sends a real Android service request"}
+            return intercept(service)
+        }
         override fun getDatabasePath(name:String):File=File(root,name)
         override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase=
             SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name),factory)
@@ -31,7 +39,58 @@ internal object PixivPublicationSimulation {
             check(root.deleteRecursively())
         }
     }
+    private fun expectOwnerScopedResume(base:Context){
+        val context=IsolatedContext(base)
+        val current="777"
+        val other="888"
+        try{
+            SessionStore.saveCookie(context,"PHPSESSID=777_fixture",verified=true)
+            fun pending(owner:String,artist:String)=PixivBackfillRequests.enqueue(context,owner,artist,true)
+            val active=pending(current,"501").also{PixivBackfillRequests.claim(context,it.id,current)}
+            val held=pending(current,"502").also{
+                PixivBackfillRequests.claim(context,it.id,current)
+                PixivBackfillRequests.finish(context,it.id,current,completed=false)
+            }
+            pending(other,"503").also{
+                PixivBackfillRequests.claim(context,it.id,other)
+                PixivBackfillRequests.finish(context,it.id,other,completed=false)
+            }
+            check(PixivBackfillRequests.next(context,current)==null)
+            var starts=0
+            context.foregroundStart={wake->
+                starts++
+                check(wake.action==SyncForegroundService.ACTION_RECOVER_BACKFILLS)
+                check(wake.getStringExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT)==current)
+                // Observe the journal *before* admitting the foreground wake.
+                check(PixivBackfillRequests.next(context,current)?.id==held.id)
+                check(PixivBackfillRequests.isRunning(context,active.id,current))
+                check(PixivBackfillRequests.next(context,other)==null)
+                ComponentName(context,SyncForegroundService::class.java)
+            }
+            PixivForegroundAdmission.resumeRetained(context,current)
+            check(starts==1)
+            SessionStore.saveCookie(context,"PHPSESSID=888_fixture",verified=true)
+            check(runCatching{PixivForegroundAdmission.resumeRetained(context,current)}.isFailure)
+            check(starts==1&&PixivBackfillRequests.next(context,other)==null)
+            var xStarts=0
+            context.foregroundStart={wake->
+                xStarts++
+                check(wake.component?.className==XPhotoService::class.java.name)
+                check(XPhotoRun.read(wake)==XPhotoRun.LIVE)
+                check(wake.getStringExtra("asterion_target_source")==null)
+                ComponentName(context,XPhotoService::class.java)
+            }
+            com.asterion.nexus.NexusFollowingSources(context).syncXLive()
+            check(xStarts==1)
+        }finally{
+            PixivBackfillRequests.cancel(context,current)
+            PixivBackfillRequests.cancel(context,other)
+            context.dispose()
+        }
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        expectOwnerScopedResume(instrumentation.targetContext)
         val context=IsolatedContext(instrumentation.targetContext)
         val scope=UUID.randomUUID().toString()
         val uri="content://"+context.packageName+".library/original/"+"a".repeat(64)

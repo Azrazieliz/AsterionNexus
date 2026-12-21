@@ -81,12 +81,15 @@ internal object PixivBackfillRequests {
     }
     /** Explicit foreground recovery only; never revive another account or
      * an old row whose account is not established. */
-    @Synchronized fun recover(c:Context,owner:String){
+    @Synchronized fun recover(c:Context,owner:String):Int{
         require(owner.matches(Regex("[0-9]+")))
+        check(SessionStore.verifiedAccount(c)==owner){"Reconnect the original Pixiv account first"}
         val rows=load(c)
-        rows.filter{it.optString("account")==owner&&it.getString("state")!="running"}
-            .forEach{it.put("state","ready").put("due_ms",0L).put("attempts",0)}
+        val resumable=rows.filter{it.optString("account")==owner&&it.getString("state") in setOf("ready","held")}
+        if(resumable.isEmpty())return 0
+        resumable.forEach{it.put("state","ready").put("due_ms",0L).put("attempts",0)}
         save(c,rows)
+        return resumable.size
     }
     @Synchronized fun cancel(c:Context,owner:String){
         if(owner.isBlank())return

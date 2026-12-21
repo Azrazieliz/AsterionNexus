@@ -11,9 +11,10 @@ object Scheduler {
     internal const val MANUAL_JOB_ID = 7753
 
     /** Independent of automatic Live settings: only previously authorized requests. */
-    fun requestManual(context:Context,force:Boolean=false):Boolean{
+    fun requestManual(context:Context,force:Boolean=false,expectedOwner:String?=null):Boolean{
         if(!AppPower.enabled(context))return false
         val owner=SessionStore.verifiedAccount(context)?:return false
+        if(expectedOwner!=null&&expectedOwner!=owner)return false
         val delay=PixivBackfillRequests.nextDelay(context,owner)?:return false
         val scheduler=context.getSystemService(JobScheduler::class.java)
         if(!force&&scheduler.getPendingJob(MANUAL_JOB_ID)!=null)return true

@@ -157,7 +157,13 @@ class SyncForegroundService : Service() {
                 // Also covers a synthetic deferred start with an older ID.
                 // No worker owns the service, so stop without relying on the
                 // original Android startId.
-                runCatching{Scheduler.requestManual(this)}
+                runCatching{
+                    if(intent?.action==ACTION_RECOVER_BACKFILLS){
+                        intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)?.let{owner->
+                            Scheduler.requestManual(this,force=true,expectedOwner=owner)
+                        }
+                    }else Scheduler.requestManual(this)
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -167,9 +173,12 @@ class SyncForegroundService : Service() {
         when (intent?.action) {
             ACTION_RECOVER_BACKFILLS -> {
                 if(currentRun==null&&AppPower.enabled(this)){
-                    val owner=SessionStore.verifiedAccount(this)
-                    if(owner!=null&&owner==intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)){
-                        val next=runCatching{PixivBackfillRequests.recover(this,owner);nextBackfill()}.getOrNull()
+                    val owner=intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)
+                    // The owner-scoped journal was already updated by the
+                    // admission path. A running worker will drain it at its
+                    // normal completion, without changing its own lease.
+                    if(owner!=null&&owner==SessionStore.verifiedAccount(this)){
+                        val next=runCatching{nextBackfill()}.getOrNull()
                         if(next!=null)return onStartCommand(next,flags,startId)
                     }
                     stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()

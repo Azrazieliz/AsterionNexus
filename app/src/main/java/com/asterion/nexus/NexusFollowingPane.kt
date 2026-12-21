@@ -345,11 +345,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                                     Text("Backfill Pixiv follows")
                                 }
                                 TextButton(enabled=!busy,onClick={open{runAction{
-                                    check(AppPower.enabled(a)){"Resume downloads first"}
-                                    check(SessionStore.verifiedAccount(a)==connected){"Reconnect the original Pixiv account first"}
-                                    a.startForegroundService(Intent(a,SyncForegroundService::class.java)
-                                        .setAction(SyncForegroundService.ACTION_RECOVER_BACKFILLS)
-                                        .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,connected))
+                                    PixivForegroundAdmission.resumeRetained(a,connected)
                                 }}}){Text("Resume retained Pixiv backfills")}
                             }else Text("Reconnect the original account to import follows or resume an archive.")
                         }
@@ -358,10 +354,9 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                             TextButton(onClick={open{a.startActivity(Intent(a,XFollowingImportActivity::class.java))}}){
                                 Text("Import X follows")
                             }
-                            TextButton(enabled=!busy,onClick={open{runAction{
-                                check(AppPower.enabled(a)){"Resume downloads first"}
-                                XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
-                            }}}){Text("Sync local public X watches")}
+                            TextButton(enabled=!busy,onClick={open{runAction{sources.syncXLive()}}}){
+                                Text("Sync local public X watches")
+                            }
                         }
                         "COMICS"->TextButton(onClick={open{query="";addProvider="COMICS";add=true}}){Text("Follow a series")}
                         "COSPLAY"->TextButton(onClick={open{manage("COSPLAY")}}){Text("Gallery source settings")}

@@ -12,6 +12,13 @@ internal data class NexusFollowRow(val key:String,val title:String,val detail:St
         val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null,val legacyArtist:ArtistRecord?=null,val xMember:XRetainedFollowingMember?=null)
 
 internal class NexusFollowingSources(private val a:Context){
+    fun syncXLive(){
+        check(AppPower.enabled(a)){"Resume downloads first"}
+        check(XPhotoEngine.start(a,selection=XPhotoRun.LIVE)){
+            "Could not request an X live check. Check download settings."
+        }
+    }
+
     fun pixivSync(mode:SyncMode,id:String?=null,expectedOwner:String?=SessionStore.verifiedAccount(a)){
         check(AppPower.enabled(a)){"Resume downloads first"}
         check(expectedOwner!=null&&SessionStore.verifiedAccount(a)==expectedOwner){"Reconnect the original Pixiv account first"}
