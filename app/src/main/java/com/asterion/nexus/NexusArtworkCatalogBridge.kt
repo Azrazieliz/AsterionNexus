@@ -110,6 +110,7 @@ object NexusArtworkCatalogBridge {
         var generation = 0L
         var lastSaved = 0L
         var continuationReady=false
+        var fullRosterChecked=false
         val failures = mutableListOf<String>()
         fun save(status: String, force: Boolean = false, error: String = "") {
             val now = System.currentTimeMillis()
@@ -126,8 +127,18 @@ object NexusArtworkCatalogBridge {
         }
         return try {
             if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
-            val accounts = reconcileAccountDirectory(context, store, keepGoing)
-            if (accounts == null) {
+            val fullRoster = reconcileAccountDirectory(context, store, keepGoing)
+            fullRosterChecked = fullRoster != null
+            // Do not call connectedAccounts() on a partial list. Both the
+            // owner's grants and the unread accounts' cursors remain intact.
+            val partialScopes: List<String> = if(fullRoster==null) try {
+                store.retainedReadableAccounts(FgTeraboxClient.independentlyReadableScopes(context))
+            } catch (failure: Exception) {
+                if(!keepGoing() || Thread.currentThread().isInterrupted) throw failure
+                emptyList()
+            } else emptyList()
+            val accounts=fullRoster ?: partialScopes
+            if (fullRoster == null && partialScopes.isEmpty()) {
                 save("partial", true, "AccountDirectoryUnavailable")
                 return mapOf("ok" to false, "status" to "catalogue_accounts_unavailable",
                     "message" to "Saved TeraBox account settings could not be checked. Cloud catalogue and progress were kept.")
@@ -214,13 +225,23 @@ object NexusArtworkCatalogBridge {
                 }
             }
             if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
-            val complete = failures.isEmpty()
+            // A slot can be revoked while another account is being indexed.
+            // Narrow again before handing a positive mask to the worker.
+            val runnable = if (fullRoster == null) try {
+                partialScopes.intersect(FgTeraboxClient.independentlyReadableScopes(context)).toList()
+            } catch (failure: Exception) {
+                if(!keepGoing() || Thread.currentThread().isInterrupted) throw failure
+                emptyList()
+            } else emptyList()
+            val complete = fullRoster != null && failures.isEmpty()
             save(if (complete) "completed" else "partial", true, failures.distinct().joinToString(","))
             mapOf("ok" to complete, "continuation_ready" to (!complete&&continuationReady),
-                "status" to if (complete) "catalogue_prepared" else "catalogue_partial",
+                "status" to if (fullRoster==null) "catalogue_accounts_unavailable" else if (complete) "catalogue_prepared" else "catalogue_partial",
+                "already_authorized_scopes" to runnable,
                 "registered" to registered, "changed" to changed, "excluded" to excluded,
                 "conflicts" to conflicts, "accounts" to completed, "failed_accounts" to failures.size,
                 "message" to when {
+                    fullRoster==null -> "A saved account could not be checked. Its originals and checkpoint are held; ${runnable.size} previously authorized account(s) can be checked independently."
                     !complete -> "$completed account(s) fully prepared; ${failures.size} incomplete account(s), $visited committed artwork rows inspected. ${failures.distinct().joinToString("; ")}. Remaining metadata will resume."
                     conflicts > 0 -> "$conflicts replaced or ambiguous original(s) excluded; previous recognition retained."
                     else -> "Connected library metadata is ready."
@@ -228,7 +249,8 @@ object NexusArtworkCatalogBridge {
         } catch (error: Exception) {
             val interrupted = error is InterruptedException || error is InterruptedIOException || !keepGoing()
             runCatching { save(if (interrupted) "interrupted" else "failed", true, error.javaClass.simpleName) }
-            mapOf("ok" to false, "status" to if (interrupted) "interrupted" else "catalogue_unavailable",
+            mapOf("ok" to false, "status" to if (!fullRosterChecked) "catalogue_accounts_unavailable"
+                else if (interrupted) "interrupted" else "catalogue_unavailable",
                 "message" to if (interrupted) "Library preparation interrupted; committed metadata will resume."
                 else "Connected library metadata could not be prepared: " + (error.message ?: error.javaClass.simpleName).take(160))
         }

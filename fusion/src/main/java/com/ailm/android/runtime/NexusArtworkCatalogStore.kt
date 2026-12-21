@@ -139,6 +139,13 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
             unmatched.isEmpty()
         }
 
+    /** Intersection only: a partially readable host roster cannot grant,
+     * revoke, adopt, or retire any previously saved account or image. */
+    fun retainedReadableAccounts(readable:Set<String>):List<String> =
+        database.readableDatabase.rawQuery("SELECT account FROM nexus_artwork_catalog_accounts WHERE authorized=1 ORDER BY account",null).use { rows ->
+            buildList { while(rows.moveToNext()) { val account=rows.getString(0); if(account in readable) add(account) } }
+        }
+
     /** Authorization is independent of the file/hash identity; disconnection
      * excludes existing rows without deleting their metadata or decisions. */
     fun connectedAccounts(accounts: List<String>, keepGoing: () -> Boolean = { true }) {

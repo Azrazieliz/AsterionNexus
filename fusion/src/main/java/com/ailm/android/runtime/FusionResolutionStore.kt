@@ -120,7 +120,11 @@ internal class FusionResolutionStore(
         failedOnly: Boolean = false,
         independent: AutomationSourcePolicy.Key? = null,
         independentOnly: Boolean = false,
+        checkedAccounts: Set<String>? = null,
     ): List<AutomationImageCandidate> {
+        require(checkedAccounts == null || (!forceAll && !failedOnly))
+        val checked = checkedAccounts?.let(AutomationSourcePolicy::checkedAccountSelection)
+        val extra = checked?.let { " AND " + it.where }.orEmpty()
         val predicate = eligibleAutomationRows(forceAll, failedOnly)
         val joins = if (forceAll && !failedOnly) "" else """
             LEFT JOIN fusion_automation_state s ON s.image_id = i.image_id
@@ -137,14 +141,14 @@ internal class FusionResolutionStore(
             $joins
             LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND ${FusionArtworkOrder.currentFingerprint}
             LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
-            WHERE ($predicate) AND ${selection.where}
+            WHERE ($predicate) AND ${selection.where}$extra
             ORDER BY i.imported_order ASC, i.image_id ASC
             LIMIT ?
         """.trimIndent()
         return buildList {
             database.readableDatabase.rawQuery(
                 sql,
-                selection.args + bounded.toString(),
+                selection.args + (checked?.args ?: emptyArray<String>()) + bounded.toString(),
             ).use { cursor ->
                 fun number(column: Int) = if (cursor.isNull(column)) null else cursor.getLong(column)
                 while (cursor.moveToNext()) {

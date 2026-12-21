@@ -4103,10 +4103,11 @@ object StandaloneRuntime {
     }
 
     internal fun automationPassBatch(forceAll: Boolean, pass: AutomationSourcePolicy.Cursor,
-                                     limit: Int, independentOnly: Boolean): List<AutomationImageCandidate> {
+                                     limit: Int, independentOnly: Boolean,
+                                     checkedAccounts:Set<String>? = null): List<AutomationImageCandidate> {
         ensureInitialized()
         return resolutionStore.automationImageBatch(forceAll, pass.main.order, pass.main.id, limit,
-            retryingFailedImages(), pass.independent, independentOnly)
+            retryingFailedImages(), pass.independent, independentOnly, checkedAccounts)
     }
 
     private fun retryingFailedImages(): Boolean =

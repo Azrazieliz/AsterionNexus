@@ -149,6 +149,29 @@ public final class FgTeraboxClient {
             return result;
         }
     }
+    /** Positive proofs only, never a roster or permission grant. Corrupt
+     * neighbors must not make an otherwise unambiguous saved slot unreadable.
+     * Return opaque scopes only; omit unknown, duplicated and malformed slots. */
+    public static java.util.Set<String> independentlyReadableScopes(Context context){
+        Context app=context.getApplicationContext();
+        if(FgCloudReaderAuthority.separated(app))return java.util.Collections.emptySet();
+        synchronized(SLOT_CHANGES){
+            Map<String,?> names=app.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).getAll();
+            Object raw=app.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE).getAll().get("preview_scope");
+            String primary=raw instanceof String?(String)raw:null;
+            java.util.Set<String> scopes=new java.util.HashSet<>();
+            if(validScope(primary)&&!names.containsKey(primary)&&mainReaderSlot(app,primary)!=null)
+                scopes.add(primary);
+            for(Map.Entry<String,?> row:names.entrySet()){
+                String scope=row.getKey(); Object label=row.getValue();
+                if(!validScope(scope)||scope.equals(primary)||!(label instanceof String))continue;
+                String name=((String)label).trim();
+                if(!name.isEmpty()&&((String)label).length()<=60&&mainReaderSlot(app,scope)!=null)
+                    scopes.add(scope);
+            }
+            return scopes;
+        }
+    }
     private static final android.util.LruCache<String,FgTeraboxClient> scopedClients=new android.util.LruCache<>(8);
     public static FgTeraboxClient forScope(Context context,String scope)throws IOException{
         if(!validScope(scope))throw new IOException("Cloud account identity unavailable");
@@ -171,7 +194,9 @@ public final class FgTeraboxClient {
             FgTeraboxClient client=scopedClients.get(scope);
             if(client==null){
                 SharedPreferences primary=context.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE);
-                String slot=scope.equals(primary.getString("preview_scope",""))?null:scope;
+                // A malformed primary value cannot select a named slot or prevent
+                // opening a separately proven named scope.
+                String slot=scope.equals(primary.getAll().get("preview_scope"))?null:scope;
                 client=new FgTeraboxClient(context,slot,scope);
             }
             if(client.accountSlot!=null&&!context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).contains(scope))

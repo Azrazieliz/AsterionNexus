@@ -434,6 +434,7 @@ class LibraryAutomationWorker(
             val coolingDown = AutomationSourcePolicy.cooldownDelayMillis(providerDeadline, System.currentTimeMillis()) > 0L
             var catalogueContinuation=false
             var catalogueHold=""
+            var checkedAccounts:Set<String>?=null // Re-derived from live slots on every incomplete catalogue slice.
             suspend fun catalogueNeedsReconciliation(): Boolean {
                 // Local scope must still be checked when a delayed retry wakes,
                 // but an unrelated metadata frontier cannot release a source hold.
@@ -475,6 +476,16 @@ class LibraryAutomationWorker(
                 // retain the incomplete catalogue as a separate dependency.
                 val catalogueComplete = preparation["ok"] == true
                 catalogueHold = AutomationSourcePolicy.catalogueHold(preparation)
+                if(catalogueHold==AutomationSourcePolicy.ACCOUNT_DIRECTORY && !forceAll && beforeCatalog["failed_only"]==false){
+                    // Ordinary pending rows excluded here remain durably eligible:
+                    // a full roster recounts pending rows behind this pass's cursor.
+                    // Forced and failed-only passes must retain both original cursors.
+                    val scoped=preparation["already_authorized_scopes"] as? List<*>
+                    if(!scoped.isNullOrEmpty() && scoped.all { it is String }){
+                        checkedAccounts=scoped.filterIsInstance<String>().toSet()
+                        catalogueHold=""
+                    }
+                }
                 catalogueContinuation=!catalogueComplete&&preparation["continuation_ready"]==true
                 val remaining = StandaloneRuntime.countAutomationPass(forceAll,
                     failedOnly = beforeCatalog["failed_only"] == true,
@@ -528,7 +539,7 @@ class LibraryAutomationWorker(
             var outage = if (coolingDown) AutomationSourcePolicy.COOLDOWN else catalogueHold
             var sourceRetryAt = if (coolingDown) providerDeadline else 0L
             fun nextBatch(limit: Int) = StandaloneRuntime.automationPassBatch(
-                forceAll, pass, limit, independentOnly = outage.isNotEmpty())
+                forceAll, pass, limit, independentOnly = outage.isNotEmpty(), checkedAccounts = checkedAccounts)
             var total = (initial["automation_total"] as? Number)?.toInt() ?: 0
             var processed = (initial["automation_processed"] as? Number)?.toInt() ?: 0
             var failed = (initial["automation_failed"] as? Number)?.toInt() ?: 0
@@ -580,7 +591,9 @@ class LibraryAutomationWorker(
                     AutomationSourcePolicy.ACCOUNT_DIRECTORY -> "Check the saved TeraBox account in Sources."
                     else -> "Several originals could not be read."
                 }
-                val retained = if (cloudHold) "Cloud originals remain pending." else "Saved progress is retained."
+                val retained = if (reason == AutomationSourcePolicy.ACCOUNT_DIRECTORY && checkedAccounts != null)
+                    "Checked accounts have no more eligible work at this position. Unverified accounts remain pending."
+                    else if (cloudHold) "Cloud originals remain pending." else "Saved progress is retained."
                 // A failed or unconfirmed Android append is not a new
                 // source result. First keep the exact live wait durable.
                 status("queued", "$reasonText $retained Checking Android’s retry scheduling.", wait = reason,
@@ -621,6 +634,12 @@ class LibraryAutomationWorker(
                     // bounded scan slice is not the end of automation.
                     return continuePass(generation, forceAll,
                         "Retained catalogue and image checkpoints saved; continuing incremental discovery.")
+                }
+                if (!cataloguePrepared && checkedAccounts != null) {
+                    // The verified subset is exhausted, not the Library.
+                    // Keep the hold and checkpoint durable; a fresh successful
+                    // full-roster intake will recount every pending original.
+                    return waitForSource(AutomationSourcePolicy.ACCOUNT_DIRECTORY)
                 }
                 // This worker already obtained Android's receipt for the
                 // periodic watchdog before doing image work. Owner Stop can

@@ -42,6 +42,23 @@ object AutomationOutageFixture {
                     check(batch(false).isEmpty())
                     check(store.countAutomationImages(force, failed, pass = pass) == 0)
                 }
+                // The ordinary pass can bypass one held account without
+                // granting it, revoking it, or marking any sibling attempted.
+                val held="11111111-1111-1111-1111-111111111111"
+                val ready="22222222-2222-2222-2222-222222222222"
+                for(account in listOf(held,ready))
+                    db.execSQL("INSERT INTO nexus_artwork_catalog_accounts(account,authorized) VALUES(?,1)",arrayOf(account))
+                for((id,account) in listOf(1 to held,3 to ready))
+                    db.execSQL("""INSERT INTO nexus_artwork_catalog_bindings(image_id,account,path,remote_id,checksum)
+                        VALUES(?,?,'/selected',?,?)""",arrayOf(id,account,id,"a".repeat(32)))
+                val mask=setOf(ready)
+                fun page(after:Int,allowed:Set<String>?)=store.automationImageBatch(false,7L,after,16,
+                    false, checkedAccounts=allowed).map{it.imageId}
+                check(page(0,mask)==listOf(2,3,4,6))
+                check(page(3,mask)==listOf(4,6))
+                check(1 in page(0,null) && 5 in page(0,null))
+                check(runCatching{store.automationImageBatch(true,7L,0,16,false,checkedAccounts=mask)}.isFailure)
+                check(runCatching{store.automationImageBatch(false,7L,0,16,true,checkedAccounts=mask)}.isFailure)
             }
         } finally {
             context.deleteDatabase(name)
