@@ -165,7 +165,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
     // only if converted to positive milliseconds without overflow, and an
     // optional checksum must be a complete ASCII digest.
     private val nexusReceiptRevision="""remote_modified BETWEEN 1 AND 9223372036854775
-        AND (remote_md5 IS NULL OR (length(CAST(remote_md5 AS BLOB))=32
+        AND (remote_md5 IS NULL OR (typeof(remote_md5)='text' AND length(remote_md5)=32
+          AND length(CAST(remote_md5 AS BLOB))=32
           AND lower(remote_md5) NOT GLOB '*[^0-9a-f]*'))"""
     private val receiptAccountPair="""(account_scope=? AND remote_browser_scope=?)"""
     private fun displayState(receipt:String)="CASE WHEN state='VERIFIED' AND NOT COALESCE(("+receipt+"),0) THEN 'HELD' "+

@@ -98,6 +98,8 @@ class RemoteImportRevisionTest(unittest.TestCase):
             ("h","other","browser-A",1650000000,None,existing_path),
             ("i","selected","browser-A",2**63-1,None,existing_path),
             ("j","selected","browser-A",1650000000,"ab"*16+"\u0000suffix",existing_path),
+            # SQLite GLOB stops at NUL even when the blob is exactly 32 bytes.
+            ("k","selected","browser-A",1650000000,"a"*15+"\u0000"+"z"*16,existing_path),
         ]
         for key,scope,browser,modified,digest,remote in samples:
             self.db.execute("""INSERT INTO remote_originals
@@ -109,14 +111,14 @@ class RemoteImportRevisionTest(unittest.TestCase):
         rows=self.db.execute("SELECT id,COALESCE(("+proof+"),0) FROM remote_originals ORDER BY id",
             ("selected","browser-A","other","browser-B")).fetchall()
         self.assertEqual([key for key,ok in rows if ok],["a","g"])
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM remote_originals WHERE state='VERIFIED'").fetchone()[0],10)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM remote_originals WHERE state='VERIFIED'").fetchone()[0],11)
         source=src.split('private fun displayState(receipt:String)=',1)[1].split('private data class DownloadAccess',1)[0]
         pieces=re.findall(r'"([^"]*)"',source)
         state=pieces[0]+proof+"".join(pieces[1:])
         binds=("selected","browser-A","other","browser-B","selected","other")
         counts=self.db.execute("SELECT ("+state+") AS shown_state,COUNT(*) FROM remote_originals "
             "WHERE account_scope IN (?,?) GROUP BY shown_state",binds).fetchall()
-        self.assertEqual(counts,[("HELD",8),("VERIFIED",2)])
+        self.assertEqual(counts,[("HELD",9),("VERIFIED",2)])
         page=self.db.execute("SELECT id FROM (SELECT remote_originals.*,("+state+") AS shown_state FROM remote_originals "
             "WHERE account_scope IN (?,?)) WHERE shown_state IN (?) ORDER BY id LIMIT ?",binds+("VERIFIED",1)).fetchall()
         self.assertEqual(page,[("a",)])
