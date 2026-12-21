@@ -150,7 +150,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                     activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
                     close()
                 }){Text("Create first Character from an approved plan")}
-                Text("No existing Knowledge file is required. The independent K01 approval, plan, original material and signing capability must match.",style=type.bodySmall)
+                Text("No existing Knowledge file is required. The independent K01 approval, plan, original material and signing capability must match.",style=MaterialTheme.typography.bodySmall)
             }
             items(NexusAstraExecutables.knowledge.entries.toList(), key = { it.key }) { (code, name) ->
                 HorizontalDivider()

@@ -1724,7 +1724,7 @@ public final class NexusRegistry {
         return selected!=null&&hasVerifiedCloudLocation(selected.account,selected.fsId,selected.path,selected.length,
             selected.md5,selected.sha256);
     }
-    boolean hasVerifiedCloudLocation(String account,long fsId,String path,long bytes,String md5,String sha){
+    public boolean hasVerifiedCloudLocation(String account,long fsId,String path,long bytes,String md5,String sha){
         if(md5==null||!md5.matches("[0-9a-f]{32}"))return false;
         requireRatingIdentity(sha);
         remoteIdentity(account,fsId,path,bytes,md5);
