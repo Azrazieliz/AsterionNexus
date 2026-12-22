@@ -63,24 +63,30 @@ public final class FgTeraboxClient {
                 return size()>1600;
             }
         });
-    // A short-lived hot page index avoids repeatedly inflating the same
-    // ~100-entry cloud metadata page for every nearby thumbnail miss.
-    // Bound both count and age; disk cache remains canonical and survives restarts.
+    // Keep at most 32 nearby pages, but evict sooner when the provider
+    // returns heavy thumbnail metadata. The encoded-size charge is a proxy
+    // for retention, not a decoded heap measurement. Disk and live browsing
+    // still support every page independently of this optional hot cache.
+    private static final int DIRECTORY_PAGE_CACHE_LIMIT=1024*1024;
+    private static final int HOT_CACHE_BUDGET=4*DIRECTORY_PAGE_CACHE_LIMIT;
+    private static final int HOT_PAGE_MIN_COST=HOT_CACHE_BUDGET/32;
     private static final class HotPage {
         final JSONArray rows;
         final long fetchedAt;
-        HotPage(JSONArray rows,long fetchedAt){this.rows=rows;this.fetchedAt=fetchedAt;}
-    }
-    private final Map<String,HotPage> hotPages=
-        new LinkedHashMap<String,HotPage>(48,0.75f,true){
-            @Override protected boolean removeEldestEntry(Map.Entry<String,HotPage> oldest){
-                return size()>32;
-            }
-        };
-    private void cacheHotPage(String key,JSONArray rows,long fetchedAt){
-        synchronized(hotPages){
-            hotPages.put(key,new HotPage(rows,fetchedAt));
+        final int cost;
+        HotPage(JSONArray rows,long fetchedAt,int encodedBytes){
+            this.rows=rows;this.fetchedAt=fetchedAt;
+            // Keep a very large latest page on its own until another page
+            // needs the cache. Persisted page limits remain unchanged.
+            this.cost=Math.min(HOT_CACHE_BUDGET,Math.max(HOT_PAGE_MIN_COST,encodedBytes));
         }
+    }
+    private final android.util.LruCache<String,HotPage> hotPages=
+        new android.util.LruCache<String,HotPage>(HOT_CACHE_BUDGET){
+            @Override protected int sizeOf(String key,HotPage page){return page.cost;}
+        };
+    private void cacheHotPage(String key,JSONArray rows,long fetchedAt,int encodedBytes){
+        hotPages.put(key,new HotPage(rows,fetchedAt,encodedBytes));
     }
     public FgTeraboxClient(Context context){this(context,null);}
     private FgTeraboxClient(Context context,String slot){this(context,slot,null);}
@@ -349,7 +355,7 @@ public final class FgTeraboxClient {
                 }
                 if(!change.commit())throw new IOException("Could not save renewed access");
                 fgWriteJsToken="";fgWriteJsTokenTime=0L;
-                synchronized(hotPages){hotPages.clear();}
+                synchronized(hotPages){hotPages.evictAll();}
                 linkCache.clear();thumbUrls.clear();
                 requireScope(scope);
                 if(!replacement.equals(cookie()))throw new IOException("Could not verify renewed access");
@@ -477,7 +483,7 @@ public final class FgTeraboxClient {
             cipher.init(Cipher.ENCRYPT_MODE,key());
             byte[] ciphertext=cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
             fgWriteJsToken="";fgWriteJsTokenTime=0L;
-            synchronized(hotPages){hotPages.clear();}
+            synchronized(hotPages){hotPages.evictAll();}
             linkCache.clear();thumbUrls.clear();
             synchronized(SLOT_CHANGES){
                 return prefs.edit().remove("account_subject").remove("subject_retry_at")
@@ -495,7 +501,7 @@ public final class FgTeraboxClient {
         if(fixedScope!=null||FgCloudReaderAuthority.separated(app))throw new IllegalStateException("Cannot mutate a scoped cloud client");
         fgWriteJsToken="";fgWriteJsTokenTime=0L;
         linkCache.clear();thumbUrls.clear();
-        synchronized(hotPages){hotPages.clear();}
+        synchronized(hotPages){hotPages.evictAll();}
         synchronized(SLOT_CHANGES){
             if(!prefs.edit().remove("ndus").remove("iv").remove("preview_scope")
                     .remove("account_subject").remove("subject_retry_at").commit())
@@ -1022,7 +1028,7 @@ public final class FgTeraboxClient {
         if(scope.isEmpty())return;
         String prefix=scope+"|"+folder+"|";
         synchronized(hotPages){
-            hotPages.keySet().removeIf(key->key.startsWith(prefix));
+            for(String key:hotPages.snapshot().keySet())if(key.startsWith(prefix))hotPages.remove(key);
         }
         prefs.edit().putLong("directory_edit_"+cacheId(scope+"|"+folder),
             System.currentTimeMillis()).apply();
@@ -1355,9 +1361,11 @@ public final class FgTeraboxClient {
         final long now=System.currentTimeMillis();
         synchronized(hotPages){
             HotPage hit=hotPages.get(key);
-            if(hit!=null&&hit.fetchedAt>=editedAt&&hit.fetchedAt<=now&&
-                (allowExpired||now-hit.fetchedAt<15L*60*1000L)){
-                requireScope(scope);return hit.rows;
+            if(hit!=null){
+                if(hit.fetchedAt<editedAt||hit.fetchedAt>now)hotPages.remove(key);
+                else if(allowExpired||now-hit.fetchedAt<15L*60*1000L){
+                    requireScope(scope);return hit.rows;
+                }
             }
         }
         File saved=directoryPageFile(key);
@@ -1368,14 +1376,14 @@ public final class FgTeraboxClient {
             ByteArrayOutputStream out=new ByteArrayOutputStream(40*1024);
             byte[] buffer=new byte[8192];int n;
             while((n=in.read(buffer))!=-1){
-                if(out.size()+n>1024*1024)throw new IOException("Invalid metadata index");
+                if(out.size()+n>DIRECTORY_PAGE_CACHE_LIMIT)throw new IOException("Invalid metadata index");
                 out.write(buffer,0,n);
             }
             JSONArray rows=new JSONArray(out.toString("UTF-8"));
             requireScope(scope);
             if(fetchedAt<directoryEditedAt(scope,folder))return null;
             rememberThumbnails(scope,rows);
-            cacheHotPage(key,rows,fetchedAt);
+            cacheHotPage(key,rows,fetchedAt,out.size());
             return rows;
         }catch(org.json.JSONException|IOException unreadable){
             return null;
@@ -1444,12 +1452,12 @@ public final class FgTeraboxClient {
         if(directoryEditedAt(scope,folder)!=editedAt)
             throw new DirectoryChanged();
         long fetchedAt=System.currentTimeMillis();
-        cacheHotPage(hotKey,latest,fetchedAt);
+        byte[] bytes=latest.toString().getBytes(StandardCharsets.UTF_8);
+        cacheHotPage(hotKey,latest,fetchedAt,bytes.length);
         File saved=directoryPageFile(hotKey);
         File dir=saved.getParentFile();
         if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())return latest;
-        byte[] bytes=latest.toString().getBytes(StandardCharsets.UTF_8);
-        if(bytes.length<=1024*1024){
+        if(bytes.length<=DIRECTORY_PAGE_CACHE_LIMIT){
             File tmp=new File(dir,saved.getName()+"."+java.util.UUID.randomUUID()+".part");
             try(FileOutputStream output=new FileOutputStream(tmp);
                 java.util.zip.GZIPOutputStream zip=new java.util.zip.GZIPOutputStream(output)){
