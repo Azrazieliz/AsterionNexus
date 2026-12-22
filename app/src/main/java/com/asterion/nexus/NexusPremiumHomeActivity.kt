@@ -1004,7 +1004,7 @@ private fun NexusHome(
     val compactHome=section=="Home"
     // The Library is a file picker, not an immersive viewer. Keep its basic
     // controls fixed outside the scrolling content and sized before touch.
-    val fixedLibraryChrome=cloudContent
+    val fixedLibraryChrome=cloudContent||section=="Library:DeviceFolders"
     val immersiveChrome=!compactHome&&!fixedLibraryChrome
     val destination=NexusNavigationFrame.destination(section)
     fun workspaceLabel(target:String)=when(target){
