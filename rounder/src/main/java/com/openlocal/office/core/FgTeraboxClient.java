@@ -155,28 +155,35 @@ public final class FgTeraboxClient {
             return result;
         }
     }
-    /** Positive proofs only, never a roster or permission grant. Corrupt
-     * neighbors must not make an otherwise unambiguous saved slot unreadable.
-     * Return opaque scopes only; omit unknown, duplicated and malformed slots. */
-    public static java.util.Set<String> independentlyReadableScopes(Context context){
+    /** Positive account evidence only. A damaged neighbor is not evidence
+     * that a different, unambiguous account was disconnected. Never use
+     * this partial set to update account ownership or publication policy. */
+    public static java.util.List<Account> independentlyReadableAccounts(Context context){
         Context app=context.getApplicationContext();
-        if(FgCloudReaderAuthority.separated(app))return java.util.Collections.emptySet();
+        if(FgCloudReaderAuthority.separated(app))return java.util.Collections.emptyList();
         synchronized(SLOT_CHANGES){
             Map<String,?> names=app.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).getAll();
             Object raw=app.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE).getAll().get("preview_scope");
             String primary=raw instanceof String?(String)raw:null;
-            java.util.Set<String> scopes=new java.util.HashSet<>();
+            java.util.List<Account> result=new java.util.ArrayList<>();
             if(validScope(primary)&&!names.containsKey(primary)&&mainReaderSlot(app,primary)!=null)
-                scopes.add(primary);
-            for(Map.Entry<String,?> row:names.entrySet()){
-                String scope=row.getKey(); Object label=row.getValue();
+                result.add(new Account(primary,"Primary",true));
+            java.util.List<String> ids=new java.util.ArrayList<>(names.keySet());
+            java.util.Collections.sort(ids);
+            for(String scope:ids){
+                Object label=names.get(scope);
                 if(!validScope(scope)||scope.equals(primary)||!(label instanceof String))continue;
                 String name=((String)label).trim();
                 if(!name.isEmpty()&&((String)label).length()<=60&&mainReaderSlot(app,scope)!=null)
-                    scopes.add(scope);
+                    result.add(new Account(scope,(String)label,false));
             }
-            return scopes;
+            return result;
         }
+    }
+    public static java.util.Set<String> independentlyReadableScopes(Context context){
+        java.util.Set<String> scopes=new java.util.HashSet<>();
+        for(Account account:independentlyReadableAccounts(context))scopes.add(account.scope);
+        return scopes;
     }
     private static final android.util.LruCache<String,FgTeraboxClient> scopedClients=new android.util.LruCache<>(8);
     public static FgTeraboxClient forScope(Context context,String scope)throws IOException{

@@ -226,7 +226,8 @@ internal fun NexusCloudMediaPane(
     val context = LocalContext.current
     val activity = context as Activity
     val uploadFromPhone=rememberPhoneUploadPicker(activity)
-    val accounts=rememberNexusCloudAccess(controls=false,active=previewEnabled)?.snapshot?.accounts?:return
+    val access=rememberNexusCloudAccess(controls=false,active=previewEnabled)?.snapshot?:return
+    val accounts=access.accounts
     val preferences = remember(context) { context.getSharedPreferences("nexus_folder_views", Context.MODE_PRIVATE) }
     val folderKey = "folder:$accountScope"
     val ownerKey = "scope:$accountScope"
@@ -784,6 +785,8 @@ internal fun NexusCloudMediaPane(
         val statusInset=if(!canFloat||hasQueueAction)0.dp else if(failed)152.dp else 104.dp
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(canFloat&&hasQueueAction)64.dp else 0.dp)){
+            if(access.partialDirectory)Text("Some saved TeraBox accounts are unavailable. Accessible accounts are still shown.",
+                modifier=Modifier.padding(horizontal=12.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             if(selectionState.restoring){
                 NexusSelectionBar(selectionState.menuKey,"Restoring selection…",
                     Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,emptyList()){

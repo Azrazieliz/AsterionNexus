@@ -24,7 +24,7 @@ internal object NexusCloudOriginals {
 
     @WorkerThread
     fun accounts(context: Context): List<String> =
-        FgTeraboxClient.checkedAccounts(context).map { it.scope }
+        NexusCloudAccess.browseDirectory(context).accounts.map { it.scope }
 
     @WorkerThread
     fun page(context: Context, scope: String, folder: String, page: Int): Page {

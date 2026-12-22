@@ -82,7 +82,9 @@ private fun rememberLibraryAccess(epoch:Int,readAccounts:Boolean,readFolders:Boo
     LaunchedEffect(epoch,readAccounts){
         if(!readAccounts){cloud=LibrarySources(emptyList());return@LaunchedEffect}
         cloud=try{
-            LibrarySources(NexusCloudAccess(context,false).checked().accounts.toList(),epoch)
+            val observed=NexusCloudAccess(context,false).checkedForBrowsing()
+            LibrarySources(observed.accounts.toList(),epoch,
+                if(observed.partialDirectory) "Some saved TeraBox accounts are unavailable. Searching accessible accounts only." else "")
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){LibrarySources(emptyList(),epoch,"Could not read connected TeraBox accounts")}
     }

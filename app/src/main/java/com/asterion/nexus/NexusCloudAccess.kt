@@ -24,7 +24,8 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
     data class Snapshot(val accounts:List<FgTeraboxClient.Account>,
                         val publicationScope:String="",val automatic:Boolean=false,
                         val available:Set<String> = emptySet(),val epoch:Long=0L,val previousUpload:Boolean=false,
-                        val uploadScopes:Map<String,String> = emptyMap()){
+                        val uploadScopes:Map<String,String> = emptyMap(),
+                        val partialDirectory:Boolean=false){
         val uploadSettingsAvailable get()=epoch>0L
         fun firstConnection(requested:Boolean,retries:Int)=uploadSettingsAvailable&&requested&&retries==0&&accounts.isEmpty()&&
             !automatic&&!previousUpload&&publicationScope.isBlank()&&available.isEmpty()&&uploadScopes.isEmpty()
@@ -40,7 +41,7 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
             scope in available&&accounts.any{it.scope==scope}
         fun canBrowse(rowScope:String,selectedScope:String)=rowScope.isNotBlank()&&
             (selectedScope.isEmpty()||rowScope==selectedScope)&&accounts.count{it.scope==rowScope}==1
-        fun sameDirectory(other:Snapshot)=accounts.size==other.accounts.size&&accounts.indices.all{index->
+        fun sameDirectory(other:Snapshot)=partialDirectory==other.partialDirectory&&accounts.size==other.accounts.size&&accounts.indices.all{index->
             val old=accounts[index];val fresh=other.accounts[index]
             old.scope==fresh.scope&&old.primary==fresh.primary&&old.label==fresh.label
         }
@@ -64,6 +65,21 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
     private var request=Any()
 
     companion object {
+        /** A failed complete read must never become "zero connected".
+         * Return only independently authorized browse slots; no upload settings
+         * are ever derived from this fallback. */
+        @androidx.annotation.WorkerThread
+        internal fun browseDirectory(app:Context):Snapshot=try{
+            Snapshot(FgTeraboxClient.checkedAccounts(app))
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failed:Exception){
+            if(Thread.currentThread().isInterrupted||failed is InterruptedException||
+                failed is java.io.InterruptedIOException)throw failed
+            val retained=FgTeraboxClient.independentlyReadableAccounts(app)
+            if(retained.isEmpty())throw failed
+            Snapshot(retained,partialDirectory=true)
+        }
+
         /** A saving-settings refresh must not restart the exact folder page
          * when the independently checked account directory is unchanged. */
         internal fun keepDirectory(previous:Snapshot?,observed:Snapshot):Snapshot =
@@ -111,7 +127,9 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
     // occupy all IO workers. Only pure reads belong on the bounded pool.
     suspend fun checked():Snapshot=NexusMetadataRead.read{read()}
 
-    private suspend fun checkedForDisplay():Snapshot = if(!controls)checked() else managedSnapshot(
+    suspend fun checkedForBrowsing():Snapshot=NexusMetadataRead.read{browseDirectory(app)}
+
+    private suspend fun checkedForDisplay():Snapshot = if(!controls)checkedForBrowsing() else managedSnapshot(
         epoch={NexusMetadataRead.read{NduSettings.policyEpoch(app)}},
         browser={NexusMetadataRead.read{FgTeraboxClient.checkedAccounts(app)}},
         upload={directory,before->NexusMetadataRead.read{
