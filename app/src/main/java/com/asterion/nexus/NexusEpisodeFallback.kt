@@ -9,10 +9,9 @@ import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.floor
 
-/** Only the automatic Episode Assembly route uses this profile policy.
- * Preserve all selected video frames through scale-to-fit; use the main
- * audio track or the owner-approved mute output when the single-track
- * path cannot preserve a coherent supported audio format. */
+/** Automatic Episode Assembly keeps the selected main audio. Resampling and
+ * mono-to-stereo conversion are exact format negotiations, not permission to
+ * remove a track. A genuinely video-only sequence remains video-only. */
 internal object NexusEpisodeFallbackPolicy {
     data class Layout(val width:Double,val height:Double,val bitrate:Long,
                       val channels:Int,val rate:Int,val stageable:Boolean)
@@ -26,12 +25,12 @@ internal object NexusEpisodeFallbackPolicy {
         val scale=minOf(1.0,3840.0/largest.width,2160.0/largest.height)
         val width=(floor(largest.width*scale/2).toInt()*2).coerceIn(320,3840)
         val height=(floor(largest.height*scale/2).toInt()*2).coerceIn(240,2160)
-        val first=layouts.first()
-        val audio=first.channels in 1..2&&first.rate in setOf(44100,48000)&&
-            layouts.all{it.stageable&&it.channels==first.channels&&it.rate==first.rate}
+        val silent=layouts.all{it.channels==0&&it.rate==0}
+        if(!silent&&layouts.any{!it.stageable||it.channels !in 1..2||it.rate !in setOf(44100,48000)})return null
+        val rate=if(silent)0 else layouts.map{it.rate}.distinct().singleOrNull()?:48000
+        val channels=if(silent)0 else layouts.maxOf{it.channels}
         return NexusVideoExport.Profile(width,height,layouts.maxOf{it.bitrate}.coerceIn(500_000L,50_000_000L).toInt(),
-            hevc=false,mute=!audio,omitOtherTracks=true,requiredAudioChannels=if(audio)first.channels else 0,
-            requiredAudioRate=if(audio)first.rate else 0)
+            hevc=false,mute=silent,omitOtherTracks=true,requiredAudioChannels=channels,requiredAudioRate=rate)
     }
 }
 
@@ -226,7 +225,6 @@ internal object NexusEpisodeFallback {
      * the worker thread and the codec keeps its own lease while draining. */
     fun assemble(context:Context,title:String,ids:List<String>,locations:Map<String,Long>,
                  progress:NexusEpisodeAssembly.ProgressListener,onJournal:(String)->Unit,onPercent:(Int)->Unit):NexusRegistry.Item{
-        load(context,title,ids)?.let{return export(context,title,it,locations,onJournal,onPercent)}
         var admitted:List<NexusVideoExport.Source>?=null
         fun sources():List<NexusVideoExport.Source>{
             admitted?.let{return it}
@@ -240,6 +238,14 @@ internal object NexusEpisodeFallback {
                 }
             }.also{admitted=it}
         }
+        fun retained():Plan?=load(context,title,ids)?.also{plan->
+            // Earlier automatic profiles could mute every clip merely because
+            // rates, channels or stageability disagreed. Keep those outputs and
+            // receipts, but never silently replay the loss on a new run.
+            if(plan.profile.mute&&sources().any{it.audio})throw ProfileReviewRequired(
+                "This older timeline removed source audio. Review the tracks before exporting again.")
+        }
+        retained()?.let{return export(context,title,it,locations,onJournal,onPercent)}
         return try{
             NexusEpisodeAssembly.assemble(context,title,ids,progress,locations){proofs->
                 val sourceFiles=try{sources()}catch(_:ProfileReviewRequired){null}
@@ -248,10 +254,11 @@ internal object NexusEpisodeFallback {
             }
         }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
-            load(context,title,ids)?.let{return export(context,title,it,locations,onJournal,onPercent)}
+            retained()?.let{return export(context,title,it,locations,onJournal,onPercent)}
             val sourceFiles=sources()
             val profile=NexusVideoExport.automaticAssemblyProfile(sourceFiles)
-                ?:throw ProfileReviewRequired("A selected episode has an unsupported display or track layout. Originals retained.")
+                ?:throw ProfileReviewRequired(
+                    "The display or audio tracks cannot be combined automatically without losing content. Review the tracks and timeline.")
             val plan=prepare(context,title,ids,sourceFiles,profile,progress)
             onPercent(0)
             export(context,title,plan,locations,onJournal,onPercent)

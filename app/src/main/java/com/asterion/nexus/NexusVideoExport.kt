@@ -6,6 +6,10 @@ import android.media.MediaMetadataRetriever
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.AtomicFile
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -133,6 +137,23 @@ object NexusVideoExport {
             }finally{extractor.release()}
         }
         return NexusEpisodeFallbackPolicy.profile(layouts)
+    }
+    /** One independently configured chain per clip. This operates on decoded
+     * PCM before AAC encoding, preserving each selected track and play time. */
+    internal fun assemblyAudioProcessors(track:AudioTrack?,profile:Profile):List<AudioProcessor>{
+        if(track==null||profile.mute||profile.requiredAudioRate==0)return emptyList()
+        require(track.channels in 1..2&&profile.requiredAudioChannels in track.channels..2&&
+            track.rate in setOf(44100,48000)&&profile.requiredAudioRate in setOf(44100,48000)){
+            "Selected audio no longer matches the assembly format"
+        }
+        return buildList{
+            if(track.channels!=profile.requiredAudioChannels)add(ChannelMixingAudioProcessor().apply{
+                putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(track.channels,profile.requiredAudioChannels))
+            })
+            if(track.rate!=profile.requiredAudioRate)add(SonicAudioProcessor().apply{
+                setOutputSampleRateHz(profile.requiredAudioRate)
+            })
+        }
     }
     private fun save(file:File,data:JSONObject){
         val atomic=AtomicFile(file);val stream=atomic.startWrite()
@@ -457,8 +478,10 @@ object NexusVideoExport {
                         val item=MediaItem.Builder().setUri(android.net.Uri.fromFile(input))
                             .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
                                 .setStartPositionMs(clip.startMs).setEndPositionMs(clip.endMs).build()).build()
+                        val track=source.audioTracks.singleOrNull{it.index==selected[i]}
                         EditedMediaItem.Builder(item).setRemoveAudio(selected[i]<0)
-                            .setEffects(Effects(emptyList(),listOf(Presentation.createForWidthAndHeight(profile.width,profile.height,Presentation.LAYOUT_SCALE_TO_FIT))))
+                            .setEffects(Effects(assemblyAudioProcessors(track,profile),
+                                listOf(Presentation.createForWidthAndHeight(profile.width,profile.height,Presentation.LAYOUT_SCALE_TO_FIT))))
                             .build()
                     }
                     val sequence=if(hasAudio) EditedMediaItemSequence.withAudioAndVideoFrom(edited) else EditedMediaItemSequence.withVideoFrom(edited)

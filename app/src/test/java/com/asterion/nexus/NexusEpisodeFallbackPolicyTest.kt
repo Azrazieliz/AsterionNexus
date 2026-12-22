@@ -15,12 +15,17 @@ class NexusEpisodeFallbackPolicyTest {
         assertFalse(p.mute);assertTrue(p.omitOtherTracks)
         assertEquals(2,p.requiredAudioChannels);assertEquals(48000,p.requiredAudioRate)
     }
-    @Test fun unavailableCoherentAudioUsesApprovedMuteNotManualProfileReview(){
-        for(second in listOf(layout(1920.0,1080.0,0,0),layout(1920.0,1080.0,2,44100),
-            layout(1920.0,1080.0,2,48000,false))){
-            val p=NexusEpisodeFallbackPolicy.profile(listOf(layout(1280.0,720.0),second))!!
-            assertTrue(p.mute);assertEquals(0,p.requiredAudioChannels);assertEquals(0,p.requiredAudioRate)
-        }
+    @Test fun heterogeneousAudioNegotiatesARealExportFormat(){
+        val p=NexusEpisodeFallbackPolicy.profile(listOf(layout(1280.0,720.0,1,44100),
+            layout(1920.0,1080.0,2,48000)))!!
+        assertFalse(p.mute);assertEquals(2,p.requiredAudioChannels);assertEquals(48000,p.requiredAudioRate)
+    }
+    @Test fun onlyVideoOnlySourcesCanProduceAnAutomaticSilentResult(){
+        val silent=layout(1280.0,720.0,0,0)
+        val p=NexusEpisodeFallbackPolicy.profile(listOf(silent,silent))!!
+        assertTrue(p.mute);assertEquals(0,p.requiredAudioChannels);assertEquals(0,p.requiredAudioRate)
+        for(second in listOf(silent,layout(1920.0,1080.0,6,48000),layout(1920.0,1080.0,2,48000,false)))
+            assertNull(NexusEpisodeFallbackPolicy.profile(listOf(layout(1280.0,720.0),second)))
     }
     @Test fun reviewedVisualCutCannotSilentlyChangeDubOrWitnessOrder(){
         val a="1".repeat(64); val b="2".repeat(64)
