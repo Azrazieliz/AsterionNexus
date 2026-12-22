@@ -81,6 +81,20 @@ class ExactNativeOutbox(unittest.TestCase):
         return db.execute(kt_query('SELECT request_origin,state,publication_request FROM videos WHERE publication_exact=1'),
                           (URI, scope, NAME, location, path, folder, browser)).fetchall()
 
+    def test_received_original_waits_for_exact_folder_without_creating_an_outbox_owner(self):
+        pin = kt_query("id=? AND state='publication_pending' AND lease=? AND url=? AND saved_uri=?")
+        with self.open('videos') as db:
+            db.execute("UPDATE videos SET publication_destination=NULL,publication_folder_id=0 WHERE id=1")
+            self.assertEqual(self.owner(db), [])
+            key=[1,6,VIDEO_URL,URI,1,'request-a',SCOPE,BROWSER]
+            update="UPDATE videos SET publication_destination=?,publication_folder_id=? WHERE "+pin
+            for index,replacement in ((1,7),(2,VIDEO_URL+'&other'),(4,2),(5,'other-request'),(6,WRONG),(7,WRONG)):
+                changed=key.copy(); changed[index]=replacement
+                self.assertEqual(db.execute(update,(FOLDER,ID,*changed)).rowcount,0)
+            self.assertEqual(db.execute(update,(FOLDER,ID,*key)).rowcount,1)
+            self.assertEqual(db.execute(update,('/Wrong',ID+1,*key)).rowcount,0)
+            self.assertEqual(self.owner(db), [('user','publication_pending','request-a')])
+
     def test_exact_pin_survives_restart_and_cannot_retarget(self):
         with self.open('registry') as reg:
             self.assertEqual(self.pin(reg, location=2), 0)

@@ -53,7 +53,7 @@ class NativeAccountFence(unittest.TestCase):
 
     def test_missing_folder_does_not_charge_a_publisher_failure_or_replace_partial(self):
         worker=(VIDEO / 'TransferService.kt').read_text()
-        chain=worker.split('val target=retainingLease(db,next,attempt){VideoPublication.prepare',1)[1].split('VideoPublication.commit',1)[0]
+        chain=worker.split('val prepared=retainingLease(db,next,attempt){VideoPublication.prepare',1)[1].split('VideoPublication.commit',1)[0]
         self.assertLess(chain.index('VideoPublication.retained'),chain.index('VideoPublication.requireFetchTarget'))
         self.assertLess(chain.index('VideoPublication.requireFetchTarget'),chain.index('downloadOne('))
         failure=worker.split('else if(t is VideoPublication.NeedsDestination)',1)[1].split('else if(t is FullVersionUnavailable)',1)[0]

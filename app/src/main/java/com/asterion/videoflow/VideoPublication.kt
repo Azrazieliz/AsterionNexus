@@ -203,23 +203,42 @@ internal object VideoPublication {
         return selected
     }
 
-    internal data class PreparedTarget internal constructor(val target:Target, val liveFolderVerified:Boolean)
+    internal enum class FolderState { JUST_VERIFIED, PINNED, DISCOVERY_PENDING }
+    internal data class PreparedTarget internal constructor(val target:Target, val folder:FolderState)
+
+    /** Only an already authorized, explicit original whose destination has
+     * never been chosen may stage while automatic folder discovery waits.
+     * A rejected permission, missing explicit folder, or replaced pin stays
+     * blocked. This predicate grants no TeraBox publication. */
+    private fun canStageWhileDiscovering(target:Target, origin:String?):Boolean =
+        target.exact&&origin=="user"&&!target.browser.isNullOrBlank()&&target.scope.isNotBlank()&&
+            target.request.isNotBlank()&&target.destination.isBlank()&&target.folderId==0L
+
+    private fun mappingWait(error:Exception):Boolean =
+        error is com.asterion.nexus.DestinationMappingPending||
+        error is com.openlocal.office.core.FgProviderRateGate.RateLimitedException||
+        com.openlocal.office.core.FgCloudTransportFault.interrupted(error)
 
     fun prepare(app:Context,db:VideoDb,item:Video):PreparedTarget{
         val target=checkNotNull(claimTarget(db,item)){"Video claim changed"}
         val (request,scope,path,folder,browser,exact)=target
         if(scope.isBlank()||request.isBlank()||exact&&browser==null)
             throw NeedsDestination(VideoDownloadRemedy.MISSING_DESTINATION,reconnect=false)
-        if(folder>0L&&path.isNotBlank())return PreparedTarget(target,false)
+        if(folder>0L&&path.isNotBlank())return PreparedTarget(target,FolderState.PINNED)
         val account=account(app,target)
         val client=FgTeraboxClient.forScope(app,account.browserScope)
-        val (selected,identity)=destinationRead{
-            val folderPath=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
-                else NduSettings.validateDirectory(path).also{check(it==path){"Invalid reserved video destination"}}
-            // This proves both existence and the exact folder identity.
-            // A separate boolean metadata lookup doubles quota use before
-            // the first publisher byte without adding a stronger witness.
-            folderPath to client.directoryIdentity(account.browserScope,folderPath)
+        val (selected,identity)=try{
+            destinationRead{
+                val folderPath=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
+                    else NduSettings.validateDirectory(path).also{check(it==path){"Invalid reserved video destination"}}
+                // Prove both existence and the exact folder identity.
+                folderPath to client.directoryIdentity(account.browserScope,folderPath)
+            }
+        }catch(problem:Exception){
+            if(!mappingWait(problem)||!canStageWhileDiscovering(target,db.requestOrigin(item.id)))throw problem
+            if(claimTarget(db,item)!=target||!NduSettings.stillAuthorized(app,account))
+                throw java.util.concurrent.CancellationException("Video selection changed while mapping its destination")
+            return PreparedTarget(target,FolderState.DISCOVERY_PENDING)
         }
         check(identity>0L&&NduSettings.stillAuthorized(app,account)&&db.touchClaim(item.id,item.lease)){
             "Video folder or transfer authorization changed"
@@ -230,18 +249,21 @@ internal object VideoPublication {
         check(db.writableDatabase.update("videos",row,
             RUNNING+" AND publication_request=? AND publication_scope=? AND publication_folder_id=0 AND COALESCE(publication_browser,'')=? AND publication_exact=?",
             args(item)+arrayOf(request,scope,browser.orEmpty(),if(exact)"1" else "0"))==1){"Video destination was superseded"}
-        return PreparedTarget(target.copy(destination=selected,folderId=identity),true)
+        return PreparedTarget(target.copy(destination=selected,folderId=identity),FolderState.JUST_VERIFIED)
     }
 
     /** Called only on a retained-byte miss. A saved local original can still
-     * repair its exact handoff offline, but a new publisher request cannot
-     * use a vanished account, a replacement folder, or a stale claim. */
+     * repair its exact handoff offline. A new publisher request cannot use
+     * a vanished account, a replacement folder or a stale claim. An
+     * explicitly authorized private intake can wait for an unchosen folder. */
     fun requireFetchTarget(app:Context,db:VideoDb,item:Video,prepared:PreparedTarget){
         val target=prepared.target
         fun current(){if(claimTarget(db,item)!=target)throw java.util.concurrent.CancellationException("Video claim changed")}
         current()
         val account=account(app,target)
-        if(!prepared.liveFolderVerified){
+        if(prepared.folder==FolderState.DISCOVERY_PENDING){
+            check(canStageWhileDiscovering(target,db.requestOrigin(item.id))){"Only private original staging was authorized"}
+        }else if(prepared.folder==FolderState.PINNED){
             // A persisted pin must be verified for this attempt. A newly
             // checked folder from prepare already has that same witness.
             val cloud=FgTeraboxClient.forScope(app,account.browserScope)
@@ -299,6 +321,7 @@ internal object VideoPublication {
     fun commit(app:Context,db:VideoDb,video:Video,target:Target,original:NexusRegistry.Item):Boolean{
         require(original.sourceKind==KIND&&original.accountKey==target.scope&&original.locationId>0L)
         if(!db.ownsClaim(video.id,video.lease))return false
+        if(target.folderId<=0L&&!canStageWhileDiscovering(target,db.requestOrigin(video.id)))return false
         val uri=NexusLibraryProvider.uriFor(app,original.sha256)
         val row=ContentValues().apply{
             put("state","publication_pending");put("progress",0);put("saved_uri",uri.toString())
@@ -308,7 +331,7 @@ internal object VideoPublication {
         }
         if(db.writableDatabase.update("videos",row,
             """id=? AND lease=? AND state='running' AND publication_request=? AND publication_scope=?
-                AND publication_destination=? AND publication_folder_id=? AND COALESCE(publication_browser,'')=?
+                AND COALESCE(publication_destination,'')=? AND publication_folder_id=? AND COALESCE(publication_browser,'')=?
                 AND publication_exact=?""",
             arrayOf(video.id.toString(),video.lease.toString(),target.request,target.scope,
                 target.destination,target.folderId.toString(),target.browser.orEmpty(),if(target.exact)"1" else "0"))!=1)return false
@@ -335,20 +358,47 @@ internal object VideoPublication {
     internal fun accepts(proof:NduRemoteReceipt?,sha:String,bytes:Long):Boolean=
         proof!=null&&proof.verifiedAt>0L&&proof.fullReadbackVerified&&proof.readbackSha256==sha&&proof.size==bytes&&bytes>0L
 
+    private fun bindPendingFolder(app:Context,db:VideoDb,row:Pending):Pending?{
+        val target=Target(row.request,row.scope,row.destination,row.folderId,row.browser,row.exact)
+        if(!canStageWhileDiscovering(target,row.origin)||!db.allowed(row.origin))return null
+        val selected=account(app,target)
+        val cloud=FgTeraboxClient.forScope(app,selected.browserScope)
+        val path=NexusPublicationFolders.resolveForAccount(app,selected,CATEGORY)
+        val folder=destinationRead{cloud.directoryIdentity(selected.browserScope,path)}
+        if(folder<=0L||!NduSettings.stillAuthorized(app,selected))return null
+        val pinned=ContentValues().apply{
+            put("publication_destination",path);put("publication_folder_id",folder)
+        }
+        // Only the same retained original and the same unfinished request
+        // may adopt this freshly verified destination; no saved or replaced
+        // route can inherit it. All existing NDU readback gates follow.
+        val changed=db.writableDatabase.update("videos",pinned,
+            """id=? AND state='publication_pending' AND lease=? AND url=? AND saved_uri=?
+                AND request_origin='user' AND publication_exact=1 AND publication_location=?
+                AND publication_request=? AND publication_scope=? AND publication_browser=?
+                AND COALESCE(publication_destination,'')='' AND publication_folder_id=0""",
+            arrayOf(row.id.toString(),row.lease.toString(),row.source,row.uri,row.location.toString(),
+                row.request,row.scope,selected.browserScope))
+        return if(changed==1)row.copy(destination=path,folderId=folder)else null
+    }
+
     private fun reconcile(app:Context,db:VideoDb,id:Long){
-        val row=read(db,id)?:return
-        val uri=Uri.parse(row.uri)
+        val before=read(db,id)?:return
+        val uri=Uri.parse(before.uri)
         val sha=uri.lastPathSegment?:return
         if(sha.length!=64||uri!=NexusLibraryProvider.uriFor(app,sha))return
         val registry=NexusRegistry(app)
         NduCloudQueue(app).use{queue->
             // An old receipt can still finish, but an unassigned legacy
             // request never picks up today's account through hash equality.
-            val legacy=row.request.isBlank()
-            val item=if(legacy)registry.findSourceIdentity("downloader/videos","device",row.source)
-                else if(row.exact)registry.findSourceIdentity(KIND,row.scope,row.request)?.takeIf{it.locationId==row.location}
-                else registry.findLocation(row.location,sha)
+            val legacy=before.request.isBlank()
+            val item=if(legacy)registry.findSourceIdentity("downloader/videos","device",before.source)
+                else if(before.exact)registry.findSourceIdentity(KIND,before.scope,before.request)?.takeIf{it.locationId==before.location}
+                else registry.findLocation(before.location,sha)
             if(item==null||item.sha256!=sha)return
+            // Protect the captured account and the exact private bytes
+            // while unrelated catalogue discovery is incomplete.
+            val row=if(before.exact&&before.folderId==0L)bindPendingFolder(app,db,before)?:return else before
             val scope=if(legacy){
                 val existing=queue.publicationScopes(row.uri,CATEGORY,item.displayName)
                 if(existing.isEmpty()){
