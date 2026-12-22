@@ -86,10 +86,9 @@ internal object NovelPublication {
             ?:error("Reconnect the selected TeraBox account and retry this book.")
         check(NduSettings.stillAuthorized(app,account)){"Reconnect the selected TeraBox account."}
         val cloud=FgTeraboxClient.forScope(app,account.browserScope)
-        val path=NexusPublicationFolders.requireExisting(cloud,account.browserScope,checkNotNull(task.destination))
-        check(active()&&path==task.destination&&NduSettings.stillAuthorized(app,account))
-        val folder=cloud.directoryIdentity(account.browserScope,path)
-        check(active()&&folder>0L&&(task.folder==0L||task.folder==folder)&&NduSettings.stillAuthorized(app,account)){
+        val (path,folder)=NexusPublicationFolders.requireIdentity(cloud,account.browserScope,
+            checkNotNull(task.destination),task.folder.takeIf{it>0L})
+        check(active()&&path==task.destination&&NduSettings.stillAuthorized(app,account)){
             "Restore the selected Books folder and retry. No other destination was used."
         }
         check(db.writableDatabase.update("novels",ContentValues().apply{put("folder_id",folder)},

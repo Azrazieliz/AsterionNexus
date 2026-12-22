@@ -1,4 +1,5 @@
 """Exercise the actual native-video SQLite restrictions and checked call sites."""
+from contextlib import closing
 from pathlib import Path
 import re
 import sqlite3
@@ -25,7 +26,7 @@ class NativeAccountFence(unittest.TestCase):
         alter = sql('ALTER TABLE videos ADD COLUMN publication_browser', PUB)
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'video.sqlite'
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute(create)
                 for field in ('request', 'scope', 'destination', 'name'):
                     db.execute('ALTER TABLE videos ADD COLUMN publication_' + field + ' TEXT')
@@ -39,7 +40,7 @@ class NativeAccountFence(unittest.TestCase):
                                  (SCOPE, '/Video', 57, None))
                 db.execute('INSERT INTO videos(id,url,title,state,lease,publication_scope,publication_destination,publication_folder_id,publication_request,publication_browser) VALUES(2,?,?,\'running\',18,?,?,57,?,?)',
                            (VIDEO_URL+'&source=a', 'New selection', SCOPE, '/Video', 'video-selection:owned', BROWSER))
-            with sqlite3.connect(path) as restarted:
+            with closing(sqlite3.connect(path)) as restarted, restarted:
                 where = re.search(r'const val RUNNING="([^"]+)"', PUB).group(1)
                 retained= ('SELECT publication_request,publication_scope,publication_destination,publication_folder_id,publication_browser,publication_exact FROM videos WHERE '+where)
                 self.assertEqual(restarted.execute(retained,(2,VIDEO_URL+'&source=a',18)).fetchone(),

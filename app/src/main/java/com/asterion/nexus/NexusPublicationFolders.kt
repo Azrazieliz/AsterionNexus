@@ -210,6 +210,16 @@ internal object NexusPublicationFolders {
         checkpoint(cloud,scope)
         return folder
     }
+    /** One live observation proves both the path type and the provider id.
+     * An already-pinned id can never be replaced by a same-named folder. */
+    internal fun requireIdentity(cloud:FgTeraboxClient,scope:String,path:String,expected:Long?=null):Pair<String,Long>{
+        val folder=NduSettings.validateDirectory(path)
+        checkpoint(cloud,scope)
+        val id=cloud.directoryIdentity(scope,folder)
+        check(id>0&&(expected==null||expected==id)){"Reserved publication folder identity changed"}
+        checkpoint(cloud,scope)
+        return folder to id
+    }
     internal fun configured(context:Context,scope:String,category:String):String?=
         context.getSharedPreferences(PREF,0).getString(key(scope,category),null)
     private fun automatic(context:Context,scope:String,category:String):String?=
@@ -245,9 +255,8 @@ internal object NexusPublicationFolders {
         check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         job.destination?.let{path->
-            val result=requireExisting(cloud,account.browserScope,path)
-            job.destinationFolderId?.let{check(cloud.directoryIdentity(account.browserScope,result)==it){"Reserved publication folder changed"}}
-            return result
+            return job.destinationFolderId?.let{requireIdentity(cloud,account.browserScope,path,it).first}
+                ?:requireExisting(cloud,account.browserScope,path)
         }
         val selected=resolveForAccount(context,account,job.category)
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}

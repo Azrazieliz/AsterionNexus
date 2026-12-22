@@ -96,12 +96,10 @@ internal object ChapterPublication {
             ?:error("Reconnect the selected TeraBox upload account and retry this title.")
         check(NduSettings.stillAuthorized(app,account)){"Reconnect the selected TeraBox upload account"}
         val client=FgTeraboxClient.forScope(app,account.browserScope)
-        val path=if(e.path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
-            else NexusPublicationFolders.requireExisting(client,account.browserScope,e.path)
-        val id=client.directoryIdentity(account.browserScope,path)
-        check(id>0&&(e.folder==0L||e.folder==id)&&NduSettings.stillAuthorized(app,account)){
-            "Comic folder identity changed. Restore the original destination before retrying."
-        }
+        val selected=e.path.ifBlank{NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)}
+        val (path,id)=NexusPublicationFolders.requireIdentity(client,account.browserScope,selected,
+            e.folder.takeIf{it>0})
+        check(NduSettings.stillAuthorized(app,account)){"Reconnect the selected TeraBox upload account"}
         val sql=db.writableDatabase
         sql.beginTransactionNonExclusive()
         try{

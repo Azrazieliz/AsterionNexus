@@ -1607,16 +1607,20 @@ public final class FgTeraboxClient {
         String folder=safePath(path),scope=metadataScope();
         requireScope(scope);
         if("/".equals(folder))return true;
+        String session=cookie();
+        requireSameBrowseSession(scope,session);
         Map<String,String> args=new LinkedHashMap<>();
         args.put("target",new JSONArray().put(folder).toString());args.put("dlink","0");
         try{
-            JSONObject response=api("/api/filemetas",args);
+            JSONObject response=api("/api/filemetas",args,session);
+            requireSameBrowseSession(scope,session);
             JSONArray info=response.optJSONArray("info");
             JSONObject row=FgDirectoryEvidence.exactMetadataRow(info,folder);
             if(row!=null&&row.optInt("isdir",-1)==1){
                 requireScope(scope);return true;
             }
         }catch(MetadataFailure rejected){
+            requireSameBrowseSession(scope,session);
             if(rejected.sessionExpired)throw rejected;
             // Do not assign undocumented errno values a missing-file meaning.
             // Transport, rate-limit and account failures are not swallowed.
@@ -1628,7 +1632,10 @@ public final class FgTeraboxClient {
         for(int page=1;page<=64;page++){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
             requireScope(scope);
-            JSONArray rows=refreshDirectoryPage(parent,page);
+            // This proof needs the live parent, not a successful publish
+            // to Rounder's disk cache or search index. Pin the same saved
+            // session across metadata and every fallback page.
+            JSONArray rows=currentDirectoryRows(scope,parent,page,session);
             if(directoryEditedAt(scope,parent)!=editedAt)throw new DirectoryChanged();
             JSONObject row=FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen);
             if(row!=null){

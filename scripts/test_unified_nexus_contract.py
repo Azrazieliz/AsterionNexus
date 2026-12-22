@@ -169,12 +169,16 @@ def check():
     for_job=folders.split("internal fun forJob(",1)[1].split("private fun wakeUnrouted(",1)[0]
     assert 'check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account))' in for_job
     retained=for_job.split('job.destination?.let{path->',1)[1].split('val selected=resolveForAccount',1)[0]
-    assert 'val result=requireExisting(cloud,account.browserScope,path)' in retained
-    assert 'job.destinationFolderId?.let{check(cloud.directoryIdentity(account.browserScope,result)==it)' in retained
-    assert retained.index('requireExisting(') < retained.index('cloud.directoryIdentity(') < retained.index('return result')
+    assert 'job.destinationFolderId?.let{requireIdentity(cloud,account.browserScope,path,it).first}' in retained
+    assert '?:requireExisting(cloud,account.browserScope,path)' in retained
+    identity=folders.split('internal fun requireIdentity(',1)[1].split('internal fun configured(',1)[0]
+    assert 'NduSettings.validateDirectory(path)' in identity
+    assert 'val id=cloud.directoryIdentity(scope,folder)' in identity
+    assert 'check(id>0&&(expected==null||expected==id))' in identity
+    assert identity.count('checkpoint(cloud,scope)')==2
     assert 'queue.pinDestination(job,selected)' in for_job
     assert 'else requireExisting(cloud,account.browserScope,pinned)' in for_job
-    exists=folders.split('internal fun requireExisting(',1)[1].split('internal fun configured(',1)[0]
+    exists=folders.split('internal fun requireExisting(',1)[1].split('internal fun requireIdentity(',1)[0]
     assert 'NduSettings.validateDirectory(path)' in exists and 'if(!cloud.existingDirectory(folder))' in exists
     assert exists.count('checkpoint(cloud,scope)')==2
     before, after = exists.split('if(!cloud.existingDirectory(folder))',1)
@@ -184,6 +188,8 @@ def check():
     directory=cloud_client.split('public boolean existingDirectory(',1)[1].split('private static final class Link',1)[0]
     assert 'FgDirectoryEvidence.exactMetadataRow(info,folder)' in directory and 'row.optInt("isdir",-1)==1' in directory
     assert 'FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen)' in directory
+    assert 'currentDirectoryRows(scope,parent,page,session)' in directory
+    assert 'refreshDirectoryPage(' not in directory
     assert 'if(rows.length()<pageSize()){requireScope(scope);return false;}' in directory
     # Publication retains the content-bound resumable upload and verifies the
     # live folder identity before effect and after exact original readback.
