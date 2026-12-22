@@ -102,7 +102,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         val setup=savedInstanceState?.getString(EXTRA_SETUP)
         if(id!=null)restoreJob(id)
         else if(setup!=null)restoreSetup(setup)
-        else if(!isCharacterEntry)chooseSetup(automatic=true)
+        else chooseSetup(automatic=true)
     }
     override fun onSaveInstanceState(outState:Bundle){
         retainedJob?.optString("id")?.let{outState.putString(EXTRA_JOB,it)}
@@ -159,7 +159,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
         packageKey=opening.packageKey;hostKey=opening.hostKey;dependencies=opening.dependencies
         calibration=opening.calibration;calibrationUri=opening.calibrationUri
     }
-    private fun restoreSetup(id:String){
+    private fun restoreSetup(id:String,enterCharacter:Boolean=false){
         runOwner("Recover previously authorized research setup",{signal->
             val row=checkNotNull(NexusNativeAcquisitionJobs.read(this,id)){"Retained research setup unavailable"}
             NexusNativeAcquisitionJobs.researchOpening(this,row,signal).also{
@@ -169,6 +169,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
             applySetup(opening);setupId=id;retainedJob=null;advancedSetup=false
             intent.removeExtra(EXTRA_JOB)
             showForm("Retained setup recovered. Start verifies current source authority; no authorization has been added.")
+            if(enterCharacter&&isCharacterEntry&&hasWindowFocus())startInvestigation()
         }
     }
     private fun chooseSetup(automatic:Boolean=false){
@@ -176,18 +177,19 @@ class NexusNativeResearchActivity:ComponentActivity(){
             val rows=NexusNativeResearchSetups.distinct(NexusNativeAcquisitionJobs.records(this))
             // Do not probe all large native files or access their key contents.
             // Reopen only the chosen exact authorization.
-            signal.throwIfCanceled();rows
+            signal.throwIfCanceled()
+            if(isCharacterEntry)NexusNativeAcquisitionJobs.characterResearchSetups(this,rows,signal) else rows
         }){rows->
             if(rows.isEmpty()){
                 showForm(if(automatic)"" else "No retained research setup. Configure the original authority once.")
             }else if(rows.size==1){
-                restoreSetup(rows.single().getString("id"))
+                restoreSetup(rows.single().getString("id"),enterCharacter=isCharacterEntry)
             }else{
                 showForm("Choose a previously authorized setup.")
                 if(!automatic){
                     val labels=rows.map{it.optString("targetNamespace")+" · E09 "+it.optString("revision").take(12)+" · "+it.getString("id").take(12)}.toTypedArray()
                     AlertDialog.Builder(this).setTitle("Choose retained research setup")
-                        .setItems(labels){_,index->restoreSetup(rows[index].getString("id"))}
+                        .setItems(labels){_,index->restoreSetup(rows[index].getString("id"),enterCharacter=isCharacterEntry)}
                         .setNegativeButton("Cancel",null).show()
                 }
             }

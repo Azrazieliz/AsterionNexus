@@ -301,7 +301,7 @@ internal object NexusNativeAcquisitionJobs {
     data class ResearchOpening(val file:File,val grant:NexusNativeResearch.Grant,val grantUri:Uri,
         val packageKey:Uri,val hostKey:Uri,val dependencies:List<Uri>,val calibrationUri:Uri?,val calibration:JSONArray?,
         val objective:NexusNativeResearchContinuation.Objective,val run:String)
-    fun researchOpening(c:Context,j:JSONObject,signal:CancellationSignal):ResearchOpening{
+    private fun researchGrant(c:Context,j:JSONObject,signal:CancellationSignal):Pair<Uri,NexusNativeResearch.Grant>{
         require(j.optString("kind")=="research")
         requirePermissions(c,j)
         val grantUri=Uri.parse(j.getString("grantUri"))
@@ -309,6 +309,33 @@ internal object NexusNativeAcquisitionJobs {
         require(g.identity==j.getString("grantPin")&&g.namespace==j.getString("namespace")&&g.revision==j.getString("revision")){
             "The retained research authorization changed"
         }
+        return grantUri to g
+    }
+
+    /** Inspect only retained approvals, never package bytes, signing keys,
+     * provider data or a Library source. An unavailable or inappropriate
+     * historical approval cannot become the first-Character default. */
+    fun characterResearchSetups(c:Context,rows:List<JSONObject>,signal:CancellationSignal):List<JSONObject>{
+        val checked=hashMapOf<Triple<String,String,String>,NexusNativeResearch.Grant>()
+        val now=System.currentTimeMillis()
+        return rows.filter{row->
+            signal.throwIfCanceled()
+            try{
+                requirePermissions(c,row)
+                val key=Triple(row.getString("grantUri"),row.getString("grantPin"),row.getString("revision"))
+                val grant=checked[key]?:researchGrant(c,row,signal).second.also{checked[key]=it}
+                val providers=grant.research.optJSONObject("webOriginalCapture")?.optJSONArray("providers")
+                grant.namespace==row.getString("namespace")&&
+                    NexusNativeResearchContinuation.characterWebOnly(grant.sources.isEmpty(),grant.research)&&
+                    providers!=null&&(0 until providers.length()).any{
+                        providers.getJSONObject(it).optLong("expiresAtEpochMs",0L)>now
+                    }
+            }catch(_:Exception){signal.throwIfCanceled();false}
+        }
+    }
+
+    fun researchOpening(c:Context,j:JSONObject,signal:CancellationSignal):ResearchOpening{
+        val (grantUri,g)=researchGrant(c,j,signal)
         val run=j.getString("job")
         require(run.matches(Regex("research-[a-f0-9-]{36}"))&&j.getString("family")==P.digest("research:"+g.identity)&&
             j.getString("id")==P.digest(j.getString("family")+":"+run)){"Retained research identity changed"}
