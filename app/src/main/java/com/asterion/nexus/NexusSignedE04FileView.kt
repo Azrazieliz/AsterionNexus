@@ -157,7 +157,7 @@ internal fun NexusSignedE04FileView(pin:NexusPrivateReviewSource.Binding?,projec
             NexusSignedE04File.prepare(app,exact,project,choice,signal)
         }
     }
-    if(ordinaryInline)NexusInlineVisualKnowledge(idle,project,NexusSignedE04Contract.profiles,chooseSaved)
+    if(ordinaryInline)NexusInlineVisualKnowledge(idle,project,NexusSignedE04Contract.profiles,select=chooseSaved)
     else NexusApprovedCarrierPicker(idle,project,NexusSignedE04Contract.profiles,chooseSaved)
     OutlinedButton(enabled=idle,onClick={
         if(!idle||!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@OutlinedButton

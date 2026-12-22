@@ -34,9 +34,15 @@ assert task.count("stage.requireCurrent(c)") >= 3
 assert 'NexusProgressiveCanvas.run' in task and 'NexusIntegratedResults.retainMeasuredGeometry' in task
 assert 'NexusSignedVisualTaskPanel' in geometry and 'else Editor(pin,permit)' in geometry
 assert 'OutlinedTextField' not in pane and 'Text("Run")' in pane
-for source in ("uri","choice"):
-    assert 'chooseSource{signal->NexusSignedVisualTask.prepare(app,pin,project,'+source+',signal)}' in pane
-assert pane.index("pending=prepare(signal)") < pane.index("if(active===signal&&foreground())") < pane.index("source=pending")
+for selected in ("uri", "choice"):
+    assert 'NexusSignedVisualTask.prepare(app,exact,project,' + selected + ',signal)' in pane
+verify = pane[pane.index("fun chooseSource("):pane.index("val select=rememberLauncher")]
+assert verify.index("pending=NexusSelectedVisualTask(exact,prepare(exact,signal),label)") < verify.index(
+    "if(active===signal&&foreground())") < verify.index("source=verified")
+assert "create(verified" not in verify
+assert pane.count("create(chosen,signal)") == 1
+assert 'put("sourceFiles",locations)' in task
+assert 'response.getString("signedKnowledgeDigest")' in task
 assert 'record.put("signedTask",p.copy(it))' in production
 assert production.count("checkSignedTask?.invoke(") == 2
 assert "permit!=null&&NexusCorpusProtocol.sha.matches(permit)" in canvas

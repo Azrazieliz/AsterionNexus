@@ -68,20 +68,13 @@ internal object NexusSignedVisualTask {
 
     private fun references(c:Context,binding:NexusPrivateReviewSource.Binding,approval:Approval,
                            signal:CancellationSignal):List<JSONObject>{
-        if(binding.profile=="E03"){
-            // This authored Geometry route cannot infer or discard an
-            // approved project mix or any declared external source.
-            if(approval.sources.length()!=0||NexusIntegratedExecutables.productionKnowledge(c,binding)!=null)
-                throw ReferencesUnavailable()
-            return emptyList()
-        }
         return (0 until approval.sources.length()).map{i->
             signal.throwIfCanceled()
             val exact=approval.sources.getJSONObject(i)
             val row=files.resolve(c,exact.getString("namespace"),exact.getString("sha256"))
             if(exact.get("role")!="conditioning"||!p.same(pin(row),pin(exact))||!NexusVisualKnowledge.accepts(row,binding.profile))
                 throw ReferencesUnavailable()
-            files.requireStudySelection(c,row)
+            if(binding.profile!="E03")files.requireStudySelection(c,row)
             row
         }
     }
@@ -113,17 +106,33 @@ internal object NexusSignedVisualTask {
                 val input=approval.input
                 val sources=references(c,binding,approval,signal)
                 if(binding.profile=="E03"){
+                    // A signed task can narrow the request, but cannot quietly
+                    // discard the active producer's approved Knowledge mix.
+                    val activeMix=NexusIntegratedExecutables.productionKnowledge(c,binding)
+                    if(activeMix!=null&&activeMix.keys().asSequence().any{key->
+                        sources.none{NexusJointActivation.key(it)==key&&it.getString("sha256")==activeMix.getString(key)}
+                    })throw ReferencesUnavailable()
+                    val locations=JSONArray()
+                    for(row in sources){
+                        require(row.optString("project").let{it.isEmpty()||it==project.orEmpty()}){"A signed Geometry source belongs to another project."}
+                        val exact=files.binding(row)
+                        locations.put(JSONObject().put("namespace",exact.namespace).put("path",files.file(c,exact).path))
+                    }
                     NexusPhoneBudget.ready(c,signal)
-                    progress("Building the model…")
+                    progress("Building the model with the signed Knowledge…")
                     val q=p.copy(wire).put("method","nexusRunSignedGeometry").put("taskDigest",approval.identity.getString("taskDigest"))
+                    if(locations.length()>0)q.put("sourceFiles",locations)
                     return@learningLease NexusVisualKnowledge.read(c,binding,signal){native->
                         val response=JSONObject(native.request(q.toString()))
                         checkCurrent(c,signal)
-                        require(NexusIntegratedExecutables.productionKnowledge(c,binding)==null&&
+                        sources.forEach{row->files.file(c,files.binding(row))}
+                        val latestMix=NexusIntegratedExecutables.productionKnowledge(c,binding)
+                        require((activeMix==null)==(latestMix==null)&&p.same(activeMix?:JSONObject(),latestMix?:JSONObject())&&
                             p.same(response.getJSONObject("signedTask"),approval.identity))
+                        val consumed=response.getString("signedKnowledgeDigest").also{require(p.sha.matches(it))}
                         val instruction=JSONObject().put("brief",input.getString("instruction")).put("argument",input.getString("construction"))
                         response.put("geometryRequest",JSONObject().put("schema","nexus.direct-geometry/1")
-                            .put("instructionDigest",p.digest(instruction)).put("knowledgeDigest",p.digest("[]"))
+                            .put("instructionDigest",p.digest(instruction)).put("knowledgeDigest",consumed)
                             .put("zeroSeed",true).put("producer",binding.sha).put("revision",binding.revision))
                         NexusIntegratedResults.retainMeasuredGeometry(c,binding,native,response,signal,
                             NexusIntegratedResults.Delivery(binding,project))
