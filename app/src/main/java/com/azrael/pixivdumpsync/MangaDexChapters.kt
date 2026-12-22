@@ -1,6 +1,8 @@
 package com.azrael.pixivdumpsync
 
 import org.json.JSONObject
+import android.content.Context
+import com.asterion.videoflow.NetworkRoute
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -114,7 +116,7 @@ internal object MangaDexChapters {
     }
 
     /** HTTP is restricted to the MangaDex API, with bounded responses. */
-    private fun json(route:String,limit:Int=3_000_000):JSONObject {
+    private fun json(route:String,limit:Int=3_000_000,binding:NetworkRoute.AcquisitionBinding?=null):JSONObject {
         require(route.startsWith("/") && !route.startsWith("//") &&
             !route.contains("..") && !route.contains('\n'))
         synchronized(throttle){
@@ -122,7 +124,7 @@ internal object MangaDexChapters {
             if(gap in 0..349)Thread.sleep(350-gap)
             lastRequestMs=System.currentTimeMillis()
         }
-        val conn=(URL(API+route).openConnection() as HttpURLConnection).apply{
+        val conn=(binding?.open(API+route)?:URL(API+route).openConnection() as HttpURLConnection).apply{
             instanceFollowRedirects=false
             connectTimeout=12_000
             readTimeout=25_000
@@ -150,6 +152,7 @@ internal object MangaDexChapters {
                 }
                 output.toByteArray()
             }
+            binding?.checkCurrent()
             val body=JSONObject(String(bytes,Charsets.UTF_8))
             require(body.optString("result")=="ok"){
                 "MangaDex API did not verify the request"
@@ -251,11 +254,12 @@ internal object MangaDexChapters {
         return ChapterScraper.sort(found.values.toList())
     }
 
-    fun chapters(seriesUrl:String,stop:()->Boolean={false}):List<ChapterLink>{
+    fun chapters(seriesUrl:String,stop:()->Boolean={false},context:Context?=null):List<ChapterLink>{
         val id=mangaId(seriesUrl)
+        val binding=context?.let{NetworkRoute.bindAcquisition(it,seriesUrl,API)}
         return enumerate(id,stop){offset,limit->
             json("/manga/$id/feed?translatedLanguage%5B%5D=en&"+
-                "order%5Bchapter%5D=asc&limit=$limit&offset=$offset")
+                "order%5Bchapter%5D=asc&limit=$limit&offset=$offset",binding=binding)
         }
     }
 
@@ -299,8 +303,9 @@ internal object MangaDexChapters {
         }
         return result
     }
-    fun pageImages(chapterUrl:String):List<String>{
+    fun pageImages(chapterUrl:String,context:Context?=null):List<String>{
         val id=chapterId(chapterUrl)
-        return parseAtHome(json("/at-home/server/$id",800_000))
+        val binding=context?.let{NetworkRoute.bindAcquisition(it,chapterUrl,API)}
+        return parseAtHome(json("/at-home/server/$id",800_000,binding))
     }
 }

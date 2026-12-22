@@ -7,7 +7,11 @@ import com.asterion.nexus.NexusComicIntake
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
-import java.net.URL
+import java.net.HttpURLConnection
+import com.asterion.videoflow.NetworkRoute
+import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.GalleryOriginalUrl
+import com.azrael.galleryflow.SiteSession
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
@@ -160,61 +164,90 @@ object ChapterArchives {
     }
     private fun safeName(value:String):String=value.replace(
         Regex("[^\\p{L}\\p{N} ._-]"),"_").replace(Regex("[.]{2,}"),"_").take(85).trim().trim('.').ifBlank{"Archive"}
-    private fun download(context:Context,url:String,referer:String,target:File,
+    private fun download(context:Context,publisher:String,url:String,referer:String,target:File,
                          prior:ChapterPageBinding?,previous:java.util.zip.ZipFile?,
                          stop:()->Boolean):String{
+        val selected=checkNotNull(AdaptiveProviderUrl.parse(url)){"Comic page must have a valid HTTPS original"}
+        val binding=NetworkRoute.bindAcquisition(context,publisher,url)
+        val allowsBrowser=binding.extractorProxy()==null
         val partial=File(target.parentFile,target.name+".part")
+        fun active(){
+            if(stop())throw java.util.concurrent.CancellationException("Archive paused")
+            binding.checkCurrent()
+            check(!SiteSession.explicitlyDisconnected(context,publisher)&&
+                !SiteSession.explicitlyDisconnected(context,referer)){
+                "Reconnect the selected source to resume this archive"
+            }
+        }
         var condition=prior
         var cause:Exception?=null
         for(attempt in 0 until 4){
-            if(stop())throw java.util.concurrent.CancellationException("Archive paused")
+            active()
+            var open:HttpURLConnection?=null
             try{
-                check(!com.azrael.galleryflow.SiteSession.explicitlyDisconnected(context,referer) &&
-                    !com.azrael.galleryflow.SiteSession.explicitlyDisconnected(context,url)){
-                    "Reconnect the selected source to resume this archive"
-                }
-                val conn=URL(url).openConnection().apply{
-                    useCaches=false
-                    setRequestProperty("Accept-Encoding","identity")
-                    connectTimeout=25000;readTimeout=45000
-                    setRequestProperty("User-Agent",
-                        runCatching{android.webkit.WebSettings.getDefaultUserAgent(context)}
-                            .getOrDefault(
-                            "Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36"))
-                    setRequestProperty("Referer",referer)
-                    com.azrael.galleryflow.SiteSession.cookie(context,url)?.let {
-                        setRequestProperty("Cookie",it)
+                val candidate=condition
+                var address=url
+                val seen=hashSetOf<String>()
+                val conn:HttpURLConnection
+                val status:Int
+                while(true){
+                    active()
+                    check(seen.size<=5&&seen.add(address)){"Comic image redirect repeated or exceeded its limit"}
+                    check(!SiteSession.explicitlyDisconnected(context,address)){
+                        "Reconnect the selected source to resume this archive"
                     }
-                }
-                if(conn is java.net.HttpURLConnection){
-                    val candidate=condition
-                    if(candidate!=null){
-                        conn.instanceFollowRedirects=false
-                        conn.setRequestProperty("If-None-Match",candidate.strongTag)
+                    val response=binding.open(address)
+                    open=response
+                    response.apply{
+                        instanceFollowRedirects=false
+                        useCaches=false
+                        setRequestProperty("Accept-Encoding","identity")
+                        connectTimeout=25000;readTimeout=45000
+                        setRequestProperty("User-Agent",
+                            runCatching{android.webkit.WebSettings.getDefaultUserAgent(context)}
+                                .getOrDefault("Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36"))
+                        if(AdaptiveProviderUrl.parse(address)?.host==selected.host){
+                            setRequestProperty("Referer",referer)
+                            SiteSession.cookie(context,address)?.let{setRequestProperty("Cookie",it)}
+                        }else GalleryOriginalUrl.redirectReferer(referer)?.let{
+                            setRequestProperty("Referer",it)
+                        }
+                        if(address==url)candidate?.let{setRequestProperty("If-None-Match",it.strongTag)}
                     }
-                    val status=conn.responseCode
-                    if(candidate!=null && status in 300..399){
-                        condition=null
-                        val confirmed=status==304 && conn.url.toString()==url &&
-                            conn.getHeaderField("ETag")?.trim()==candidate.strongTag
-                        conn.disconnect()
-                        if(confirmed && candidate.materialize(target,previous,stop))
-                            return candidate.strongTag
-                        // No current validator or exact local bytes: fresh GET.
+                    val code=response.responseCode
+                    if(candidate==null&&code in setOf(301,302,303,307,308)){
+                        address=GalleryOriginalUrl.redirect(address,response.headerFields.entries
+                            .filter{it.key?.equals("Location",true)==true}.flatMap{it.value})
+                            ?:error("Comic image redirect has no unique HTTPS destination")
+                        response.disconnect()
+                        open=null
                         continue
                     }
-                    when(status){
-                        401,403->throw IllegalStateException(
-                            "Image host HTTP "+conn.responseCode+
-                                ": authorized account session or native parser required")
-                        404,410->throw IllegalStateException(
-                            "Image unavailable HTTP "+conn.responseCode+
-                                ": missing chapter image")
-                        429->throw IllegalStateException(
-                            "Image host HTTP 429: temporarily rate-limited")
-                    }
-                    check(status==200){"Image source did not return a complete page (HTTP $status)"}
+                    status=code
+                    conn=response
+                    break
                 }
+                active()
+                if(candidate!=null && status in 300..399){
+                    condition=null
+                    val confirmed=status==304 && conn.url.toString()==url &&
+                        conn.getHeaderField("ETag")?.trim()==candidate.strongTag
+                    if(confirmed && candidate.materialize(target,previous,stop))
+                        return candidate.strongTag
+                    // No current validator or exact local bytes: fresh GET.
+                    continue
+                }
+                when(status){
+                    401,403->throw IllegalStateException(
+                        "Image host HTTP "+conn.responseCode+
+                            ": authorized account session or native parser required")
+                    404,410->throw IllegalStateException(
+                        "Image unavailable HTTP "+conn.responseCode+
+                            ": missing chapter image")
+                    429->throw IllegalStateException(
+                        "Image host HTTP 429: temporarily rate-limited")
+                }
+                check(status==200){"Image source did not return a complete page (HTTP $status)"}
                 val mediaType=conn.contentType.orEmpty().substringBefore(';').lowercase()
                 require(mediaType.startsWith("image/") ||
                     mediaType=="application/octet-stream"){
@@ -241,6 +274,7 @@ object ChapterArchives {
                 require(options.outWidth>0 && options.outHeight>0){
                     "Image response contained non-image content"
                 }
+                active()
                 require(partial.renameTo(target)){"Cannot commit cached page"}
                 return conn.getHeaderField("ETag")?.trim()?.takeIf{
                     conn.url.toString()==url && com.asterion.videoflow.DirectRangeJournal.strong(it)
@@ -248,10 +282,12 @@ object ChapterArchives {
             }catch(t:Exception){
                 if(t is java.util.concurrent.CancellationException)throw t
                 cause=t;partial.delete()
-                if(t.message.orEmpty().contains("403") &&
-                    com.azrael.galleryflow.SiteSession.bound(context,referer)){
+                if(t is com.asterion.nexus.NexusDownloadBlocked)throw t
+                if(allowsBrowser&&t.message.orEmpty().contains("403")&&SiteSession.bound(context,referer)){
                     try {
+                        active()
                         BrowserImageFetch.download(context,url,referer,partial)
+                        active()
                         val bounds=android.graphics.BitmapFactory.Options().apply{
                             inJustDecodeBounds=true
                         }
@@ -276,7 +312,7 @@ object ChapterArchives {
                 }
                 if(terminal)break
                 if(attempt<3)Thread.sleep((attempt+1)*750L)
-            }
+            }finally{open?.disconnect()}
         }
         throw cause?:IllegalStateException("Unable to retrieve image")
     }
@@ -321,7 +357,7 @@ object ChapterArchives {
                             val page=File(cache,"$selected.image")
                             val receipt=File(evidence,"${chapterIndex}_${pageIndex}.page")
                             val prior=ChapterPageBinding.read(receipt,selected)
-                            val tag=download(context,image,chapter.url,page,prior,previous,stopped)
+                            val tag=download(context,task.url,image,chapter.url,page,prior,previous,stopped)
                             val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
                             android.graphics.BitmapFactory.decodeFile(page.absolutePath,bounds)
                             require(bounds.outWidth>0&&bounds.outHeight>0){"Invalid cached comic page"}

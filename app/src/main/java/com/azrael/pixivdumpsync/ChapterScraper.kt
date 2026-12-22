@@ -6,6 +6,10 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
 import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.SiteSession
+import com.asterion.nexus.NexusDownloadBlocked
+import com.asterion.nexus.NexusDownloadRequirement
+import com.asterion.videoflow.NetworkRoute
 
 data class ChapterLink(val url:String,val title:String,val declaredPages:Int?=null)
 
@@ -40,21 +44,38 @@ object ChapterScraper {
         pathChapter.containsMatchIn(URI(url).path.orEmpty()) ||
             SushiScanChapters.isReader(url) ||
             MangaDexChapters.isReader(url)
-    private fun read(url:String,context:Context?=null,redirects:Set<String> = emptySet()):Document{
+    private fun read(url:String,context:Context?=null,redirects:Set<String> = emptySet(),
+                     routeOwner:String=url,initialRoute:NetworkRoute.Route?=null):Document{
         require(AdaptiveProviderUrl.parse(url)!=null){"Comic pages require a valid HTTPS URL"}
-        if(context!=null){
-            check(!com.azrael.galleryflow.SiteSession.explicitlyDisconnected(context,url)){
+        val selected=context?.let{app->
+            check(!SiteSession.explicitlyDisconnected(app,url)){
                 "Reconnect the selected comic source before retrying"
             }
-            com.asterion.videoflow.NetworkRoute.requireVpn(context,url)
+            checkNotNull(initialRoute?:NetworkRoute.configured(app,routeOwner))
         }
+        fun checkRoute(){
+            if(context==null)return
+            check(!SiteSession.explicitlyDisconnected(context,url)){
+                "Reconnect the selected comic source before retrying"
+            }
+            if(selected!=NetworkRoute.configured(context,routeOwner))
+                throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+            if(selected?.mode=="vpn"&&!NetworkRoute.isVpnActive(context))
+                throw NexusDownloadBlocked(NexusDownloadRequirement.VPN)
+        }
+        checkRoute()
+        val proxy=NetworkRoute.javaProxy(context,routeOwner)
+        checkRoute()
         val agent=context?.let{runCatching{WebSettings.getDefaultUserAgent(it)}
             .getOrNull()}?.takeIf{it.isNotBlank()}
             ?: "Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36 Chrome/131.0"
         val host=URI(url).host.orEmpty().lowercase().removePrefix("www.")
-        val session=context!=null && com.azrael.galleryflow.SiteSession.bound(context,url)
-        if(session && (browserOnlyUntil[host]?:0L)>System.currentTimeMillis())
-            return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url)
+        // The embedded browser cannot honor a per-site proxy. A failure on
+        // an explicitly selected route must not trigger an ordinary request.
+        val session=context!=null && SiteSession.bound(context,url)
+        val browserEligible=session&&proxy==null
+        if(browserEligible && (browserOnlyUntil[host]?:0L)>System.currentTimeMillis())
+            return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url).also{checkRoute()}
         val capacity=(Runtime.getRuntime().maxMemory()/24).coerceIn(64*1024L,16_000_000L).toInt()
         val connection=Jsoup.connect(url)
             .userAgent(agent)
@@ -62,22 +83,26 @@ object ChapterScraper {
             .header("Accept-Language","en-US,en;q=0.9")
             .timeout(30000).maxBodySize(capacity+1).followRedirects(false)
             .ignoreHttpErrors(true)
-        com.azrael.galleryflow.SiteSession.cookie(url)?.let { requestCookie ->
-            connection.header("Cookie", requestCookie)
+        proxy?.let{connection.proxy(it)}
+        (if(context==null)SiteSession.cookie(url) else SiteSession.cookie(context,url))?.let{
+            connection.header("Cookie",it)
         }
+        checkRoute()
         val result=try { connection.execute() }catch(network:Exception){
-            if(session){
+            checkRoute()
+            if(browserEligible){
                 browserOnlyUntil[host]=System.currentTimeMillis()+600_000L
-                return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url)
+                return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url).also{checkRoute()}
             }
             throw network
         }
+        checkRoute()
         if(result.statusCode() in setOf(301,302,303,307,308)){
             val redirect=AdaptiveProviderUrl.resolve(url,result.header("Location").orEmpty())
             require(redirect!=null&&ChapterInventory.sameSelection(url,redirect)&&redirect !in redirects&&redirect!=url&&redirects.size<6){
                 "Comic selection redirected outside its original title or page"
             }
-            return read(redirect,context,redirects+url)
+            return read(redirect,context,redirects+url,routeOwner,selected)
         }
         require(result.bodyAsBytes().size<=capacity){"Comic page exceeds available parser memory; no partial archive saved"}
         val doc=result.parse()
@@ -86,9 +111,10 @@ object ChapterScraper {
             !doc.title().contains("Attention required",true) &&
             !doc.text().contains("Enable JavaScript and cookies to continue",true)
         if(accessible)return doc
-        if(session){
+        if(browserEligible){
+            checkRoute()
             browserOnlyUntil[host]=System.currentTimeMillis()+600_000L
-            return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url)
+            return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url).also{checkRoute()}
         }
         if(result.statusCode()==403||doc.title().contains("Just a moment",true))
             throw IllegalStateException("Browser verification required (HTTP "+
@@ -116,7 +142,7 @@ object ChapterScraper {
             return full
         }
         if(MangaDexChapters.isSeries(seriesUrl))
-            return MangaDexChapters.chapters(seriesUrl,stop)
+            return MangaDexChapters.chapters(seriesUrl,stop,context)
         if(MangaDexChapters.isReader(seriesUrl))
             return listOf(ChapterLink(seriesUrl,"Selected English chapter"))
         if(isSingleChapter(seriesUrl))
@@ -197,7 +223,7 @@ object ChapterScraper {
         if(NhentaiChapters.isOriginalImage(chapterUrl))
             return listOf(chapterUrl)
         if(MangaDexChapters.isReader(chapterUrl))
-            return MangaDexChapters.pageImages(chapterUrl)
+            return MangaDexChapters.pageImages(chapterUrl,context)
         if(NhentaiChapters.isPage(chapterUrl))return NhentaiChapters.pageImage(read(chapterUrl,context))
         return ChapterInventory.reader(chapterUrl,stop){read(it,context)}
     }
