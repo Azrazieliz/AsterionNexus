@@ -548,11 +548,17 @@ internal fun NexusGalleryDialog(
  * reading-axis scroll or a zoom gesture. System gesture edges remain free. */
 internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Boolean,onReveal:()->Unit):Modifier = composed {
     val reveal by rememberUpdatedState(onReveal)
-    if(!enabled)return@composed this
-    this.semantics{customActions=listOf(CustomAccessibilityAction("Show file metadata"){reveal();true})}
-        .pointerInput(horizontalBrowsing){
+    val canReveal by rememberUpdatedState(enabled)
+    // Keep this ancestor input node attached when the list starts moving.
+    // Detaching it mid-contact can cancel the descendant's active scroll.
+    this.semantics{
+        if(canReveal)customActions=listOf(CustomAccessibilityAction("Show file metadata"){
+            if(!canReveal)false else{reveal();true}
+        })
+    }.pointerInput(horizontalBrowsing){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                if(!canReveal)return@awaitEachGesture
                 val edge=24.dp.toPx()
                 if(down.position.x<edge||down.position.x>size.width-edge||
                     down.position.y<edge||down.position.y>size.height-edge)return@awaitEachGesture
@@ -563,6 +569,7 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
                 val contact=NexusMetadataContact(horizontalBrowsing,24.dp.toPx(),64.dp.toPx())
                 while(true){
                     val event=awaitPointerEvent(PointerEventPass.Final)
+                    if(!canReveal)break
                     val change=event.changes.firstOrNull{it.id==down.id}?:break
                     val offset=change.position-down.position
                     when(contact.observe(offset.x,offset.y,event.changes.size,change.pressed,change.isConsumed)){
