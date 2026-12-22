@@ -376,7 +376,7 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
         WorkInfo.State.FAILED -> "Assembly needs attention"
         WorkInfo.State.CANCELLED -> "Assembly stopped"
         WorkInfo.State.RUNNING -> assemblyStageLabel(stage, episode, total)
-        else -> "Assembly queued"
+        else -> if (stage=="source_retry") assemblyStageLabel(stage,episode,total) else "Assembly queued"
     }
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -505,6 +505,7 @@ internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): Strin
     "checking" -> "Checking episode $episode of $total"
     "checking_bytes" -> "Verifying episode $episode of $total"
     "staging_bytes" -> "Reading cloud episode $episode of $total"
+    "source_retry" -> "Connection interrupted while reading episode $episode of $total; waiting to retry"
     "decoded_scene_scan" -> "Comparing decoded episode scenes ($episode/$total)"
     "decoded_scene_verify" -> "Verifying matching audio and frames ($episode/$total)"
     "edge_scan" -> "Checking opening and ending of episode $episode of $total"

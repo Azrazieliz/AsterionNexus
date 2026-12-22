@@ -322,7 +322,12 @@ object NexusAutomaticOrganization {
                                 admittedEpoch=client.directoryObservationEpoch(account,folder)
                             }else{
                                 needsReview("Move outcome requires reconciliation",route.destination);failures.add(receipt.state)
-                                completed=false;break
+                                // Retain this exact journaled hold without
+                                // starving unrelated originals. A modified
+                                // or unprovable directory still invalidates
+                                // the entire remainder of the old listing.
+                                completed=false
+                                if(!runCatching{authorized()}.getOrDefault(false))break
                             }
                         }catch(e:Exception){
                             if(!canProceed()){completed=false;break}

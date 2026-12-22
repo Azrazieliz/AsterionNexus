@@ -100,7 +100,14 @@ internal object NexusNativeAcquisition {
         val page=positive(j,"pageSize");val chunk=positive(j,"sourceChunkBytes")
         val originals=positive(j,"maximumOpenOriginals")
         require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
-        return Grant(trust,namespace,revision,config,bindings,job,j.getJSONObject("request"),page.toInt(),
+        val request=j.getJSONObject("request")
+        val goals=request.optJSONObject("constructionObjective")?.optJSONObject("goals")
+        if(goals!=null&&goals.opt("writtenMethodology")==true){
+            require(request.optString("derivative")=="K02"&&hash.matches(goals.optString("authoredDocumentSha256"))){
+                "Written Methodology needs the exact original document in this acquisition approval."
+            }
+        }
+        return Grant(trust,namespace,revision,config,bindings,job,request,page.toInt(),
             chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt(),evaluation)
     }
     internal fun requireLiveGrant(g:Grant,now:Long=System.currentTimeMillis()/1000){

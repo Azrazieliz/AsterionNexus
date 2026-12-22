@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.SystemClock
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
@@ -81,9 +84,18 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             require(clip.identity!=clip.uri){"Reopen the folder and choose revision-bound originals for background assembly"}
                         }
                         progress("staging_bytes",index+1,selection.count,0L)
-                        NexusVideoInputs.prepareCloud(app,uri,clip.name,clip.mime,clip.identity,
-                            {isStopped||Thread.currentThread().isInterrupted}){received,_->
-                            progress("staging_bytes",index+1,selection.count,received)
+                        try{
+                            NexusVideoInputs.prepareCloud(app,uri,clip.name,clip.mime,clip.identity,
+                                {isStopped||Thread.currentThread().isInterrupted}){received,_->
+                                progress("staging_bytes",index+1,selection.count,received)
+                            }
+                        }catch(error:Exception){
+                            // Only retry a proven transport interruption while
+                            // opening the exact pinned original, before any join,
+                            // render, publication or manual review is attempted.
+                            if(error is CancellationException || isStopped || Thread.currentThread().isInterrupted ||
+                                !episodeSourceTransportInterrupted(error))throw error
+                            throw EpisodeTransportInterrupted(index+1,selection.count,error)
                         }
                     }
                     ids=sources.map{it.sha256}
@@ -122,6 +134,13 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 "publication" to publication.take(500)))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: EpisodeTransportInterrupted) {
+            if(runAttemptCount < 3){
+                setProgress(workDataOf("stage" to "source_retry","episode" to e.episode,"total" to e.total))
+                return Result.retry()
+            }
+            return Result.failure(workDataOf("problem" to "TeraBox could not send episode ${e.episode}. Check your connection and reopen this same selection.",
+                "order" to pin))
         } catch (e: NexusEpisodeFallback.ProfileReviewRequired) {
             // A hundred SHA strings plus boxed Long locations and an error
             // may exceed WorkManager Data; keep them as one ordered manifest.
@@ -142,6 +161,8 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 (e.message ?: "Assembly could not be completed").take(500)))
         }
     }
+
+    private class EpisodeTransportInterrupted(val episode:Int,val total:Int,cause:Exception):Exception(cause)
 
     private fun foreground(): ForegroundInfo {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
@@ -186,6 +207,12 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 check(NexusAssemblyRequests.save(context,selection)==pin)
                 val request=OneTimeWorkRequestBuilder<NexusEpisodeAssemblyWorker>()
                     .setId(proposed).setInputData(workDataOf("order" to pin))
+                    .apply{
+                        if(selection.cloud.isNotEmpty()){
+                            setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                            setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30L,TimeUnit.SECONDS)
+                        }
+                    }
                     .addTag(ORDER+pin).addTag(SUBMITTED+System.currentTimeMillis()).build()
                 manager.enqueueUniqueWork(WORK,ExistingWorkPolicy.KEEP,request).result.get(10,TimeUnit.SECONDS)
             }
@@ -193,4 +220,21 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
             return NexusAssemblyAdmission.accepted(proposed,pin,jobs.map(::observed))
         }
     }
+}
+
+
+// Require a typed network failure. A changed revision, sign-in failure,
+// integrity failure, insufficient disk space or cancelled read is not a retry.
+internal fun episodeSourceTransportInterrupted(error:Throwable):Boolean{
+    var cause:Throwable?=error
+    repeat(8){
+        val current=cause?:return false
+        if(current is kotlinx.coroutines.CancellationException || current is SecurityException ||
+            current is javax.net.ssl.SSLException || current is IllegalArgumentException ||
+            current is IllegalStateException)return false
+        if(current is java.net.SocketTimeoutException || current is java.net.ConnectException ||
+            current is java.net.UnknownHostException || current is java.net.NoRouteToHostException)return true
+        cause=current.cause
+    }
+    return false
 }
