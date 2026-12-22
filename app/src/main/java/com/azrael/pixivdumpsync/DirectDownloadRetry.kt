@@ -144,6 +144,17 @@ object DirectDownloadRetry {
             }
         }.onFailure{runCatching{ensure(ctx)}}
     }
+    /** A repaired TeraBox destination should pick up already received
+     * originals even if Downloads was never opened again. This wakes receipt
+     * reconciliation only: no failed publisher request is re-enqueued. */
+    internal fun destinationAvailable(ctx:Context,account:NduSettings.UploadAccount,category:String?=null){
+        if(!AppPower.enabled(ctx)||!NduSettings.stillAuthorized(ctx,account))return
+        if(DirectRetryVault.all(ctx).any{request->
+            request.staged&&request.uploadScope==account.scope&&
+                (category==null||CloudOriginalRouting.category(request.folder)==category)&&
+                OriginalReceiptState.get(ctx,request.id) in setOf("STORAGE_RETRY","CLEANUP_RETRY")
+        })wakeRetained(ctx)
+    }
     fun scheduleCompleted(ctx:Context,id:Long){
         if(!AppPower.enabled(ctx)||id<=0L)return
         runCatching{

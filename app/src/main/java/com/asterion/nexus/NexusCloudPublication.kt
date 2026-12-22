@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.DirectDownloadRetry
 import com.azrael.pixivdumpsync.NduCloudQueue.TransferPhase
 import com.azrael.pixivdumpsync.NduCloudScheduler
 import com.azrael.pixivdumpsync.NduSettings
@@ -176,6 +177,7 @@ object NexusCloudPublication {
             // No account selection, replay of completed jobs, pausing
             // changes, or bypass of the existing power and consent gates.
             runCatching{NduCloudScheduler.requestImmediate(context)}
+            runCatching{DirectDownloadRetry.destinationAvailable(context,renewed)}
         }else cloud.prepareRenewal(browserScope,supplied).install()
         cloud.requireScope(browserScope)
         // Scoped previews and saved rows should not retain an expired

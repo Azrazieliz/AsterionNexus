@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.DirectDownloadRetry
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.TeraBoxRemoteQueue
 import com.openlocal.office.core.FgTeraboxClient
@@ -266,6 +267,7 @@ internal object NexusPublicationFolders {
     private fun wakeUnrouted(context:Context,account:NduSettings.UploadAccount,category:String){
         NduCloudQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
         TeraBoxRemoteQueue(context).use{it.retryUnroutedCategory(account.scope,category)}
+        runCatching{DirectDownloadRetry.destinationAvailable(context,account,category)}
     }
     internal fun resolveForAccount(context:Context,account:NduSettings.UploadAccount,category:String):String =
         resolve(context,account,category,null,false)
