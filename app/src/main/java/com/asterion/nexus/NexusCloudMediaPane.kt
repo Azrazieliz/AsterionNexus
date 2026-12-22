@@ -139,32 +139,35 @@ private class CloudDirectory(val physicalKey:String) {
                     page,directory,id.toString(),FgCloudRevision.checksum(entry.opt("md5") as? String)))
             }
         }
-    fun update(account:String,path:String,page:Int,raw:JSONArray,refresh:Boolean=false){
+    data class ProviderPage(val records:List<CloudMedia>,val boundary:String,val hasMore:Boolean)
+
+    // Convert each wire page on the listing worker. The refresh transaction
+    // stages compact records and boundaries, not whole provider JSON graphs.
+    fun prepareProviderPage(account:String,path:String,page:Int,raw:JSONArray):ProviderPage{
         val boundary=NexusCloudPlaybackCursor.providerFingerprint(path,raw)
         val entries=records(account,path,page,raw)
-        if(entries.size!=raw.length())throw java.io.IOException("Incomplete directory metadata; refresh the folder")
-        updateRecords(account,page,entries,raw.length()>=FgTeraboxClient.pageSize(),refresh)
-        if(refresh&&page==1)providerBoundaries.keys.removeAll{it.first==account}
-        providerBoundaries[account to page]=boundary
+        if(entries.size!=raw.length())throw java.io.IOException("Incomplete directory metadata; retained window preserved")
+        return ProviderPage(entries,boundary,raw.length()>=FgTeraboxClient.pageSize())
     }
+
+    fun update(account:String,page:Int,prepared:ProviderPage,refresh:Boolean=false){
+        updateRecords(account,page,prepared.records,prepared.hasMore,refresh)
+        if(refresh&&page==1)providerBoundaries.keys.removeAll{it.first==account}
+        providerBoundaries[account to page]=prepared.boundary
+    }
+
     /** Replace a provider window only after all of its refreshed pages have
-     * arrived. The caller never mixes old offsets with a changed first page. */
-    fun replaceProvider(account:String,path:String,rawPages:List<JSONArray>){
-        require(rawPages.isNotEmpty())
-        val replacement=rawPages.mapIndexed{index,raw->records(account,path,index+1,raw)}
-        val boundaries=rawPages.map{NexusCloudPlaybackCursor.providerFingerprint(path,it)}
-        if(replacement.zip(rawPages).any{(entries,raw)->entries.size!=raw.length()})
-            throw java.io.IOException("Incomplete directory metadata; retained window preserved")
-        NexusFolderViewPolicy.requireDisjoint(emptyList(),replacement.flatten().map{it.key})
+     * arrived and been validated. Never mix offsets from old and new pages. */
+    fun replaceProvider(account:String,replacement:List<ProviderPage>){
+        require(replacement.isNotEmpty())
         pages.keys.removeAll{it.first==account}
         providerBoundaries.keys.removeAll{it.first==account}
-        replacement.forEachIndexed{index,entries->
-            pages[account to index+1]=entries
-            providerBoundaries[account to index+1]=boundaries[index]
+        replacement.forEachIndexed{index,page->
+            pages[account to index+1]=page.records
+            providerBoundaries[account to index+1]=page.boundary
         }
         indexed.remove(account)
-        val tail=rawPages.last()
-        next[account]=if(tail.length()>=FgTeraboxClient.pageSize())rawPages.size+1 else 0
+        next[account]=if(replacement.last().hasMore)replacement.size+1 else 0
         present.clear();folders.clear();files.clear()
         pages.values.forEach(::append)
     }
@@ -436,25 +439,24 @@ internal fun NexusCloudMediaPane(
                             if(refresh&&page==1&&directory.hasPage(id,1)){
                                 val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
                                 val replacement=runInterruptible(listingDispatcher){
-                                    val pages=mutableListOf<JSONArray>()
+                                    val pages=mutableListOf<CloudDirectory.ProviderPage>()
                                     val paths=hashSetOf<String>()
                                     for(number in 1..loaded){
                                         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Folder refresh cancelled")
-                                        val raw=client.browseDirectoryPage(path,number)
-                                        for(i in 0 until raw.length()){
-                                            val child=raw.optJSONObject(i)?.optString("path").orEmpty()
-                                            if(!NexusFolderPolicy.directChild(path,child)||!paths.add(child))
+                                        val prepared=directory.prepareProviderPage(id,path,number,client.browseDirectoryPage(path,number))
+                                        for(entry in prepared.records){
+                                            if(!paths.add(entry.path))
                                                 throw java.io.IOException("Folder changed during refresh; retained window preserved")
                                         }
-                                        pages+=raw
-                                        if(raw.length()<FgTeraboxClient.pageSize())break
+                                        pages+=prepared
+                                        if(!prepared.hasMore)break
                                     }
                                     client.requireScope(id)
                                     confirmLiveFolder()
                                     if(savedCursor!=null)queueReconciliation()
                                     pages
                                 }
-                                directory.replaceProvider(id,path,replacement)
+                                directory.replaceProvider(id,replacement)
                                 directory.recovered(id)
                                 return@launch
                             }
@@ -485,7 +487,7 @@ internal fun NexusCloudMediaPane(
                                 if(savedCursor!=null)throw java.io.IOException("Retained directory unavailable")
                                 val result=runInterruptible(listingDispatcher){
                                     val cached=if(refresh)null else client.cachedDirectoryPage(path,page,true)
-                                    if(cached!=null){
+                                    val raw=if(cached!=null){
                                         folderId?.let{identity->
                                             com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
                                                 index.requireCompatibleFolder(path,identity)
@@ -493,8 +495,9 @@ internal fun NexusCloudMediaPane(
                                         }
                                         cached
                                     }else client.browseDirectoryPage(path,page).also{confirmLiveFolder()}
+                                    directory.prepareProviderPage(id,path,page,raw)
                                 }
-                                directory.update(id,path,page,result,refresh)
+                                directory.update(id,page,result,refresh)
                             }
                             directory.recovered(id)
                             // Show retained results immediately, including offline. Revalidate
@@ -507,9 +510,9 @@ internal fun NexusCloudMediaPane(
                                     val rows=client.browseDirectoryPage(path,1)
                                     confirmLiveFolder()
                                     if(retained!=null)queueReconciliation()
-                                    rows
+                                    directory.prepareProviderPage(id,path,1,rows)
                                 }
-                                directory.replaceProvider(id,path,listOf(fresh))
+                                directory.replaceProvider(id,listOf(fresh))
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
