@@ -47,7 +47,7 @@ internal object NexusArrangement {
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
         approvedTask?.let{
-            require(route==null&&permit==null&&artist==null&&!search&&!barMemory)
+            require(route==null&&permit==null&&!search&&!barMemory)
             it.sound(brief,lines,bpm,beats,bars,seed)
         }
         fun current(){
@@ -66,6 +66,7 @@ internal object NexusArrangement {
                 .also{require(it.sections==sections)}
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
+        approvedTask?.soundCondition(knowledge)
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge)

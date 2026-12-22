@@ -10,7 +10,8 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The normal Run owns just the selected task. It cannot enroll Knowledge,
- * improvise a missing score, transfer vocal identity or use a reviewed mode. */
+ * improvise a missing score or use a reviewed mode. It can reopen only the
+ * separately signed Knowledge authorized for this exact task. */
 internal object NexusApprovedAudioTask {
     private val p=NexusCorpusProtocol
     private fun clock()=System.currentTimeMillis()/1000L
@@ -44,13 +45,25 @@ internal object NexusApprovedAudioTask {
         return row
     }
 
+    private fun artistRow(c:Context,source:NexusAudioTaskContract.Source,project:String):JSONObject{
+        val store=NexusKnowledgeFiles
+        val row=store.resolve(c,source.namespace,source.sha)
+        val pin=store.requireStudySelection(c,row)
+        val exact=NexusAudioTaskContract.Source(pin.profile,pin.namespace,pin.revision,pin.sha,pin.bytes,row.getString("manifestChunk"))
+        require(exact==source&&row.optString("project").let{it.isEmpty()||it==project}&&NexusVisualKnowledge.accepts(row,"E05")){
+            "The exact approved K05 Artist condition is no longer available."
+        }
+        return row
+    }
+
     /** Only one coroutine may own the snapshot. Disposal revokes the UI
      * request immediately but leaves the file alive until the reader exits. */
     class Ready internal constructor(private val stage:NexusSignedCarrierStage, private val pin:NexusPrivateReviewSource.Binding,
                                      private val selected:NexusAudioTaskContract.Verified,private val opening:String):Closeable{
         private val state=AtomicInteger(0)
         fun summary():String=when(val plan=selected.plan){
-            is NexusAudioTaskContract.Plan.Sound->"${plan.score.size} score sections · ${plan.bpm} BPM · ${plan.beats} beats · ${plan.bars} bars per section"
+            is NexusAudioTaskContract.Plan.Sound->"${plan.score.size} score sections · ${plan.bpm} BPM · ${plan.beats} beats · ${plan.bars} bars per section"+
+                if(selected.artist!=null)" · Artist condition" else ""
             is NexusAudioTaskContract.Plan.Voice->"${plan.phrases.size} vocal phrases · ${plan.pauseMs} ms between phrases"
         }+" · "+selected.fingerprint.take(10)
 
@@ -75,7 +88,7 @@ internal object NexusApprovedAudioTask {
                 NexusVisualKnowledge.read(c,pin,signal){authority.verifyNative(it,signal)}
                 val saved=when(val plan=selected.plan){
                     is NexusAudioTaskContract.Plan.Sound->NexusArrangement.run(c,pin,plan.instruction,plan.score,plan.bpm,plan.beats,
-                        plan.bars,plan.seed,null,signal,project=selected.project,approvedTask=authority,progress=report)
+                        plan.bars,plan.seed,authority.artist(c,signal),signal,project=selected.project,approvedTask=authority,progress=report)
                     is NexusAudioTaskContract.Plan.Voice->NexusVoicePhrases.produce(c,pin,plan.script,plan.seed,plan.pauseMs,
                         authority.voice(c,signal),false,signal,project=selected.project,literalText=true,approvedTask=authority,progress=report)
                 }
@@ -99,14 +112,30 @@ internal object NexusApprovedAudioTask {
             selected.current(clock())
             require(currentReceiver(c,actual)==opening){"The audio task approval policy changed. Choose the Knowledge again."}
             selected.voice?.let{voiceRow(c,it,selected.project)}
+            selected.artist?.let{artistRow(c,it,selected.project)}
             signal.throwIfCanceled()
         }
         fun verifyNative(native:NativePackage,signal:CancellationSignal){
             require(held())
             require(observe(native,pin,selected.project,stage,signal)==selected){"The exact signed audio task changed."}
         }
+        fun artist(c:Context,signal:CancellationSignal):JSONObject?{
+            current(c,pin,selected.project,signal)
+            return selected.artist?.let{artistRow(c,it,selected.project)}
+        }
         fun sound(brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,seed:String){
             require(selected.plan==NexusAudioTaskContract.Plan.Sound(brief,lines,bpm,beats,bars,seed))
+        }
+        fun soundCondition(conditions:JSONArray){
+            val exact=selected.artist
+            if(exact==null){require(conditions.length()==0);return}
+            require(conditions.length()==1){"The approved Sound task uses one independent Artist condition."}
+            val condition=conditions.getJSONObject(0)
+            require(condition.getString("profile")==exact.profile&&condition.getString("namespace")==exact.namespace&&
+                condition.getString("revision")==exact.revision&&condition.getString("sha256")==exact.sha&&
+                condition.getString("manifestChunk")==exact.manifest&&condition.getJSONObject("model").getString("kind")=="ArtistContrast"){
+                "The Artist operation did not come from the exact approved Knowledge revision."
+            }
         }
         fun voice(c:Context,signal:CancellationSignal):JSONObject{
             current(c,pin,selected.project,signal)

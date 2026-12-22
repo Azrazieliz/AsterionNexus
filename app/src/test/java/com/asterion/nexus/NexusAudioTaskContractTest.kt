@@ -45,6 +45,24 @@ class NexusAudioTaskContractTest {
         assertEquals(hash,exact.witness().getString("taskDigest"))
         assertFalse(exact.witness().getJSONObject("carrier").has("path"))
     }
+    @Test fun soundCanBindOneExactSeparatelyAuthorizedArtist(){
+        val raw=fixture("E05")
+        val sources=raw.getJSONObject("body").getJSONArray("sources")
+        val artist=JSONObject(raw.getJSONObject("carrier").toString()).put("namespace",voice).put("role","conditioning")
+        sources.put(artist)
+        val bound=read(raw)
+        assertEquals(voice,bound.artist?.namespace)
+        assertEquals(hash,bound.witness().getJSONObject("artistCondition").getString("sha256"))
+        for(change in listOf<(JSONObject)->Unit>(
+            {it.put("namespace",source)},{it.put("profile","K01")},{it.put("role","voice-evidence")}
+        )){
+            val rejected=JSONObject(raw.toString())
+            change(rejected.getJSONObject("body").getJSONArray("sources").getJSONObject(0))
+            assertTrue(runCatching{read(rejected)}.isFailure)
+        }
+        sources.put(JSONObject(artist.toString()).put("namespace",issuer))
+        assertTrue(runCatching{read(raw)}.isFailure)
+    }
     @Test fun literalVoiceIncludesSeparateExactVocalPin(){
         val exact=read(fixture("E06"))
         val plan=exact.plan as NexusAudioTaskContract.Plan.Voice

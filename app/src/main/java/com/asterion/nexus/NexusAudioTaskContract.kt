@@ -56,11 +56,11 @@ internal object NexusAudioTaskContract {
     }
 
     data class Verified(val carrier:Source,val receiver:Receiver,val project:String,val task:String,val fingerprint:String,
-                        val notBefore:Long,val expires:Long,val voice:Source?,val plan:Plan){
+                        val notBefore:Long,val expires:Long,val voice:Source?,val plan:Plan,val artist:Source?=null){
         fun current(now:Long){require(now>=notBefore&&now<expires){"This exact audio task approval is no longer current."}}
         fun witness()=JSONObject().put("schema","nexus.audio-task-witness/1").put("carrier",carrier.json())
             .put("receiver",receiver.json()).put("project",project).put("task",task).put("taskDigest",fingerprint)
-            .apply{voice?.let{put("voiceEvidence",it.json())}}
+            .apply{voice?.let{put("voiceEvidence",it.json())};artist?.let{put("artistCondition",it.json())}}
     }
 
     fun read(response:JSONObject,carrier:Source,receiver:Receiver,project:String,now:Long):Verified{
@@ -87,10 +87,18 @@ internal object NexusAudioTaskContract {
         val q=body.getJSONObject("request")
         val roster=body.getJSONArray("sources")
         val voice:Source?
+        val artist:Source?
         val plan:Plan
         if(receiver.profile=="E05"){
             q.exact("instruction","score","bpm","beats","bars","seed")
-            require(roster.length()==0){"This route cannot replace an external Artist condition."}
+            require(roster.length()<=1){"Choose one exact Artist condition."}
+            artist=if(roster.length()==1){
+                val signed=roster.getJSONObject(0)
+                require(signed.get("role")=="conditioning")
+                Source.read(signed,role=true).also{
+                    require(it.profile=="K05"&&it.namespace!=carrier.namespace&&it.namespace!=receiver.namespace)
+                }
+            }else null
             voice=null
             val score=q.getJSONArray("score")
             require(score.length() in 1..128)
@@ -99,6 +107,7 @@ internal object NexusAudioTaskContract {
                 q.whole("bpm",30L,300L).toInt(),q.whole("beats",1L,16L).toInt(),
                 q.whole("bars",1L,128L).toInt(),text(q.get("seed"),256,true))
         }else{
+            artist=null
             q.exact("phrases","pauseMs","seed")
             require(roster.length()==1){"Exact authorized vocal evidence is required."}
             val signed=roster.getJSONObject(0)
@@ -111,6 +120,6 @@ internal object NexusAudioTaskContract {
                 q.whole("pauseMs",0L,5000L).toInt(),text(q.get("seed"),256,true))
             require(p.utf8(plan.script).size<=131072)
         }
-        return Verified(carrier,receiver,project,task,digest,start,end,voice,plan).also{it.current(now)}
+        return Verified(carrier,receiver,project,task,digest,start,end,voice,plan,artist).also{it.current(now)}
     }
 }
