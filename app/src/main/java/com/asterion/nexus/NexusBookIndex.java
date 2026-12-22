@@ -483,9 +483,7 @@ public final class NexusBookIndex {
         return boundary;
     }
     private void indexPdf(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
-        Uri uri=NexusLibraryProvider.uriForItem(app,item);
-        android.os.ParcelFileDescriptor fd=app.getContentResolver().openFileDescriptor(uri,"r");
-        if(fd==null)throw new IOException("PDF original unavailable");
+        android.os.ParcelFileDescriptor fd=NexusCloudRetention.openProcessingDescriptor(app,item);
         android.graphics.pdf.PdfRenderer renderer;
         try{renderer=new android.graphics.pdf.PdfRenderer(fd);}
         catch(Exception e){fd.close();throw e;}
@@ -607,9 +605,8 @@ public final class NexusBookIndex {
         }finally{db.endTransaction();helper.close();}
     }
     private InputStream openSource(NexusRegistry.Item item)throws IOException{
-        InputStream input=app.getContentResolver().openInputStream(NexusLibraryProvider.uriForItem(app,item));
-        if(input==null)throw new IOException("Verified original unavailable");
-        return input;
+        return new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            NexusCloudRetention.openProcessingDescriptor(app,item));
     }
     private byte[] readDocx(NexusRegistry.Item item,int limit,AtomicBoolean stop)throws IOException {
         if(item.length<=0||item.length>limit)
@@ -627,10 +624,9 @@ public final class NexusBookIndex {
         }
     }
     private void indexDocx(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
-        Uri original=NexusLibraryProvider.uriForItem(app,item);
         SeekableDocxPreview preview;
         try{
-            preview=SeekableDocxPreview.open(app.getContentResolver().openFileDescriptor(original,"r"),
+            preview=SeekableDocxPreview.open(NexusCloudRetention.openProcessingDescriptor(app,item),
                 item.length,false,stop);
         }catch(IOException failure){
             // Only a genuinely streaming source can fall back to the old

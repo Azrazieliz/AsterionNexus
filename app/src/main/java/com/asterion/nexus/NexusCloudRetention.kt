@@ -231,6 +231,18 @@ object NexusCloudRetention{
         return openSelected(context,item,::openCloud)
     }
 
+    /** Internal consumers need the typed transport failure to resume an exact
+     * source. The public provider still redacts errors; its private staging and
+     * device-only behavior is retained on the local branch. */
+    @JvmStatic @Throws(IOException::class)
+    fun openProcessingDescriptor(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
+        val remote=item.sourceKind=="cloud-verified" ||
+            (item.sourceKind!=NexusDeviceEpisodes.KIND&&!NexusRegistry(context).localPresent(item))
+        if(remote)return openExactRemote(context,item)
+        return context.contentResolver.openFileDescriptor(NexusLibraryProvider.uriForItem(context,item),"r")
+            ?:throw IOException("Verified original unavailable")
+    }
+
     /** File-based adapters get a short-lived verified input. The original can
      * finish publication and release its own staging file while they work. */
     @JvmStatic fun processingFile(context:Context,item:NexusRegistry.Item,stop:BooleanSupplier):ProcessingFile{
@@ -257,16 +269,7 @@ object NexusCloudRetention{
         val temp=lease.file
         var admitted=false
         try {
-            // The public Library provider intentionally redacts provider errors.
-            // Internal background consumers need the typed transport cause to
-            // resume this exact book/asset without mistaking a timeout for bad
-            // input. Keep the existing provider route for present private staging.
-            val remote=item.sourceKind=="cloud-verified" ||
-                (item.sourceKind!=NexusDeviceEpisodes.KIND&&!registry.localPresent(item))
-            val opened=if(remote)
-                ParcelFileDescriptor.AutoCloseInputStream(openExactRemote(context,item))
-            else context.contentResolver.openInputStream(NexusLibraryProvider.uriForItem(context,item))
-                ?:throw IOException("Verified original stream unavailable")
+            val opened=ParcelFileDescriptor.AutoCloseInputStream(openProcessingDescriptor(context,item))
             opened.use{input->
                 temp.outputStream().use{output->
                     val buffer=ByteArray(256*1024)
