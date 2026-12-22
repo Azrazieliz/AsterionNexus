@@ -1121,14 +1121,19 @@ internal fun NexusLibraryHome(
             }
         }
         if(showRecent&&(unavailableAccounts>0||localMediaFailed||receiptsFailed))item(key="home-unavailable"){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text(when{
-                    !localMediaFailed->"Some TeraBox media could not be loaded."
-                    unavailableAccounts==0&&!receiptsFailed->"Some device media could not be loaded."
-                    else->"Some library media could not be loaded."
-                },color=NexusVisual.muted,
-                    fontSize=12.sp,modifier=Modifier.weight(1f).padding(6.dp))
-                TextButton(onClick=::refreshShelves){Text("Retry")}
+            Column(Modifier.fillMaxWidth()){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(when{
+                        !localMediaFailed->"Some TeraBox media could not be loaded."
+                        unavailableAccounts==0&&!receiptsFailed->"Some device media could not be loaded."
+                        else->"Some library media could not be loaded."
+                    },color=NexusVisual.muted,
+                        fontSize=12.sp,modifier=Modifier.weight(1f).padding(6.dp))
+                    TextButton(onClick=::refreshShelves){Text("Retry")}
+                }
+                // A failed preview/index query is not loss of the device
+                // browser or of explicit authorization to choose a folder.
+                TextButton(onClick={onRoute("Library:DeviceFolders")}){Text("Browse device files")}
             }
         }
     }
