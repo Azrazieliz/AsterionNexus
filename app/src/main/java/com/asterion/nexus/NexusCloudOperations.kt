@@ -25,7 +25,7 @@ object NexusCloudOperations {
             (md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
-    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false)
+    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val automatic:Boolean=false)
     private fun path(input:String):String{
         require(input.length in 2..4096&&input.startsWith("/")&&!input.endsWith("/")&&!input.contains('\\'))
         require(input.drop(1).split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{c->c.isISOControl()}})
@@ -87,6 +87,7 @@ object NexusCloudOperations {
             .put("fs_id",move.original.fsId).put("source",move.original.path).put("bytes",move.original.bytes)
             .put("md5",move.original.md5).put("target",move.target).put("state",move.state)
             .put("updated",move.updated).put("error",move.error.take(100)).put("kind",move.kind).put("deleteAccepted",move.deleteAccepted)
+        if(move.automatic)value.put("automatic",true)
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
         val bytes=value.toString().toByteArray(Charsets.UTF_8)
@@ -110,10 +111,10 @@ object NexusCloudOperations {
             j.getLong("bytes"),j.getString("md5")),path(j.getString("target")),j.getString("state"),
             j.getLong("updated"),j.optString("error"),j.optJSONObject("artwork")?.let{a->
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
-                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"))
+                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"),j.opt("automatic")==true)
         check(entry.updated>=0&&entry.original.md5.let{it.isEmpty()||it.matches(Regex("[0-9a-f]{32}"))})
         check(when(entry.kind){
-            "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&
+            "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&!entry.automatic&&
                 entry.state in setOf("REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED")
             "MOVE"->entry.target!=entry.original.path&&!entry.deleteAccepted&&
                 (entry.state in pending||entry.state in setOf("MOVED","ROLLED_BACK","CANCELLED"))
@@ -255,13 +256,15 @@ object NexusCloudOperations {
     }
     private fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
     /** The source identity shown in the confirmation is re-read before mutation. */
-    @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,canProceed:()->Boolean={true}):Move{
+    @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,
+                           recoverAutomatically:Boolean=false,canProceed:()->Boolean={true}):Move{
+        require(!recoverAutomatically||automatic&&artwork==null)
         val destination=target(directory,name)
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path),parent(destination)),{!canProceed()}){
-            moveLocked(context,expected,destination,automatic,artwork,canProceed)
+            moveLocked(context,expected,destination,automatic,artwork,recoverAutomatically,canProceed)
         }
     }
-    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,canProceed:()->Boolean):Move{
+    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,recoverAutomatically:Boolean,canProceed:()->Boolean):Move{
         require(destination!=expected.path){"Source and destination are identical"}
         check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
             "Reconcile the affected cloud operation first"
@@ -289,7 +292,7 @@ object NexusCloudOperations {
             } == true
         } ?: true
         check(canProceed() && artworkStillBound()) {"Artwork source is no longer eligible for organization"}
-        var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork))
+        var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork,automatic=recoverAutomatically))
         val job="nexus-cloud-move:"+entry.id
         val registry=NexusRegistry(context)
         registry.job(job,"QUEUED",0,null)
@@ -313,27 +316,34 @@ object NexusCloudOperations {
             return state(context,entry,"UNKNOWN",e.javaClass.simpleName)
         }
     }
-    private fun reconcileInternal(context:Context,move:Move,undo:Boolean):Move{
+    private fun reconcileInternal(context:Context,move:Move,undo:Boolean,current:()->Boolean={true}):Move{
+        if(!current())return move
         val client=FgTeraboxClient.forScope(context,move.original.account)
         val wanted=if(undo)move.original.path else move.target
         val former=if(undo)move.target else move.original.path
         val actual=runCatching{inspect(client,move.original.account,wanted)}.getOrNull()
+        if(!current())return move
         if(actual==null||!move.original.same(actual)||(move.original.md5.isNotEmpty()&&move.original.md5!=actual.md5))
             return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Destination identity not confirmed")
         val duplicate=runCatching{inspect(client,move.original.account,former)}.getOrNull()
+        if(!current())return move
         if(duplicate!=null&&move.original.fsId==duplicate.fsId)
             return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Identity reported at both paths")
         // Prove the old path is absent, or occupied by a different identity.
         // An exception from fileDetails alone may be an outage, not absence.
         if(duplicate==null){
             try{
-                NexusOrganizationListing.walk(context,client,move.original.account,parent(former),{false}){_,row->
+                NexusOrganizationListing.walk(context,client,move.original.account,parent(former),{!current()}){_,row->
                     check(row.id!=move.original.fsId||(!row.folder&&row.path==wanted)){
                         "Moved identity still present elsewhere in the source folder"
                     }
                 }
-            }catch(e:Exception){return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Old folder unavailable")}
+            }catch(e:Exception){
+                if(!current())return move
+                return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Old folder unavailable")
+            }
         }
+        if(!current())return move
         try{note(context,client,move,former,wanted)}
         catch(e:Exception){return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Verified remote move; catalog reconciliation required")}
         NexusRegistry(context).job("nexus-cloud-move:"+move.id,"INDEXED",move.original.bytes,null)
@@ -379,6 +389,42 @@ object NexusCloudOperations {
             return state(context,entry,"DELETED")
         }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}
     }
+    /** Recover old acknowledgments, not remote moves. This list is taken
+     * from the journal, so a moved file need not remain in the source listing. */
+    internal fun recoverAutomatic(context:Context,account:String,stop:()->Boolean,allowed:(Move)->Boolean):Int{
+        val eligible=setOf("PREPARED","REQUESTED","UNKNOWN")
+        val cutoff=System.currentTimeMillis()-120_000L
+        val order=compareBy<Move>({it.updated},{it.id})
+        val oldest=java.util.TreeSet(order)
+        find(context,stop,damaged={}){row->
+            if(row.automatic&&row.kind=="MOVE"&&row.original.account==account&&row.original.md5.isNotEmpty()&&
+                row.state in eligible&&row.updated<=cutoff&&allowed(row)){
+                oldest.add(row)
+                if(oldest.size>4)oldest.pollLast()
+            }
+            false
+        }
+        var completed=0
+        for(observed in oldest){
+            if(stop())break
+            val result=synchronized(this){
+                NexusPublicationLock.withFolderLocks(context.filesDir,account,
+                    listOf(parent(observed.original.path),parent(observed.target)),{stop()}){
+                    val current=load(context,observed.id)
+                    if(current!=observed||stop()||!allowed(current))current
+                    else if(current.state=="PREPARED"){
+                        // There cannot have been a remote request yet.
+                        val cancelled=state(context,current,"CANCELLED","Interrupted before the remote request")
+                        NexusRegistry(context).job("nexus-cloud-move:"+current.id,"CANCELLED",0,cancelled.error)
+                        cancelled
+                    }else reconcileInternal(context,current,false){!stop()&&allowed(current)}
+                }
+            }
+            if(result.state=="MOVED")completed++
+        }
+        return completed
+    }
+
     @Synchronized fun reconcile(context:Context,id:String):Move{
         val initial=load(context,id)
         return NexusPublicationLock.withFolderLocks(context.filesDir,initial.original.account,

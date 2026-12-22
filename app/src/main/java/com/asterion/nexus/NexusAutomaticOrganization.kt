@@ -167,6 +167,26 @@ object NexusAutomaticOrganization {
         }
         val registry=NexusRegistry(c)
         scoped(c,account){client,sources->
+            if(!continuation&&!stop()){
+                // A server-accepted move can disappear from the source page
+                // before Nexus receives the response. Recover by object ID,
+                // using only the currently enabled original route.
+                try{
+                    moved+=NexusCloudOperations.recoverAutomatic(c,account,stop){row->
+                        val route=sources.route(row.original.path)
+                        if(route==null||route.source !in sourceIds||row.target.substringBeforeLast('/').ifEmpty{"/"}!=route.destination)false
+                        else{
+                            val base=key(account,route.source)
+                            val root=sources.root(route.source)
+                            val sourceParent=row.original.path.substringBeforeLast('/').ifEmpty{"/"}
+                            root.isNotBlank()&&settings.getBoolean(base+":enabled",false)&&
+                                (sourceParent==root||settings.getBoolean(base+":recursive",false)&&within(row.original.path,root))
+                        }
+                    }
+                }catch(e:Exception){
+                    if(!stop()){failures.add(e.javaClass.simpleName);deferred++}
+                }
+            }
             val start=settings.getInt(account+":source_cursor",0).coerceIn(0,sourceIds.lastIndex)
             for(step in sourceIds.indices){
                 if(stop())break
@@ -294,7 +314,8 @@ object NexusAutomaticOrganization {
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             fun authorized()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
-                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,canProceed=::authorized)
+                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,
+                                recoverAutomatically=true,canProceed=::authorized)
                             if(receipt.state=="CANCELLED"){completed=false;break}
                             if(receipt.state=="MOVED"){
                                 registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
