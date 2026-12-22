@@ -1040,6 +1040,8 @@ class NexusTranslationQueue(context:Context){
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
         val cancelled={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
+        fun cloudInterrupted(error:Throwable)=("cloud-verified"==item.sourceKind||!registry.localPresent(item))&&
+            com.openlocal.office.core.FgCloudTransportFault.interrupted(error)
         try{
             checkStop(cancelled)
             // Confirm the exact original first. A disconnected source should
@@ -1048,7 +1050,11 @@ class NexusTranslationQueue(context:Context){
             slice.input.prepare(app,registry,item,cancelled)
         }
         catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
-        catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
+        catch(e:InterruptedIOException){
+            if(!cancelled()&&cloudInterrupted(e))update(job,"waiting_remote","Waiting for the verified TeraBox original")
+            else update(job,"queued","Interrupted safely; will resume")
+            return hasPending()
+        }
         catch(e:NexusCloudRetention.SourceUnavailable){
             update(job,"waiting_remote","Waiting for the verified TeraBox original");return hasPending()
         }
@@ -1057,6 +1063,8 @@ class NexusTranslationQueue(context:Context){
         }
         catch(e:Exception){
             if(cancelled())update(job,"queued","Interrupted safely; will resume")
+            else if(cloudInterrupted(e))
+                update(job,"waiting_remote","Waiting for the verified TeraBox original")
             else update(job,"failed",e.message?.take(160)?:"The selected original could not be verified.")
             return hasPending()
         }
@@ -1184,7 +1192,10 @@ class NexusTranslationQueue(context:Context){
             // The hold and lease release were one transaction. Never reset
             // a concurrently supplied answer or another worker's new token.
         }catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume")}
-        catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume")}
+        catch(e:InterruptedIOException){
+            if(!cancelled()&&cloudInterrupted(e))update(job,"waiting_remote","Waiting for the verified TeraBox original")
+            else update(job,"queued","Interrupted safely; will resume")
+        }
         catch(e:NexusCloudRetention.SourceUnavailable){update(job,"waiting_remote","Waiting for the verified TeraBox original")}
         catch(e:OutOfMemoryError){
             // Preserve the last completed page/checkpoint instead of losing
@@ -1194,6 +1205,8 @@ class NexusTranslationQueue(context:Context){
         }
         catch(e:Exception){
             if(cancelled())update(job,"queued","Interrupted safely; will resume")
+            else if(cloudInterrupted(e))
+                update(job,"waiting_remote","Waiting for the verified TeraBox original")
             else update(job,"failed",e.message?.take(160)?:e.javaClass.simpleName)
         }
         return hasPending()

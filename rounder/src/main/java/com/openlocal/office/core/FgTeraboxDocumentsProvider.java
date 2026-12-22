@@ -909,7 +909,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                                 return done;
                             } catch (Exception ex) {
                                 android.util.Log.w("FG_TERA_PROVIDER", "Range read unavailable: " + ex.getClass().getSimpleName());
-                                throw new android.system.ErrnoException("TeraBox read", android.system.OsConstants.EIO);
+                                throw new android.system.ErrnoException("TeraBox read", FgCloudTransportFault.errno(ex));
                             }
                         }
                         @Override public synchronized void onRelease(){

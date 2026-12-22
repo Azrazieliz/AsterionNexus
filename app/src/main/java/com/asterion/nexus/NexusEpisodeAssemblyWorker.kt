@@ -94,7 +94,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             // opening the exact pinned original, before any join,
                             // render, publication or manual review is attempted.
                             if(error is CancellationException || isStopped || Thread.currentThread().isInterrupted ||
-                                !episodeSourceTransportInterrupted(error))throw error
+                                !com.openlocal.office.core.FgCloudTransportFault.interrupted(error))throw error
                             throw EpisodeTransportInterrupted(index+1,selection.count,error)
                         }
                     }
@@ -220,21 +220,4 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
             return NexusAssemblyAdmission.accepted(proposed,pin,jobs.map(::observed))
         }
     }
-}
-
-
-// Require a typed network failure. A changed revision, sign-in failure,
-// integrity failure, insufficient disk space or cancelled read is not a retry.
-internal fun episodeSourceTransportInterrupted(error:Throwable):Boolean{
-    var cause:Throwable?=error
-    repeat(8){
-        val current=cause?:return false
-        if(current is kotlinx.coroutines.CancellationException || current is SecurityException ||
-            current is javax.net.ssl.SSLException || current is IllegalArgumentException ||
-            current is IllegalStateException)return false
-        if(current is java.net.SocketTimeoutException || current is java.net.ConnectException ||
-            current is java.net.UnknownHostException || current is java.net.NoRouteToHostException)return true
-        cause=current.cause
-    }
-    return false
 }
