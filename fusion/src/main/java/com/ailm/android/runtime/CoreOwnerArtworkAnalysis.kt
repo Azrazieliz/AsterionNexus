@@ -27,8 +27,9 @@ interface CoreOwnerArtworkAnalysis {
     /** Never equate an unreadable retained selection with no selection. */
     fun selected(): Selection
 
-    /** Checks the exact signed package, limits, and native role. No artwork open. */
-    fun verify(ref: Ref, signal: CancellationSignal, current: () -> Unit)
+    /** Checks the exact signed package, limits, and native role. Returns the
+     * verified original-byte grant for this revision, without opening art. */
+    fun verify(ref: Ref, signal: CancellationSignal, current: () -> Unit): Long
 
     /** Runs the exact real native analysis against the Core-owned staged original. */
     fun analyze(ref: Ref, original: Original, signal: CancellationSignal, current: () -> Unit): Result

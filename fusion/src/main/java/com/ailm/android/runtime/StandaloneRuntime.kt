@@ -2416,7 +2416,8 @@ object StandaloneRuntime {
                 mapOf("image_id" to imageId, "automation_generation" to generation), selected, completionStep,
             )
             val stageMissing = result["status"] == "verified_stage_unavailable"
-            if (!stageMissing && result["status"] != "source_identity_conflict") return result
+            val exceedsAnalysisGrant = result["status"] == OWNER_ANALYSIS_ORIGINAL_LIMIT
+            if (!stageMissing && !exceedsAnalysisGrant && result["status"] != "source_identity_conflict") return result
             // A missing stage or detected identity mismatch is not completed
             // analysis. If the catalogue itself changed, re-page instead.
             // If its exact selection is intact, record this attempted revision
@@ -2427,12 +2428,20 @@ object StandaloneRuntime {
                     val current = readNexusRatingSource(db, imageId)
                     if (current == null || !selected.matchesRevision(current))
                         return@transaction mapOf<String, Any>("ok" to false, "status" to "catalogue_row_displaced")
-                    val message = if (stageMissing)
-                        "Verified analysis input unavailable. Original retained for another pass."
-                    else "Original could not be verified against its catalogue entry. Original retained for retry."
+                    val message = when {
+                        exceedsAnalysisGrant -> result["message"]?.toString()
+                            ?: "This original exceeds the selected Analysis edition’s verified input allowance."
+                        stageMissing -> "Verified analysis input unavailable. Original retained for another pass."
+                        else -> "Original could not be verified against its catalogue entry. Original retained for retry."
+                    }
+                    val stage = when {
+                        exceedsAnalysisGrant -> OWNER_ANALYSIS_ORIGINAL_LIMIT
+                        stageMissing -> "verified_stage_unavailable"
+                        else -> "source_identity_conflict"
+                    }
                     resolutionStore.recordProcessing(imageId, ReviewProcessing.Attempt("source_unavailable",
                         ReviewProcessing.revision(imageId, current), emptySet(),
-                        mapOf("source_open" to if (stageMissing) "verified_stage_unavailable" else "source_identity_conflict"), message))
+                        mapOf("source_open" to stage), message))
                     resolutionStore.markAutomationState(imageId, "retry_required", false, false, true, message)
                     mapOf<String, Any>("ok" to false, "status" to "retry_required", "automation_state" to "retry_required",
                         "automation_skipped" to 1, "message" to message)
@@ -3541,6 +3550,8 @@ object StandaloneRuntime {
         val matchingTaxonomyLabels: Int,
     )
 
+    private const val OWNER_ANALYSIS_ORIGINAL_LIMIT = "owner_analysis_original_limit"
+
     /** Separate owner-signed analyzer path using the same exact Core original
      * staging, account/fingerprint proof, saved pass, and review progression. */
     private fun runOwnerArtworkAnalysis(
@@ -3575,7 +3586,9 @@ object StandaloneRuntime {
             current()
             // Reject an unreadable or displaced edition before opening the
             // owner's original. No fallback is substituted after selection.
-            try { port.verify(ref,signal,::current) }
+            val maximumOriginal = try {
+                port.verify(ref,signal,::current).also { require(it > 0) }
+            }
             catch (cancelled: android.os.OperationCanceledException) { return interruptedAutomationResult() }
             catch (failure: Exception) {
                 if (!scopeCurrent()) return interruptedAutomationResult()
@@ -3583,11 +3596,18 @@ object StandaloneRuntime {
                 return holdForSelectedOwnerAnalysis()
             }
             current()
+            fun overGrant() = mapOf("ok" to false, "status" to OWNER_ANALYSIS_ORIGINAL_LIMIT,
+                "message" to "This original exceeds the selected Analysis edition’s verified input allowance. The original was kept.")
+            // Apply this edition’s existing signed allowance before reading or
+            // staging the original. Never substitute a resized file or preview.
+            if ((admission.bytes ?: 0L) > maximumOriginal) return overGrant()
             val staged = if (requiresAiStaging(admission.uri))
-                stageAiImageSource(imageId,admission.uri,record.filename,admission.bytes ?: 0L) else null
+                stageAiImageSource(imageId,admission.uri,record.filename,admission.bytes ?: 0L,
+                    maximumBytes = maximumOriginal) else null
             temporary = staged?.file
             current()
             if (staged != null && temporary == null) {
+                if (staged.errorCode == OWNER_ANALYSIS_ORIGINAL_LIMIT) return overGrant()
                 val provider = Uri.parse(admission.uri).authority.orEmpty().ifBlank { "local_file" }
                 if (staged.errorCode == AutomationSourcePolicy.STAGING_STORAGE)
                     return mapOf("ok" to false, "status" to AutomationSourcePolicy.STAGING_STORAGE,
@@ -3598,6 +3618,9 @@ object StandaloneRuntime {
                         "source_retry_at_ms" to staged.retryAtMs, "automation_skipped" to 1)
                 return automationFingerprintSourceChanged()
             }
+
+            if (temporary == null && Uri.parse(admission.uri).takeIf { it.scheme.equals("file",true) }
+                    ?.path?.let { File(it).length() > maximumOriginal } == true) return overGrant()
 
             val duplicatePass = if (generation != null && completionStep != null)
                 DuplicatePreflightPass(generation,completionStep,CoreAutomationCompletionStore.duplicateProducer(ref)) else null
@@ -8990,6 +9013,7 @@ object StandaloneRuntime {
         filename: String,
         expectedBytes:Long=0L,
         exactReview:Boolean=false,
+        maximumBytes:Long=Long.MAX_VALUE,
     ): AiSourceStage {
         val extension = filename.substringAfterLast('.', "").lowercase().take(10)
             .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }.orEmpty()
@@ -9032,6 +9056,7 @@ object StandaloneRuntime {
                         if (n == 0) throw java.io.IOException("provider_zero_length_read")
                         bytes += n.toLong()
                         if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
+                        if (bytes > maximumBytes) return failed(OWNER_ANALYSIS_ORIGINAL_LIMIT)
                         if (bytes >= nextSpaceCheck) {
                             if (directory.usableSpace in 1..reserve) return failed(AutomationSourcePolicy.STAGING_STORAGE)
                             nextSpaceCheck = bytes + 1024L * 1024L

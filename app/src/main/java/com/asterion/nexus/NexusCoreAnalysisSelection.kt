@@ -93,9 +93,10 @@ internal object NexusCoreAnalysisSelection {
                 is State.Selected -> CoreOwnerArtworkAnalysis.Selection.Selected(
                     CoreOwnerArtworkAnalysis.Ref(value.ref.edition,value.ref.authority))
             }
-            override fun verify(ref:CoreOwnerArtworkAnalysis.Ref, signal:CancellationSignal, current:()->Unit) {
+            override fun verify(ref:CoreOwnerArtworkAnalysis.Ref, signal:CancellationSignal, current:()->Unit):Long {
                 val live = liveSelection(c,appRef(ref))
                 NexusCoreAnalysisNative.verify(c,live.file,live.grant,signal,current)
+                return live.grant.maximumOriginalBytes
             }
             override fun analyze(ref:CoreOwnerArtworkAnalysis.Ref, original:CoreOwnerArtworkAnalysis.Original,
                                  signal:CancellationSignal, current:()->Unit):CoreOwnerArtworkAnalysis.Result {
