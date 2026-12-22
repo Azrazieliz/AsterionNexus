@@ -245,7 +245,11 @@ object UnifiedDownloadsUi {
             val destinationReady=selectedDestination!=null
             val unverifiedDestination=(unboundDestination&&!mayChoose)||
                 (VideoPublication.hasReconnectError(item.error)&&videoAccountHold==null)
-            val routeFailure=if(state==State.FAILED&&!missing&&!unboundDestination&&videoAccountHold==null)
+            // Older versions could put an actionable route error in
+            // automatic backoff. Preserve its partial bytes and expose the
+            // same exact-site remedy as a terminal route hold.
+            val routeFailure=if((state==State.FAILED||item.status=="retry_wait")&&
+                !missing&&!unboundDestination&&videoAccountHold==null)
                 VideoDownloadRemedy.routeFailure(item.error) else null
             val routeSite=if(routeFailure!=null)
                 com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()} else null
@@ -282,6 +286,7 @@ object UnifiedDownloadsUi {
                     val reason=if(uncertain)checkNotNull(receipt).detail
                     else if(item.status=="running")
                         "Worker stopped or lease expired · retry this retained job"
+                    else if(routeFailure!=null)routeFailure.guidance
                     else if(item.status=="retry_wait")
                         "Retry scheduled: "+item.error.orEmpty().take(95)
                     else item.error.orEmpty().ifBlank{
@@ -413,7 +418,12 @@ object UnifiedDownloadsUi {
                     State.ACTIVE->"PAUSE"
                     State.QUEUED->if(publishing)null else "HOLD"
                     State.PAUSED->if(item.error==PerformerQueueGrant.HELD)"REQUEST THIS VIDEO" else "RESUME"
-                    State.HELD->if(uncertain)"Check access" else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    State.HELD->when{
+                        uncertain->"Check access"
+                        routeFailure!=null->if(routeReady)"Retry original" else routeSite?.let{"Network route"}
+                        verifySelectedHoster->"VERIFY FILE HOST"
+                        else->"RETRY"
+                    }
                     State.FAILED->when{
                         videoAccountHold!=null->"Reconnect original account"
                         unverifiedDestination->null
