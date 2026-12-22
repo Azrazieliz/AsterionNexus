@@ -107,6 +107,10 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             verticalArrangement=Arrangement.spacedBy(10.dp)){
             TextButton(onClick={activity.finish()}){Text("‹  Back")}
             Text("Create Knowledge",style=MaterialTheme.typography.headlineSmall)
+            OutlinedButton(enabled=idle,onClick={
+                if(idle&&foreground())activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
+            }){Text("Create a Character")}
+            Text("Start with a Character name and series, without an existing Knowledge file.")
             Text(NexusSignedCreatorTask.outputs.filterNot{it=="K06"}.joinToString(" · "){
                 NexusInitialBaselines.profiles.getValue(it)
             },style=MaterialTheme.typography.bodyMedium)

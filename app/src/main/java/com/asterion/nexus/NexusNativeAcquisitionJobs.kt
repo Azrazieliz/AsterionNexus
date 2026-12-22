@@ -268,6 +268,11 @@ internal object NexusNativeAcquisitionJobs {
         val signal=CancellationSignal()
         val actual=NexusNativeResearch.parse(NexusNativeMigration.readText(c,grantUri,signal))
         require(actual.identity==g.identity){"Selected research grant changed"}
+        if(objective.usesCharacterSubject){
+            require(NexusNativeResearchContinuation.characterWebOnly(actual.sources.isEmpty(),actual.research)){
+                "The Character needs a retained HTTPS-only research approval, not private Library access."
+            }
+        }
         val family=P.digest("research:"+g.identity)
         require(records(c).none{it.optString("family")==family&&it.optString("state") in activeStates}){
             "Pause the active investigation for this exact research opening first"
@@ -276,7 +281,7 @@ internal object NexusNativeAcquisitionJobs {
         val id=P.digest(family+":"+run)
         val row=JSONObject().put("id",id).put("family",family).put("kind","research")
             .put("workingName",file.name).put("namespace",g.namespace).put("revision",g.revision).put("job",run)
-            .put("targetNamespace",objective.reference).put("targetDerivative","Series and Character research")
+            .put("targetNamespace",objective.reference).put("targetDerivative",if(objective.usesCharacterSubject)"Character reference research" else "Series and Character research")
             .put("researchObjective",objective.json()).put("grantUri",grantUri.toString()).put("grantPin",g.identity)
             .put("canonicalAdmissionGranted",g.research.optBoolean("canonicalAdmissionGrant"))
             .put("keyUri",packageKey.toString()).put("researchHostKeyUri",hostKey.toString())
@@ -318,8 +323,12 @@ internal object NexusNativeAcquisitionJobs {
         }
         val file=workingFile(c,j)
         require(file.name==NexusNativeMigration.exactWorkingName("E09",g.revision))
+        val objective=NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective"))
+        if(objective.usesCharacterSubject)require(NexusNativeResearchContinuation.characterWebOnly(g.sources.isEmpty(),g.research)){
+            "The exact Character research opening lacks HTTPS-only provider authority."
+        }
         return ResearchOpening(file,g,grantUri,Uri.parse(j.getString("keyUri")),Uri.parse(j.getString("researchHostKeyUri")),
-            deps,calibrationUri,calibration,NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective")),run)
+            deps,calibrationUri,calibration,objective,run)
     }
     @Synchronized fun continueReviewedResearch(c:Context,choice:NexusNativeResearchContinuation.ReviewedRequest){
         val row=read(c,choice.id)?:error("Retained investigation unavailable")

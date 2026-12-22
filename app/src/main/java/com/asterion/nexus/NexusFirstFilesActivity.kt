@@ -292,9 +292,13 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         if(firstCharacter){
                             if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
                             else if(visible.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file is needed.")
-                            else Text("Open a saved Character, or review a separate approval to create another.")
-                            Button(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){
-                                Text("Review first-file approval")
+                            else Text("Open a saved Character or start research for another.")
+                            Button(enabled=!busy,onClick={
+                                startActivity(NexusNativeResearchActivity.characterReferences(this@NexusFirstFilesActivity))
+                            }){Text("Find Character references")}
+                            Text("Start with a name and series. Review the evidence before creating a Character file.")
+                            OutlinedButton(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){
+                                Text("Use an existing first-file approval")
                             }
                         }else{
                             Text("Private originals, before further learning. A benchmark needs its own independent inputs and authorization.")

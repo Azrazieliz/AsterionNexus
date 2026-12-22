@@ -6,18 +6,32 @@ import java.io.IOException
 /** Adapter to the existing signed E09 research journal. There is deliberately
  * no host inference, roster generation, submission, admission or learning. */
 internal object NexusNativeResearchContinuation {
-    data class Objective(val mode:String,val reference:String,val locale:String){
+    const val CHARACTER_SUBJECT="character-subject"
+
+    fun characterWebOnly(noLibrarySources:Boolean,policy:JSONObject):Boolean=
+        noLibrarySources&&!policy.has("nexusOriginalCapture")&&
+            (policy.optJSONObject("webOriginalCapture")?.optJSONArray("providers")?.length()?:0)>0
+
+    data class Objective(val mode:String,val reference:String,val locale:String,val seriesHint:String?=null){
         init{
-            require(mode in setOf("add-series","update-characters"))
+            require(mode in setOf("add-series","update-characters",CHARACTER_SUBJECT))
             require(reference.isNotBlank()&&reference.toByteArray(Charsets.UTF_8).size<=2048&&reference.none{it.isISOControl()})
             if(mode=="update-characters")require(reference.toByteArray(Charsets.UTF_8).size<=128)
+            if(seriesHint!=null)require(mode==CHARACTER_SUBJECT&&seriesHint.isNotBlank()&&
+                seriesHint.toByteArray(Charsets.UTF_8).size<=512&&seriesHint.none{it.isISOControl()})
             require(locale.isNotBlank()&&locale.toByteArray(Charsets.UTF_8).size<=64&&locale.none{it.isISOControl()})
         }
-        fun json()=JSONObject().put("mode",mode).put("reference",reference).put("locale",locale)
+        val usesCharacterSubject get()=mode==CHARACTER_SUBJECT
+        fun json()=JSONObject().put("mode",mode).put("reference",reference).put("locale",locale).apply{
+            seriesHint?.let{put("seriesHint",it)}
+        }
         companion object {
             fun parse(value:JSONObject):Objective {
-                require(value.keys().asSequence().toSet()==setOf("mode","reference","locale"))
-                return Objective(value.getString("mode"),value.getString("reference"),value.getString("locale"))
+                val required=setOf("mode","reference","locale")
+                val keys=value.keys().asSequence().toSet()
+                require(keys==required||keys==required+"seriesHint")
+                return Objective(value.getString("mode"),value.getString("reference"),value.getString("locale"),
+                    if(value.has("seriesHint"))value.get("seriesHint") as? String?:error("Invalid series hint") else null)
             }
         }
     }
@@ -31,8 +45,9 @@ internal object NexusNativeResearchContinuation {
             }
             val actual=report.getJSONObject("objective")
             require(actual.getString("mode")==objective.mode&&actual.getString("locale")==objective.locale&&
-                if(objective.mode=="add-series")actual.getString("reference")==objective.reference
-                else actual.getString("seriesScope")==objective.reference){"Native research objective changed"}
+                actual.opt("seriesHint")==objective.seriesHint&&
+                (if(objective.mode=="update-characters")actual.getString("seriesScope")==objective.reference
+                else actual.getString("reference")==objective.reference)){"Native research objective changed"}
             require(report.getString("phase") in setOf("investigating","awaiting-host","review","submitted","approved","admitting","admitted","complete","cancelled"))
             for(field in listOf("researchComplete","canonicalWrite","externalCanonicalWrite"))require(report.get(field) is Boolean)
         }
@@ -47,6 +62,7 @@ internal object NexusNativeResearchContinuation {
                 "start"->{
                     q.put("mode",objective.mode).put("reference",objective.reference).put("locale",objective.locale)
                     if(objective.mode=="update-characters")q.put("series",objective.reference)
+                    objective.seriesHint?.let{q.put("seriesHint",it)}
                 }
                 "inspect"->require(prior==null)
                 "advance","cancel","admit"->{
