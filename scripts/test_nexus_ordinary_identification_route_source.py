@@ -16,28 +16,33 @@ assert 'Text("Saved evidence")' in ordinary
 assert "NexusExecutableResultsActivity.intent(activity,profile,project)" in ordinary
 assert "if (!expertOpen) return" in ordinary
 
-assert "NexusIdentificationEntry.from(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false),permit!=null)" in form
+assert 'internal fun ordinary(c:Context,project:String?=null)' in form
+assert '.putExtra(NexusFirstUse.SIMPLE_TASK,true).putExtra("project",project)' in form
+assert 'if(measured&&(simpleTask||permit==null)){finish();return}' in form
+assert 'if(pin==null&&(!simpleTask||data!=null)){finish();return}' in form
+assert "NexusIdentificationEntry.from(simpleTask,measured)" in form
 assert "NexusIdentificationEntry.SIGNED_TASK->SignedTask(pin,project)" in form
-assert "NexusIdentificationEntry.ADVANCED->Evidence(pin,project,null)" in form
-assert "NexusIdentificationEntry.REVIEWED->Evidence(pin,project,permit)" in form
+assert "NexusIdentificationEntry.ADVANCED->Evidence(checkNotNull(pin),project,null)" in form
+assert "NexusIdentificationEntry.REVIEWED->Evidence(checkNotNull(pin),project,permit)" in form
 start = form.index("private fun SignedTask")
 end = form.index("private fun Evidence",start)
 ordinary_form = form[start:end]
 assert "NexusExecutableResultsActivity.intent" in ordinary_form
-assert 'Text("Choose saved Character")' in ordinary_form
-assert 'NexusSignedIdentification.choose(applicationContext,pin,project,selected,signal)' in ordinary_form
+assert 'NexusInlineVisualKnowledge(idle,project,setOf("K01"))' in ordinary_form
+assert 'NexusApprovedCreateEdition.open(applicationContext,"E08",pin,signal)' in ordinary_form
+assert 'NexusSignedIdentification.choose(applicationContext,exact,project,selected,signal)' in ordinary_form
 assert 'verify(directTarget,simpleTask=true)' in ordinary
-assert 'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)' in ordinary_form
-assert 'ActivityResultContracts.OpenDocument()){uri->pendingUri=uri}' in ordinary_form
+assert 'val expected=picking' in ordinary_form and 'if(expected)pendingUri=uri' in ordinary_form
 resume = ordinary_form.index('LaunchedEffect(pendingUri,resumed,current==null)')
 assert resume < ordinary_form.index('if(!resumed||!foreground()||current!=null)',resume) < ordinary_form.index(
-    'NexusSignedIdentification.choose(applicationContext,pin,project,uri,signal)')
+    'NexusSignedIdentification.choose(applicationContext,exact,project,uri,signal)')
 assert 'Lifecycle.Event.ON_PAUSE->{resumed=false;liveRun?.cancel()}' in ordinary_form
-assert 'if(current===signal&&foreground())' in ordinary_form
-assert ordinary_form.index("choice=null") < ordinary_form.index("NexusSignedIdentification.choose")
+assert 'if(current!=null||picking||!foreground())return' in ordinary_form
 assert 'savedToken=null' not in ordinary_form
-assert 'NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)' in ordinary_form
+assert 'NexusSignedIdentification.run(applicationContext,receiver,project,task,signal)' in ordinary_form
 assert 'NexusResultReference.reopen(applicationContext,"E08",token)' in ordinary_form
+assert 'require(it.project.orEmpty()==project)' in ordinary_form
+assert 'if(foreground()&&savedToken==token)' in ordinary_form
 assert 'arrayOf(NexusAsterionPackage.MIME,"application/octet-stream")' in ordinary_form
 for manual in ("OutlinedTextField", "NexusIdentificationEvidence.observe"):
     assert manual not in ordinary_form and manual in form[end:]
@@ -61,9 +66,15 @@ assert retained.index("retainedFile(c,choice)") < retained.index("NexusOriginalS
 assert all(copy not in retained for copy in ("NexusPortableStage.open(", "createNewFile(", "outputStream("))
 assert "NexusSignedIdentification.retained(c,project,signal)" in launcher
 assert ".also { skipped = it.unavailable }.rows.size" in launcher
-assert 'if((listing?.unavailable?:0)>0)Text("Some saved entries could not be read.")' in ordinary_form
-assert ordinary_form.count('Text("Generate")')==1
-assert 'Button(enabled=choice!=null&&current==null' in ordinary_form
+inline = (source / "NexusOrdinaryVisualGenerator.kt").read_text().split("fun NexusInlineVisualKnowledge(",1)[1]
+assert "NexusSignedCarrierStage.choices(app,project,profiles,signal)" in inline
+assert "Some saved files could not be checked." in inline
+assert 'Text("Generate")' not in ordinary_form
+assert 'Text("Choose Knowledge and create")' in ordinary_form
+create = ordinary_form.split('fun createWith(',1)[1].split('val pick=',1)[0]
+assert create.index('NexusApprovedCreateEdition.open(') < create.index('open(receiver,signal).use') < create.index('NexusSignedIdentification.run(')
+assert ordinary_form.count('createWith{exact,signal->NexusSignedIdentification.choose(')==2
+assert 'Create with this file' in inline
 assert 'NexusExecutablePackActivity' not in ordinary_form and 'NexusNativeReferenceActivity' not in ordinary_form
 assert 'require(current==selected.task)' in signed
 assert 'p.hex(digest.digest())==original.sha' in signed

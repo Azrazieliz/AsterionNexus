@@ -133,6 +133,19 @@ class NexusLibraryNativeTrainingTest {
         assertFalse(NexusLibraryNativeTraining.canPrepare(source.copy(inherited=false),observed))
     }
 
+    @Test fun executableTrainHasRealProfilesAndDoesNotMatchADifferentDerivative(){
+        val admitted=(1..8).map{"E0"+it}.toSet()
+        assertEquals(admitted,NexusInitialBaselines.profiles.keys.filter(NexusExecutableTraining::supports).toSet())
+        for(profile in admitted){
+            assertTrue(NexusExecutableTraining.matches(profile,profile))
+            for(other in (admitted+setOf("E09","K01","")).filter{it!=profile})
+                assertFalse(NexusExecutableTraining.matches(profile,other))
+        }
+        assertFalse(NexusExecutableTraining.supports("E09"))
+        assertFalse(NexusExecutableTraining.matches("E09","E09"))
+        assertFalse(NexusExecutableTraining.supports("e01"))
+    }
+
     @Test fun oldBrowsingOnlyReadyIsNotTrainingAndMayRecoverOnlyItsExactAccount(){
         val legacy=NexusRetainedLibraryQuery.Source(source.id,"terabox","/","legacy-inventory",20L,
             "READY","",source.connectionEpoch)

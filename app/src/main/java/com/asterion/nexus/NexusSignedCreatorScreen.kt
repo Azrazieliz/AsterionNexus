@@ -1,6 +1,9 @@
 package com.asterion.nexus
 
+import android.net.Uri
 import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -12,65 +15,92 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-/** Opening the ordinary screen does not grant anything. Only a selected
- * Knowledge file can supply the task, and Run is a separate user action. */
+/** Selecting an explicitly labelled Create input may run one exact signed
+ * task and retain its result. Opening the screen only lists Knowledge. */
 @Composable
-internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding,
+internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding?,
                                       project:String){
     val app=activity.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
-    val staged=remember(pin,project){AtomicReference<NexusSignedCreatorTask.Ready?>(null)}
-    val pending=remember(pin,project){AtomicReference<NexusSignedCreatorTask.Ready?>(null)}
-    var chosen by remember(pin,project){mutableStateOf<NexusSignedCreatorTask.Ready?>(null)}
     var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
     var status by remember(pin,project){mutableStateOf("")}
-    // An immutable result address may survive activity recreation. Never
-    // restore an approval, carrier snapshot, or pending Run from saved state.
-    var saved by rememberSaveable(pin.sha,project){mutableStateOf<String?>(null)}
+    var pendingUri by remember(pin,project){mutableStateOf<Uri?>(null)}
+    var picking by rememberSaveable(pin?.sha,project){mutableStateOf(false)}
+    // Persist only the immutable result address, never its original grants,
+    // a staged input, or a request to create.
+    var saved by rememberSaveable(pin?.sha,project){mutableStateOf<String?>(null)}
+    var resumed by remember(owner){mutableStateOf(owner.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    fun foreground()=!activity.isFinishing&&!activity.isDestroyed&&owner.currentState.isAtLeast(Lifecycle.State.RESUMED)
     val running by rememberUpdatedState(active)
-    DisposableEffect(pin,project){
+    DisposableEffect(owner,pin,project){
+        val observer=LifecycleEventObserver{_,event->when(event){
+            Lifecycle.Event.ON_RESUME->resumed=true
+            Lifecycle.Event.ON_PAUSE->{resumed=false;running?.cancel()}
+            else->Unit
+        }}
+        owner.addObserver(observer)
         onDispose{
+            owner.removeObserver(observer)
             running?.cancel()
-            runCatching{staged.getAndSet(null)?.close()}
-            runCatching{pending.getAndSet(null)?.close()}
         }
     }
-    fun select(read:(CancellationSignal)->NexusSignedCreatorTask.Ready){
-        if(active==null){
-            chosen=null
-            runCatching{staged.getAndSet(null)?.close()}
-            val signal=CancellationSignal()
-            active=signal;status="Checking the exact saved Knowledge and its approval…"
-            scope.launch{
-                try{
-                    val next=withContext(Dispatchers.IO){
-                        read(signal).also{pending.set(it)}
+    BackHandler(enabled=active!=null){active?.cancel()}
+    fun createWith(read:(NexusPrivateReviewSource.Binding,CancellationSignal)->NexusSignedCreatorTask.Ready){
+        if(active!=null||picking||!foreground())return
+        val signal=CancellationSignal()
+        active=signal
+        status="Checking the selected Knowledge…"
+        scope.launch{
+            var verified=false
+            try{
+                val (receiver,result)=withContext(Dispatchers.IO){
+                    val exact=NexusApprovedCreateEdition.open(app,"E09",pin,signal)
+                    read(exact,signal).use{task->
+                        signal.throwIfCanceled()
+                        verified=true
+                        exact to task.run(app,signal){step->
+                            scope.launch{if(active===signal&&!signal.isCanceled)status=step}
+                        }
                     }
-                    signal.throwIfCanceled()
-                    check(pending.compareAndSet(next,null))
-                    runCatching{staged.getAndSet(next)?.close()}
-                    chosen=next;status="Approved task selected."
-                }catch(stop:CancellationException){signal.cancel();throw stop}
-                catch(_:LinkageError){status="Creator needs the matching installed native runtime."}
-                catch(_:Exception){status=if(signal.isCanceled)"Stopped." else
-                    "This file has no current approved Creator task for this edition and project, or its exact bytes could not be opened."}
-                finally{
-                    runCatching{pending.getAndSet(null)?.close()}
-                    if(active===signal)active=null
                 }
-            }
+                if(active===signal){
+                    saved=JSONObject().put("namespace",result.id).put("sha256",result.sha)
+                        .put("revision",result.revision).put("key",result.key)
+                        .put("producer",receiver.sha).toString()
+                    status="Knowledge saved privately."
+                }
+            }catch(stop:CancellationException){signal.cancel();throw stop}
+            catch(_:OperationCanceledException){status="Stopped. Completed work was kept."}
+            catch(blocked:NexusApprovedCreateEdition.Unavailable){status=blocked.message.orEmpty()}
+            catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){status="The Creator edition changed. Choose Knowledge for the current edition."}
+            catch(_:LinkageError){status="Creator needs the matching installed native runtime."}
+            catch(_:Exception){status=when{
+                signal.isCanceled->"Stopped. Completed work was kept."
+                !verified->"This file is not an approved Creator task for this edition and project, or its exact revision is unavailable."
+                else->"This Creator task could not finish. Check its approval, originals and available space."
+            }}finally{if(active===signal)active=null}
         }
     }
 
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null)select{signal->NexusSignedCreatorTask.prepare(app,pin,project,uri,signal)}
+        val expected=picking
+        picking=false
+        if(expected)pendingUri=uri
     }
+    // Activity Result may deliver a storage URI before ON_RESUME.
+    LaunchedEffect(pendingUri,resumed,active==null){
+        val uri=pendingUri?:return@LaunchedEffect
+        if(!resumed||!foreground()||active!=null)return@LaunchedEffect
+        pendingUri=null
+        createWith{exact,signal->NexusSignedCreatorTask.prepare(app,exact,project,uri,signal)}
+    }
+    val idle=active==null&&!picking
 
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -80,41 +110,20 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             Text(NexusSignedCreatorTask.outputs.filterNot{it=="K06"}.joinToString(" · "){
                 NexusInitialBaselines.profiles.getValue(it)
             },style=MaterialTheme.typography.bodyMedium)
-            Text("Choose a Knowledge file. Its approved task sets what to create and supplies the originals.")
-            NexusApprovedCarrierPicker(active==null,project,NexusSignedCreatorTask.carriers){choice->
-                select{signal->NexusSignedCreatorTask.prepare(app,pin,project,choice,signal)}
+            Text("Create with signed Knowledge. The file sets what to create and provides the originals.")
+            NexusInlineVisualKnowledge(idle,project,NexusSignedCreatorTask.carriers){choice->
+                createWith{exact,signal->NexusSignedCreatorTask.prepare(app,exact,project,choice,signal)}
             }
-            TextButton(enabled=active==null,onClick={
+            TextButton(enabled=idle,onClick={
+                if(!idle||!foreground())return@TextButton
+                picking=true
                 try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
-                catch(_:android.content.ActivityNotFoundException){status="The file picker could not be opened."}
-            }){Text("Open another Knowledge file")}
-            chosen?.let{Text(it.summary(),style=MaterialTheme.typography.bodyMedium)}
-            Button(enabled=chosen!=null&&active==null,onClick={
-                val exact=chosen?:return@Button
-                if(active!=null||!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@Button
-                val signal=CancellationSignal()
-                active=signal;status="Opening the exact Creator task…"
-                scope.launch{
-                    try{
-                        val result=withContext(Dispatchers.IO){
-                            exact.run(app,signal){step->
-                                scope.launch{if(active===signal&&!signal.isCanceled)status=step}
-                            }
-                        }
-                        saved=JSONObject().put("namespace",result.id).put("sha256",result.sha)
-                            .put("revision",result.revision).put("key",result.key).toString()
-                        status="Private Knowledge saved. It has not been published or quality-qualified."
-                    }catch(stop:CancellationException){signal.cancel();throw stop}
-                    catch(_:LinkageError){status="Creator needs the matching installed native runtime."}
-                    catch(_:Exception){status=if(signal.isCanceled)"Stopped. Completed work was kept." else
-                        "This exact Creator task could not finish. Check its approval, originals and available space."}
-                    finally{if(active===signal)active=null}
-                }
-            }){Text("Generate")}
+                catch(_:android.content.ActivityNotFoundException){picking=false;status="No Knowledge file picker is available."}
+            }){Text("Choose Knowledge and create")}
             if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
             if(status.isNotBlank())Text(status)
             saved?.let{token->
-                TextButton(enabled=active==null,onClick={
+                TextButton(enabled=idle,onClick={
                     scope.launch{
                         try{
                             val next=readResultWindow{
@@ -122,23 +131,20 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                                 val row=NexusKnowledgeFiles.resolve(app,key.getString("namespace"),key.getString("sha256"))
                                 val ref=NexusResultIndex.knowledge(row)
                                 require(ref.key==key.getString("key")&&ref.revision==key.getString("revision")&&
-                                    ref.project.orEmpty()==project&&row.getString("producerSha256")==pin.sha&&
+                                    ref.project.orEmpty()==project&&row.getString("producerSha256")==key.getString("producer")&&
                                     row.has("signedCreator"))
                                 NexusResultIndex.resolve(app,ref)
                                 NexusKnowledgeFiles.opening(activity,row).putExtra("project",ref.project)
                             }
-                            if(owner.currentState.isAtLeast(Lifecycle.State.RESUMED))activity.startActivity(next)
+                            if(foreground()&&saved==token)activity.startActivity(next)
                         }catch(stop:CancellationException){throw stop}
                         catch(_:Exception){status="Could not reopen the exact saved Knowledge. No other revision was opened."}
                     }
                 }){Text("Open saved Knowledge")}
             }
-            TextButton(enabled=active==null,onClick={
+            TextButton(enabled=idle,onClick={
                 activity.startActivity(NexusExecutableResultsActivity.knowledgeHistory(activity,project))
             }){Text("Saved Knowledge")}
-            TextButton(enabled=active==null,onClick={
-                activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
-            }){Text("Character")}
         }
     }
 }

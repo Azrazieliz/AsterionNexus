@@ -40,7 +40,7 @@ private data class WritingReview(val selection: NexusCreatorWriting.Selection, v
  * the ordinary foreground approval before any native continuation. */
 @Composable
 internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritingDraft? = null,
-                                   exit: (NexusGenesisJobs.Candidate?) -> Unit) {
+                                   showAdvanced:Boolean=true,exit: (NexusGenesisJobs.Candidate?) -> Unit) {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -365,8 +365,10 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                             Text("Review inspection")
                         }
                     }
-                    item { Column { NexusEntailmentUi() } }
-                    item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
+                    if(showAdvanced){
+                        item { Column { NexusEntailmentUi() } }
+                        item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
+                    }
                 } else {
                     item {
                         Text(if (progress == null) "No enrolled training step yet." else "Saved step " + progress.step + " of 28",
@@ -378,7 +380,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         }, style = type.bodyMedium)
                         if (progress?.complete == true)
                             Button(enabled = idle, onClick = { exit(progress.candidate()) }) {
-                                Text(if (integrated) "Check Writing preparation and output" else "Check saved E07 runs")
+                                Text(if(!showAdvanced&&progress.candidate()==null)"Done"
+                                    else if (integrated) "Check Writing preparation and output" else "Check saved E07 runs")
                             }
                     }
                     item {

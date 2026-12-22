@@ -107,11 +107,12 @@ internal fun NexusInlineVisualKnowledge(enabled:Boolean,project:String,profiles:
                 TextButton(enabled=enabled,modifier=Modifier.fillMaxWidth(),onClick={select(row)}){
                     Column(Modifier.fillMaxWidth()){
                         Text(row.label)
-                        Text(row.pin.profile+" · revision "+row.pin.revision.take(12),style=MaterialTheme.typography.bodySmall)
+                        Text("Create with this file · "+row.pin.profile+" · revision "+row.pin.revision.take(12),
+                            style=MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-            if(current.rows.size>4)NexusApprovedCarrierPicker(enabled,project,profiles,select)
+            if(current.rows.size>4)NexusApprovedCarrierPicker(enabled,project,profiles,startsCreation=true,select=select)
         }
     }
     if(current!=null&&current.unavailable>0)Text("Some saved files could not be checked.",

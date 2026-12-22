@@ -14,12 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A Knowledge type is an output choice for E09, never a request to create
@@ -28,6 +23,9 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
     companion object{
         private const val TYPE="nexus.knowledge-type"
         private const val REVIEW="nexus.knowledge-study-review"
+        private const val STUDIES="nexus.explicit-creator-studies"
+        internal fun studies(c:Context,project:String?=null)=Intent(c,NexusKnowledgeCreationActivity::class.java)
+            .putExtra(STUDIES,true).putExtra("project",project)
         internal fun ordinary(c:Context,project:String?=null)=Intent(c,NexusKnowledgeCreationActivity::class.java)
             .putExtra(NexusFirstUse.SIMPLE_TASK,true).putExtra("project",project)
         internal fun review(c: Context, row: org.json.JSONObject): Intent {
@@ -70,7 +68,9 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             }
         }.getOrElse { finish(); return }
         val project = intent.getStringExtra("project")
-        val simpleTask = !measured && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
+        val studies=intent.getBooleanExtra(STUDIES,false)
+        val simpleTask=!measured&&(intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)||
+            (requested==null&&!studies))
         if(simpleTask){
             // Older callers may still pass a type. An ordinary route must
             // never turn that hint into a study, a lesson, or authoring.
@@ -79,10 +79,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                 finish()
                 return
             }
-            setContent{NexusSkin{
-                if(incoming!=null)NexusSignedCreatorScreen(this,incoming,project.orEmpty())
-                else NexusOrdinaryCreatorOpening(this,project.orEmpty())
-            }}
+            setContent{NexusSkin{NexusSignedCreatorScreen(this,incoming,project.orEmpty())}}
             return
         }
         if(requested==null){
@@ -176,101 +173,5 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                 }
             }
         }}
-    }
-}
-
-
-/** The Files entry has no producer selected. Listing an existing edition is
- * passive; only the explicit restore action may reopen a previously approved
- * exact edition. The Knowledge task still has to pass its own native check. */
-@Composable
-private fun NexusOrdinaryCreatorOpening(activity:NexusKnowledgeCreationActivity,project:String){
-    val app=activity.applicationContext
-    val owner=LocalLifecycleOwner.current.lifecycle
-    val scope=rememberCoroutineScope()
-    var edition by remember(project){mutableStateOf<NexusPrivateReviewSource.Binding?>(null)}
-    var checking by remember(project){mutableStateOf(true)}
-    var recoverable by remember(project){mutableStateOf(false)}
-    var failure by remember(project){mutableStateOf("")}
-    var epoch by remember(project){mutableIntStateOf(0)}
-    var active by remember(project){mutableStateOf<CancellationSignal?>(null)}
-    val running by rememberUpdatedState(active)
-    DisposableEffect(owner,project){
-        val observe=LifecycleEventObserver{_,event->
-            when(event){
-                Lifecycle.Event.ON_RESUME->if(edition==null&&running==null)epoch++ else Unit
-                Lifecycle.Event.ON_PAUSE->running?.cancel()
-                else->Unit
-            }
-        }
-        owner.addObserver(observe)
-        onDispose{owner.removeObserver(observe);running?.cancel()}
-    }
-    LaunchedEffect(project,epoch){
-        if(edition!=null||active!=null)return@LaunchedEffect
-        checking=true
-        recoverable=false
-        failure=""
-        try{
-            val (pin,saved)=withContext(Dispatchers.IO){
-                val present=NexusIntegratedExecutables.creatorStudyPin(app,null)
-                present to (present==null&&NexusIntegratedExecutables.hasIndexedGeneralSource(app,"E09"))
-            }
-            edition=pin
-            recoverable=saved
-        }catch(stop:CancellationException){throw stop}
-        catch(_:Exception){failure="Could not check the saved Creator edition."}
-        catch(_:LinkageError){failure="Creator needs the matching installed native runtime."}
-        finally{checking=false}
-    }
-    val exact=edition
-    if(exact!=null){
-        NexusSignedCreatorScreen(activity,exact,project)
-        return
-    }
-    Surface(Modifier.fillMaxSize()){
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
-            verticalArrangement=Arrangement.spacedBy(10.dp)){
-            TextButton(onClick={activity.finish()}){Text("‹  Back")}
-            Text("Create Knowledge",style=MaterialTheme.typography.headlineSmall)
-            when {
-                checking->Text("Checking for an approved Creator edition…")
-                active!=null->{
-                    Text("Opening your saved Creator edition…")
-                    TextButton(onClick={active?.cancel()}){Text("Cancel")}
-                }
-                failure.isNotBlank()->{
-                    Text(failure)
-                    TextButton(onClick={epoch++}){Text("Check again")}
-                }
-                recoverable->{
-                    Text("An approved Creator edition is saved. Open it to choose Knowledge.")
-                    OutlinedButton(onClick={
-                        if(active!=null||!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@OutlinedButton
-                        val signal=CancellationSignal()
-                        active=signal
-                        scope.launch{
-                            try{
-                                val reopened=withContext(Dispatchers.IO){
-                                    NexusIntegratedExecutables.reopenSavedGeneralEdition(app,"E09",signal)?.also{
-                                        require(!it.candidate)
-                                        NexusIntegratedExecutables.ordinaryOpening(app,it.binding,signal)
-                                    }?.binding
-                                }
-                                signal.throwIfCanceled()
-                                if(active===signal&&owner.currentState.isAtLeast(Lifecycle.State.RESUMED)){
-                                    edition=reopened
-                                    if(reopened==null)failure="Your saved Creator edition could not be opened."
-                                }
-                            }catch(stop:CancellationException){signal.cancel();throw stop}
-                            catch(_:LinkageError){failure="Creator needs the matching installed native runtime."}
-                            catch(_:Exception){failure=if(signal.isCanceled)"" else "Your saved Creator edition could not be opened."}
-                            finally{if(active===signal)active=null}
-                        }
-                    }){Text("Open saved Creator")}
-                }
-                else->Text("No approved Creator edition is available on this phone.")
-            }
-        }
     }
 }

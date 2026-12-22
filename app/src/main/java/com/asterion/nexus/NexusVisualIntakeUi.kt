@@ -76,7 +76,8 @@ internal fun localVisualFileLabel(uri: Uri): String =
 /** No enrollment or extraction on entry, picker return or scope inspection.
  * The detached signature is read only after explicit foreground consent. */
 @Composable
-internal fun NexusVisualIntakeUi(profile: String, protect: (Uri) -> Unit, onAcquired: () -> Unit) {
+internal fun NexusVisualIntakeUi(profile: String, protect: (Uri) -> Unit, onAcquired: () -> Unit,
+                                 showAdvancedLesson:Boolean=true) {
     val mode = Profile.entries.singleOrNull { it.code == profile } ?: return
     val host = LocalContext.current
     val draft = remember(host, mode) {
@@ -95,13 +96,13 @@ internal fun NexusVisualIntakeUi(profile: String, protect: (Uri) -> Unit, onAcqu
             LinearProgressIndicator(Modifier.fillMaxWidth())
         } else {
             NexusVisualLessonUi(mode, protect, onAcquired)
-            TextButton(onClick = { draft.visible.value = true }) {
+            if(showAdvancedLesson)TextButton(onClick = { draft.visible.value = true }) {
                 Text(if (mode == Profile.IMAGE) "Advanced · Import a signed lesson"
                     else "Advanced · Import signed calibrated views")
             }
         }
     }
-    if (draft.visible.value && available != false) VisualSelection(mode, draft, protect) { complete ->
+    if (showAdvancedLesson && draft.visible.value && available != false) VisualSelection(mode, draft, protect) { complete ->
         draft.close()
         if (complete) onAcquired()
     }

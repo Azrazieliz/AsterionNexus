@@ -40,9 +40,12 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
     var resumed by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     fun foreground()=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     var feedback by remember(pin,profile,project){mutableStateOf("")}
-    // Keep only an immutable locator when Android recreates the task.
+    var canCreate by remember(pin,profile,project){mutableStateOf(false)}
+    val currentHostIdle by rememberUpdatedState(hostIdle)
+    // Keep only the published result's immutable address and its display label.
     var savedToken by rememberSaveable(pin?.sha,profile,project){mutableStateOf<String?>(null)}
     var savedReceiver by rememberSaveable(pin?.sha,profile,project){mutableStateOf<String?>(null)}
+    var savedName by rememberSaveable(pin?.sha,profile,project){mutableStateOf<String?>(null)}
     DisposableEffect(pin,profile,project,lifecycle){
         val observer=LifecycleEventObserver{_,event->when(event){
             Lifecycle.Event.ON_RESUME->resumed=true
@@ -56,13 +59,39 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
             runCatching{source?.task?.close()}
         }
     }
-    fun chooseSource(prepare:(NexusPrivateReviewSource.Binding,CancellationSignal)->NexusSignedVisualTask.Ready){
+    suspend fun create(selected:NexusSelectedVisualTask,signal:CancellationSignal){
+        canCreate=false
+        feedback="Creating from the verified Knowledge…"
+        try{
+            signal.throwIfCanceled()
+            val result=withContext(Dispatchers.IO){
+                selected.task.run(app,signal){message->scope.launch{if(active===signal&&!signal.isCanceled)feedback=message}}
+            }
+            signal.throwIfCanceled()
+            if(active===signal){
+                val token=NexusResultReference.save(app,result)
+                savedReceiver=NexusPrivateReviewSource.uri(app,selected.pin).toString()
+                savedToken=token
+                savedName=result.name
+                feedback="Saved. You can reopen this result."
+            }
+        }catch(cancel:CancellationException){signal.cancel();throw cancel}
+        catch(_:LinkageError){if(active===signal)feedback="This installation cannot run signed Knowledge tasks."}
+        catch(_:Exception){if(active===signal){
+            feedback=if(signal.isCanceled)"Stopped. Any earlier saved result is unchanged." else
+                "This task could not run. Check the Knowledge access, approved tool and available storage."
+            canCreate=true
+        }}
+    }
+    fun chooseSource(createAfterVerification:Boolean,
+                     prepare:(NexusPrivateReviewSource.Binding,CancellationSignal)->NexusSignedVisualTask.Ready){
         if(active!=null||!foreground()||!hostIdle)return
         if(ordinaryInline)ordinarySelection=prepare
         blocked=null
         val signal=CancellationSignal()
         active=signal
         var old=source;source=null
+        canCreate=false
         feedback="Checking the selected original and signed task…"
         scope.launch{
             var pending:NexusSelectedVisualTask?=null
@@ -75,10 +104,17 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
                 }
                 signal.throwIfCanceled()
                 if(active===signal&&foreground()){
-                    source=pending
+                    val verified=checkNotNull(pending)
+                    source=verified
                     pending=null
                     ordinarySelection=null
-                    feedback=""
+                    // Only a deliberate selection in Create can start this one run.
+                    // Restored state, metadata discovery and edition recovery cannot.
+                    if(ordinaryInline&&createAfterVerification&&currentHostIdle)create(verified,signal)
+                    else{
+                        canCreate=ordinaryInline
+                        feedback=""
+                    }
                 }
             }catch(cancel:CancellationException){signal.cancel();throw cancel}
             catch(e:NexusOrdinaryVisualEdition.Unavailable){if(active===signal){
@@ -109,7 +145,9 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
         val uri=pendingUri?:return@LaunchedEffect
         if(!resumed||!foreground()||active!=null||!hostIdle)return@LaunchedEffect
         pendingUri=null
-        chooseSource{exact,signal->NexusSignedVisualTask.prepare(app,exact,project,uri,signal)}
+        chooseSource(createAfterVerification=ordinaryInline){exact,signal->
+            NexusSignedVisualTask.prepare(app,exact,project,uri,signal)
+        }
     }
     val chosen=source
     val idle=active==null&&!picking&&hostIdle
@@ -120,10 +158,13 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
             TextButton(onClick={active?.cancel();back()}){Text("‹  Workspace")}
             Text(if(profile=="E03")"Build from Knowledge" else "Create from Knowledge",style=MaterialTheme.typography.headlineMedium)
         }
-        Text("Choose the signed Knowledge file that contains the task for this tool.")
+        Text(if(ordinaryInline)"Choose a signed Knowledge file to create the result."
+            else "Choose the signed Knowledge file that contains the task for this tool.")
         val profiles=NexusSignedVisualTask.profiles(profile)
         val chooseSaved:(NexusSignedCarrierStage.RetainedChoice)->Unit={choice->
-            chooseSource{exact,signal->NexusSignedVisualTask.prepare(app,exact,project,choice,signal)}
+            chooseSource(createAfterVerification=ordinaryInline){exact,signal->
+                NexusSignedVisualTask.prepare(app,exact,project,choice,signal)
+            }
         }
         if(ordinaryInline)NexusInlineVisualKnowledge(idle,project.orEmpty(),profiles,chooseSaved)
         else NexusApprovedCarrierPicker(idle,project.orEmpty(),profiles,chooseSaved)
@@ -132,42 +173,26 @@ internal fun NexusSignedVisualTaskPanel(context:Context,pin:NexusPrivateReviewSo
             picking=true
             try{select.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
             catch(_:Exception){picking=false;feedback="No Knowledge file picker is available."}
-        }){Text("Choose a Knowledge file from storage")}
+        }){Text(if(ordinaryInline)"Choose Knowledge from storage to create" else "Choose a Knowledge file from storage")}
         if(chosen!=null)Text("Approved task · "+chosen.task.revision.take(10))
-        if(ordinaryInline||chosen!=null){
-            Button(enabled=idle&&chosen!=null,onClick={
-                val selected=chosen?:return@Button
-                if(!idle||source!==selected||!foreground())return@Button
+        if(chosen!=null&&(!ordinaryInline||canCreate&&active==null)){
+            Button(enabled=idle,onClick={
+                if(!idle||source!==chosen||!foreground())return@Button
                 val signal=CancellationSignal()
                 active=signal
-                feedback="Checking the exact task…"
                 scope.launch{
-                    try{
-                        val result=withContext(Dispatchers.IO){
-                            selected.task.run(app,signal){message->scope.launch{if(active===signal&&!signal.isCanceled)feedback=message}}
-                        }
-                        signal.throwIfCanceled()
-                        if(active===signal){
-                            val token=NexusResultReference.save(app,result)
-                            savedReceiver=NexusPrivateReviewSource.uri(app,selected.pin).toString()
-                            savedToken=token
-                            feedback="Saved. You can reopen this result."
-                        }
-                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
-                    catch(_:LinkageError){if(active===signal)feedback="This installation cannot run signed Knowledge tasks."}
-                    catch(_:Exception){if(active===signal)feedback=if(signal.isCanceled)
-                        "Stopped. Any earlier saved result is unchanged." else
-                        "This task could not run. Check the Knowledge access, approved tool and available storage."}
+                    try{create(chosen,signal)}
                     finally{if(active===signal)active=null}
                 }
-            }){Text(if(ordinaryInline)"Generate" else "Run")}
+            }){Text(if(ordinaryInline)"Create with checked Knowledge" else "Run")}
         }
         if(feedback.isNotBlank())Text(feedback)
         if(ordinaryInline)NexusOrdinaryEditionRecovery(context,blocked,idle){
-            ordinarySelection?.let(::chooseSource)
+            ordinarySelection?.let{chooseSource(createAfterVerification=false,prepare=it)}
         }
         if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
         savedToken?.let{token->
+            if(ordinaryInline)savedName?.let{Text(it,style=MaterialTheme.typography.titleMedium)}
             TextButton(enabled=idle,onClick={
                 if(!idle||!foreground()||savedToken!=token)return@TextButton
                 val signal=CancellationSignal()

@@ -66,12 +66,7 @@ internal object NexusAstraProfiles {
     // also lose authority to redirect the screen when the chooser opens.
     val activeWorkspace by rememberUpdatedState(workspace.takeUnless{choosingExecutable||restoring})
     if(choosingExecutable){
-        NexusExecutableChooser(modes,modifier){chosen->
-            if(chosen.profile=="E09"){
-                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(
-                    activity,projectId.takeIf{it.isNotBlank()}))
-            }else modeId=chosen.id
-        }
+        NexusExecutableChooser(modes,modifier){chosen->modeId=chosen.id}
         return
     }
     // Preferences own workspace selection; saved composition state cannot
@@ -111,10 +106,15 @@ internal object NexusAstraProfiles {
         Box(modifier.fillMaxWidth().padding(16.dp)){LinearProgressIndicator(Modifier.fillMaxWidth())}
         return
     }
+    LaunchedEffect(mode.id,projectId){prefs.edit().putString("mode:$specialist",mode.id).putString("project",projectId).apply()}
+    if(integrated&&!exactSelection){
+        NexusExecutableEntry(activity,mode,projectId,cloudAccount,modifier,
+            fromRoster=executables,alternateModes=if(executables)emptyList() else modes.takeIf{it.size>1}.orEmpty(),
+            onMode={modeId=it.id},onBack={if(executables)modeId="" else onSpecialist("Executables")})
+        return
+    }
     var resume by remember(workspace){mutableStateOf<NexusAstraRecents.Entry?>(null)}
     var chooseMode by remember{mutableStateOf(false)}
-    var cloudTraining by remember(workspace,cloudAccount){mutableStateOf(false)}
-    if (cloudTraining) NexusLibraryNativeTrainingChoice(activity,cloudAccount){cloudTraining=false}
     var chooseProject by remember{mutableStateOf(false)}
     var projectFilter by remember{mutableStateOf("")}
     var showProjectFiles by key(workspace){rememberSaveable{mutableStateOf(false)}}
@@ -213,7 +213,6 @@ internal object NexusAstraProfiles {
         try{projects=withContext(Dispatchers.IO){journal.projects()}}
         catch(e:Exception){failure=e.message?:"Projects could not be opened"}
     }
-    LaunchedEffect(mode.id,projectId){prefs.edit().putString("mode:$specialist",mode.id).putString("project",projectId).apply()}
     LaunchedEffect(projectId,selectedRevision,selectionVersion,showProjectFiles){
         if(projectId.isNotBlank()){
             try{retainedProjectFiles=withContext(Dispatchers.IO){NexusAstraRecents.projectFiles(activity,projectId)}}
@@ -374,17 +373,8 @@ internal object NexusAstraProfiles {
                 Text(if(projectId.isEmpty())"Independent work" else projects.firstOrNull{it.id==projectId}?.name?:"Retained project",
                     maxLines=1,overflow=TextOverflow.Ellipsis)
             }
-            if(mode.profile=="E09")TextButton(onClick={
-                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(
-                    activity,projectId.takeIf{it.isNotBlank()}))
-            },enabled=pendingWorkspace==null){Text("Create Knowledge")}
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile,cloudAccount).putExtra("project",projectId))}){Text("Learn")}
-            else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.production(activity,mode.profile).putExtra("project",projectId))}){
-                Text(if(mode.profile=="E07")"Check statement" else "Fixed-seed production")
-            }
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,mode.profile,projectId))}){Text("Results")}
+            if(!integrated&&selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(loading||checkingEdition)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -427,10 +417,7 @@ internal object NexusAstraProfiles {
                 contentPadding=PaddingValues(start=16.dp,end=16.dp,top=12.dp,bottom=100.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 item(key="active"){
-                    if(integrated){
-                        NexusExecutableCommands(mode,idle,{if(executables)modeId="" else onSpecialist("Executables")},
-                            {selected->useIntelligence(selected,explicit=true)},projectId)
-                    }else Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
+                    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
                         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             Text(specialist,color=NexusVisual.muted,fontSize=13.sp)
                             Text(mode.title,color=NexusVisual.text,style=MaterialTheme.typography.headlineSmall,
@@ -462,13 +449,6 @@ internal object NexusAstraProfiles {
                             }
                         }
                     }
-                }
-                if(integrated)item(key="workspace-options"){
-                    NexusExecutableWorkspaceOptions(
-                        project=projectTitle.takeIf{projectId.isNotBlank()},enabled=idle,
-                        onProjects={projectFilter="";chooseProject=true},
-                        onProjectFiles=if(projectId.isNotBlank())({showProjectFiles=true})else null,
-                        onTraining={cloudTraining=true})
                 }
                 if(mode.profile=="K02")item(key="saved-methodologies"){
                     NexusRetainedWorkShelf(NexusResultIndex.Filter(project=projectId,profile="K02",knowledgeOnly=true),

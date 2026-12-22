@@ -11,8 +11,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.asterion.nexus.NexusPrivateReviewSource.Binding
@@ -180,35 +183,67 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
         }) else null)
 }
 
+/** Opening a tool is passive. Only an explicit Create or Train enters a workflow.
+ * A retained exact revision still has its separate restoration route. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, idle: Boolean,
-                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit,
-                                     projectId: String? = null) {
-    val profile = mode.profile
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
-        Text(mode.title, style = MaterialTheme.typography.headlineSmall)
-        if(NexusOrdinaryAudioWriting.applies(profile)){
-            NexusApprovedGeneratorPanel(LocalContext.current as Activity,profile,projectId.orEmpty(),idle)
-        }else NexusFirstUsePanel(profile, projectId, idle, inLearning = false, ordinary = true, open = open)
+internal fun NexusExecutableEntry(
+    activity: Activity, mode: NexusAstraProfiles.Mode, project: String, cloudAccount: String,
+    modifier: Modifier, fromRoster: Boolean, alternateModes: List<NexusAstraProfiles.Mode>,
+    onMode: (NexusAstraProfiles.Mode) -> Unit, onBack: () -> Unit
+) {
+    val profile=mode.profile
+    var creating by androidx.compose.runtime.saveable.rememberSaveable(mode.id,project){mutableStateOf(false)}
+    var training by remember(mode.id,project,cloudAccount){mutableStateOf(false)}
+    var chooseMode by remember(mode.id){mutableStateOf(false)}
+    val canTrain=profile!="E09"&&NexusExecutableTraining.supports(profile)
+    if(training&&canTrain)NexusExecutableTrainingChoice(activity,profile,cloudAccount,project=project){training=false}
+    androidx.activity.compose.BackHandler(enabled=creating||fromRoster){
+        if(creating)creating=false else onBack()
     }
-}
-
-/** Workspace administration is not a prerequisite or part of running a generator.
- * Preserve the existing routes and selected project, but show them on request. */
-@Composable
-internal fun NexusExecutableWorkspaceOptions(project:String?,enabled:Boolean,onProjects:()->Unit,
-                                            onProjectFiles:(()->Unit)?,onTraining:()->Unit){
-    var expanded by remember{mutableStateOf(false)}
-    Box{
-        TextButton(onClick={expanded=true},enabled=enabled){
-            Text(if(project==null)"Workspace options" else "Workspace options · "+project,maxLines=1)
+    LazyColumn(modifier.fillMaxWidth(),
+        contentPadding=PaddingValues(start=16.dp,end=16.dp,top=16.dp,bottom=100.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)){
+        item(key="heading"){
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text(mode.title,style=MaterialTheme.typography.headlineSmall)
+                if(!creating){
+                    // Specialty navigation is not an executable action. The Executables
+                    // roster already lets you change tools and uses normal Back.
+                    if(alternateModes.isNotEmpty())Box{
+                        TextButton(onClick={chooseMode=true}){Text("Change tool")}
+                        DropdownMenu(chooseMode,{chooseMode=false}){
+                            alternateModes.forEach{option->
+                                DropdownMenuItem(text={Text(option.title)},enabled=option.id!=mode.id,
+                                    onClick={chooseMode=false;onMode(option)})
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().semantics { testTagsAsResourceId = true }
+                            .testTag("nexus_executable_actions"),
+                        verticalArrangement=Arrangement.spacedBy(8.dp)
+                    ){
+                        Button(modifier=Modifier.fillMaxWidth(),onClick={
+                            when(profile){
+                                "E08"->activity.startActivity(NexusIdentificationEvidenceActivity.ordinary(
+                                    activity,project.takeIf{it.isNotBlank()}))
+                                "E09"->activity.startActivity(NexusKnowledgeCreationActivity.ordinary(
+                                    activity,project.takeIf{it.isNotBlank()}))
+                                else->creating=true
+                            }
+                        }){Text("Create")}
+                        if(canTrain)OutlinedButton(modifier=Modifier.fillMaxWidth(),onClick={training=true}){
+                            Text("Train")
+                        }
+                    }
+                }
+            }
         }
-        DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){
-            DropdownMenuItem(text={Text("Projects")},onClick={expanded=false;onProjects()})
-            if(onProjectFiles!=null)DropdownMenuItem(text={Text("Project files and revisions")},
-                onClick={expanded=false;onProjectFiles?.invoke()})
-            DropdownMenuItem(text={Text("Train from TeraBox")},onClick={expanded=false;onTraining()})
+        if(creating)item(key="create-form"){
+            if(NexusOrdinaryAudioWriting.applies(profile))
+                NexusApprovedGeneratorPanel(activity,profile,project,true)
+            else NexusOrdinaryVisualGenerator(activity,profile,project,true)
         }
     }
 }

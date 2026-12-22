@@ -168,7 +168,8 @@ internal object NexusLibraryPreparedTraining {
 
     data class Available(val ready:List<Choice> = emptyList(),val needsReview:Boolean=false)
     fun choices(c:Context,source:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,
-                signal:CancellationSignal):Available{
+                signal:CancellationSignal,profile:String?=null):Available{
+        require(profile==null||NexusExecutableTraining.supports(profile))
         val binding=capture(source,catalogue)
         var needsReview=false
         val rows=root(c).listFiles().orEmpty().asSequence()
@@ -178,6 +179,7 @@ internal object NexusLibraryPreparedTraining {
                 var sameAccountDraft=false
                 try{
                     val row=read(c,id)?:return@mapNotNull null
+                    if(!NexusExecutableTraining.matches(profile,row.optString("targetDerivative")))return@mapNotNull null
                     val original=Binding.read(row.getJSONObject("libraryBinding"))
                     if(original.account!=binding.account||
                         !matches(row,original,NexusNativeAcquisitionJobs.hasTrainingHistory(c,row.getString("family"))))

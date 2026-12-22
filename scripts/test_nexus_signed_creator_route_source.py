@@ -9,7 +9,6 @@ screen, activity, task, visual, output=(read(name) for name in (
 assert "NexusSignedCreatorScreen(this,incoming,project.orEmpty()" in activity
 signed = activity.split("if(simpleTask){",1)[1].split("if(requested==null)",1)[0]
 assert 'NexusSignedCreatorScreen(this,incoming,project.orEmpty())' in signed
-assert 'NexusOrdinaryCreatorOpening(this,project.orEmpty())' in signed
 assert 'if(requested=="K01")' in signed and 'NexusFirstFilesActivity.firstCharacter(this)' in signed
 for forbidden in ("openStudies", "NexusKnowledgeChoices", "NexusVisualStudyScreen", "NexusCreatorActivity::class.java"):
     assert forbidden not in signed
@@ -29,32 +28,38 @@ assert 'require(NexusResultIndex.knowledge(row)==ref)' in shelf
 assert 'NexusKnowledgeFiles.opening(host,row)' in shelf
 assert 'val human=ref.profile!="K07"' in shelf
 assert 'NexusExecutableResultsActivity.focus(host,ref)' in shelf
-assert 'NexusOrdinaryCreatorOpening(this,project.orEmpty()' in activity
-ordinary=activity.split('private fun NexusOrdinaryCreatorOpening(',1)[1]
-assert ordinary.index('NexusIntegratedExecutables.creatorStudyPin(app,null)') < ordinary.index('onClick={')
-assert ordinary.index('onClick={') < ordinary.index('NexusIntegratedExecutables.reopenSavedGeneralEdition(app,"E09",signal)')
-assert 'NexusFirstFilesActivity.firstCharacter(activity)' in screen
-assert 'NexusFirstFilesActivity.firstCharacter(activity)' not in ordinary
-assert 'NexusIntegratedExecutables.hasIndexedGeneralSource(app,"E09")' in ordinary
-assert 'No approved Creator edition is available on this phone.' in ordinary
-assert 'Text("Open saved Creator")' in ordinary and 'Text("Check again")' in ordinary
-assert "NexusExecutablePackActivity::class.java" not in ordinary
-for forbidden in ("reconcile(", "NexusCreatorTraining", "NexusCreatorCore", "NexusCreatorActivity::class.java"):
-    assert forbidden not in ordinary
+assert '(requested==null&&!studies)' in activity
+assert 'internal fun studies(c:Context,project:String?=null)' in activity
+assert 'NexusFirstFilesActivity' not in screen
+assert 'NexusApprovedCreateEdition.open(app,"E09",pin,signal)' in screen
+assert 'NexusCreatorTraining' not in screen
+open_edition=read("NexusApprovedCreateEdition")
+assert 'if(selected!=null)' in open_edition
+assert open_edition.index('return selected') < open_edition.index('reopenSavedGeneralEdition(c,profile,signal)')
+assert '!approved.candidate&&exact.kind=="integrated"&&exact.profile==profile' in open_edition
+assert 'NexusIntegratedExecutables.ordinaryOpening(c,exact,signal)' in open_edition
+for forbidden in ("reconcile(", ".install(", "NexusCreatorTraining", "NexusCreatorActivity::class.java"):
+    assert forbidden not in open_edition
 for manual in ("OutlinedTextField", "PickMultipleVisualMedia", "NexusVisualKnowledge.create(",
                "openStudies", "Advanced Creator", "Motion test", "NexusCreatorTraining", "NexusExecutablePackActivity"):
     assert manual not in screen
-assert 'NexusSignedCreatorTask.prepare(app,pin,project,uri,signal)' in screen
-assert 'NexusApprovedCarrierPicker(active==null,project,NexusSignedCreatorTask.carriers)' in screen
+assert 'NexusSignedCreatorTask.prepare(app,exact,project,uri,signal)' in screen
+assert 'NexusInlineVisualKnowledge(idle,project,NexusSignedCreatorTask.carriers)' in screen
 assert 'NexusSignedCarrierStage.fromRetained(c,choice,pin,project,carriers,signal)' in task
-assert 'exact.run(app,signal)' in screen and screen.count('Text("Generate")')==1
-assert 'enabled=chosen!=null&&active==null' in screen
+assert 'Text("Generate")' not in screen and 'Text("Choose Knowledge and create")' in screen
+assert 'if(active!=null||picking||!foreground())return' in screen
+create=screen.split('fun createWith(',1)[1].split('val picker=',1)[0]
+assert create.index('NexusApprovedCreateEdition.open(') < create.index('read(exact,signal).use') < create.index('task.run(app,signal)')
+assert screen.count('createWith{exact,signal->NexusSignedCreatorTask.prepare(')==2
 assert 'NexusSignedCreatorTask.outputs.filterNot{it=="K06"}' in screen
 assert 'internal val outputs=setOf("K02","K03","K04","K05","K06")' in task
 assert 'NexusExecutableResultsActivity.knowledgeHistory(activity,project)' in screen
 assert 'knowledgeHistory(c:Context,project:String?)=creatorHistory(c,project).putExtra("result.knowledge",true)' in read("NexusExecutableResultsActivity")
 assert 'NexusKnowledgeFiles.opening(activity,row).putExtra("project",ref.project)' in screen
 assert 'ref.revision==key.getString("revision")' in screen and 'row.has("signedCreator")' in screen
+assert 'row.getString("producerSha256")==key.getString("producer")' in screen
+assert 'if(foreground()&&saved==token)' in screen
+assert 'LaunchedEffect(pendingUri,resumed,active==null)' in screen
 assert "NexusKnowledgeFiles.resolve(app,key.getString" in screen
 assert 'val q=JSONObject().put("method","nexusSignedTask")' in task
 assert 'body.getJSONArray("sources").length()==0' in task

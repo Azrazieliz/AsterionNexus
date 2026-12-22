@@ -25,9 +25,9 @@ assert 'resume(confirmation)' in cloud and 'picked!==review' in cloud and 'pendi
 # local study or borrow the primary upload account automatically.
 account_route = cloud.split("internal fun NexusLibraryNativeTrainingChoice(", 1)[1].split(
     "private fun NexusLibraryNativeTrainingReview(", 1)[0]
-assert 'account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose)' in account_route
+assert 'account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose,profile=profile)' in account_route
 assert 'selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose' in account_route
-assert 'else->NexusTrainingAccountChoice(host,onClose){selected=it}' in account_route
+assert 'else->NexusTrainingAccountChoice(host,title,onClose){selected=it}' in account_route
 assert 'FgTeraboxClient.independentlyReadableScopes(app)' in account_route
 assert all(action not in account_route for action in ('resumeFromCloudLibrary(', 'dispatch(', 'resolveOriginal(', '.forScope('))
 jobs = (src / "NexusNativeAcquisitionJobs.kt").read_text()
@@ -57,7 +57,7 @@ assert 'putExtra(LIBRARY_STUDY, true)' in launch and '"project"' not in launch
 direct = activity.split('if (libraryStudy) {', 1)[1].split('} else if(fixedProduction){', 1)[0]
 assert 'if (libraryAvailable && !fixedProduction)' in direct and 'NexusLibraryLearningPage(' in direct
 assert 'finish()' in direct and 'Back to Library' in direct
-assert 'NexusLibraryNativeTrainingChoice(this@NexusExecutableLearningActivity, cloudAccount)' in activity
+assert 'NexusLibraryNativeTrainingChoice(this@NexusExecutableLearningActivity, cloudAccount, profile)' in activity
 assert 'OutlinedButton(onClick = onTrainFromTeraBox, enabled = idle && resumed)' in presentation
 assert 'NexusLibraryNativeTrainingChoice(host, "", ::close)' in chooser
 manifest = ElementTree.parse(root / "app/src/main/AndroidManifest.xml").getroot()
@@ -150,3 +150,24 @@ assert all(effect not in recovery for effect in ('startPending(', 'NexusLibraryI
     'resolveOriginal(', 'grant(', 'enqueue(', 'cancel(', 'observeForSearch('))
 assert 'it.id==chosen.id&&it.state=="READY"&&it.capture!=null' in inventory
 print("A blocked retained run and exact account-only catalogue recovery are independent")
+
+# A scoped entry launches only the real role form or the already selected
+# account; neither opening alone nor a generator Knowledge grant starts learning.
+direct_train = (src / "NexusExecutableTraining.kt").read_text()
+assert '"E07"->true' in direct_train and '"E08"->NexusFullAcquisition.route(profile)!=null' in direct_train
+assert '"E09"->' not in direct_train
+assert 'NexusLibraryNativeTrainingChoice(host,account,profile,onClose)' in direct_train
+assert 'NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()})' in direct_train
+direct_form = activity.split('if(directTraining){',1)[1].split('else if (libraryStudy)',1)[0]
+for form in ('NexusVisualIntakeUi','NexusSpatialIntakeUi','NexusSoundIntakeUi','NexusVoiceIntakeUi',
+             'NexusFirstWritingPage','NexusRecognitionIntakeUi'):
+    assert form in direct_form
+assert not any(x in direct_form for x in ('Advanced options', 'NexusCreatorIntakeUi(', 'runFull(', 'dispatch('))
+assert 'showAdvanced=false' in direct_form and 'showAdvancedLesson=false' in direct_form
+assert 'Nothing was started.' in cloud and 'No approved TeraBox training scope for' in cloud
+assert available.index('matches(profile,row.optString("targetDerivative"))') < available.index('startedRun(row')
+assert available.index('matches(profile,row.optString("targetDerivative"))') < available.index('validate(c,row')
+assert 'choices(c,source,it,signal,profile)' in available
+assert select.index('matches(profile,row.optString("targetDerivative"))') < select.index('choice(c,row')
+assert 'matches(profile,review.job.derivative)' in cloud and 'matches(profile,shown.derivative)' in cloud
+print("Direct native forms and exact executable/account cloud scope share no implicit approval")

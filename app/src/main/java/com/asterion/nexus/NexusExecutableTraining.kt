@@ -1,0 +1,54 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+
+/** Ordinary entry follows actual foreground native recipes, not names in the
+ * pack. Creator issuance and its special acquisition path are not a Train tab. */
+internal object NexusExecutableTraining {
+    fun supports(profile:String):Boolean=when(profile){
+        "E07"->true // Its separate signed runFullWriting path.
+        "E01","E02","E03","E04","E05","E06","E08"->NexusFullAcquisition.route(profile)!=null
+        else->false
+    }
+
+    fun matches(profile:String?,derivative:String):Boolean=
+        profile==null||supports(profile)&&profile==derivative
+
+    fun title(profile:String?):String=
+        if(profile==null)"Train from TeraBox"
+        else "Train from TeraBox · "+NexusInitialBaselines.profiles.getValue(profile)
+}
+
+/** A selected cloud context goes straight to its exact profile scopes; without
+ * one, go straight to the executable's input form, never the Learn dashboard. */
+@Composable
+internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
+    if(!NexusExecutableTraining.supports(profile))return
+    if(account.isNotBlank()){
+        NexusLibraryNativeTrainingChoice(host,account,profile,onClose)
+        return
+    }
+    val close by rememberUpdatedState(onClose)
+    var failed by remember(host,profile,project){mutableStateOf(false)}
+    LaunchedEffect(host,profile,project){
+        if(!host.isFinishing&&!host.isDestroyed){
+            try{
+                host.startActivity(NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()}))
+                close()
+            }catch(_:Exception){failed=true}
+        }
+    }
+    if(failed)AlertDialog(onDismissRequest=onClose,title={Text("Couldn’t open Train")},
+        text={Text("Reopen the selected executable and try again. Training did not start.")},
+        confirmButton={TextButton(onClick=onClose){Text("Close")}})
+}

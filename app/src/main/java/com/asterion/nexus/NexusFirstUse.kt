@@ -458,7 +458,7 @@ internal fun NexusFirstUsePanel(
     if (compatible == false) Text("This build lacks the required local learning runtime. Use a compatible Nexus build to train. Existing retained results remain separate.")
     if (browseCreator) {
         Button(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = {
-            activity.startActivity(Intent(activity, NexusKnowledgeCreationActivity::class.java).putExtra("project", project))
+            activity.startActivity(NexusKnowledgeCreationActivity.studies(activity,project))
         }) { Text("Browse Knowledge types") }
     }
     if (active != null) {

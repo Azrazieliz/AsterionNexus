@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,17 +43,31 @@ import kotlinx.coroutines.withContext
  * never uses a browser connection to create or repair teaching authority. */
 @Composable
 internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,onClose:()->Unit){
-    var selected by rememberSaveable(account){mutableStateOf("")}
-    when{
-        // A caller already viewing an exact account cannot silently retarget it.
-        account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose)
-        selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,onBackToAccounts={selected=""})
-        else->NexusTrainingAccountChoice(host,onClose){selected=it}
+    NexusLibraryNativeTrainingSelection(host,account,null,onClose)
+}
+
+@Composable
+internal fun NexusLibraryNativeTrainingChoice(host:Activity,account:String,profile:String,onClose:()->Unit){
+    require(NexusExecutableTraining.supports(profile))
+    NexusLibraryNativeTrainingSelection(host,account,profile,onClose)
+}
+
+@Composable
+private fun NexusLibraryNativeTrainingSelection(host:Activity,account:String,profile:String?,onClose:()->Unit){
+    var selected by rememberSaveable(account,profile){mutableStateOf("")}
+    val title=NexusExecutableTraining.title(profile)
+    key(profile){
+        when{
+            // A caller already viewing an exact account cannot silently retarget it.
+            account.isNotBlank()->NexusLibraryNativeTrainingReview(host,account,onClose,profile=profile)
+            selected.isNotBlank()->NexusLibraryNativeTrainingReview(host,selected,onClose,onBackToAccounts={selected=""},profile=profile)
+            else->NexusTrainingAccountChoice(host,title,onClose){selected=it}
+        }
     }
 }
 
 @Composable
-private fun NexusTrainingAccountChoice(host:Activity,onClose:()->Unit,onAccount:(String)->Unit){
+private fun NexusTrainingAccountChoice(host:Activity,title:String,onClose:()->Unit,onAccount:(String)->Unit){
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var epoch by remember(host,lifecycle){mutableIntStateOf(0)}
     var accounts by remember(host,lifecycle){mutableStateOf<List<FgTeraboxClient.Account>?>(null)}
@@ -91,7 +106,7 @@ private fun NexusTrainingAccountChoice(host:Activity,onClose:()->Unit,onAccount:
     fun close(){if(!finished){finished=true;onClose()}}
     AlertDialog(
         onDismissRequest=::close,
-        title={Text("Train from TeraBox")},
+        title={Text(title)},
         text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text("Choose the TeraBox account containing your originals. You can prepare its catalogue or open approved training for that account.")
@@ -120,7 +135,7 @@ private fun NexusTrainingAccountChoice(host:Activity,onClose:()->Unit,onAccount:
 
 @Composable
 private fun NexusLibraryNativeTrainingReview(
-    host:Activity,account:String,onClose:()->Unit,onBackToAccounts:(()->Unit)?=null
+    host:Activity,account:String,onClose:()->Unit,onBackToAccounts:(()->Unit)?=null,profile:String?=null
 ){
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -182,7 +197,7 @@ private fun NexusLibraryNativeTrainingReview(
             started=emptyList()
             prepared=emptyList()
             preparedNeedsReview=false
-            val ready=runInterruptible(Dispatchers.IO){NexusLibraryNativeTraining.available(host.applicationContext,account,read)}
+            val ready=runInterruptible(Dispatchers.IO){NexusLibraryNativeTraining.available(host.applicationContext,account,read,profile)}
             if(active()&&epoch==shownEpoch){
                 reviews=ready.choices
                 saved=ready.saved
@@ -196,7 +211,9 @@ private fun NexusLibraryNativeTrainingReview(
                         "This account has a saved browsing index, but no completed training catalogue. Recover it here without changing your index."
                         else "This account’s training catalogue is not ready. Training has not started."
                     NexusLibraryNativeTraining.Missing.RETAINED_REVIEW->"Saved training is still here. Open its progress to see what’s needed before it can continue."
-                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"Catalogue ready. No owner-approved training setup matches this exact catalogue. Browsing access does not authorize training."
+                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->if(profile==null)
+                        "Catalogue ready. No owner-approved training setup matches this exact catalogue. Browsing access does not authorize training."
+                        else "No approved TeraBox training scope for ${NexusInitialBaselines.profiles.getValue(profile)} in this account. Browsing and generation Knowledge do not authorize training. Nothing was started."
                     null->""
                 }
             }
@@ -225,7 +242,8 @@ private fun NexusLibraryNativeTrainingReview(
         }
     }
     fun resume(review:NexusLibraryNativeTraining.Review){
-        if(!active()||pending!=null||preparing!=null||picked!==review||reviews?.any{it===review}!=true)return
+        if(!active()||pending!=null||preparing!=null||picked!==review||reviews?.any{it===review}!=true||
+            !NexusExecutableTraining.matches(profile,review.job.derivative))return
         val signal=CancellationSignal()
         pending=signal
         scope.launch{
@@ -246,7 +264,8 @@ private fun NexusLibraryNativeTrainingReview(
         }
     }
     fun startPrepared(shown:NexusLibraryPreparedTraining.Choice){
-        if(!active()||pending!=null||preparing!=null||pickedPrepared!==shown||prepared.none{it===shown})return
+        if(!active()||pending!=null||preparing!=null||pickedPrepared!==shown||prepared.none{it===shown}||
+            !NexusExecutableTraining.matches(profile,shown.derivative))return
         val signal=CancellationSignal()
         val shownEpoch=epoch
         pending=signal
@@ -302,7 +321,7 @@ private fun NexusLibraryNativeTrainingReview(
         onDismissRequest={if(pending==null)dismissReview()},
         title={Text(when{
             start!=null->"Start this prepared training?"
-            confirmation==null->"Train from TeraBox"
+            confirmation==null->NexusExecutableTraining.title(profile)
             confirmation.job.start->"Retry the approved start?"
             else->"Continue this training?"
         })},
@@ -316,7 +335,8 @@ private fun NexusLibraryNativeTrainingReview(
                     " verified originals. "+(if(confirmation.retained)"This is its previously approved catalogue, not the current Library view. " else "")+
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Prepare this account’s catalogue, or open training already approved for this account.")
+                Text(if(profile==null)"Prepare this account’s catalogue, or open training already approved for this account."
+                    else "Choose training already approved for this executable in this TeraBox account.")
                 if(problem.isNotBlank())Text(problem)
                 if(preparedNeedsReview)
                     Text("A saved setup no longer matches this catalogue or its recorded access. The setup was kept and nothing was started.")

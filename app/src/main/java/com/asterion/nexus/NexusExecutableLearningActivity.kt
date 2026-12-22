@@ -24,6 +24,13 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         fun production(c:Context,profile:String)=intent(c,profile).putExtra(PRODUCTION,true)
         private const val PROFILE = "nexus.integrated.learning-profile"
         private const val LIBRARY_STUDY = "nexus.integrated.library-study"
+        private const val DIRECT_TRAINING = "nexus.integrated.direct-training"
+        internal fun training(c:Context,profile:String,project:String?=null):Intent{
+            require(NexusExecutableTraining.supports(profile))
+            // Project restores an explicit Results view after training; it
+            // never acts as acquisition authority or identifies a cloud scope.
+            return intent(c,profile).putExtra(DIRECT_TRAINING,true).putExtra("project",project)
+        }
         private const val TERABOX_ACCOUNT = "nexus.integrated.terabox-account"
         fun libraryStudy(c: Context, profile: String): Intent {
             require(NexusLibraryLearningApproval.supports(profile))
@@ -39,6 +46,8 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val profile = intent.getStringExtra(PROFILE)?.takeIf { it in NexusIntegratedExecutables.profiles }
             ?: run { finish(); return }
+        val directTraining=intent.getBooleanExtra(DIRECT_TRAINING,false)
+        if(directTraining&&!NexusExecutableTraining.supports(profile)){finish();return}
         val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
         // Learn opens the real authoring form, not a second intermediary
         // screen. A continued Activity keeps its existing editor state.
@@ -55,14 +64,50 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 var libraryLearning by rememberSaveable(profile) { mutableStateOf(false) }
                 var cloudTraining by rememberSaveable(profile, cloudAccount) { mutableStateOf(false) }
                 val openCloud = { cloudTraining = true }
-                if (!fixedProduction && cloudTraining) {
-                    NexusLibraryNativeTrainingChoice(this@NexusExecutableLearningActivity, cloudAccount) {
+                if (!fixedProduction && cloudTraining && NexusExecutableTraining.supports(profile)) {
+                    NexusLibraryNativeTrainingChoice(this@NexusExecutableLearningActivity, cloudAccount, profile) {
                         cloudTraining = false
                     }
                 }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
-                if (libraryStudy) {
+                if(directTraining){
+                    Surface(Modifier.fillMaxSize()){
+                        Column(Modifier.fillMaxSize().safeDrawingPadding()){
+                            Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),
+                                verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                TextButton(onClick={finish()}){Text("Back")}
+                                Text("Train · "+NexusInitialBaselines.profiles.getValue(profile),
+                                    style=MaterialTheme.typography.headlineSmall)
+                                Text("Choose the approved originals and evidence on this phone. Reviewing files does not start training.")
+                                TextButton(onClick=openCloud){Text("Train from TeraBox")}
+                            }
+                            if(profile=="E07"){
+                                Box(Modifier.weight(1f).fillMaxWidth()){
+                                    NexusFirstWritingPage(protect,retained=checkNotNull(writing),showAdvanced=false){result->
+                                        if(result!=null)startActivity(NexusExecutableResultsActivity.intent(
+                                            this@NexusExecutableLearningActivity,profile,project))
+                                        else finish()
+                                    }
+                                }
+                            }else{
+                                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+                                    verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                    when(profile){
+                                        "E01","E02"->NexusVisualIntakeUi(profile,protect,::completed,showAdvancedLesson=false)
+                                        "E03","E04"->NexusSpatialIntakeUi(profile,protect,::completed)
+                                        "E05"->NexusSoundIntakeUi(protect,::completed,integrated=true)
+                                        "E06"->NexusVoiceIntakeUi(protect,::completed,integrated=true)
+                                        "E08"->NexusRecognitionIntakeUi(protect,::completed)
+                                    }
+                                    if(completion>0)TextButton(onClick={
+                                        startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,project))
+                                    }){Text("Open Results")}
+                                }
+                            }
+                        }
+                    }
+                } else if (libraryStudy) {
                     if (libraryAvailable && !fixedProduction) {
                         NexusLibraryLearningPage(this@NexusExecutableLearningActivity, profile, openCloud) { finish() }
                     } else Surface(Modifier.fillMaxSize()) {
@@ -70,7 +115,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Train from Library", style = MaterialTheme.typography.headlineSmall)
                             Text("Study of images already on this phone is unavailable for this tool.")
-                            TextButton(onClick = openCloud) { Text("Train from TeraBox") }
+                            if(NexusExecutableTraining.supports(profile))TextButton(onClick = openCloud) { Text("Train from TeraBox") }
                             TextButton(onClick = { finish() }) { Text("Back to Library") }
                         }
                     }
@@ -109,7 +154,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
-                        TextButton(onClick = openCloud) { Text("Train from TeraBox") }
+                        if(NexusExecutableTraining.supports(profile))TextButton(onClick = openCloud) { Text("Train from TeraBox") }
                         if (libraryAvailable) NexusLibraryLearningEntry { libraryLearning = true }
                         val next: @Composable () -> Unit = {
                             NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->

@@ -321,7 +321,8 @@ internal object NexusLibraryNativeTraining {
         return shown.id
     }
 
-    fun available(c:Context,requested:String,signal:CancellationSignal):Listing{
+    fun available(c:Context,requested:String,signal:CancellationSignal,profile:String?=null):Listing{
+        require(profile==null||NexusExecutableTraining.supports(profile))
         cancelled(signal)
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val source=exactSource(requested,NexusCorpusConsent.scopes(c,owner))?:return Listing(emptyList(),Missing.ACCOUNT)
@@ -331,6 +332,8 @@ internal object NexusLibraryNativeTraining {
         val started=ArrayList<StartedRun>()
         for(row in NexusNativeAcquisitionJobs.displayRecords(c)){
             cancelled(signal)
+            // Exclude other derivatives before opening any retained approvals.
+            if(!NexusExecutableTraining.matches(profile,row.optString("targetDerivative")))continue
             try{
                 val existing=startedRun(row,requested,source)
                 if(existing!=null)started.add(existing)
@@ -343,7 +346,7 @@ internal object NexusLibraryNativeTraining {
                  catch(_:Exception){cancelled(signal)}
              }
         }
-        val prepared=currentCatalogue?.let{NexusLibraryPreparedTraining.choices(c,source,it,signal)}
+        val prepared=currentCatalogue?.let{NexusLibraryPreparedTraining.choices(c,source,it,signal,profile)}
             ?:NexusLibraryPreparedTraining.Available()
         val listing=reviewListing(requested,source,currentCatalogue,choices,broken,prepared,started){
             preparationTarget(c,source)

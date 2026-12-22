@@ -18,9 +18,15 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun NexusApprovedCarrierPicker(enabled:Boolean,project:String,profiles:Set<String>,
                                         select:(NexusSignedCarrierStage.RetainedChoice)->Unit){
+    NexusApprovedCarrierPicker(enabled,project,profiles,startsCreation=false,select=select)
+}
+
+@Composable
+internal fun NexusApprovedCarrierPicker(enabled:Boolean,project:String,profiles:Set<String>,startsCreation:Boolean,
+                                        select:(NexusSignedCarrierStage.RetainedChoice)->Unit){
     val app=LocalContext.current.applicationContext
     var show by remember(project,profiles){mutableStateOf(false)}
-    OutlinedButton(enabled=enabled,onClick={show=true}){Text("Choose saved Knowledge")}
+    OutlinedButton(enabled=enabled,onClick={show=true}){Text(if(startsCreation)"More saved Knowledge" else "Choose saved Knowledge")}
     if(show&&enabled){
         val signal=remember(project,profiles){CancellationSignal()}
         var available by remember(project,profiles){mutableStateOf<NexusSignedCarrierStage.RetainedList?>(null)}
@@ -34,7 +40,8 @@ internal fun NexusApprovedCarrierPicker(enabled:Boolean,project:String,profiles:
         AlertDialog(onDismissRequest={show=false},title={Text("Saved Knowledge")},text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 val current=available
-                Text("Choose a compatible file. Its task and approval will be checked before you can run it.")
+                Text(if(startsCreation)"Choose the file to create the result. Its exact task and approval are checked first."
+                    else "Choose a compatible file. Its task and approval will be checked before you can run it.")
                 when{
                     error!=null->Text(checkNotNull(error))
                     current==null->Text("Reading saved Knowledge…")
@@ -44,7 +51,8 @@ internal fun NexusApprovedCarrierPicker(enabled:Boolean,project:String,profiles:
                             TextButton(modifier=Modifier.fillMaxWidth(),onClick={show=false;select(row)}){
                                 Column(Modifier.fillMaxWidth()){
                                     Text(row.label)
-                                    Text(row.pin.profile+" · revision "+row.pin.revision.take(12),
+                                    Text((if(startsCreation)"Create with this file · " else "")+
+                                        row.pin.profile+" · revision "+row.pin.revision.take(12),
                                         style=MaterialTheme.typography.bodySmall)
                                 }
                             }
