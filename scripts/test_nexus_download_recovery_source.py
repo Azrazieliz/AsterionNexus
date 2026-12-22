@@ -104,20 +104,42 @@ class NexusDownloadRecoverySource(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
         conn.execute("""CREATE TABLE videos(id, state, heartbeat_at,
-            attempts, progress, lease, retry_after, updated, error)""")
-        conn.executemany("INSERT INTO videos VALUES(?,?,?,?,?,?,?,?,?)",[
-            (1,"running",10,0,45,20,0,10,None),
-            (2,"running",10,0,30,40,0,10,None),
-            (3,"running",105,0,10,60,0,105,None),
-            (4,"done",10,0,100,80,0,10,None),
-            (5,"running",10,1,25,90,0,10,None),
+            attempts, progress, lease, retry_after, updated, error, worker_interruptions DEFAULT 0)""")
+        conn.executemany("INSERT INTO videos VALUES(?,?,?,?,?,?,?,?,?,?)",[
+            (1,"running",10,2,45,20,0,10,None,0),
+            (2,"running",10,0,30,40,0,10,None,0),
+            (3,"running",105,0,10,60,0,105,None,0),
+            (4,"done",10,0,100,80,0,10,None,0),
+            (5,"running",10,1,25,90,0,10,None,2),
         ])
         self.assertEqual(conn.execute(sql+" AND id=?", (120,100,1)).rowcount,1)
         self.assertEqual(conn.execute(sql+" AND id=?", (120,100,3)).rowcount,0)
         self.assertEqual(conn.execute(sql+" AND id=?", (120,100,5)).rowcount,1)
-        self.assertEqual(conn.execute("SELECT id,state,attempts,lease FROM videos ORDER BY id").fetchall(),[
-            (1,"queued",1,21),(2,"running",0,40),(3,"running",0,60),
-            (4,"done",0,80),(5,"error",2,91)])
+        self.assertEqual(conn.execute("SELECT id,state,attempts,lease,progress,worker_interruptions FROM videos ORDER BY id").fetchall(),[
+            (1,"queued",2,21,45,1),(2,"running",0,40,30,0),(3,"running",0,60,10,0),
+            (4,"done",0,80,100,0),(5,"error",1,91,25,3)])
+
+    def test_android_preemption_has_its_own_migrated_retry_budget(self):
+        src = (VIDEO / "VideoDb.kt").read_text()
+        body = src.split("fun workerInterrupted(", 1)[1]
+        sql = re.search(r'compileStatement\(\s*"""(.*?)"""', body, re.S).group(1)
+        migration = re.search(r'if\(oldVersion<13\)db.execSQL\("(.*?)"\)', src).group(1)
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("""CREATE TABLE videos(id, state, attempts, progress, lease,
+            retry_after, updated, error, saved_uri, publication_request)""")
+        conn.execute("INSERT INTO videos VALUES(1,'running',2,45,20,0,10,NULL,'old','target')")
+        conn.execute(migration)
+        self.assertEqual(conn.execute(sql, (160,100,1,19)).rowcount,0)
+        self.assertEqual(conn.execute(sql, (160,100,1,20)).rowcount,1)
+        columns = """SELECT state,attempts,progress,lease,retry_after,worker_interruptions,
+                     saved_uri,publication_request FROM videos"""
+        self.assertEqual(conn.execute(columns).fetchone(),('retry_wait',2,45,21,160,1,'old','target'))
+        self.assertEqual(conn.execute(sql, (161,101,1,20)).rowcount,0)
+        for lease in (22,24):
+            conn.execute("UPDATE videos SET state='running',lease=?", (lease,))
+            self.assertEqual(conn.execute(sql, (170,110,1,lease)).rowcount,1)
+        self.assertEqual(conn.execute(columns).fetchone(),('error',2,45,25,0,3,'old','target'))
 
     def test_video_row_retries_only_after_a_selected_transition(self):
         src = (VIDEO / "VideoDb.kt").read_text()
@@ -126,8 +148,8 @@ class NexusDownloadRecoverySource(unittest.TestCase):
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
         conn.execute("""CREATE TABLE videos(id, state, progress, attempts,
-            retry_after, request_origin, watch_id, error, lease, updated)""")
-        conn.executemany("INSERT INTO videos VALUES(?,?,45,2,900,'watch',51,'old',10,100)",
+            retry_after, request_origin, watch_id, error, lease, updated,worker_interruptions)""")
+        conn.executemany("INSERT INTO videos VALUES(?,?,45,2,900,'watch',51,'old',10,100,3)",
                          [(1, "error"), (2, "running"), (3, "done"), (4, "retry_wait")])
         self.assertEqual(conn.execute(sql, (101, 2)).rowcount, 0)
         self.assertEqual(conn.execute(sql, (101, 3)).rowcount, 0)
@@ -135,11 +157,11 @@ class NexusDownloadRecoverySource(unittest.TestCase):
         self.assertEqual(conn.execute(sql, (102, 1)).rowcount, 0)
         self.assertEqual(conn.execute(
             """SELECT id, state, lease, error, progress, attempts, retry_after,
-               request_origin, watch_id, updated FROM videos ORDER BY id""").fetchall(),
-            [(1, "queued", 11, None, 0, 0, 0, "user", 0, 101),
-             (2, "running", 10, "old", 45, 2, 900, "watch", 51, 100),
-             (3, "done", 10, "old", 45, 2, 900, "watch", 51, 100),
-             (4, "retry_wait", 10, "old", 45, 2, 900, "watch", 51, 100)])
+               request_origin, watch_id, updated, worker_interruptions FROM videos ORDER BY id""").fetchall(),
+            [(1, "queued", 11, None, 0, 0, 0, "user", 0, 101, 0),
+             (2, "running", 10, "old", 45, 2, 900, "watch", 51, 100, 3),
+             (3, "done", 10, "old", 45, 2, 900, "watch", 51, 100, 3),
+             (4, "retry_wait", 10, "old", 45, 2, 900, "watch", 51, 100, 3)])
         row = (BASE / "com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt").read_text()
         self.assertIn("when(VideoEngine.retrySelectedVideo(a,item))", row)
         worker = (VIDEO / "TransferService.kt").read_text()

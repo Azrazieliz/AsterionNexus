@@ -165,6 +165,8 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
 
     private static String diagnosticCategory(String raw) {
         String s = raw == null ? "" : raw.toLowerCase(Locale.US);
+        if (s.contains("stopped transfer worker") || s.contains("transfer process repeatedly terminated") ||
+            s.contains("source worker stopped")) return "worker_interrupted";
         if (s.contains("429") || s.contains("rate limit")) return "http_429";
         if (s.contains("403") || s.contains("401") || s.contains("forbidden")) return "http_auth_denied";
         if (s.contains("vpn") || s.contains("remote exit") ||

@@ -13,7 +13,7 @@ import com.azrael.pixivdumpsync.CreatorTransferGrant
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 12) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 13) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
@@ -54,7 +54,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE watches(id INTEGER PRIMARY KEY, address TEXT UNIQUE NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_check INTEGER NOT NULL DEFAULT 0, error TEXT, cursor TEXT, backfill_complete INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE videos(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', progress INTEGER NOT NULL DEFAULT 0, saved_uri TEXT, error TEXT, watch_id INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, retry_after INTEGER NOT NULL DEFAULT 0, request_origin TEXT NOT NULL DEFAULT 'user', lease INTEGER NOT NULL DEFAULT 0, heartbeat_at INTEGER NOT NULL DEFAULT 0, worker_interruptions INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX video_queue ON videos(state, updated)")
         VideoPublication.install(db)
         VideoPublication.installBrowserPin(db)
@@ -98,6 +98,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(oldVersion<10)VideoEpisodeIndex.install(db)
         if(oldVersion<11)VideoPublication.installBrowserPin(db)
         if(oldVersion<12)VideoPublication.installExactPublication(db)
+        if(oldVersion<13)db.execSQL("ALTER TABLE videos ADD COLUMN worker_interruptions INTEGER NOT NULL DEFAULT 0")
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
@@ -306,7 +307,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(origin!="user" || watchId!=0L)return false
         val statement=db.compileStatement(
             """UPDATE videos SET request_origin='user',watch_id=0,
-               state='queued',progress=0,attempts=0,retry_after=0,error=NULL,
+               state='queued',progress=0,attempts=0,worker_interruptions=0,retry_after=0,error=NULL,
                lease=lease+1,updated=?
                WHERE url=? AND state NOT IN ('running','done','publication_pending','cloud_pending')
                  AND (request_origin!='user' OR
@@ -728,33 +729,35 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             VideoPublication.changedOriginal(this)
             put("retry_after",0L)
             put("updated",System.currentTimeMillis())
-            put("attempts",0)
+            put("attempts",0);put("worker_interruptions",0)
             put("request_origin","user");put("watch_id",0L)
         }
         return writableDatabase.update("videos",row,
             "id=? AND state='done'",arrayOf(id.toString()))==1
     }
 
-    /** A JobScheduler interruption is NOT a user pause. Persist a bounded
-     * automatic retry, retaining the staged original and all saved records.
-     */
+    /** JobScheduler preemption is neither a provider error nor a pause.
+     * Reserve a separate bounded recovery budget. Preserve staged originals,
+     * publication identity and the provider's existing retry count. */
     fun workerInterrupted(id:Long,lease:Long):Boolean {
-        val db=writableDatabase
-        val attempts=db.rawQuery("SELECT attempts FROM videos WHERE id=? AND lease=?",
-            arrayOf(id.toString(),lease.toString())).use{c->
-            if(c.moveToFirst())c.getInt(0)+1 else return false
-        }
         val now=System.currentTimeMillis()
-        val cv=ContentValues().apply{
-            put("state",if(attempts>=3)"error" else "retry_wait")
-            put("attempts",attempts)
-            put("retry_after",if(attempts>=3)0L else now+60_000L)
-            put("updated",now)
-            put("error","Android stopped transfer worker; partial bytes preserved")
+        val statement=writableDatabase.compileStatement(
+            """UPDATE videos SET
+                state=CASE WHEN worker_interruptions>=2 THEN 'error' ELSE 'retry_wait' END,
+                retry_after=CASE WHEN worker_interruptions>=2 THEN 0 ELSE ? END,
+                worker_interruptions=MIN(worker_interruptions+1,3),
+                lease=lease+1,updated=?,
+                error=CASE WHEN worker_interruptions>=2 THEN
+                  'Android repeatedly stopped transfer worker; retry to resume retained bytes'
+                  ELSE 'Android stopped transfer worker; partial bytes preserved' END
+                WHERE id=? AND lease=? AND state='running'""")
+        statement.use{
+            it.bindLong(1,now+60_000L)
+            it.bindLong(2,now)
+            it.bindLong(3,id)
+            it.bindLong(4,lease)
+            return it.executeUpdateDelete()==1
         }
-        return db.update("videos",cv,
-            "id=? AND lease=? AND state='running'",
-            arrayOf(id.toString(),lease.toString()))==1
     }
 
     /** Resume/retry may only reactivate terminal or user-paused work.
@@ -769,7 +772,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(target))
             return false
         val statement=writableDatabase.compileStatement(
-            """UPDATE videos SET state='queued',progress=0,attempts=0,
+            """UPDATE videos SET state='queued',progress=0,attempts=0,worker_interruptions=0,
                retry_after=0,request_origin='user',watch_id=0,error=NULL,
                lease=lease+1,updated=?
                WHERE id=? AND state IN
@@ -821,7 +824,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             com.azrael.pixivdumpsync.ProviderRetirement.isRetired(item.url))
             return false
         val cv=ContentValues().apply{
-            put("state","queued");put("progress",0);put("attempts",0)
+            put("state","queued");put("progress",0);put("attempts",0);put("worker_interruptions",0)
             put("retry_after",0L);put("request_origin","user");put("watch_id",0L)
             VideoPublication.changedOriginal(this)
             putNull("error");put("lease",System.currentTimeMillis())
@@ -871,7 +874,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     private fun releaseFullHold(item:Video):Boolean{
         if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(item.url))return false
         return writableDatabase.update("videos",ContentValues().apply{
-            put("state","queued");putNull("error");put("progress",0);put("attempts",0)
+            put("state","queued");putNull("error");put("progress",0);put("attempts",0);put("worker_interruptions",0)
             put("lease",item.lease+1L);put("retry_after",0L);put("updated",System.currentTimeMillis())
         },"id=? AND url=? AND lease=? AND state='full_only_hold' AND request_origin='user'",
             arrayOf(item.id.toString(),item.url,item.lease.toString()))==1
@@ -1000,11 +1003,11 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         val deadline=now-staleLeaseMs
         val statement=writableDatabase.compileStatement(
             """UPDATE videos SET
-                state=CASE WHEN attempts>=1 THEN 'error' ELSE 'queued' END,
-                progress=0, attempts=attempts+1, lease=lease+1,
+                state=CASE WHEN worker_interruptions>=2 THEN 'error' ELSE 'queued' END,
+                worker_interruptions=MIN(worker_interruptions+1,3), lease=lease+1,
                 retry_after=0, updated=?,
-                error=CASE WHEN attempts>=1 THEN
-                  'Transfer process repeatedly terminated; retry manually'
+                error=CASE WHEN worker_interruptions>=2 THEN
+                  'Transfer process repeatedly terminated; retry to resume retained bytes'
                   ELSE 'Source worker stopped; retrying retained original' END
                 WHERE state='running' AND heartbeat_at<?""" +
                 (if(selectedId==null)"" else " AND id=?"))
