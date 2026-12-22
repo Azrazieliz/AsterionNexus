@@ -253,7 +253,9 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                     val result=runInterruptible(Dispatchers.IO){
                         recheck()
                         if(role()!=expected)throw ChangedRole()
-                        NexusCloudPublication.renewAccount(context,account.scope,supplied,expected)
+                        val verified=NexusCloudPublication.renewAccount(context,account.scope,supplied,expected)
+                        runCatching{NexusBookCloudReplay.afterReconnect(context,verified.scope)}
+                        verified
                     }
                     connected(result)
                 }catch(cancelled:CancellationException){throw cancelled}

@@ -963,16 +963,16 @@ class NexusTranslationQueue(context:Context){
         // scheduling window. No deadline interrupts a running part.
         fun preferred():Work?=expected?.takeIf{android.os.SystemClock.elapsedRealtime()<until}
         val advanced get()=expected!=null
-        fun acquire(app:Context,job:Work,id:Long,stop:()->Boolean):NexusMarianEngine{
+        fun select(job:Work,id:Long){
             val resume=expected
             expected=null
-            if(resume!=null && resume.copy(token=job.token)==job && id==location)
-                return checkNotNull(engine)
+            if(resume!=null && resume.copy(token=job.token)==job && id==location && engine!=null)return
             close()
             location=id
             until=android.os.SystemClock.elapsedRealtime()+WINDOW_MS/4L
-            return NexusMarianEngine.open(app,job.language,stop).also{engine=it}
         }
+        fun acquire(app:Context,job:Work,stop:()->Boolean):NexusMarianEngine=
+            engine?:NexusMarianEngine.open(app,job.language,stop).also{engine=it}
         fun retain(job:Work,row:CursorState?){
             if(row!=null && row.state=="queued" && row.lease==null && row.language==job.language &&
                 row.location==job.location && row.model==job.model && row.next>job.next && row.next<=row.total)
@@ -1040,9 +1040,29 @@ class NexusTranslationQueue(context:Context){
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
         val cancelled={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
+        try{
+            checkStop(cancelled)
+            // Confirm the exact original first. A disconnected source should
+            // not initialize the model or be mislabeled as an engine failure.
+            slice.select(job,item.locationId)
+            slice.input.prepare(app,registry,item,cancelled)
+        }
+        catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
+        catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
+        catch(e:NexusCloudRetention.SourceUnavailable){
+            update(job,"waiting_remote","Waiting for the verified TeraBox original");return hasPending()
+        }
+        catch(e:OutOfMemoryError){
+            update(job,"failed","Insufficient working memory to verify the original");return hasPending()
+        }
+        catch(e:Exception){
+            if(cancelled())update(job,"queued","Interrupted safely; will resume")
+            else update(job,"failed",e.message?.take(160)?:"The selected original could not be verified.")
+            return hasPending()
+        }
         val engine=try{
             checkStop(cancelled)
-            slice.acquire(app,job,item.locationId,cancelled)
+            slice.acquire(app,job,cancelled)
         }
         catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
         catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
@@ -1051,7 +1071,6 @@ class NexusTranslationQueue(context:Context){
         catch(e:Exception){update(job,"blocked_engine","Pinned offline model unavailable or failed initialization");return hasPending()}
         catch(e:LinkageError){update(job,"blocked_engine","Native tokenizer unavailable");return hasPending()}
         try{
-            slice.input.prepare(app,registry,item,cancelled)
             val shouldStop={
                 val interrupted=cancelled()
                 if(!interrupted)slice.input.guard()

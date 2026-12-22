@@ -57,7 +57,7 @@ public final class NexusBookIndex {
         db.execSQL("ALTER TABLE books ADD COLUMN plain_units INTEGER");
         db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
     }
-    private static final class DB extends SQLiteOpenHelper {
+    static final class DB extends SQLiteOpenHelper {
         DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,11);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
