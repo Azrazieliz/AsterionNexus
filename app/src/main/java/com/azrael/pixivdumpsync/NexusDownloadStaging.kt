@@ -1,6 +1,7 @@
 package com.azrael.pixivdumpsync
 
 import android.app.DownloadManager
+import android.os.ParcelFileDescriptor
 import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
@@ -72,20 +73,11 @@ internal object NexusDownloadStaging {
         }
     }
 
-    fun commitVerified(context: Context, manager: DownloadManager, request: DirectRetryVault.Request, length: Long):DirectPublicationHandoff {
-        check(!request.uploadScope.isNullOrBlank()){"Select the upload account for this original"}
-        if(length<=0L||manager.getUriForDownloadedFile(request.id)==null)
-            throw IOException("Verified temporary download unavailable")
-        return manager.openDownloadedFile(request.id).use { descriptor ->
-            commitDescriptor(context,request,descriptor,length)
-        }
-    }
-
     /** Consume the descriptor borrowed from Android. Bounds, book validation,
      * the reviewed route and registration are identical on retry. Do not
      * depend on an OS file path or release the OS copy at this stage. */
     internal fun commitDescriptor(context:Context,request:DirectRetryVault.Request,
-                                  descriptor:android.os.ParcelFileDescriptor,length:Long):DirectPublicationHandoff {
+                                  descriptor:ParcelFileDescriptor,length:Long):DirectPublicationHandoff {
         require(request.staged&&!request.uploadScope.isNullOrBlank()&&length>0L)
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         NexusBookOutputPolicy.requireInputName(request.folder,request.name)

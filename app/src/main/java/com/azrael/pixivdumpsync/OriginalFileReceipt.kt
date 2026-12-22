@@ -2,9 +2,10 @@ package com.azrael.pixivdumpsync
 
 import android.app.DownloadManager
 import android.content.Context
+import android.os.ParcelFileDescriptor
+import android.system.Os
 import com.azrael.galleryflow.OriginalPayloadVerifier
 import java.io.EOFException
-import java.io.FileInputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.nio.file.Files
@@ -164,74 +165,76 @@ internal object OriginalFileReceipt {
 
     fun verify(context:Context,manager:DownloadManager,id:Long,
                filename:String,expectedBytes:Long=-1L):Check {
-        val uri=runCatching{manager.getUriForDownloadedFile(id)}.getOrNull()
-            ?:return unavailable("DownloadManager returned no saved original")
-        val receipt=expectedSize(verifyUri(context,uri,filename),expectedBytes)
-        if(!receipt.valid)return receipt
-        val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)?:return receipt
-        if(DirectRetryVault.find(context,id)?.staged!=true)return receipt
-        // New specialist originals acquired by Android's resumable downloader
-        // must pass the same structural checks as GalleryFlow before the
-        // durable cloud outbox sees them. The file is already privately
-        // staged; never make a second huge temporary copy.
-        val descriptor=try{context.contentResolver.openFileDescriptor(uri,"r")}
-            catch(_:java.io.IOException){null}
-            catch(_:SecurityException){null}
-            ?:return unavailable("Staged specialist original unavailable")
+        return withDownloadedFile(manager,id,filename,expectedBytes,
+            DirectRetryVault.find(context,id)?.staged==true){_,_->}
+    }
+
+    /** DownloadProvider already exposes an owned, seekable descriptor. Use
+     * that same file for the receipt and the handoff so provider URI reopening
+     * cannot strand a completed transfer or select a different staging object. */
+    internal fun withDownloadedFile(manager:DownloadManager,id:Long,filename:String,
+                                    expectedBytes:Long,verifySpecialist:Boolean,
+                                    accept:(ParcelFileDescriptor,Long)->Unit):Check {
+        val descriptor=try{manager.openDownloadedFile(id)}
+            catch(_:IOException){return unavailable("DownloadManager original unavailable")}
+            catch(_:SecurityException){return unavailable("DownloadManager original unavailable")}
         return descriptor.use{
-            val file=java.io.File("/proc/self/fd/"+it.fd)
-            val extent=it.statSize
-            if(extent<0L)return@use unavailable("Staged specialist extent unavailable")
-            if(extent!=receipt.bytes)return@use failed("Staged original length changed",receipt.bytes)
-            // File.length() returns zero on stat errors; that is not proof
-            // that a completed Android download was truncated.
-            val fileExtent=try{Files.size(file.toPath())}
-                catch(_:IOException){return@use unavailable("Staged specialist extent unavailable")}
-                catch(_:SecurityException){return@use unavailable("Staged specialist extent unavailable")}
-            if(fileExtent!=receipt.bytes)return@use failed("Staged original length changed",receipt.bytes)
-            verifyStructure(receipt){format.verifyFile(file)}
+            val base=expectedSize(verifyDescriptor(it,filename),expectedBytes)
+            val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)
+            val receipt=if(base.valid&&verifySpecialist&&format!=null){
+                val file=java.io.File("/proc/self/fd/"+it.fd)
+                val extent=try{Files.size(file.toPath())}
+                    catch(_:IOException){return@use unavailable("Staged specialist extent unavailable")}
+                    catch(_:SecurityException){return@use unavailable("Staged specialist extent unavailable")}
+                if(extent!=base.bytes)return@use failed("Staged original length changed",base.bytes)
+                verifyStructure(base){format.verifyFile(file)}
+            }else base
+            if(receipt.valid)accept(it,receipt.bytes)
+            receipt
         }
     }
+
     /** Also validate already-persisted MediaStore originals before passing
      * them to Rounder. No queued request or cloud-upload receipt is implied.
      */
     fun verifyUri(context:Context,uri:android.net.Uri,filename:String):Check {
         if(uri.scheme!="content")return failed("Untrusted original URI")
         return runCatching {
-            context.contentResolver.openFileDescriptor(uri,"r")?.use{descriptor->
-                val length=descriptor.statSize
-                if(length<0L)return@use unavailable("Original extent unavailable")
-                if(length==0L)return@use failed("Missing or unreadable saved bytes",length)
-                FileInputStream(descriptor.fileDescriptor).use{input->
-                    val probe=if(com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)!=null)
-                        192L*1024 else 512L
-                    val head=ByteArray(minOf(probe,length).toInt())
-                    var got=0
-                    while(got<head.size){
-                        val n=input.read(head,got,head.size-got)
-                        if(n<0)break
-                        got+=n
-                    }
-                    val ext=filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    val zip=ext in setOf("zip","cbz","epub","apk","unitypackage")
-                    val trailer=if(zip){
-                        // Android DownloadManager's descriptor is a seekable
-                        // persisted file. Fail closed for ZIPs if seeking fails.
-                        val n=minOf(length,65557L).toInt()
-                        input.channel.position(length-n)
-                        val tail=ByteArray(n)
-                        var index=0
-                        while(index<n){
-                            val count=input.read(tail,index,n-index)
-                            if(count<0)break
-                            index+=count
-                        }
-                        tail.copyOf(index)
-                    }else ByteArray(0)
-                    inspect(filename,head.copyOf(got),trailer,length)
-                }
+            context.contentResolver.openFileDescriptor(uri,"r")?.use{
+                verifyDescriptor(it,filename)
             }?:unavailable("Saved original not accessible")
         }.getOrElse{unavailable("Saved-file verification unavailable: "+
             (it.javaClass.simpleName))}
+    }
+
+    private fun verifyDescriptor(descriptor:ParcelFileDescriptor,filename:String):Check{
+        val length=descriptor.statSize
+        if(length<0L)return unavailable("Original extent unavailable")
+        if(length==0L)return failed("Missing or unreadable saved bytes",length)
+        fun readAt(offset:Long,size:Int):ByteArray {
+            val bytes=ByteArray(size)
+            var cursor=0
+            while(cursor<size){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException()
+                val count=Os.pread(descriptor.fileDescriptor,bytes,cursor,size-cursor,offset+cursor)
+                if(count<=0)throw EOFException("Retained original extent changed")
+                cursor+=count
+            }
+            return bytes
+        }
+        return try{
+            val probe=if(com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)!=null)
+                192L*1024 else 512L
+            val header=readAt(0,minOf(probe,length).toInt())
+            val ext=filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val tail=if(ext in setOf("zip","cbz","epub","apk","unitypackage")){
+                val count=minOf(length,65557L).toInt()
+                readAt(length-count,count)
+            }else ByteArray(0)
+            if(descriptor.statSize!=length)unavailable("Retained original extent changed")
+            else inspect(filename,header,tail,length)
+        }catch(_:android.system.ErrnoException){unavailable("Saved original could not be read")}
+        catch(_:IOException){unavailable("Saved original could not be read")}
+        catch(_:SecurityException){unavailable("Saved original could not be read")}
     }
 }

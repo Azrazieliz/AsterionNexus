@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -371,17 +372,26 @@ object DirectDownloadRetry {
             val done=DirectDownloadTracker.state(ctx,id)?.takeIf{
                 it.status==DownloadManager.STATUS_SUCCESSFUL
             }?:return false
-            val receipt=OriginalFileReceipt.verify(ctx,manager,id,record.name,done.total)
+            val power=AppPower.ticket(ctx)
+            var legacySaved=false
+            val receipt=OriginalFileReceipt.withDownloadedFile(manager,id,record.name,done.total,record.staged){fd,length->
+                if(AppPower.current(ctx,power)&&DirectRetryVault.find(ctx,id)==record)
+                    legacySaved=finishVerified(ctx,record,fd,length)
+            }
             if(!receipt.valid){
+                if(!AppPower.current(ctx,power)||DirectRetryVault.find(ctx,id)!=record)return false
                 OriginalReceiptState.set(ctx,id,if(receipt.retryRead)"READ_RETRY" else "INVALID")
                 DownloadStateSignals.changed(ctx)
                 return false
             }
-            return finishVerified(ctx,manager,record,receipt.bytes)
+            if(AppPower.current(ctx,power)&&OriginalReceiptState.get(ctx,id)=="STAGED")
+                releaseTransferredStaging(ctx,manager,id)
+            return legacySaved
         } finally { inFlight.remove(id) }
     }
 
-    private fun finishVerified(ctx:Context,manager:DownloadManager,record:DirectRetryVault.Request,length:Long):Boolean{
+    private fun finishVerified(ctx:Context,record:DirectRetryVault.Request,
+                               descriptor:ParcelFileDescriptor,length:Long):Boolean{
         if(record.staged){
             if(record.uploadScope==null){
                 OriginalReceiptState.set(ctx,record.id,"SELECT_DESTINATION")
@@ -399,27 +409,26 @@ object DirectDownloadRetry {
                     check(DirectRetryVault.find(ctx,next.id)==next)
                     next
                 }
-                val saved=NexusDownloadStaging.commitVerified(ctx,manager,bound,length)
+                val saved=NexusDownloadStaging.commitDescriptor(ctx,bound,descriptor,length)
                 OriginalReceiptState.recordStaged(ctx,bound.id,saved)
-            }.onSuccess{releaseTransferredStaging(ctx,manager,record.id)}
-                .onFailure{
-                    // The verified OS original remains available. A failed
-                    // handoff is a retryable storage operation, not a second
-                    // file download or an invisible indefinitely queued job.
-                    val block=NexusDownloadRecovery.requirement(it)?.let{issue->
-                        when(issue){
-                            NexusDownloadRequirement.FOLDER->issue
-                            NexusDownloadRequirement.ACCOUNT->issue.takeIf{
-                                runCatching{NduSettings.uploadAccounts(ctx).none{it.scope==record.uploadScope}}
-                                    .getOrDefault(false)
-                            }
-                            else->null
+            }.onFailure{
+                // The verified OS original remains available. A failed
+                // handoff is a retryable storage operation, not a second
+                // file download or an invisible indefinitely queued job.
+                val block=NexusDownloadRecovery.requirement(it)?.let{issue->
+                    when(issue){
+                        NexusDownloadRequirement.FOLDER->issue
+                        NexusDownloadRequirement.ACCOUNT->issue.takeIf{
+                            runCatching{NduSettings.uploadAccounts(ctx).none{it.scope==record.uploadScope}}
+                                .getOrDefault(false)
                         }
+                        else->null
                     }
-                    OriginalReceiptState.recordRetryBlock(ctx,record.id,block)
-                    OriginalReceiptState.set(ctx,record.id,"STORAGE_RETRY")
-                    DownloadStateSignals.changed(ctx)
                 }
+                OriginalReceiptState.recordRetryBlock(ctx,record.id,block)
+                OriginalReceiptState.set(ctx,record.id,"STORAGE_RETRY")
+                DownloadStateSignals.changed(ctx)
+            }
             return false
         }
         OriginalReceiptState.recordRetryBlock(ctx,record.id,null)
@@ -530,14 +539,17 @@ object DirectDownloadRetry {
             val systemSuccess=state.status==DownloadManager.STATUS_SUCCESSFUL
             val receipt=if(systemSuccess){
                 if(!active()||!sameRequest())continue
-                OriginalFileReceipt.verify(ctx,manager,record.id,record.name,state.total)
+                OriginalFileReceipt.withDownloadedFile(manager,record.id,record.name,state.total,record.staged){fd,length->
+                    if(active()&&sameRequest())finishVerified(ctx,record,fd,length)
+                }
             }else null
             if(receipt?.retryRead==true){
                 if(active()&&sameRequest())OriginalReceiptState.set(ctx,record.id,"READ_RETRY")
                 continue
             }
             if(receipt?.valid==true){
-                if(active())finishVerified(ctx,manager,record,receipt.bytes)
+                if(active()&&OriginalReceiptState.get(ctx,record.id)=="STAGED")
+                    releaseTransferredStaging(ctx,manager,record.id)
                 continue
             }
             if(!DirectRetryPolicy.mayReplace(OriginalReceiptState.get(ctx,record.id),localOnly)){
