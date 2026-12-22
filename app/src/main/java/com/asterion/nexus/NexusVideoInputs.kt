@@ -46,6 +46,17 @@ object NexusVideoInputs{
         // the currently supplied Context to guess a directory to delete.
         prior?.close()
     }
+    /** Preserve transient transport failure and the exact selected Library
+     * location across the Kotlin editor and Java packet-assembly paths. */
+    internal class CloudReadInterrupted(val sha:String,val location:Long,cause:Exception):
+        IOException("TeraBox interrupted the selected video read",cause)
+    private inline fun <T> readCloud(item:NexusRegistry.Item,read:()->T):T=try{read()}
+    catch(failure:Exception){
+        if(!Thread.currentThread().isInterrupted&&
+            com.openlocal.office.core.FgCloudTransportFault.interrupted(failure))
+            throw CloudReadInterrupted(item.sha256,item.locationId,failure)
+        throw failure
+    }
     fun interface InputProgress{fun report(stage:String,bytes:Long)}
     private fun <T> locked(action:()->T):T{
         staging.lockInterruptibly()
@@ -169,7 +180,7 @@ object NexusVideoInputs{
         if(item.sourceKind==NexusDeviceEpisodes.KIND)
             NexusDeviceEpisodes.requireLocal(item,registry.localPresent(item),registry.isPublicationStaging(sha))
         else if(location>0 && (item.sourceKind=="cloud-verified" || !registry.localPresent(item)))
-            NexusCloudRetention.requireProcessingSource(context,item)
+            readCloud(item){NexusCloudRetention.requireProcessingSource(context,item)}
         cancelled()
         return item
     }
@@ -213,15 +224,19 @@ object NexusVideoInputs{
         val target=File(folder,item.sha256+".media")
         val part=File.createTempFile("source-",".part",folder)
         try{
-            val original=NexusLibraryProvider.uriForItem(context,item)
             val sha=MessageDigest.getInstance("SHA-256")
-            (context.contentResolver.openInputStream(original)?:throw IOException("Verified video source unavailable")).use{input->
+            // Calling the internal exact-location reader keeps the typed
+            // failure which the Android ContentProvider boundary discards.
+            val remote=readCloud(item){NexusCloudRetention.openExactRemote(context,item)}
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(remote).use{input->
                 FileOutputStream(part).use{output->
                     val bytes=ByteArray(262144);var count=0L;var reported=0L
                     progress?.report("staging_bytes",0)
                     while(true){
                         cancelled()
-                        val n=input.read(bytes);if(n<0)break;if(n==0)continue
+                        val n=readCloud(item){input.read(bytes)}
+                        if(n<0)break
+                        if(n==0)continue
                         if(n>item.length-count)throw IOException("Cloud stream exceeded expected size")
                         output.write(bytes,0,n);sha.update(bytes,0,n);count+=n
                         if(count-reported>=4L*1024*1024){progress?.report("staging_bytes",count);reported=count}

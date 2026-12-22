@@ -34,6 +34,15 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         var locations=emptyList<Long>()
         var title=""
         var encodedJournal:String?=null
+        suspend fun interruptedSource(episode:Int,total:Int):Result{
+            if(runAttemptCount < 3){
+                setProgress(workDataOf("stage" to "source_retry","episode" to episode,"total" to total))
+                return Result.retry()
+            }
+            return Result.failure(workDataOf("problem" to
+                "TeraBox could not send episode ${episode}. Reconnect and retry this same selection.",
+                "order" to pin))
+        }
         try {
             // Do not start a long assembly if Android denies foreground execution.
             setForeground(foreground())
@@ -135,12 +144,13 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         } catch (e: CancellationException) {
             throw e
         } catch (e: EpisodeTransportInterrupted) {
-            if(runAttemptCount < 3){
-                setProgress(workDataOf("stage" to "source_retry","episode" to e.episode,"total" to e.total))
-                return Result.retry()
-            }
-            return Result.failure(workDataOf("problem" to "TeraBox could not send episode ${e.episode}. Check your connection and reopen this same selection.",
-                "order" to pin))
+            return interruptedSource(e.episode,e.total)
+        } catch (e: NexusVideoInputs.CloudReadInterrupted) {
+            val index=ids.indexOf(e.sha)
+            if(!isStopped&&pin!=null&&index>=0&&locations.getOrNull(index)==e.location)
+                return interruptedSource(index+1,ids.size)
+            return Result.failure(workDataOf("problem" to
+                "TeraBox interrupted an episode read. Reopen the original selection.","order" to pin))
         } catch (e: NexusEpisodeFallback.ProfileReviewRequired) {
             // A hundred SHA strings plus boxed Long locations and an error
             // may exceed WorkManager Data; keep them as one ordered manifest.
@@ -205,10 +215,18 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
             if(existing!=null)return NexusAssemblyAdmission.accepted(proposed,pin,listOf(observed(existing)))
             if(allowEnqueue){
                 check(NexusAssemblyRequests.save(context,selection)==pin)
+                val needsNetwork=selection.cloud.isNotEmpty()||NexusRegistry(context).let{registry->
+                    selection.ids.indices.any{index->
+                        registry.findLocation(selection.locations[index],selection.ids[index])?.let{original->
+                            original.sourceKind=="cloud-verified"||
+                                (!registry.localPresent(original)&&registry.corpusEvictedLocation(original)!=null)
+                        }==true
+                    }
+                }
                 val request=OneTimeWorkRequestBuilder<NexusEpisodeAssemblyWorker>()
                     .setId(proposed).setInputData(workDataOf("order" to pin))
                     .apply{
-                        if(selection.cloud.isNotEmpty()){
+                        if(needsNetwork){
                             setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                             setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30L,TimeUnit.SECONDS)
                         }
