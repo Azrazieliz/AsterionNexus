@@ -4,12 +4,12 @@
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
-    "branch": "dot/nexus-character-research-20261222",
-    "latestInspected": "a61e2809c0d5e684958c18bb5bf6ba814d05e094",
+    "branch": "dot/nexus-written-methodology-production-20261222",
+    "latestInspected": "0c186039ed70397a644d278027a719c5e19d6f2f",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "a61e2809c0d5e684958c18bb5bf6ba814d05e094",
-    "nexusPinnedRuntimeTree": "d39d34531971764d8c45cc9c03d5d155ab9f24de",
+    "nexusPinnedRuntime": "0c186039ed70397a644d278027a719c5e19d6f2f",
+    "nexusPinnedRuntimeTree": "44862ff4e1e25932cebbd1a23cc3e3aabe272b3c",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "4a10edda94ec7d2e6ce719538dd09b9978b4ced9",
     "runtimeStatus": "Source implementation of retained phone-native learning, scoped matched observations for E01 through E09, signed improvement continuation and dependency-bound activation. Scope, resource and evidence limits remain explicit. Compilation and empirical qualification are not established."
