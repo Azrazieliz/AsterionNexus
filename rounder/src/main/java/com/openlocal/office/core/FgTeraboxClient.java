@@ -1379,19 +1379,14 @@ public final class FgTeraboxClient {
         if(!saved.isFile()||fetchedAt<editedAt||fetchedAt>now||
             (!allowExpired&&now-fetchedAt>=15L*60*1000L))return null;
         try(java.util.zip.GZIPInputStream in=new java.util.zip.GZIPInputStream(new FileInputStream(saved))){
-            ByteArrayOutputStream out=new ByteArrayOutputStream(40*1024);
-            byte[] buffer=new byte[8192];int n;
-            while((n=in.read(buffer))!=-1){
-                if(out.size()+n>DIRECTORY_PAGE_CACHE_LIMIT)throw new IOException("Invalid metadata index");
-                out.write(buffer,0,n);
-            }
-            JSONArray rows=new JSONArray(out.toString("UTF-8"));
+            FgDirectoryJson.CachedPage hit=FgDirectoryJson.readCached(in,DIRECTORY_PAGE_CACHE_LIMIT,PAGE);
             requireScope(scope);
             if(fetchedAt<directoryEditedAt(scope,folder))return null;
-            rememberThumbnails(scope,rows);
-            cacheHotPage(key,rows,fetchedAt,out.size());
-            return rows;
-        }catch(org.json.JSONException|IOException unreadable){
+            rememberThumbnails(scope,hit.rows);
+            cacheHotPage(key,hit.rows,fetchedAt,hit.bytes);
+            return hit.rows;
+        }catch(IOException unreadable){
+            if(unreadable instanceof InterruptedIOException)throw unreadable;
             return null;
         }
     }
@@ -1458,20 +1453,37 @@ public final class FgTeraboxClient {
         if(directoryEditedAt(scope,folder)!=editedAt)
             throw new DirectoryChanged();
         long fetchedAt=System.currentTimeMillis();
-        byte[] bytes=latest.toString().getBytes(StandardCharsets.UTF_8);
-        cacheHotPage(hotKey,latest,fetchedAt,bytes.length);
         File saved=directoryPageFile(hotKey);
         File dir=saved.getParentFile();
-        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())return latest;
-        if(bytes.length<=DIRECTORY_PAGE_CACHE_LIMIT){
-            File tmp=new File(dir,saved.getName()+"."+java.util.UUID.randomUUID()+".part");
+        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory()){
+            requireScope(scope);
+            if(directoryEditedAt(scope,folder)!=editedAt)throw new DirectoryChanged();
+            return latest;
+        }
+        File tmp=new File(dir,saved.getName()+"."+java.util.UUID.randomUUID()+".part");
+        try{
+            int bytes;
             try(FileOutputStream output=new FileOutputStream(tmp);
                 java.util.zip.GZIPOutputStream zip=new java.util.zip.GZIPOutputStream(output)){
-                zip.write(bytes);zip.finish();zip.flush();output.getFD().sync();
-            }catch(Exception ex){tmp.delete();return latest;}
-            if(!tmp.setLastModified(fetchedAt)||directoryEditedAt(scope,folder)!=editedAt||
-                !tmp.renameTo(saved))tmp.delete();
+                bytes=FgDirectoryJson.writeCached(latest,zip,DIRECTORY_PAGE_CACHE_LIMIT);
+                zip.finish();zip.flush();output.getFD().sync();
+            }
+            requireScope(scope);
+            if(directoryEditedAt(scope,folder)!=editedAt)throw new DirectoryChanged();
+            if(tmp.setLastModified(fetchedAt)&&tmp.renameTo(saved))cacheHotPage(hotKey,latest,fetchedAt,bytes);
+        }catch(FgDirectoryJson.CachePageTooLarge ignored){
+            // A live page larger than the optional disk budget remains usable.
+            // Do not keep it alive a second time via the hot cache.
+            hotPages.remove(hotKey);
+        }catch(InterruptedIOException|DirectoryChanged interrupted){
+            throw interrupted;
+        }catch(IOException unavailable){
+            // A failed cache write must not turn a verified live page into a
+            // provider failure. Authority and the directory epoch are rechecked.
+        }finally{
+            if(tmp.isFile())tmp.delete();
         }
+        requireScope(scope);
         if(directoryEditedAt(scope,folder)!=editedAt)throw new DirectoryChanged();
         return latest;
     }

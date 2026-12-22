@@ -2,11 +2,16 @@ package com.openlocal.office.core;
 
 import android.util.JsonReader;
 import android.util.JsonToken;
+import android.util.JsonWriter;
 import java.io.FilterInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.util.Iterator;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -37,14 +42,7 @@ final class FgDirectoryJson {
                         result.put(key,JSONObject.NULL);
                         continue;
                     }
-                    JSONArray rows=new JSONArray();
-                    reader.beginArray();
-                    while(reader.hasNext()){
-                        if(rows.length()>=pageSize)throw new IOException("TeraBox returned too many directory entries");
-                        rows.put(value(reader,0));
-                    }
-                    reader.endArray();
-                    result.put(key,rows);
+                    result.put(key,rows(reader,pageSize));
                 }else reader.skipValue();
             }
             reader.endObject();
@@ -52,6 +50,94 @@ final class FgDirectoryJson {
             return result;
         }catch(JSONException|IllegalStateException bad){
             throw new IOException("Invalid TeraBox directory response");
+        }
+    }
+
+    static final class CachedPage {
+        final JSONArray rows;
+        final int bytes;
+        CachedPage(JSONArray rows,int bytes){this.rows=rows;this.bytes=bytes;}
+    }
+
+    /** Existing gzip payloads are ordinary JSON arrays, not a new disk format. */
+    static CachedPage readCached(InputStream input,int bytes,int pageSize)throws IOException{
+        Limited limited=new Limited(input,bytes);
+        try(JsonReader reader=new JsonReader(new InputStreamReader(limited,StandardCharsets.UTF_8))){
+            JSONArray result=rows(reader,pageSize);
+            if(reader.peek()!=JsonToken.END_DOCUMENT)throw new IOException("Unexpected data after cached directory page");
+            return new CachedPage(result,bytes-limited.remaining);
+        }catch(JSONException|IllegalStateException bad){
+            throw new IOException("Invalid cached TeraBox directory page",bad);
+        }
+    }
+
+    private static JSONArray rows(JsonReader reader,int pageSize)throws IOException,JSONException{
+        JSONArray rows=new JSONArray();
+        reader.beginArray();
+        while(reader.hasNext()){
+            if(rows.length()>=pageSize)throw new IOException("TeraBox returned too many directory entries");
+            rows.put(value(reader,0));
+        }
+        reader.endArray();
+        return rows;
+    }
+
+    static final class CachePageTooLarge extends IOException {
+        private static final long serialVersionUID=1L;
+        CachePageTooLarge(){super("Directory cache page exceeds its storage budget");}
+    }
+
+    /** Write directly to gzip, counting UTF-8 bytes before compression. Does
+     * not own the stream: the caller finishes gzip and syncs before publishing. */
+    static int writeCached(JSONArray rows,OutputStream output,int bytes)throws IOException{
+        CacheOutput limited=new CacheOutput(output,bytes);
+        JsonWriter writer=new JsonWriter(new OutputStreamWriter(limited,StandardCharsets.UTF_8));
+        try{
+            writeValue(writer,rows,0);
+            writer.flush();
+            return bytes-limited.remaining;
+        }catch(JSONException|IllegalStateException|IllegalArgumentException bad){
+            throw new IOException("Invalid TeraBox directory cache value",bad);
+        }
+    }
+
+    private static void writeValue(JsonWriter writer,Object value,int depth)throws IOException,JSONException{
+        checkCancelled();
+        if(depth>MAX_NESTING+1)throw new IOException("TeraBox directory metadata is too deeply nested");
+        if(value==null||value==JSONObject.NULL){writer.nullValue();return;}
+        if(value instanceof JSONObject){
+            JSONObject object=(JSONObject)value;
+            writer.beginObject();
+            for(Iterator<?> keys=object.keys();keys.hasNext();){
+                String key=(String)keys.next();
+                writer.name(key);
+                writeValue(writer,object.get(key),depth+1);
+            }
+            writer.endObject();
+        }else if(value instanceof JSONArray){
+            JSONArray array=(JSONArray)value;
+            writer.beginArray();
+            for(int i=0;i<array.length();i++)writeValue(writer,array.get(i),depth+1);
+            writer.endArray();
+        }else if(value instanceof String)writer.value((String)value);
+        else if(value instanceof Number)writer.value((Number)value);
+        else if(value instanceof Boolean)writer.value(((Boolean)value).booleanValue());
+        else throw new IOException("Invalid TeraBox directory cache value");
+    }
+
+    private static final class CacheOutput extends FilterOutputStream {
+        private int remaining;
+        CacheOutput(OutputStream output,int limit){super(output);remaining=limit;}
+        private void consume(int count)throws IOException{
+            checkCancelled();
+            if(count>remaining)throw new CachePageTooLarge();
+            remaining-=count;
+        }
+        @Override public void write(int value)throws IOException{
+            consume(1);out.write(value);
+        }
+        @Override public void write(byte[] buffer,int offset,int size)throws IOException{
+            consume(size);out.write(buffer,offset,size);
         }
     }
 
