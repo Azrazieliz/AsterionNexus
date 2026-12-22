@@ -6,6 +6,10 @@ import java.util.Locale
 internal object VideoFailurePolicy {
     enum class Kind { AUTH, RATE_LIMIT, GONE, UNSUPPORTED, METADATA, DNS, TRANSIENT, OTHER }
     fun classify(reason:String):Kind {
+        // Keep the worker's retry policy aligned with the route remedies
+        // offered by Downloads. A missing authorized route requires owner
+        // action, not repeated publisher requests or a different transport.
+        if(VideoDownloadRemedy.routeFailure(reason)!=null)return Kind.AUTH
         val text=reason.lowercase(Locale.ROOT)
         return when {
             // Public HTTPS publisher host unexpectedly pointed at loopback:
