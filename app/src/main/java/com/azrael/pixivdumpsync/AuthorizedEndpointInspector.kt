@@ -1,8 +1,5 @@
 package com.azrael.pixivdumpsync
 
-import android.content.Context
-import com.azrael.galleryflow.SiteSession
-import com.asterion.videoflow.NetworkRoute
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URI
@@ -72,17 +69,21 @@ internal object AuthorizedEndpointInspector {
     internal fun mediaType(contentType:String?,filename:String):String =
         resolvedFilename(contentType,filename)?.let(AuthorizedOriginalResolver::mediaType).orEmpty()
 
-    fun inspect(url:String,hint:String,context:Context?=null):AccessibleOriginal? {
+    internal fun inspect(url:String,hint:String,route:OriginalResolutionRoute):AccessibleOriginal? =
+        probe(url,hint,route::check,route::cookie){address->
+            val proxy=route.proxy
+            (if(proxy!=null)URL(address).openConnection(proxy)
+                else URL(address).openConnection()) as HttpURLConnection
+        }
+
+    internal fun probe(url:String,hint:String,current:(String)->Unit,cookie:(String)->String?,
+                       open:(String)->HttpURLConnection):AccessibleOriginal? {
         if(!SourceIndexParser.safe(url))return null
-        // Check the exact selected endpoint through the same configured
-        // source route as the resolver. Never try another account or route
-        // when a server explicitly denies access.
         var address=url
         var method="HEAD"
         repeat(6){
-            val proxy=NetworkRoute.javaProxy(context,address)
-            val conn=(if(proxy!=null)URL(address).openConnection(proxy)
-                else URL(address).openConnection()) as HttpURLConnection
+            current(address)
+            val conn=open(address)
             try{
                 conn.requestMethod=method
                 conn.connectTimeout=9000
@@ -94,23 +95,25 @@ internal object AuthorizedEndpointInspector {
                 val origin=URI(url)
                 val target=URI(address)
                 if(origin.scheme==target.scheme&&origin.host.equals(target.host,true)&&origin.port==target.port){
-                    val cookie=if(context!=null)SiteSession.cookie(context,address) else SiteSession.cookie(address)
-                    cookie?.let{conn.setRequestProperty("Cookie",it)}
+                    cookie(address)?.let{conn.setRequestProperty("Cookie",it)}
                 }
                 if(method=="GET")conn.setRequestProperty("Range","bytes=0-4095")
-                when(val code=conn.responseCode){
+                val code=conn.responseCode
+                current(address)
+                // A download can be signed for GET, not HEAD. Probe the
+                // actual selected method on the same origin and route when
+                // HEAD cannot establish access. A denial of GET is final.
+                if(method=="HEAD"&&code in setOf(403,405,501)){
+                    method="GET"
+                    return@repeat
+                }
+                when(code){
                     301,302,303,307,308->{
                         val location=conn.getHeaderField("Location")?:return null
                         val next=AuthorizedOriginalResolver.resolveReference(address,location)?:return null
                         if(!SourceIndexParser.safe(next)||!SourceIndexParser.sameSite(url,next))
                             return null
                         address=next
-                    }
-                    405,501->{
-                        if(method!="HEAD")return null
-                        // Method unsupported, not an access denial. Inspect
-                        // ordinary GET headers without consuming the body.
-                        method="GET"
                     }
                     401->throw OriginalAccessException(OriginalAccessCause.SIGN_IN,"Authorized account session required")
                     402->throw OriginalAccessException(OriginalAccessCause.ENTITLEMENT,"Provider entitlement required")

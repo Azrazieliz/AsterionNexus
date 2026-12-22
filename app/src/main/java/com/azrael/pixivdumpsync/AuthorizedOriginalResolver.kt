@@ -18,6 +18,23 @@ enum class OriginalAccessCause { SIGN_IN, ENTITLEMENT, ACCESS_RESTRICTED, RATE_L
 class OriginalAccessException(val reason:OriginalAccessCause,message:String):
     IllegalStateException(message)
 
+/** Metadata resolution is one read of the owner's selected publisher.
+ * Canonical subdomain redirects cannot silently drop its saved proxy. */
+internal class OriginalResolutionRoute(private val context:Context?,private val publisher:String){
+    private val saved=NetworkRoute.configured(context,publisher)
+    val proxy:java.net.Proxy?=NetworkRoute.javaProxy(context,publisher)
+    fun check(address:String){
+        if(context==null)return
+        if(SiteSession.explicitlyDisconnected(context,publisher)||
+            SiteSession.explicitlyDisconnected(context,address))
+            throw OriginalAccessException(OriginalAccessCause.SIGN_IN,
+                "Reconnect the selected publisher before retrieving its original")
+        if(NetworkRoute.configured(context,publisher)!=saved)
+            throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED)
+        if(saved?.mode=="vpn")NetworkRoute.requireVpn(context,publisher)
+    }
+    fun cookie(address:String)=if(context==null)SiteSession.cookie(address) else SiteSession.cookie(context,address)
+}
 object AuthorizedOriginalResolver {
     private val extensions=mapOf(
         "epub" to setOf("epub"),
@@ -108,6 +125,8 @@ object AuthorizedOriginalResolver {
     }
     fun resolve(pageOrFile:String,hint:String,context:Context?=null):AccessibleOriginal {
         require(SearchRanking.validUrl(pageOrFile)){"Invalid download source URL"}
+        val route=OriginalResolutionRoute(context,pageOrFile)
+        route.check(pageOrFile)
         val kind=mediaType(pageOrFile)
         if(kindAccepts(hint,kind)){
             val name=AuthorizedEndpointInspector.filename(null,pageOrFile)
@@ -116,7 +135,7 @@ object AuthorizedOriginalResolver {
         // Session-authorized downloads may be signed URLs without an extension.
         // Inspect only response headers before treating them as HTML listings.
         try{
-            AuthorizedEndpointInspector.inspect(pageOrFile,hint,context)?.let{return it}
+            AuthorizedEndpointInspector.inspect(pageOrFile,hint,route)?.let{return it}
         }catch(access:OriginalAccessException){
             throw access
         }catch(_:java.io.IOException){
@@ -138,9 +157,11 @@ object AuthorizedOriginalResolver {
                 .userAgent("Mozilla/5.0 (Linux; Android 17) AsterionDownloader/1.3")
                 .header("Accept","text/html,application/xhtml+xml")
                 .ignoreHttpErrors(true).followRedirects(false)
-            NetworkRoute.javaProxy(context,address)?.let{request.proxy(it)}
-            SiteSession.cookie(address)?.let{request.header("Cookie",it)}
+            route.proxy?.let{request.proxy(it)}
+            route.check(address)
+            route.cookie(address)?.let{request.header("Cookie",it)}
             val r=request.execute()
+            route.check(address)
             if(r.statusCode() in 300..399){
                 val location=r.header("Location")?.takeIf{it.isNotBlank()}
                     ?:throw OriginalAccessException(OriginalAccessCause.NO_ORIGINAL,

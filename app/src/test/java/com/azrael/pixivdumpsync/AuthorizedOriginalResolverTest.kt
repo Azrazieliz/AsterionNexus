@@ -4,6 +4,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AuthorizedOriginalResolverTest {
+    private class PublisherProbe(address:String,private val getStatus:Int,
+                                 private val methods:MutableList<String>):
+        java.net.HttpURLConnection(java.net.URI(address).toURL()){
+        override fun connect()=Unit
+        override fun disconnect()=Unit
+        override fun usingProxy()=false
+        override fun getResponseCode():Int{
+            methods.add(requestMethod)
+            assertEquals("selected-session",getRequestProperty("Cookie"))
+            if(requestMethod=="GET")assertEquals("bytes=0-4095",getRequestProperty("Range"))
+            return if(requestMethod=="HEAD")403 else getStatus
+        }
+        override fun getContentType()="application/epub+zip"
+        override fun getHeaderField(name:String?)=if(name.equals("Content-Disposition",true))
+            "attachment; filename=Original.epub" else null
+    }
+
+    @Test fun selectedSignedGetMethodResolvesOriginalWithoutChangingAuthority(){
+        val url="https://publisher.example.org/download?id=9"
+        val methods=mutableListOf<String>()
+        val original=AuthorizedEndpointInspector.probe(url,"BOOKS",{assertEquals(url,it)},
+            {"selected-session"}){PublisherProbe(it,206,methods)}
+        assertEquals(AccessibleOriginal(url,"Original.epub","epub",url),original)
+        assertEquals(listOf("HEAD","GET"),methods)
+    }
+
+    @Test fun refusalOfSelectedGetDoesNotTryOtherAccountsOrDestinations(){
+        val url="https://publisher.example.org/download?id=9"
+        val methods=mutableListOf<String>()
+        try{
+            AuthorizedEndpointInspector.probe(url,"BOOKS",{assertEquals(url,it)},
+                {"selected-session"}){PublisherProbe(it,403,methods)}
+            fail("A denial of GET must not be treated as an original")
+        }catch(denied:OriginalAccessException){
+            assertEquals(OriginalAccessCause.ACCESS_RESTRICTED,denied.reason)
+        }
+        assertEquals(listOf("HEAD","GET"),methods)
+    }
     @Test fun signedOriginalHeadersRestoreOriginalFilename(){
         val url="https://files.example.net/api/download?token=hidden"
         val name=AuthorizedEndpointInspector.filename(
