@@ -26,9 +26,9 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         store = NexusProseDecisions(activity,uri,pdfPage,chapter)
         show()
     }
-    fun showText(number:Int,count:Int,bounds:LongArray?) {
+    fun showText(number:Int,count:Int,bounds:LongArray?,indexLocation:Long) {
         readerAnchor=true
-        store=NexusProseDecisions(activity,uri,plainPage=NexusProseDecisions.TextPage(number,count,bounds?.clone()))
+        store=NexusProseDecisions(activity,uri,plainPage=NexusProseDecisions.TextPage(number,count,bounds?.clone(),indexLocation))
         show()
     }
     fun showWord(page:Int,blocks:Int){

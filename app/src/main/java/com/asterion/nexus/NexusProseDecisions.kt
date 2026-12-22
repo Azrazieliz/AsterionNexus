@@ -13,7 +13,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                                   private val pdfPage: Int = -1, private val chapter: String? = null,
                                   private val plainPage: TextPage? = null,
                                   private val wordPage: NexusDocxEdition.Block? = null) {
-    data class TextPage(val number:Int,val count:Int,val direct:LongArray?)
+    data class TextPage(val number:Int,val count:Int,val direct:LongArray?,val indexLocation:Long)
     data class ReaderTarget(val item:NexusRegistry.Item,val chapter:String?=null,val pdfPage:Int=-1,
                             val textStart:Long=-1L,val word:NexusDocxEdition.Block?=null)
     private val app = context.applicationContext
@@ -217,7 +217,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             }
             Move.READER -> when {
                 e.mime=="text/plain" && plainPage!=null -> {
-                    val bounds=plainPage.direct ?: NexusBookIndex(app).completedPlainBounds(sha,plainPage.count,plainPage.number)
+                    val bounds=plainPage.direct ?: NexusBookIndex(app).completedPlainBounds(sha,plainPage.indexLocation,plainPage.count,plainPage.number)
                     if(bounds.size!=2||bounds[1]<=bounds[0])return null
                     val side=if(sha==e.source)"source" else "draft"
                     args.add(bounds[1].toString())

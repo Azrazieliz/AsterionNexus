@@ -925,7 +925,7 @@ public final class NexusBookIndex {
     record PlainOpening(boolean ready,boolean pending,boolean retry,long bytes,String note){}
     /** Poll the single book row while its Reader is visible. Do not walk
      * the FTS projection while pages are still arriving. */
-    PlainOpening plainOpening(NexusRegistry.Item item){
+    PlainOpening plainOpening(NexusRegistry.Item item,boolean exact){
         DB helper=new DB(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
@@ -936,8 +936,11 @@ public final class NexusBookIndex {
                 boolean pending="running".equals(state)||"queued".equals(state);
                 boolean complete="complete".equals(state)||"partial".equals(state);
                 boolean scheduled=pending&&NexusBookWake.INDEX.scheduled(app);
-                return openingState(complete&&completedPlainPages(db,item.sha256)>0,pending,scheduled,
-                    c.isNull(4)||c.getLong(4)==item.locationId,c.getInt(1),c.getLong(2),c.getString(3));
+                boolean bound=!c.isNull(4)&&c.getLong(4)==item.locationId;
+                long location=exact?item.locationId:0;
+                return openingState(complete&&(!exact||bound)&&completedPlainPages(db,item.sha256,location)>0,
+                    pending&&(!exact||bound),scheduled,bound||c.isNull(4),
+                    c.getInt(1),c.getLong(2),c.getString(3));
             }
         }finally{helper.close();}
     }
@@ -953,26 +956,30 @@ public final class NexusBookIndex {
             error==null||error.isBlank()?"The reading pages are incomplete.":error;
         return new PlainOpening(false,false,true,bytes,note);
     }
-    /** Exact private index pages may back a plain-text reader only after
-     * the complete local original and contiguous text projection exist.
-     * Never substitute OCR, a draft translation, or a remote-only locator. */
-    int completedPlainPages(String sha){
-        if(sha==null||!sha.matches("[a-f0-9]{64}"))return 0;
+    /** Prefer the exact selected location when no local original is
+     * available. A matching digest does not authorize a different cloud row.
+     * Local verified originals keep the existing content-addressed projection. */
+    int completedPlainPages(String sha,long location){
+        if(sha==null||!sha.matches("[a-f0-9]{64}")||location<0)return 0;
         DB helper=new DB(app);
-        try{return completedPlainPages(helper.getReadableDatabase(),sha);}
+        try{return completedPlainPages(helper.getReadableDatabase(),sha,location);}
         finally{helper.close();}
     }
     private static int completedPlainPages(SQLiteDatabase db,String sha){
+        return completedPlainPages(db,sha,0);
+    }
+    private static int completedPlainPages(SQLiteDatabase db,String sha,long location){
         String query="SELECT b.chapter_count FROM books b WHERE b.sha=? AND lower(b.mime)='text/plain' "+
+            "AND (?='0' OR b.source_location=?) "+
             "AND b.state IN ('complete','partial') AND b.chapter_count>0 AND b.next_chapter=b.chapter_count "+
             "AND b.chapter_count=(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
             "WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count AND c.source_method='native_text' "+
             "AND c.coverage IN ('native_text','empty') AND c.characters BETWEEN 0 AND 32769)";
-        try(Cursor row=db.rawQuery(query,new String[]{sha})){
+        try(Cursor row=db.rawQuery(query,new String[]{sha,Long.toString(location),Long.toString(location)})){
             return row.moveToFirst()?row.getInt(0):0;
         }
     }
-    String completedPlainPage(String sha,int count,int page)throws IOException{
+    String completedPlainPage(String sha,long location,int count,int page)throws IOException{
         if(count<=0||page<0||page>=count)throw new IOException("Text page outside the completed index");
         DB helper=new DB(app);
         try(Cursor row=helper.getReadableDatabase().rawQuery(
@@ -980,8 +987,8 @@ public final class NexusBookIndex {
                 "JOIN book_text ON book_text.docid=c.rowid WHERE b.sha=? AND lower(b.mime)='text/plain' "+
                 "AND b.state IN ('complete','partial') AND b.chapter_count=? AND b.next_chapter=b.chapter_count "+
                 "AND c.chapter=? AND c.source_method='native_text' AND c.coverage IN ('native_text','empty') "+
-                "AND c.characters BETWEEN 0 AND 32769",
-            new String[]{sha,Integer.toString(count),Integer.toString(page)})){
+                "AND c.characters BETWEEN 0 AND 32769 AND (?='0' OR b.source_location=?)",
+            new String[]{sha,Integer.toString(count),Integer.toString(page),Long.toString(location),Long.toString(location)})){
             if(!row.moveToFirst()||row.isNull(0))throw new IOException("Text index changed; reopen the original");
             String body=row.getString(0);
             if(body.length()!=row.getInt(1)||body.length()>PLAIN_PAGE+1)throw new IOException("Inconsistent indexed reading page");
@@ -991,7 +998,7 @@ public final class NexusBookIndex {
     /** UTF-16 bounds for a page of exactly this completed projection.
      * Summing recorded lengths includes any surrogate carried into a page;
      * a nominal 32768-character stride alone is not a location proof. */
-    long[] completedPlainBounds(String sha,int count,int page)throws IOException{
+    long[] completedPlainBounds(String sha,long location,int count,int page)throws IOException{
         if(page<0||page>=count||count<=0)throw new IOException("Missing text page");
         DB helper=new DB(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
@@ -999,8 +1006,9 @@ public final class NexusBookIndex {
             "FROM chapters x JOIN books b ON b.sha=x.sha JOIN book_text ON book_text.docid=x.rowid "+
             "WHERE b.sha=? AND lower(b.mime)='text/plain' AND b.state IN ('complete','partial') "+
             "AND b.chapter_count=? AND b.next_chapter=b.chapter_count AND x.chapter>=0 AND x.chapter<=? "+
-            "AND x.characters BETWEEN 0 AND 32769 AND x.source_method='native_text' AND x.coverage IN ('native_text','empty')",
-            new String[]{Integer.toString(page),sha,Integer.toString(count),Integer.toString(page)})){
+            "AND x.characters BETWEEN 0 AND 32769 AND x.source_method='native_text' AND x.coverage IN ('native_text','empty') "+
+            "AND (?='0' OR b.source_location=?)",
+            new String[]{Integer.toString(page),sha,Integer.toString(count),Integer.toString(page),Long.toString(location),Long.toString(location)})){
             if(!c.moveToFirst()||c.getInt(0)!=page+1||c.isNull(2))throw new IOException("Text page changed");
             long end=c.getLong(1);
             return new long[]{end-c.getLong(2),end};

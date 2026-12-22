@@ -56,7 +56,7 @@ internal object NexusReaderBooks {
 
     /** A large unregistered TXT needs a retained original, not just
      * a live metadata observation. Entry is always an explicit action.
-     * Reuse the normal verified pin/import and content-keyed book index. */
+     * Reuse the exact cloud verification or device import and private book index. */
     @JvmStatic fun prepareText(a:Activity,uri:Uri,title:String,device:NexusDeviceRevision?,
                                cloud:String?,gate:NexusReaderRevisionGate,worker:ExecutorService){
         if(!active(a))return
@@ -65,7 +65,16 @@ internal object NexusReaderBooks {
                 NexusPlaybackHistory.boundCloudUri(uri,NexusPlaybackHistory.Binding("cloud",cloud))
             }.getOrNull()
             if(selected==null){unavailable(a,"Reopen this book from its current TeraBox folder.");return}
-            NexusCloudActions.pin(a,selected,title,"text/plain")
+            AlertDialog.Builder(a).setTitle("Prepare reading pages?")
+                .setMessage(title+"\n\nNexus may read all of the selected TeraBox file to verify it. "+
+                    "Reading pages are prepared privately without pinning a full copy.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Prepare pages"){_,_->
+                    if(active(a)&&!gate.replaced())NexusCloudActions.withVerifiedOriginal(a,selected,title,"text/plain"){item->
+                        if(active(a)&&!gate.replaced()&&NexusFileOpen.openNative(a,NexusLibraryProvider.uriForItem(a,item),
+                                item.mime,item.displayName,-1L))a.finish()
+                    }
+                }.show()
             return
         }
         addDevice(a,uri,title,"text/plain",device,gate,worker,

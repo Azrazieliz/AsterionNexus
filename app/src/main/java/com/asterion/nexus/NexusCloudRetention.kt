@@ -295,6 +295,12 @@ object NexusCloudRetention{
         return remote
     }
 
+    /** Local metadata only. A cloud-only Reader may use a complete private
+     * projection without reaching TeraBox, but not after account revocation
+     * or replacement of the bound remote original. */
+    @JvmStatic fun plainReaderCloudSource(context:Context,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? =
+        archiveLocation(NexusRegistry(context),item)?.takeIf{FgTeraboxClient.scopeActive(context,it.account)}
+
     /** A preflighted format adapter may reopen one range of exactly this
      * registry-backed copy. Do not substitute a different account or copy.
      * The consumer still has to prove the member bytes, not just the path. */

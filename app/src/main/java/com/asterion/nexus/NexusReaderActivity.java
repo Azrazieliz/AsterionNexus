@@ -96,6 +96,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         new java.util.concurrent.atomic.AtomicReference<>();
     private String plainText;
     private boolean indexedPlain;
+    private long indexedPlainLocation;
+    private NexusRegistry.RemoteLocation indexedPlainRemote;
     private TextOpening textOpening;
     private NexusSpreadsheet spreadsheet;
     private JSONArray archiveEntries;
@@ -793,7 +795,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
                     if(mode==3)review.showWord(current,wordBlocks);
                     else if(mode==4){
-                        try{review.showText(current,count,indexedPlain?null:NexusBookIndex.plainBounds(plainText,current));}
+                        try{review.showText(current,count,indexedPlain?null:NexusBookIndex.plainBounds(plainText,current),
+                            indexedPlainLocation);}
                         catch(IOException changed){android.widget.Toast.makeText(this,"Reopen this text page to review its wording.",android.widget.Toast.LENGTH_SHORT).show();}
                     }else{
                         String member=mode==0&&book!=null?book.chapterMember(current):null;
@@ -907,7 +910,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // A pair split at the nominal page break is carried to the
             // next page. Confirm actual bounds; never clamp to a nearby page.
             for(int i=estimated;i<count&&i<=estimated+1;i++){
-                long[] range=indexedPlain?new NexusBookIndex(this).completedPlainBounds(canonicalSha,count,i):
+                long[] range=indexedPlain?new NexusBookIndex(this).completedPlainBounds(canonicalSha,indexedPlainLocation,count,i):
                     NexusBookIndex.plainBounds(plainText,i);
                 if(offset>=range[0]&&offset<range[1])return i;
             }
@@ -1001,22 +1004,29 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 spreadsheet=NexusSpreadsheet.open(readBounded(source,24*1024*1024),csv);
                 count=spreadsheet.count();
             } else if(mode==4){
-                indexedPlain=false;
+                indexedPlain=false;indexedPlainLocation=0;indexedPlainRemote=null;
                 final int memoryLimit=24*1024*1024;
                 boolean plain="text/plain".equalsIgnoreCase(getIntent().getType());
                 if(canonicalSha!=null&&plain){
                     var registry=new NexusRegistry(this);
                     var item=NexusLibraryProvider.selectedOriginal(this,source);
-                    boolean local=registry.localPresent(item);
-                    if(local){
-                        int available=new NexusBookIndex(this).completedPlainPages(canonicalSha);
-                        if(available>0){count=available;indexedPlain=true;plainText=null;}
+                    boolean local=registry.localPresent(item)&&(!"cloud-verified".equals(item.sourceKind)||
+                        NexusLibraryProvider.localOnly(this,source));
+                    var cloud=!local&&!NexusLibraryProvider.localOnly(this,source)?
+                        NexusCloudRetention.plainReaderCloudSource(this,item):null;
+                    if(local||cloud!=null){
+                        long location=local?0:item.locationId;
+                        int available=new NexusBookIndex(this).completedPlainPages(canonicalSha,location);
+                        if(available>0){
+                            count=available;indexedPlain=true;plainText=null;
+                            indexedPlainLocation=location;indexedPlainRemote=cloud;
+                        }
                     }
-                    if(!indexedPlain&&item.length>memoryLimit)throw new PrepareText(item.length,item,local);
+                    if(!indexedPlain&&item.length>memoryLimit)throw new PrepareText(item.length,item,local,cloud);
                 }else if(plain&&(deviceRevision!=null||cloudRevision!=null)){
                     long bytes=deviceRevision!=null?deviceRevision.size():
                         com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
-                    if(bytes>memoryLimit)throw new PrepareText(bytes,null,false);
+                    if(bytes>memoryLimit)throw new PrepareText(bytes,null,false,null);
                 }
                 if(!indexedPlain){
                     byte[] raw=readBounded(source,memoryLimit);
@@ -1172,8 +1182,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         final long bytes;
         final NexusRegistry.Item item;
         final boolean local;
-        PrepareText(long bytes,NexusRegistry.Item item,boolean local){
-            this.bytes=bytes;this.item=item;this.local=local;
+        final NexusRegistry.RemoteLocation cloud;
+        boolean canPrepare(){return local||cloud!=null;}
+        PrepareText(long bytes,NexusRegistry.Item item,boolean local,NexusRegistry.RemoteLocation cloud){
+            this.bytes=bytes;this.item=item;this.local=local;this.cloud=cloud;
         }
     }
 
@@ -1204,20 +1216,20 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             body.addView(message);
             body.addView(action,new LinearLayout.LayoutParams(-1,-2));
             panel.addView(body);view.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
-            if(request.local){
+            if(request.canPrepare()){
                 message.setText("Checking saved pages…");action.setVisibility(View.GONE);
                 refresh(false);
             }else if(request.item!=null){
-                message.setText("This book needs a verified copy on this phone. Restore the original or pin it from TeraBox, then retry.");
+                message.setText("This exact original is unavailable. Reconnect TeraBox or restore the original in Library.");
                 action.setText("File information");
                 var again=button("Retry original",NexusReaderActivity.this::startInitialization);
                 var params=new LinearLayout.LayoutParams(-1,-2);params.topMargin=dp(12);body.addView(again,params);
             }else{
                 boolean cloud=cloudRevision!=null;
                 message.setText(cloud?
-                    "Pin this TeraBox file on your phone, then choose Open. Nexus prepares pages privately. Japanese or Korean text can produce an English draft on this phone.":
+                    "Prepare pages from this exact TeraBox file without pinning a full copy. Japanese or Korean text can produce an English draft on this phone.":
                     "Add a verified copy of this document to Library. Nexus can prepare reading pages without changing the original.");
-                action.setText(cloud?"Pin offline":"Add and prepare text");
+                action.setText(cloud?"Prepare pages":"Add and prepare text");
             }
         }
         private String size(long bytes){return android.text.format.Formatter.formatFileSize(NexusReaderActivity.this,bytes);}
@@ -1228,7 +1240,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(request.item==null){
                 NexusReaderBooks.prepareText(NexusReaderActivity.this,source,heading.getText().toString(),
                     deviceRevision,cloudRevision,revisionGate,work);
-            }else if(!request.local||!retry){
+            }else if(!request.canPrepare()||!retry){
                 NexusFileDetails.show(NexusReaderActivity.this,source,request.item.mime,request.item.displayName);
             }else if(NexusLibraryProvider.retainedPin(NexusReaderActivity.this,source)){
                 // This is a separate, owner-chosen opening. Never send
@@ -1249,19 +1261,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
         }
         private void refresh(boolean start){
-            if(!active()||progressPaused||checking||!request.local)return;
+            if(!active()||progressPaused||checking||!request.canPrepare())return;
             pause();checking=true;action.setEnabled(false);
             work.execute(()->{
                 try{
                     var exact=NexusLibraryProvider.selectedOriginal(NexusReaderActivity.this,source);
                     if(exact.locationId!=request.item.locationId||!exact.sha256.equals(request.item.sha256)||
-                        !new NexusRegistry(NexusReaderActivity.this).localPresent(exact))throw new IOException();
+                        (request.cloud==null?!new NexusRegistry(NexusReaderActivity.this).localPresent(exact):
+                            !samePlainCloud(request.cloud,NexusCloudRetention.plainReaderCloudSource(NexusReaderActivity.this,exact))))
+                        throw new IOException();
                     var index=new NexusBookIndex(NexusReaderActivity.this);
                     if(start){
                         if(NexusLibraryProvider.retainedPin(NexusReaderActivity.this,source))throw new IOException();
                         index.retry(exact.sha256,exact.locationId);
                     }
-                    var state=index.plainOpening(exact);
+                    var state=index.plainOpening(exact,request.cloud!=null);
                     runOnUiThread(()->{
                         checking=false;
                         if(!active()||progressPaused)return;
@@ -1288,6 +1302,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
             });
         }
+    }
+    private static boolean samePlainCloud(NexusRegistry.RemoteLocation expected,NexusRegistry.RemoteLocation actual){
+        return actual!=null&&actual.fsId==expected.fsId&&actual.length==expected.length&&
+            expected.account.equals(actual.account)&&expected.path.equals(actual.path)&&
+            expected.sha256.equals(actual.sha256)&&expected.md5.equals(actual.md5);
     }
     private void closeWord(){
         SeekableDocxPreview opened=wordFlow.getAndSet(null);
@@ -1831,9 +1850,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     String page;
                     if(indexedPlain){
                         var selected=NexusLibraryProvider.selectedOriginal(this,source);
-                        if(!canonicalSha.equals(selected.sha256)||!new NexusRegistry(this).localPresent(selected))
-                            throw new IOException("The registered original is no longer available offline");
-                        page=new NexusBookIndex(this).completedPlainPage(canonicalSha,count,index);
+                        var remote=indexedPlainRemote;
+                        if(!canonicalSha.equals(selected.sha256)||(remote==null?
+                            !new NexusRegistry(this).localPresent(selected):
+                            selected.locationId!=indexedPlainLocation||
+                                !samePlainCloud(remote,NexusCloudRetention.plainReaderCloudSource(this,selected))))
+                            throw new IOException("The selected original is no longer available");
+                        page=new NexusBookIndex(this).completedPlainPage(canonicalSha,indexedPlainLocation,count,index);
                     }else{
                         int start=index*NexusBookIndex.PLAIN_PAGE;
                         int end=Math.min(plainText.length(),start+NexusBookIndex.PLAIN_PAGE);
