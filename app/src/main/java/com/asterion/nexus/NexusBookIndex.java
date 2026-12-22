@@ -317,7 +317,8 @@ public final class NexusBookIndex {
     }
     private void indexEpub(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
         Uri uri=NexusLibraryProvider.uriForItem(app,item);
-        try(BookArchive archive=new BookArchive(app,uri,true)){
+        try(BookArchive archive=new BookArchive(app,uri,true,null,
+                ()->NexusCloudRetention.openProcessingDescriptor(app,item))){
             int count=archive.chapterCount();
             p.requireExtent(count);
             // This metadata was read as part of the actual package opening.
@@ -515,7 +516,8 @@ public final class NexusBookIndex {
         }
     }
     private void indexComic(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception{
-        try(BookArchive archive=new BookArchive(app,NexusLibraryProvider.uriForItem(app,item),false)){
+        try(BookArchive archive=new BookArchive(app,NexusLibraryProvider.uriForItem(app,item),false,null,
+                ()->NexusCloudRetention.openProcessingDescriptor(app,item))){
             int count=archive.imageCount();
             p.requireExtent(count);
             Turn turn=turn();

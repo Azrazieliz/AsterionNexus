@@ -60,6 +60,19 @@ public final class BookArchive implements Closeable {
     }
     public BookArchive(Context ctx,Uri source,boolean epub,
                        RemoteBookSpool.PreviewListener preview) throws Exception {
+        this(ctx,source,epub,preview,null);
+    }
+
+    @FunctionalInterface
+    public interface DescriptorSource {
+        ParcelFileDescriptor open() throws IOException;
+    }
+
+    /** Internal readers may retain the source's typed I/O error instead of
+     * re-opening through a public ContentProvider that redacts it. The URI
+     * still identifies the same source for size queries and pipe spooling. */
+    public BookArchive(Context ctx,Uri source,boolean epub,
+                       RemoteBookSpool.PreviewListener preview,DescriptorSource descriptorSource) throws Exception {
         context=ctx.getApplicationContext();
         uri=source;
         token=UUID.randomUUID().toString();
@@ -69,7 +82,8 @@ public final class BookArchive implements Closeable {
         ParcelFileDescriptor spoolHandle=null;
         try {
             long providerStart=android.os.SystemClock.elapsedRealtime();
-            handle=context.getContentResolver().openFileDescriptor(uri,"r");
+            handle=descriptorSource==null?context.getContentResolver().openFileDescriptor(uri,"r"):
+                descriptorSource.open();
             android.util.Log.i("FG_PERF","SAF_OPEN_ms="+
                 (android.os.SystemClock.elapsedRealtime()-providerStart)+
                 " authority="+uri.getAuthority());
