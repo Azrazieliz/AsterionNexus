@@ -20,8 +20,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-/** Selecting an explicitly labelled Create input may run one exact signed
- * task and retain its result. Opening the screen only lists Knowledge. */
+private sealed interface CreatorSelection {
+    data class Picked(val uri: Uri) : CreatorSelection
+    data class Saved(val row: NexusSignedCarrierStage.RetainedChoice) : CreatorSelection
+}
+
+/** Selection is passive. Only Run may open the exact approved Creator task. */
 @Composable
 internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding?,
                                       project:String){
@@ -30,7 +34,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     val scope=rememberCoroutineScope()
     var active by remember(pin,project){mutableStateOf<CancellationSignal?>(null)}
     var status by remember(pin,project){mutableStateOf("")}
-    var pendingUri by remember(pin,project){mutableStateOf<Uri?>(null)}
+    var selection by remember(pin,project){mutableStateOf<CreatorSelection?>(null)}
     var picking by rememberSaveable(pin?.sha,project){mutableStateOf(false)}
     // Persist only the immutable result address, never its original grants,
     // a staged input, or a request to create.
@@ -51,7 +55,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
         }
     }
     BackHandler(enabled=active!=null){active?.cancel()}
-    fun createWith(read:(NexusPrivateReviewSource.Binding,CancellationSignal)->NexusSignedCreatorTask.Ready){
+    fun runSelected(chosen:CreatorSelection){
         if(active!=null||picking||!foreground())return
         val signal=CancellationSignal()
         active=signal
@@ -61,7 +65,11 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             try{
                 val (receiver,result)=withContext(Dispatchers.IO){
                     val exact=NexusApprovedCreateEdition.open(app,"E09",pin,signal)
-                    read(exact,signal).use{task->
+                    val ready=when(chosen){
+                        is CreatorSelection.Picked->NexusSignedCreatorTask.prepare(app,exact,project,chosen.uri,signal)
+                        is CreatorSelection.Saved->NexusSignedCreatorTask.prepare(app,exact,project,chosen.row,signal)
+                    }
+                    ready.use{task->
                         signal.throwIfCanceled()
                         verified=true
                         exact to task.run(app,signal){step->
@@ -91,16 +99,12 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         val expected=picking
         picking=false
-        if(expected)pendingUri=uri
+        if(expected&&uri!=null){
+            selection=CreatorSelection.Picked(uri)
+            status=""
+        }
     }
-    // Activity Result may deliver a storage URI before ON_RESUME.
-    LaunchedEffect(pendingUri,resumed,active==null){
-        val uri=pendingUri?:return@LaunchedEffect
-        if(!resumed||!foreground()||active!=null)return@LaunchedEffect
-        pendingUri=null
-        createWith{exact,signal->NexusSignedCreatorTask.prepare(app,exact,project,uri,signal)}
-    }
-    val idle=active==null&&!picking
+    val idle=active==null&&!picking&&resumed
 
     Surface(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -115,15 +119,24 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                 NexusInitialBaselines.profiles.getValue(it)
             },style=MaterialTheme.typography.bodyMedium)
             Text("Create with signed Knowledge. The file sets what to create and provides the originals.")
-            NexusInlineVisualKnowledge(idle,project,NexusSignedCreatorTask.carriers){choice->
-                createWith{exact,signal->NexusSignedCreatorTask.prepare(app,exact,project,choice,signal)}
+            NexusInlineVisualKnowledge(idle,project,NexusSignedCreatorTask.carriers,selectionOnly=true){choice->
+                if(idle&&foreground()){selection=CreatorSelection.Saved(choice);status=""}
             }
             TextButton(enabled=idle,onClick={
                 if(!idle||!foreground())return@TextButton
                 picking=true
                 try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
                 catch(_:android.content.ActivityNotFoundException){picking=false;status="No Knowledge file picker is available."}
-            }){Text("Choose Knowledge and create")}
+            }){Text("Choose Knowledge from storage")}
+            selection?.let{chosen->
+                Text(when(chosen){
+                    is CreatorSelection.Picked->"Knowledge file selected"
+                    is CreatorSelection.Saved->chosen.row.label
+                })
+                Button(enabled=idle,onClick={
+                    if(idle&&selection===chosen&&foreground())runSelected(chosen)
+                }){Text("Run")}
+            }
             if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
             if(status.isNotBlank())Text(status)
             saved?.let{token->
