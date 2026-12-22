@@ -257,8 +257,17 @@ object NexusCloudRetention{
         val temp=lease.file
         var admitted=false
         try {
-            val original=NexusLibraryProvider.uriForItem(context,item)
-            context.contentResolver.openInputStream(original)?.use{input->
+            // The public Library provider intentionally redacts provider errors.
+            // Internal background consumers need the typed transport cause to
+            // resume this exact book/asset without mistaking a timeout for bad
+            // input. Keep the existing provider route for present private staging.
+            val remote=item.sourceKind=="cloud-verified" ||
+                (item.sourceKind!=NexusDeviceEpisodes.KIND&&!registry.localPresent(item))
+            val opened=if(remote)
+                ParcelFileDescriptor.AutoCloseInputStream(openExactRemote(context,item))
+            else context.contentResolver.openInputStream(NexusLibraryProvider.uriForItem(context,item))
+                ?:throw IOException("Verified original stream unavailable")
+            opened.use{input->
                 temp.outputStream().use{output->
                     val buffer=ByteArray(256*1024)
                     var received=0L
@@ -279,7 +288,7 @@ object NexusCloudRetention{
                     }
                     check(received==item.length){"Could not read the complete original"}
                 }
-            }?:throw IOException("Verified original stream unavailable")
+            }
             active()
             check(NexusOriginalStore.matches(temp,item.length,item.sha256){active()}){"Temporary original hash mismatch"}
             active()
