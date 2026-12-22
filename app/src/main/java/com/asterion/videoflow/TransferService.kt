@@ -271,9 +271,10 @@ object VideoEngine {
                 try {
                     if(!db.ownsClaim(next.id,next.lease))continue
                     VideoTransferJournal.record(context,next.id,"preparing")
-                    val target=retainingLease(db,next,attempt){VideoPublication.prepare(context,db,next)}
+                    val prepared=retainingLease(db,next,attempt){VideoPublication.prepare(context,db,next)}
+                    val target=prepared.target
                     val original=retainingLease(db,next,attempt){VideoPublication.retained(context,target,next)} ?: run{
-                        retainingLease(db,next,attempt){VideoPublication.requireFetchTarget(context,db,next,target)}
+                        retainingLease(db,next,attempt){VideoPublication.requireFetchTarget(context,db,next,prepared)}
                         downloadOne(context,db,next,target,attempt,nativeOnly=nativeOnly){percent->
                             onStatus("${next.title}: $percent%")
                         }

@@ -203,17 +203,22 @@ internal object VideoPublication {
         return selected
     }
 
-    fun prepare(app:Context,db:VideoDb,item:Video):Target{
+    internal data class PreparedTarget internal constructor(val target:Target, val liveFolderVerified:Boolean)
+
+    fun prepare(app:Context,db:VideoDb,item:Video):PreparedTarget{
         val target=checkNotNull(claimTarget(db,item)){"Video claim changed"}
         val (request,scope,path,folder,browser,exact)=target
         if(scope.isBlank()||request.isBlank()||exact&&browser==null)
             throw NeedsDestination(VideoDownloadRemedy.MISSING_DESTINATION,reconnect=false)
-        if(folder>0L&&path.isNotBlank())return target
+        if(folder>0L&&path.isNotBlank())return PreparedTarget(target,false)
         val account=account(app,target)
         val client=FgTeraboxClient.forScope(app,account.browserScope)
         val (selected,identity)=destinationRead{
             val folderPath=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
-                else NexusPublicationFolders.requireExisting(client,account.browserScope,path)
+                else NduSettings.validateDirectory(path).also{check(it==path){"Invalid reserved video destination"}}
+            // This proves both existence and the exact folder identity.
+            // A separate boolean metadata lookup doubles quota use before
+            // the first publisher byte without adding a stronger witness.
             folderPath to client.directoryIdentity(account.browserScope,folderPath)
         }
         check(identity>0L&&NduSettings.stillAuthorized(app,account)&&db.touchClaim(item.id,item.lease)){
@@ -225,20 +230,25 @@ internal object VideoPublication {
         check(db.writableDatabase.update("videos",row,
             RUNNING+" AND publication_request=? AND publication_scope=? AND publication_folder_id=0 AND COALESCE(publication_browser,'')=? AND publication_exact=?",
             args(item)+arrayOf(request,scope,browser.orEmpty(),if(exact)"1" else "0"))==1){"Video destination was superseded"}
-        return target.copy(destination=selected,folderId=identity)
+        return PreparedTarget(target.copy(destination=selected,folderId=identity),true)
     }
 
     /** Called only on a retained-byte miss. A saved local original can still
      * repair its exact handoff offline, but a new publisher request cannot
      * use a vanished account, a replacement folder, or a stale claim. */
-    fun requireFetchTarget(app:Context,db:VideoDb,item:Video,target:Target){
+    fun requireFetchTarget(app:Context,db:VideoDb,item:Video,prepared:PreparedTarget){
+        val target=prepared.target
         fun current(){if(claimTarget(db,item)!=target)throw java.util.concurrent.CancellationException("Video claim changed")}
         current()
         val account=account(app,target)
-        val cloud=FgTeraboxClient.forScope(app,account.browserScope)
-        val folder=destinationRead{cloud.directoryIdentity(account.browserScope,target.destination)}
-        if(folder!=target.folderId||folder<=0L)throw NeedsDestination(
-            "The selected TeraBox folder was replaced or moved. No original was redirected.",reconnect=false)
+        if(!prepared.liveFolderVerified){
+            // A persisted pin must be verified for this attempt. A newly
+            // checked folder from prepare already has that same witness.
+            val cloud=FgTeraboxClient.forScope(app,account.browserScope)
+            val folder=destinationRead{cloud.directoryIdentity(account.browserScope,target.destination)}
+            if(folder!=target.folderId||folder<=0L)throw NeedsDestination(
+                "The selected TeraBox folder was replaced or moved. No original was redirected.",reconnect=false)
+        }
         if(!NduSettings.stillAuthorized(app,account)||NduSettings.browserForReceipt(app,target.scope)!=account.browserScope)
             throw NeedsDestination(ACCOUNT_REQUIRED)
         current()

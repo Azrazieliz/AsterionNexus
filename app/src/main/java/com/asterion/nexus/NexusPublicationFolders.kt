@@ -290,11 +290,20 @@ internal object NexusPublicationFolders {
             cloud.existingDirectory(path).also{checkpoint(cloud,scope)}
         }
         val owner=ownerObserved(category)
-        val selected=if(owner!=null&&exists(owner))owner else{
+        fun discover():String?{
             val snapshot=shared?:scanDestinations(context,cloud,scope,refresh)
-            verifiedCandidate(category,snapshot.paths,snapshot.complete,::exists)
-                ?:throw DestinationMappingRequired(labels.getValue(category)+" has no unique existing folder; choose one in Library")
+            return verifiedCandidate(category,snapshot.paths,snapshot.complete,::exists)
         }
+        val selected = (if(owner!=null&&exists(owner))owner else if(shared==null&&!refresh){
+            DownloadDestinationDiscovery.resolve(knownCandidates(category),{
+                // Read the already indexed names only. A cold library can
+                // still resolve its known root; listing children of other
+                // collection roots is not a dependency of that transfer.
+                val retained=FgTeraboxSearchIndex(context,cloud,scope,null).use{it.destinationFolders()}
+                matchingCandidates(category,retained.paths + snapshots[scope]?.paths.orEmpty())
+            },::exists,::discover)
+        }else discover())
+            ?:throw DestinationMappingRequired(labels.getValue(category)+" has no unique existing folder; choose one in Library")
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         checkpoint(cloud,scope)
         // A manual choice made during automatic discovery wins without

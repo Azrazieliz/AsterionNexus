@@ -94,7 +94,10 @@ object AuthenticatedItemDownloader {
 
     private fun resolve(a:Activity,item:IndexedItem,expectedScope:String?,retry:PublisherAccessReview.Ticket?){
         val app=a.applicationContext
-        val selectedScope=try{NexusCloudPublication.uploadScope(app)}catch(_:Exception){
+        // The resolver and byte transfer do not obtain cloud write authority.
+        // Carry the existing explicit destination even through a temporary
+        // browser disconnect; publication revalidates the same binding.
+        val selectedScope=try{NexusCloudPublication.directDestination(app)}catch(_:Exception){
             Toast.makeText(a,"Check your TeraBox connection first.",Toast.LENGTH_LONG).show();return
         }
         if(expectedScope!=null&&expectedScope!=selectedScope){
