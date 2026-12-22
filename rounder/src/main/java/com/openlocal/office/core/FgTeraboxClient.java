@@ -652,17 +652,23 @@ public final class FgTeraboxClient {
             String retryAfter=connection.getHeaderField("Retry-After");
             if(FgCloudResponse.hasCooldown(status,retryAfter))throw FgProviderRateGate.throttle(app,retryAfter);
             if(status!=200)throw new IOException("TeraBox HTTP "+status);
-            try(InputStream input=connection.getInputStream();
-                ByteArrayOutputStream output=new ByteArrayOutputStream()){
-                byte[] buffer=new byte[32768];int n,total=0;
-                while((n=input.read(buffer))>=0){
-                    if(Thread.currentThread().isInterrupted())
-                        throw new java.io.InterruptedIOException("Metadata request cancelled");
-                    total+=n;
-                    if(total>5*1024*1024)throw new IOException("Cloud response exceeds metadata limit");
-                    output.write(buffer,0,n);
+            try(InputStream input=connection.getInputStream()){
+                final int responseLimit=5*1024*1024;
+                final JSONObject json;
+                if("/api/list".equals(endpoint)){
+                    json=FgDirectoryJson.read(input,responseLimit,PAGE);
+                }else{
+                    ByteArrayOutputStream output=new ByteArrayOutputStream();
+                    byte[] buffer=new byte[32768];int n,total=0;
+                    while((n=input.read(buffer))>=0){
+                        if(Thread.currentThread().isInterrupted())
+                            throw new java.io.InterruptedIOException("Metadata request cancelled");
+                        total+=n;
+                        if(total>responseLimit)throw new IOException("Cloud response exceeds metadata limit");
+                        output.write(buffer,0,n);
+                    }
+                    json=new JSONObject(output.toString("UTF-8"));
                 }
-                JSONObject json=new JSONObject(output.toString("UTF-8"));
                 if(json.has("errno")){
                     Object raw=json.opt("errno");
                     int error;
