@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.asterion.nexus.NexusPrivateReviewSource.Binding
@@ -79,7 +80,7 @@ internal fun NexusExecutableChooser(modes: List<NexusAstraProfiles.Mode>, modifi
         item {
             Text("Astra", style = type.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Executables", style = type.headlineSmall)
-            Text("Choose an integrated intelligence to use or train.",
+            Text("Choose what you want to make or identify.",
                 Modifier.padding(vertical = 10.dp), style = type.bodyMedium)
         }
         items(modes, key = { it.profile }) { mode ->
@@ -180,17 +181,34 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
 }
 
 @Composable
-internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: String, idle: Boolean,
-                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit, projectId: String? = null,
-                                     onChooseProject:(()->Unit)?=null) {
+internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, idle: Boolean,
+                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit,
+                                     projectId: String? = null) {
     val profile = mode.profile
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
         Text(mode.title, style = MaterialTheme.typography.headlineSmall)
-        if (onChooseProject == null) Text(project, style = MaterialTheme.typography.bodyMedium)
-        else TextButton(onClick = onChooseProject, enabled = idle) {
-            Text(project, maxLines = 2)
+        if(NexusOrdinaryAudioWriting.applies(profile)){
+            NexusApprovedGeneratorPanel(LocalContext.current as Activity,profile,projectId.orEmpty(),idle)
+        }else NexusFirstUsePanel(profile, projectId, idle, inLearning = false, ordinary = true, open = open)
+    }
+}
+
+/** Workspace administration is not a prerequisite or part of running a generator.
+ * Preserve the existing routes and selected project, but show them on request. */
+@Composable
+internal fun NexusExecutableWorkspaceOptions(project:String?,enabled:Boolean,onProjects:()->Unit,
+                                            onProjectFiles:(()->Unit)?,onTraining:()->Unit){
+    var expanded by remember{mutableStateOf(false)}
+    Box{
+        TextButton(onClick={expanded=true},enabled=enabled){
+            Text(if(project==null)"Workspace options" else "Workspace options · "+project,maxLines=1)
         }
-        NexusFirstUsePanel(profile, projectId, idle, inLearning = false, ordinary = true, open = open)
+        DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){
+            DropdownMenuItem(text={Text("Projects")},onClick={expanded=false;onProjects()})
+            if(onProjectFiles!=null)DropdownMenuItem(text={Text("Project files and revisions")},
+                onClick={expanded=false;onProjectFiles?.invoke()})
+            DropdownMenuItem(text={Text("Train from TeraBox")},onClick={expanded=false;onTraining()})
+        }
     }
 }

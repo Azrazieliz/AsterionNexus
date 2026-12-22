@@ -17,7 +17,15 @@ import java.security.MessageDigest
 internal class NexusSignedCarrierStage private constructor(private val stage:File,private val lease:NexusPortableStage.Lease?,
                                                            private val cloudScope:String?,private val carrier:JSONObject,
                                                            private val retained:RetainedChoice?=null) : Closeable {
-    data class RetainedChoice(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val project:String,val label:String)
+    data class RetainedChoice(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val project:String,val label:String){
+        internal fun checkCarrier(carrier:JSONObject){
+            require(carrier.get("namespace")==pin.namespace&&carrier.get("revision")==pin.revision&&
+                carrier.get("sha256")==pin.sha&&carrier.get("profile")==pin.profile&&
+                carrier.getLong("bytes")==pin.bytes&&carrier.get("manifestChunk")==manifest){
+                "The saved Knowledge does not match the exact signed revision."
+            }
+        }
+    }
     data class RetainedList(val rows:List<RetainedChoice>,val unavailable:Int)
     fun descriptor()=NexusCorpusProtocol.copy(carrier)
     fun file():File {
@@ -118,8 +126,19 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
                 }catch(_:org.json.JSONException){unavailable++;null}
                 catch(_:IllegalArgumentException){unavailable++;null}
             }
-            val saved=NexusKnowledgeFiles.entries(c,signal){unavailable++}.mapNotNull{choice(it,false)}
-            val issued=NexusFirstFiles.entries(c).mapNotNull{choice(it,true)}
+            // The two local stores are independent. If one volume or
+            // damaged parent is unreadable, keep exact eligible rows from
+            // the other store instead of making the whole generator blank.
+            fun scan(read:()->List<RetainedChoice>):List<RetainedChoice>{
+                signal.throwIfCanceled()
+                return try{read()}
+                catch(stop:android.os.OperationCanceledException){throw stop}
+                catch(stop:kotlinx.coroutines.CancellationException){throw stop}
+                catch(stop:java.io.InterruptedIOException){throw stop}
+                catch(_:Exception){signal.throwIfCanceled();unavailable++;emptyList()}
+            }
+            val saved=scan{NexusKnowledgeFiles.entries(c,signal){unavailable++}.mapNotNull{choice(it,false)}}
+            val issued=scan{NexusFirstFiles.entries(c).mapNotNull{choice(it,true)}}
             signal.throwIfCanceled()
             return RetainedList((saved+issued).distinctBy{it.pin}
                 .sortedWith(compareBy({it.label},{it.pin.namespace},{it.pin.revision})),unavailable)
@@ -151,10 +170,7 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
                 "The saved Knowledge no longer matches its recorded bytes."
             }
             val descriptor=probe(c,local,pin.sha,pin.bytes,admission,profiles,signal)
-            require(descriptor.getString("namespace")==pin.namespace&&descriptor.getString("revision")==pin.revision&&
-                descriptor.getString("profile")==pin.profile&&descriptor.getString("manifestChunk")==choice.manifest){
-                "The saved Knowledge does not match the exact signed revision."
-            }
+            choice.checkCarrier(descriptor)
             signal.throwIfCanceled()
             NexusSignedCarrierStage(local,null,null,descriptor,choice).also{it.requireCurrent(c)}
         }

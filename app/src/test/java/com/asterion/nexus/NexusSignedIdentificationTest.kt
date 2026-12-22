@@ -53,7 +53,7 @@ class NexusSignedIdentificationTest {
     @Test fun savedCharacterMustMatchTheCompleteNativeCarrierBeforeTaskRead(){
         val pin=NexusPrivateReviewSource.Binding("first","9".repeat(64),knowledge,"K01",
             descriptor.getString("revision"),descriptor.getString("sha256"),descriptor.getLong("bytes"))
-        val selected=NexusSignedIdentification.Retained(pin,descriptor.getString("manifestChunk"))
+        val selected=NexusSignedCarrierStage.RetainedChoice(pin,descriptor.getString("manifestChunk"),project,"Character")
         selected.checkCarrier(descriptor)
         for((field,other) in listOf("profile" to "K02","namespace" to receiverNs,"revision" to "1".repeat(64),
             "sha256" to "2".repeat(64),"bytes" to 4097L,"manifestChunk" to "3".repeat(64))){

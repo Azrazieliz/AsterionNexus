@@ -11,7 +11,8 @@ class OrdinaryEdition(unittest.TestCase):
         launcher = (app / "NexusFirstUse.kt").read_text()
         self.assertIn("NexusIntegratedExecutables.hasIndexedGeneralSource(app,profile)", launcher)
         self.assertIn("val canOpen=observed?.edition==true||savedSourceIndexed||", launcher)
-        self.assertIn('if(browseCreator)"Review first Creator files" else "Choose Knowledge"', launcher)
+        self.assertIn('NexusKnowledgeCreationActivity.ordinary(activity,project)', launcher)
+        self.assertIn('onClick = { verify(directTarget, simpleTask = true) }', launcher)
         index = (app / "NexusIntegratedExecutables.kt").read_text().split("fun hasIndexedGeneralSource(", 1)[1]
         index = index.split("private fun currentGeneralEdition", 1)[0]
         self.assertIn("NexusExecutablePack.installed(c)", index)
@@ -46,8 +47,10 @@ class OrdinaryEdition(unittest.TestCase):
 
     def test_visual_saved_result_survives_relayout_without_history_substitution(self):
         panel = (app / "NexusSignedVisualTaskPanel.kt").read_text()
-        self.assertIn('var savedToken by rememberSaveable(pin.sha,project)', panel)
-        self.assertIn('savedToken=NexusResultReference.save(app,result)', panel)
+        self.assertIn('var savedToken by rememberSaveable(pin?.sha,profile,project)', panel)
+        self.assertIn('val token=NexusResultReference.save(app,result)', panel)
+        self.assertIn('savedReceiver=NexusPrivateReviewSource.uri(app,selected.pin).toString()', panel)
+        self.assertIn('NexusPrivateReviewSource.parse(app,Uri.parse(checkNotNull(savedReceiver)))', panel)
         self.assertIn('NexusResultReference.reopen(app,pin.profile,token)', panel)
         self.assertIn('exact.revision==pin.revision&&exact.project.orEmpty()==project.orEmpty()', panel)
         self.assertIn('NexusIntegratedResults.verify(file,exact,signal)', panel)
@@ -55,6 +58,32 @@ class OrdinaryEdition(unittest.TestCase):
         for file, result in (("NexusCanvasActivity.kt", "result"), ("NexusMeasuredGeometryActivity.kt", "model")):
             source = (app / file).read_text().split("NexusSignedVisualTaskPanel(", 1)[1].split("})", 1)[0]
             self.assertIn(f"NexusExecutableResultsActivity.focus(this,NexusResultIndex.media({result}))", source)
+
+    def test_normal_visual_entry_uses_existing_signed_native_panel_before_legacy_lookup(self):
+        launcher = (app / "NexusFirstUse.kt").read_text().split("internal fun NexusFirstUsePanel(", 1)[1]
+        entry, legacy = launcher.split("val app = activity.applicationContext", 1)
+        self.assertIn("ordinary&&!inLearning&&profile in NexusOrdinaryVisualEdition.profiles", entry)
+        self.assertIn("NexusOrdinaryVisualGenerator(activity,profile,project,idle)", entry)
+        self.assertIn("return", entry)
+        self.assertIn("NexusIntegratedExecutables.hasIndexedGeneralSource", legacy)
+        generator = (app / "NexusOrdinaryVisualGenerator.kt").read_text()
+        self.assertIn('setOf("E01","E02","E03","E04")', generator)
+        self.assertIn("reopenSavedGeneralEdition(c,profile,signal)", generator)
+        self.assertIn('!revision.candidate&&revision.binding.kind=="integrated"&&revision.binding.profile==profile', generator)
+        self.assertIn("NexusMeasuredProduction.current(c,revision.binding,null)", generator)
+        self.assertNotIn(".install(", generator)
+        self.assertNotIn(".reconcile(", generator)
+        self.assertIn("NexusSignedCarrierStage.choices(app,project,profiles,signal)", generator)
+        panel = (app / "NexusSignedVisualTaskPanel.kt").read_text()
+        choose = panel.split("fun chooseSource", 1)[1].split("val select=", 1)[0]
+        self.assertIn("pin?:NexusOrdinaryVisualEdition.open(app,profile,signal)", choose)
+        self.assertIn("prepare(exact,signal)", choose)
+        self.assertIn("LaunchedEffect(pendingUri,resumed,active==null,hostIdle)", panel)
+        self.assertIn('Text("Choose a Knowledge file from storage")', panel)
+        self.assertIn('Button(enabled=idle&&chosen!=null', panel)
+        self.assertIn('Text(if(ordinaryInline)"Generate" else "Run")', panel)
+        self.assertNotIn("OutlinedTextField", generator)
+        self.assertNotIn("OutlinedTextField", panel)
 
     def test_only_advanced_preparation_can_lower_pending_learning(self):
         launcher = (app / "NexusFirstUse.kt").read_text()

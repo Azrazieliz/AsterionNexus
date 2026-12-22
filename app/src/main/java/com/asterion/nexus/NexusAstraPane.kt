@@ -66,7 +66,12 @@ internal object NexusAstraProfiles {
     // also lose authority to redirect the screen when the chooser opens.
     val activeWorkspace by rememberUpdatedState(workspace.takeUnless{choosingExecutable||restoring})
     if(choosingExecutable){
-        NexusExecutableChooser(modes,modifier){modeId=it.id}
+        NexusExecutableChooser(modes,modifier){chosen->
+            if(chosen.profile=="E09"){
+                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(
+                    activity,projectId.takeIf{it.isNotBlank()}))
+            }else modeId=chosen.id
+        }
         return
     }
     // Preferences own workspace selection; saved composition state cannot
@@ -108,8 +113,6 @@ internal object NexusAstraProfiles {
     }
     var resume by remember(workspace){mutableStateOf<NexusAstraRecents.Entry?>(null)}
     var chooseMode by remember{mutableStateOf(false)}
-    var newKnowledge by remember(workspace){mutableStateOf(false)}
-    if(newKnowledge)NexusKnowledgeChoices(activity,projectId,simpleTask=true){newKnowledge=false}
     var cloudTraining by remember(workspace,cloudAccount){mutableStateOf(false)}
     if (cloudTraining) NexusLibraryNativeTrainingChoice(activity,cloudAccount){cloudTraining=false}
     var chooseProject by remember{mutableStateOf(false)}
@@ -371,9 +374,10 @@ internal object NexusAstraProfiles {
                 Text(if(projectId.isEmpty())"Independent work" else projects.firstOrNull{it.id==projectId}?.name?:"Retained project",
                     maxLines=1,overflow=TextOverflow.Ellipsis)
             }
-            if(mode.profile=="E09")TextButton(onClick={newKnowledge=true},enabled=pendingWorkspace==null){
-                Text("New Knowledge")
-            }
+            if(mode.profile=="E09")TextButton(onClick={
+                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(
+                    activity,projectId.takeIf{it.isNotBlank()}))
+            },enabled=pendingWorkspace==null){Text("Create Knowledge")}
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile,cloudAccount).putExtra("project",projectId))}){Text("Learn")}
             else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
@@ -424,14 +428,8 @@ internal object NexusAstraProfiles {
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 item(key="active"){
                     if(integrated){
-                        NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},
-                            {selected->useIntelligence(selected,explicit=true)},projectId,onChooseProject={projectFilter="";chooseProject=true})
-                        TextButton(onClick={cloudTraining=true},enabled=idle){Text("Train from TeraBox")}
-                        Text("Review this Library’s approved training setups and saved runs across tools.",
-                            style=MaterialTheme.typography.bodySmall)
-                        if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
-                            Text("All project files and revisions")
-                        }
+                        NexusExecutableCommands(mode,idle,{if(executables)modeId="" else onSpecialist("Executables")},
+                            {selected->useIntelligence(selected,explicit=true)},projectId)
                     }else Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=NexusVisual.panel){
                         Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             Text(specialist,color=NexusVisual.muted,fontSize=13.sp)
@@ -464,6 +462,13 @@ internal object NexusAstraProfiles {
                             }
                         }
                     }
+                }
+                if(integrated)item(key="workspace-options"){
+                    NexusExecutableWorkspaceOptions(
+                        project=projectTitle.takeIf{projectId.isNotBlank()},enabled=idle,
+                        onProjects={projectFilter="";chooseProject=true},
+                        onProjectFiles=if(projectId.isNotBlank())({showProjectFiles=true})else null,
+                        onTraining={cloudTraining=true})
                 }
                 if(mode.profile=="K02")item(key="saved-methodologies"){
                     NexusRetainedWorkShelf(NexusResultIndex.Filter(project=projectId,profile="K02",knowledgeOnly=true),

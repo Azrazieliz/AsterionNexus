@@ -34,6 +34,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
     companion object {
         const val EXTRA_RESEARCH_ONLY="nexus.native.research-only"
         const val EXTRA_FOCUS_JOB="nexus.native.focus-job"
+        internal const val EXTRA_LIBRARY_TRAINING_PROGRESS="nexus.native.library-training-progress"
     }
     private var running:CancellationSignal?=null
     override fun onCreate(savedInstanceState:Bundle?){
@@ -88,6 +89,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var foregroundBusy by remember{mutableStateOf(false)}
         var backgroundJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var pane by rememberSaveable{mutableStateOf("jobs")}
+        val libraryProgress=intent.getBooleanExtra(EXTRA_LIBRARY_TRAINING_PROGRESS,false)&&!researchOnly
+        val showingTraining=libraryProgress&&pane=="jobs"
         var retainedSetupId by rememberSaveable{mutableStateOf<String?>(null)}
         var showSetup by rememberSaveable{mutableStateOf(false)}
         var chooseSetup by remember{mutableStateOf(false)}
@@ -390,7 +393,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             while(true){
                 try{
                     backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.displayRecords(applicationContext)}
-                    if(!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null&&focusedJob==null)pane="configure"
+                    if(!libraryProgress&&!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null&&focusedJob==null)pane="configure"
                     jobsLoaded=true;jobReadError=""
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){jobReadError=e.message?:"Background native work unavailable"}
@@ -573,15 +576,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                Text("Native work",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                Text(if(showingTraining)"Training progress" else "Native work",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
                 TextButton(onClick={finish()}){Text("Done")}
             }
-            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.count{!researchOnly||it.optString("kind") in setOf("research","collection")}+")")})
+            if(!showingTraining)FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text(if(libraryProgress)"Training progress"
+                    else "Jobs ("+backgroundJobs.count{!researchOnly||it.optString("kind") in setOf("research","collection")}+")")})
                 if(!researchOnly)FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
             }
             if(pane=="jobs"||researchOnly){
-                Button(enabled=!foregroundBusy&&!batchBusy,onClick={
+                if(!showingTraining)Button(enabled=!foregroundBusy&&!batchBusy,onClick={
                     if(researchOnly)startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeResearchActivity::class.java))
                     else resetConfiguration()
                 }){Text(if(researchOnly)"New investigation" else "New operation")}
@@ -590,7 +594,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     Text(jobReadError,color=MaterialTheme.colorScheme.error)
                     TextButton(onClick={jobChanges.trySend(Unit)}){Text("Retry")}
                 }
-                if(jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
+                if(!showingTraining&&jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
                 val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind") in setOf("research","collection")}
                 val observations=remember(backgroundJobs){
                     backgroundJobs.filter{it.optString("kind")=="research"}.associateWith{
@@ -601,22 +605,27 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     job.optBoolean("unreadable"),job.optString("state")=="boundary"&&
                         NexusNativeJobPresentation.followUp(observations[job])!=null)
                 val focus=focusedJob
-                val filtered=visibleJobs.filter{if(focus!=null)it.optString("id")==focus else matches(jobFilter,it)}
-                if(focus!=null){
+                val filtered=visibleJobs.filter{job->
+                    if(showingTraining)focus!=null&&job.optString("id")==focus&&job.optString("kind") in setOf("acquisition","creator")
+                    else if(focus!=null)job.optString("id")==focus else matches(jobFilter,job)
+                }
+                if(showingTraining){
+                    if(jobsLoaded&&filtered.isEmpty())Text("This saved training is no longer available. Open Train again.")
+                }else if(focus!=null){
                     Text("Selected operation · "+focus.take(12))
                     if(jobsLoaded&&filtered.isEmpty())Text("This retained operation is no longer available.")
                     TextButton(onClick={focusedJob=null;jobFilter=NexusNativeJobPresentation.ALL;jobLimit=12}){Text("All operations")}
                 }
                 if(researchOnly&&jobsLoaded&&visibleJobs.isEmpty())Text("No retained research investigations.")
-                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                if(!showingTraining)FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     for(filter in NexusNativeJobPresentation.filters){
                         val count=visibleJobs.count{matches(filter,it)}
                         FilterChip(selected=focus==null&&jobFilter==filter,onClick={focusedJob=null;jobFilter=filter;jobLimit=12},
                             label={Text(filter+" "+count)})
                     }
                 }
-                if(backgroundJobs.isNotEmpty()&&filtered.isEmpty())Text("No jobs in this view.")
-                if(backgroundJobs.isNotEmpty()){
+                if(!showingTraining&&backgroundJobs.isNotEmpty()&&filtered.isEmpty())Text("No jobs in this view.")
+                if(!showingTraining&&backgroundJobs.isNotEmpty()){
                 val selected=backgroundJobs.filter{it.optString("id") in batchSelection}
                 val resumeSelected=selected.isNotEmpty()&&selected.size==batchSelection.size&&
                     selected.all{NexusNativeAcquisitionJobs.batchEligible(it,"resume")}&&
@@ -638,7 +647,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                 }
                 Text("Actual signed journals own progress. Pausing interrupts the current slice; resuming inspects it before advancing. Stopping is confirmed only by a native cancellation receipt.")
-                TextButton(enabled=!foregroundBusy,onClick={
+                if(!showingTraining)TextButton(enabled=!foregroundBusy,onClick={
                     scope.launch{
                         try{
                             val failures=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.recover(applicationContext)}
@@ -653,7 +662,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     ElevatedCard(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                                if(NexusNativeAcquisitionJobs.batchEligible(job,"resume")||NexusNativeAcquisitionJobs.batchEligible(job,"pause"))
+                                if(!showingTraining&&(NexusNativeAcquisitionJobs.batchEligible(job,"resume")||NexusNativeAcquisitionJobs.batchEligible(job,"pause")))
                                     Checkbox(checked=id in batchSelection,enabled=!batchBusy&&(id in batchSelection||batchSelection.size<16),onCheckedChange={
                                         batchSelection=if(it)batchSelection+id else batchSelection-id
                                     })
@@ -689,8 +698,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 if(state !in setOf("cancelled","withdrawn")&&!(job.optString("kind")=="production"&&state=="boundary")&&
                                     !(job.optString("kind")=="research"&&(job.has("researchReviewedAction")||job.optJSONObject("receipt")?.has("submissionPin")==true)))TextButton(enabled=!foregroundBusy,onClick={stopJobId=id}){Text("Stop job")}
                             }
-                            if(!job.optBoolean("unreadable")&&state in setOf("paused","blocked","waiting"))
-                                TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){Text("Repair document access")}
+                            if(!job.optBoolean("unreadable")&&state in setOf("paused","blocked","waiting")&&
+                                (!showingTraining||state=="blocked"))
+                                TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={inspectAccess(id)}){
+                                    Text(if(showingTraining)"Check access for this training" else "Repair document access")
+                                }
                             if(!job.optBoolean("unreadable")){
                                 if(job.optString("kind")=="research"){
                                     val choice=remember(job){NexusNativeResearchContinuation.reviewRequest(job)}
@@ -765,7 +777,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         startActivity(android.content.Intent(this@NexusNativeAcquisitionActivity,NexusNativeAsterionActivity::class.java)
                                             .putExtra(NexusNativeAsterionActivity.EXTRA_PRODUCTION_JOB,id))
                                     }){Text("Open exact production journal")}
-                                }else TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(id)}){Text("Open exact file controls")}
+                                }else if(!showingTraining||state=="boundary")
+                                    TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={restore(id)}){
+                                        Text(if(showingTraining)"Review this saved outcome" else "Open exact file controls")
+                                    }
                             }
                         }
                     }

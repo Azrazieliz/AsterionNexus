@@ -122,11 +122,31 @@ assert open_current.index("source()==shown.source") < open_current.index("NexusN
 assert "requireStartedIdentity(shown,current,source())" in open_current
 assert all(effect not in open_current for effect in ("enqueue(", "resume(", "opening(", "NativeAcquisition.operation("))
 recorded=cloud.split("fun openRecorded(",1)[1].split("val confirmation=picked",1)[0]
-assert "NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id" in recorded
+assert recorded.index("verify(signal)") < recorded.index("openExactProgress(id)")
+exact_progress = cloud.split("    fun openExactProgress(",1)[1].split("    fun close(",1)[0]
+assert ".putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id)" in exact_progress
+assert ".putExtra(NexusNativeAcquisitionActivity.EXTRA_LIBRARY_TRAINING_PROGRESS,true)" in exact_progress
+assert cloud.count("host.startActivity(") == 1
+assert "Review training setup in Native work" not in cloud and "owner signing key" not in cloud
+assert "if(!showingTraining)FlowRow" in advanced and 'if(showingTraining)"Training progress"' in advanced
+assert 'if(showingTraining)focus!=null&&job.optString("id")==focus' in advanced
+assert 'if(!libraryProgress&&!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()' in advanced
 assert all(effect not in recorded for effect in ("enqueue(", "resumeFromCloudLibrary(", "dispatch(", "resolveOriginal("))
 prepare = listing.split("    fun prepare(", 1)[1].split("    fun exactSource(", 1)[0]
 assert "maintainCatalogue=false" in prepare and prepare.count("checkSource()") >= 3
 assert all(effect not in prepare for effect in ("resume(", "dispatch(", "enqueue(", "resolveOriginal(", "grant("))
 assert "preparation=ready.preparation" in read_selection and "saved=ready.saved" in read_selection
-assert "preparation?.let{shown->" in cloud and 'Text("Open saved progress")' in cloud
-print("A blocked retained run and exact current catalogue preparation are shown independently")
+assert 'onClick={prepare(shown)}' in cloud and 'Text("Open saved progress")' in cloud
+assert 'shown.target.state=="READY"' in prepare and 'recoverTrainingCatalogue(c,shown.target)' in prepare
+inventory = (src / "NexusLibraryInventory.kt").read_text()
+recovery = inventory.split("    internal fun recoverTrainingCatalogue(",1)[1].split(
+    "    /** Explicit new source observation",1)[0]
+assert 'target.state=="READY"&&target.capture.isBlank()&&target.inventory.isNotBlank()' in recovery
+assert 'requireConnection(source,target.connectionEpoch)' in recovery
+assert 'only=source.id' in recovery and 'require(same==target)' in recovery
+assert 'FgTeraboxClient.forScope(c,selected.account)' in recovery
+assert 'NexusCorpusInventory.beginCatalogueObservation(c,owner,selected.id,key)' in recovery
+assert all(effect not in recovery for effect in ('startPending(', 'NexusLibraryInventoryJob.schedule',
+    'resolveOriginal(', 'grant(', 'enqueue(', 'cancel(', 'observeForSearch('))
+assert 'it.id==chosen.id&&it.state=="READY"&&it.capture!=null' in inventory
+print("A blocked retained run and exact account-only catalogue recovery are independent")

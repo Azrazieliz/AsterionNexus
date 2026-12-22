@@ -47,6 +47,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
         }
         /** Retained work is readable without choosing, recovering or running an edition. */
         internal fun creatorHistory(c:Context,project:String?)=intent(c,"E09",project)
+        internal fun knowledgeHistory(c:Context,project:String?)=creatorHistory(c,project).putExtra("result.knowledge",true)
         internal fun learning(c:Context,profile:String,project:String?) =
             intent(c,profile,project).putExtra("result.learning",true)
     }

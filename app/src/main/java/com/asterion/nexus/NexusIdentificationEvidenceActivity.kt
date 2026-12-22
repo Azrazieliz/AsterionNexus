@@ -112,43 +112,40 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         Surface{Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)){
             TextButton(onClick={finish()}){Text("‹  Identification")}
-            Text("Identification from signed Knowledge",style=MaterialTheme.typography.headlineSmall)
-            Text(NexusIdentificationEntry.SIGNED_INPUT_NOTICE)
-            OutlinedButton(enabled=current==null,onClick={pick.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
-                Text(if(choice==null)"Choose Knowledge file" else "Change Knowledge file")
-            }
+            Text("Identification",style=MaterialTheme.typography.headlineSmall)
+            Text("Choose a Character file. Generate uses the approved task and original already in that file.")
             OutlinedButton(enabled=current==null,onClick={shelf=true}){Text("Choose saved Character")}
-            choice?.let{chosen->
-                Text(chosen.task.brief,style=MaterialTheme.typography.bodyMedium)
-                Text("Original bound to this task · " + chosen.task.carrierRevision.take(12),style=MaterialTheme.typography.labelMedium)
-                Button(enabled=current==null,onClick={
-                    if(current!=null||!foreground())return@Button
-                    val signal=CancellationSignal()
-                    current=signal
-                    message="Examining the exact original…"
-                    scope.launch{
-                        try{
-                            val exact=withContext(Dispatchers.IO){
-                                NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)
-                            }
-                            signal.throwIfCanceled()
-                            if(current===signal&&foreground()){
-                                savedToken=NexusResultReference.save(applicationContext,exact.output)
-                                message=exact.message
-                            }
-                        }catch(cancel:CancellationException){signal.cancel();throw cancel}
-                        catch(_:OperationCanceledException){message="Observation cancelled. Any already saved result remains in Saved evidence."}
-                        catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
-                            runCatching{chosen.close()};choice=null;message="Identification has a different active edition. Go back, reopen it, and choose Knowledge approved for that edition."
-                        }
-                        catch(_:LinkageError){message="Identification needs the matching native runtime."}
-                        catch(_:Exception){
-                            message=if(signal.isCanceled)"Observation cancelled." else
-                                "This exact task could not run. Recheck its approval, original and available space; no substitute was used."
-                        }finally{if(current===signal)current=null}
-                    }
-                }){Text("Run")}
+            TextButton(enabled=current==null,onClick={pick.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
+                Text("Open another Knowledge file")
             }
+            Button(enabled=choice!=null&&current==null,onClick={
+                val chosen=choice?:return@Button
+                if(current!=null||!foreground())return@Button
+                val signal=CancellationSignal()
+                current=signal
+                message="Examining the exact original…"
+                scope.launch{
+                    try{
+                        val exact=withContext(Dispatchers.IO){
+                            NexusSignedIdentification.run(applicationContext,pin,project,chosen,signal)
+                        }
+                        signal.throwIfCanceled()
+                        if(current===signal&&foreground()){
+                            savedToken=NexusResultReference.save(applicationContext,exact.output)
+                            message=exact.message
+                        }
+                    }catch(cancel:CancellationException){signal.cancel();throw cancel}
+                    catch(_:OperationCanceledException){message="Observation cancelled. Any already saved result remains in Saved evidence."}
+                    catch(_:NexusIntegratedExecutables.OrdinaryEditionChanged){
+                        runCatching{chosen.close()};choice=null;message="Identification has a different active edition. Go back, reopen it, and choose Knowledge approved for that edition."
+                    }
+                    catch(_:LinkageError){message="Identification needs the matching native runtime."}
+                    catch(_:Exception){
+                        message=if(signal.isCanceled)"Observation cancelled." else
+                            "This exact task could not run. Recheck its approval, original and available space; no substitute was used."
+                    }finally{if(current===signal)current=null}
+                }
+            }){Text("Generate")}
             if(current!=null)TextButton(onClick={current?.cancel()}){Text("Cancel")}
             if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.primary)
             savedToken?.let{token->
@@ -168,10 +165,10 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         }}
     }
     @Composable private fun RetainedCharacters(project:String,dismiss:()->Unit,
-                                                 select:(NexusSignedIdentification.Retained)->Unit){
+                                                 select:(NexusSignedCarrierStage.RetainedChoice)->Unit){
         val signal=remember(project){CancellationSignal()}
         DisposableEffect(signal){onDispose{signal.cancel()}}
-        var choices by remember(project){mutableStateOf<List<NexusSignedIdentification.Retained>?>(null)}
+        var choices by remember(project){mutableStateOf<NexusSignedCarrierStage.RetainedList?>(null)}
         var unavailable by remember(project){mutableStateOf(false)}
         LaunchedEffect(signal){
             try{
@@ -181,8 +178,9 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
         }
         AlertDialog(onDismissRequest=dismiss,title={Text("Saved Characters")},text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Choose the exact Character revision. Nexus checks whether it contains an Identification task approved for this edition and project.")
-                val rows=choices
+                Text("Choose a saved Character. Nexus checks its task before enabling Generate.")
+                val listing=choices
+                val rows=listing?.rows
                 when{
                     unavailable->Text("Saved Characters could not be checked.")
                     rows==null->LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -200,6 +198,7 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
                         }
                     }
                 }
+                if((listing?.unavailable?:0)>0)Text("Some saved entries could not be read.")
             }
         },confirmButton={TextButton(onClick=dismiss){Text("Close")}})
     }

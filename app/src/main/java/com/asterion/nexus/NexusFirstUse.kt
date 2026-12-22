@@ -57,7 +57,8 @@ internal object NexusFirstUse {
         var skipped = 0
         val count = when (profile) {
             "E07" -> NexusSignedWritingTask.retained(c,project,signal) { skipped++ }.size
-            "E08" -> NexusSignedIdentification.retained(c,project,signal).size
+            "E08" -> NexusSignedIdentification.retained(c,project,signal)
+                .also { skipped = it.unavailable }.rows.size
             else -> NexusSignedCarrierStage.choices(c,project,inputProfiles(profile),signal)
                 .also { skipped = it.unavailable }.rows.size
         }
@@ -168,8 +169,19 @@ internal fun NexusFirstUsePanel(
     open: (NexusIntegratedExecutables.Revision) -> Unit
 ) {
     val activity = LocalContext.current as Activity
+    if(ordinary&&!inLearning&&profile in NexusOrdinaryVisualEdition.profiles){
+        NexusOrdinaryVisualGenerator(activity,profile,project,idle)
+        return
+    }
     val app = activity.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if(profile=="E09"&&ordinary&&!inLearning&&activity !is NexusKnowledgeCreationActivity){
+        Button(enabled=idle,onClick={
+            if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+                activity.startActivity(NexusKnowledgeCreationActivity.ordinary(activity,project))
+        }){Text("Create Knowledge")}
+        return
+    }
     val scope = rememberCoroutineScope()
     val guide = NexusFirstUse.guide(profile)
     val imageTool = NexusImageEntry.applies(profile)
@@ -304,13 +316,7 @@ internal fun NexusFirstUsePanel(
         }, style = MaterialTheme.typography.bodyMedium)
         Text(summary ?: "Checking saved Knowledge…", style = MaterialTheme.typography.bodySmall)
         if (!imageTool && canOpen) Text("Saved edition found. Verification pending.", style = MaterialTheme.typography.bodySmall)
-        if (profile == "E09") {
-            Text("Creating your first Character requires an approved plan and originals. Other Knowledge can use an existing signed task.",
-                style = MaterialTheme.typography.bodySmall)
-            TextButton(enabled=free,onClick={ activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity)) }) {
-                Text("Create first Character")
-            }
-        }
+
     }
     if (ordinary && !inLearning && imageTool) {
         Text("Create from signed Knowledge", style = MaterialTheme.typography.bodyMedium)
@@ -405,17 +411,10 @@ internal fun NexusFirstUsePanel(
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if(!ordinaryIdentification)Button(
-            enabled = free && (canOpen || browseCreator),
+            enabled = free && canOpen,
             modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                if (browseCreator) {
-                    activity.startActivity(Intent(activity, NexusKnowledgeCreationActivity::class.java)
-                        .putExtra("project", project).putExtra(NexusFirstUse.SIMPLE_TASK, true))
-                } else {
-                    verify(directTarget, simpleTask = true)
-                }
-            }
-        ) { Text(if(browseCreator)"Review first Creator files" else "Choose Knowledge") }
+            onClick = { verify(directTarget, simpleTask = true) }
+        ) { Text("Choose Knowledge") }
         if (observed!=null&&!canOpen&&!browseCreator&&active==null)TextButton(onClick={
             activity.startActivity(Intent(activity,NexusExecutablePackActivity::class.java))
         },enabled=free){Text("Open approved executable packs")}
@@ -428,14 +427,6 @@ internal fun NexusFirstUsePanel(
         if(profile=="E07")TextButton(onClick={
             activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
         },enabled=free){Text("Saved documents")}
-        if(profile=="E09"){
-            TextButton(onClick={
-                activity.startActivity(NexusCreatorActivity.forApprovedRuns(activity))
-            },enabled=free){Text("Open approved Creator runs")}
-            TextButton(onClick={
-                activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))
-            },enabled=free){Text("Saved File Creator work")}
-        }
         if (profile in setOf("E03","E04","E05","E06")) TextButton(onClick={
             activity.startActivity(NexusExecutableResultsActivity.intent(activity,profile,project))
         },enabled=free){Text("Saved results")}

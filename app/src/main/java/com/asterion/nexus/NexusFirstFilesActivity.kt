@@ -291,7 +291,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         if (editionAddress != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         if(firstCharacter){
                             if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
-                            else if(visible.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file or motion test is needed.")
+                            else if(visible.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file is needed.")
                             else Text("Open a saved Character, or review a separate approval to create another.")
                             Button(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){
                                 Text("Review first-file approval")

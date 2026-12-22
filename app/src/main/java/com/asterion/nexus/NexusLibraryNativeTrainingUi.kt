@@ -94,7 +94,7 @@ private fun NexusTrainingAccountChoice(host:Activity,onClose:()->Unit,onAccount:
         title={Text("Train from TeraBox")},
         text={
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Choose the account containing your originals. Nexus only opens that account’s approved setups and saved training.")
+                Text("Choose the TeraBox account containing your originals. You can prepare its catalogue or open approved training for that account.")
                 val shown=accounts
                 when{
                     failed->Text("Couldn’t read your saved TeraBox connections. Check the accounts in Library or try again.")
@@ -140,6 +140,11 @@ private fun NexusLibraryNativeTrainingReview(
     var pending by remember(host,account){mutableStateOf<CancellationSignal?>(null)}
     fun active()=!closed&&!host.isFinishing&&!host.isDestroyed&&
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    fun openExactProgress(id:String){
+        host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
+            .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id)
+            .putExtra(NexusNativeAcquisitionActivity.EXTRA_LIBRARY_TRAINING_PROGRESS,true))
+    }
     fun close(notify:()->Unit=onClose){
         if(closed)return
         closed=true
@@ -187,9 +192,11 @@ private fun NexusLibraryNativeTrainingReview(
                 preparation=ready.preparation
                 problem=when(ready.missing){
                     NexusLibraryNativeTraining.Missing.ACCOUNT->"The exact saved TeraBox account is unavailable. Reopen that account in Library; another account cannot be used."
-                    NexusLibraryNativeTraining.Missing.CATALOGUE->"No verified, completed catalogue for this TeraBox connection is available. The saved source inventory must finish or be recovered first."
-                    NexusLibraryNativeTraining.Missing.RETAINED_REVIEW->"The saved training is still here. Review what’s missing before continuing."
-                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"No reviewed setup or paused training matches this catalogue. A new run needs the exact owner approval, retained signer access and separate evaluation populations. If those are already configured, save that setup for Library Train in Native work. Browsing access cannot start training."
+                    NexusLibraryNativeTraining.Missing.CATALOGUE->if(ready.preparation?.target?.state=="READY")
+                        "This account has a saved browsing index, but no completed training catalogue. Recover it here without changing your index."
+                        else "This account’s training catalogue is not ready. Training has not started."
+                    NexusLibraryNativeTraining.Missing.RETAINED_REVIEW->"Saved training is still here. Open its progress to see what’s needed before it can continue."
+                    NexusLibraryNativeTraining.Missing.REVIEWABLE_GRANT->"Catalogue ready. No owner-approved training setup matches this exact catalogue. Browsing access does not authorize training."
                     null->""
                 }
             }
@@ -201,16 +208,17 @@ private fun NexusLibraryNativeTrainingReview(
     fun prepare(shown:NexusLibraryNativeTraining.Preparation){
         if(!active()||pending!=null||preparing!=null||preparation!==shown)return
         preparedNote=""
+        val shownEpoch=epoch
         preparing=scope.launch{
             try{
                 val message=runInterruptible(Dispatchers.IO){
                     NexusLibraryNativeTraining.prepare(host.applicationContext,shown)
                 }
-                if(active()){preparedNote=message;epoch++}
+                if(active()&&epoch==shownEpoch&&preparation===shown){preparedNote=message;epoch++}
             }catch(e:CancellationException){throw e}
             catch(_:OperationCanceledException){/* Existing durable metadata cursor is kept. */}
-            catch(_:Exception){if(active()){
-                preparedNote="Couldn’t continue that exact catalogue. No other Library was selected."
+            catch(_:Exception){if(active()&&epoch==shownEpoch&&preparation===shown){
+                preparedNote="Couldn’t prepare this account’s catalogue. Check the same TeraBox connection and try again."
                 epoch++
             }}
             finally{preparing=null}
@@ -224,8 +232,7 @@ private fun NexusLibraryNativeTrainingReview(
             try{
                 withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.resumeFromCloudLibrary(host.applicationContext,review,signal)}
                 if(active()&&pending===signal){
-                    host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
-                        .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,review.job.id))
+                    openExactProgress(review.job.id)
                     close()
                 }
             }catch(e:CancellationException){throw e}
@@ -249,8 +256,7 @@ private fun NexusLibraryNativeTrainingReview(
                     NexusLibraryPreparedTraining.dispatch(host.applicationContext,shown,signal)
                 }
                 if(active()&&pending===signal&&epoch==shownEpoch&&pickedPrepared===shown){
-                    host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
-                        .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
+                    openExactProgress(id)
                     close()
                 }
             }catch(e:CancellationException){throw e}
@@ -269,8 +275,7 @@ private fun NexusLibraryNativeTrainingReview(
             try{
                 val id=withContext(Dispatchers.IO){verify(signal)}
                 if(active()&&pending===signal&&stillShown()){
-                    host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java)
-                        .putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id))
+                    openExactProgress(id)
                     close()
                 }
             }catch(e:CancellationException){throw e}
@@ -311,26 +316,13 @@ private fun NexusLibraryNativeTrainingReview(
                     " verified originals. "+(if(confirmation.retained)"This is its previously approved catalogue, not the current Library view. " else "")+
                     "The existing approval and independent review requirements stay in place.")
             }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Review an approved catalogue or saved run from this account. Opening this screen does not read or train on originals.")
-                if(reviews?.isEmpty()==true&&prepared.isEmpty()&&saved.isEmpty()&&started.isEmpty())
-                    Text("Selecting individual TeraBox files for a new study is not available here.")
+                Text("Prepare this account’s catalogue, or open training already approved for this account.")
+                if(problem.isNotBlank())Text(problem)
                 if(preparedNeedsReview)
-                    Text("A saved setup for this account could not be verified. Check its approval, original catalogue and document access in Native work. Nothing was started.")
-                else if(problem.isNotBlank())Text(problem)
-                if ((preparedNeedsReview || problem.isNotBlank()) && reviews != null) {
-                    OutlinedButton(enabled=pending==null && preparing==null,onClick={
-                        if (active() && pending==null && preparing==null) {
-                            host.startActivity(Intent(host,NexusNativeAcquisitionActivity::class.java))
-                        }
-                    }) { Text("Review training setup in Native work") }
-                }
+                    Text("A saved setup no longer matches this catalogue or its recorded access. The setup was kept and nothing was started.")
                 if(preparedNote.isNotBlank())Text(preparedNote)
-                preparation?.let{shown->
-                    Text("Preparing the catalogue reads names and file details only. It does not start training.")
-                    OutlinedButton(enabled=pending==null&&preparing==null,onClick={prepare(shown)}){
-                        Text(if(preparing==null)"Prepare catalogue" else "Preparing catalogue…")
-                    }
-                }
+                if(preparation!=null)
+                    Text("Catalogue preparation saves names and file details only. It does not download originals or start training.")
                 val entries=reviews
                 when {
                     entries==null -> Text("Checking saved training…")
@@ -380,7 +372,12 @@ private fun NexusLibraryNativeTrainingReview(
         confirmButton={
             if(start!=null)TextButton(onClick={startPrepared(start)},enabled=pending==null){Text("Start training")}
             else if(confirmation!=null)TextButton(onClick={resume(confirmation)},enabled=pending==null){Text(if(confirmation.job.start)"Retry approved start" else "Continue training")}
-            else if(problem.isNotBlank()||preparedNeedsReview)TextButton(enabled=preparing==null,onClick={
+            else if(preparation!=null){
+                val shown=checkNotNull(preparation)
+                TextButton(enabled=pending==null&&preparing==null,onClick={prepare(shown)}){
+                    Text(if(preparing!=null)"Preparing catalogue…" else shown.label)
+                }
+            }else if(problem.isNotBlank()||preparedNeedsReview)TextButton(enabled=pending==null&&preparing==null,onClick={
                 epoch++;reviews=null;saved=emptyList();started=emptyList();prepared=emptyList();preparedNeedsReview=false
             }){Text("Check again")}
         },

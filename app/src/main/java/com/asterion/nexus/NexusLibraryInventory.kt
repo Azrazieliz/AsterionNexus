@@ -125,6 +125,75 @@ internal object NexusLibraryInventory {
             }
         }
     }
+    /** A completed older browsing enumeration isn't a training capture.
+     * Recover it by admitting a separate, catalogue-only metadata observation.
+     * This never changes the selected browsing row or enlists another source
+     * in the whole-Library maintenance worker. */
+    internal fun recoverTrainingCatalogue(c:Context,target:NexusRetainedLibraryQuery.Source):String{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        require(target.state=="READY"&&target.capture.isBlank()&&target.inventory.isNotBlank())
+        fun authorized():NexusCorpusConsent.Scope{
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Catalogue recovery cancelled")
+            val source=NexusCorpusConsent.requireScope(c,owner,target.collection)
+            NexusCorpusConsent.requireConnection(source,target.connectionEpoch)
+            require(source.inherited&&source.kind=="terabox"&&target.kind==source.kind&&
+                source.root=="/"&&target.root==source.root&&source.allowsInventoryPurpose("library_read"))
+            val same=NexusCorpusInventory.retainedQuerySources(c,owner,only=source.id).singleOrNull()
+            require(same==target){"The exact Library catalogue changed. Open Train again."}
+            return source
+        }
+        val selected=authorized()
+        val key="train-catalogue:"+NexusCorpusProtocol.digest(JSONArray()
+            .put(selected.id).put(selected.connectionEpoch).put(target.inventory).toString())
+        fun retained()=NexusCorpusInventory.findObservationByKey(c,owner,selected.id,key,includeCapture=true)
+        fun status(id:String)=NexusCorpusInventory.status(c,owner,id).getJSONObject("inventory")
+        fun progress()=
+            "Preparing the saved catalogue for this account. Check again to see when it is ready."
+        var existing=retained()
+        if(existing?.state in setOf("PENDING","SCANNING")){
+            status(checkNotNull(existing).id)
+            authorized()
+            return progress()
+        }
+        // Reuse a complete catalogue. If necessary, advance one existing
+        // provider slice; each further explicit check keeps its durable cursor.
+        val client=FgTeraboxClient.forScope(c,selected.account)
+        FgTeraboxSearchIndex(c,client,selected.account,null).use{index->
+            val before=index.previewFrontier()
+            if(before.complete&&before.generation>0)return@use
+            val step=index.prepareArtworkCatalogSlice{!Thread.currentThread().isInterrupted}
+            authorized()
+            if(!step.complete){
+                if(BrowseCoverage.needsSession(step.reason))
+                    return "Reconnect this TeraBox account in Library, then continue its catalogue."
+                return if(step.continuationReady)"Catalogue progress saved. Continue preparing this account."
+                    else "Catalogue preparation paused. Check this account’s access and try again."
+            }
+        }
+        authorized()
+        existing=retained()
+        if(existing?.state=="READY"){
+            require(existing.capture!=null){"The finished observation has no admissible catalogue capture."}
+            return "Catalogue recovered. Check this account’s saved training."
+        }
+        if(existing?.state in setOf("PENDING","SCANNING")){
+            status(checkNotNull(existing).id)
+            return progress()
+        }
+        if(existing!=null){
+            val current=status(existing.id)
+            if(NexusInventoryRefreshPolicy.action(current.getString("state"),current.optString("errorCode"))!=
+                NexusInventoryRefreshPolicy.Action.RETRY)
+                return "This catalogue cannot be retried yet. Check access to this TeraBox account."
+            authorized()
+            NexusCorpusInventory.resume(c,owner,existing.id)
+        }else{
+            authorized()
+            NexusCorpusInventory.beginCatalogueObservation(c,owner,selected.id,key)
+        }
+        return progress()
+    }
+
     /** Explicit new source observation, not a rescan of the Library index.
      * Preserve earlier inventory identities so existing native jobs retain
      * their exact population. A complete TeraBox catalogue is reused. */
@@ -513,18 +582,29 @@ internal object NexusLibraryInventory {
         }}
         val retained=if(row==null)NexusCorpusInventory.latestRetainedObservation(c,owner,collection)?:return null else null
         val id=row?.optString("inventoryId")?.takeIf{it.isNotBlank()}?:retained?.id
-            ?:throw IllegalStateException("Complete the retained source inventory first")
-        val key=row?.getString("key")?:retained!!.key
-        val exact=checkNotNull(NexusCorpusInventory.findObservationByKey(c,owner,collection,key,includeCapture=true)){
-            "Complete or recover source enumeration first"
-        }
-        check(exact.id==id&&exact.state=="READY"){"Complete or recover source enumeration first"}
-        val report=NexusCorpusInventory.report(c,owner,id)
+        val key=row?.optString("key")?.takeIf{it.isNotBlank()}?:retained?.key
+        val exact=if(id!=null&&key!=null)
+            NexusCorpusInventory.findObservationByKey(c,owner,collection,key,includeCapture=true)
+                ?.takeIf{it.id==id&&it.state=="READY"}
+            else null
+        // A metadata-only legacy row can remain the browsing baseline.
+        // Train may use the newly completed same-account captured observation,
+        // never the old uncaptured rows. Started jobs still recheck their exact
+        // original inventory, capture and authorization independently.
+        val replacement=if(source.kind=="terabox"&&exact?.capture==null){
+            val latest=NexusCorpusInventory.latestRetainedObservation(c,owner,collection)
+            latest?.takeIf{it.id!=exact?.id&&it.state=="READY"}?.let{chosen->
+                NexusCorpusInventory.findObservationByKey(c,owner,collection,chosen.key,includeCapture=true)
+                    ?.takeIf{it.id==chosen.id&&it.state=="READY"&&it.capture!=null}
+            }
+        }else null
+        val observed=checkNotNull(replacement?:exact){"Complete or recover source enumeration first"}
+        val report=NexusCorpusInventory.report(c,owner,observed.id)
         require(report.getJSONObject("inventory").getString("state")=="READY"){"Complete or recover source enumeration first"}
         val dimensions=report.getJSONObject("dimensions").getJSONObject("mime")
         val types=dimensions.keys().asSequence().filter{it.matches(Regex("[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+"))}
             .map{it.substringBefore('/')+"/*"}.distinct().sorted().toList()
-        return PreparedObservation(id,key,types,exact.capture)
+        return PreparedObservation(observed.id,observed.key,types,observed.capture)
     }
     @Synchronized fun reconciliation(c:Context):JSONObject?{
         val run=load(c)?:return null

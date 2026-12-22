@@ -12,11 +12,17 @@ assert "NexusSignedE04FileView(pin,project,::openSignedResult)" in activity
 assert "if(retainedPlans)NexusSignedAnimationTask(pin,project,::openSignedResult)" in activity
 assert "private fun openSignedResult(target:NexusDirectorResultOpen.Target)" in activity
 assert "startActivity(target.intent(this))" in activity
-assert "NexusDirectorResultOpen.capture(pin,key,retained)" in view
-assert "ActivityResultContracts.OpenDocument" in view and "exact.run(app,signal)" in view
-assert 'if(uri!=null)choose{signal->NexusSignedE04File.prepare(' in view
-assert 'NexusApprovedCarrierPicker(busy==null,project,NexusSignedE04Contract.profiles)' in view
-assert 'choose{signal->NexusSignedE04File.prepare(app,pin,project,choice,signal)}' in view
+assert "NexusDirectorResultOpen.capture(exact.pin,key,retained)" in view
+assert "ActivityResultContracts.OpenDocument" in view and "exact.task.run(app,signal)" in view
+assert "LaunchedEffect(pendingUri,resumed,busy==null,hostIdle)" in view
+assert 'choose{exact,signal->NexusSignedE04File.prepare(app,exact,project,uri,signal)}' in view
+assert 'NexusApprovedCarrierPicker(idle,project,NexusSignedE04Contract.profiles,chooseSaved)' in view
+assert 'choose{exact,signal->NexusSignedE04File.prepare(app,exact,project,choice,signal)}' in view
+assert 'pin?:NexusOrdinaryVisualEdition.open(app,"E04",signal)' in view
+assert 'Button(enabled=selected!=null&&idle' in view
+assert 'Text(if(ordinaryInline)"Generate" else "Run")' in view
+assert 'savedReceiver=NexusPrivateReviewSource.uri(app,exact.pin).toString()' in view
+assert "NexusDirectorResultOpen.reopenSigned(app,pin,project,token,signal)" in view
 assert 'NexusSignedCarrierStage.fromRetained(c,choice,pin,project,NexusSignedE04Contract.profiles,s)' in auth
 stage = read("NexusSignedCarrierStage")
 retained = stage.split("fun fromRetained(", 1)[1].split("private fun probe", 1)[0]

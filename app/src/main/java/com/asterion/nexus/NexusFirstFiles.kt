@@ -52,7 +52,7 @@ internal object NexusFirstFiles {
             close0(ticket)
         }
     }
-    private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-first-files").absoluteFile.also{
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-first-files").also{
         require(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
     private fun record(c:Context,key:String):AtomicFile{

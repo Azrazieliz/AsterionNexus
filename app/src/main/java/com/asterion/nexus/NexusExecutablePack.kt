@@ -50,7 +50,7 @@ internal object NexusExecutablePack {
         else -> "Could not verify the complete pack. Check the original, owner grant and available storage."
     }
 
-    private fun root(c: Context) = File(c.noBackupFilesDir, "nexus-executables").absoluteFile.also {
+    private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile,"nexus-executables").also {
         require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
     }
     private fun directory(c: Context, id: String): File {

@@ -7,7 +7,16 @@ screen, activity, task, visual, output=(read(name) for name in (
     "NexusSignedCreatorScreen","NexusKnowledgeCreationActivity","NexusSignedCreatorTask",
     "NexusVisualKnowledge","NexusKnowledgeFiles"))
 assert "NexusSignedCreatorScreen(this,incoming,project.orEmpty()" in activity
-assert "if(simpleTask&&!studies)" in activity
+signed = activity.split("if(simpleTask){",1)[1].split("if(requested==null)",1)[0]
+assert 'NexusSignedCreatorScreen(this,incoming,project.orEmpty())' in signed
+assert 'NexusOrdinaryCreatorOpening(this,project.orEmpty())' in signed
+assert 'if(requested=="K01")' in signed and 'NexusFirstFilesActivity.firstCharacter(this)' in signed
+for forbidden in ("openStudies", "NexusKnowledgeChoices", "NexusVisualStudyScreen", "NexusCreatorActivity::class.java"):
+    assert forbidden not in signed
+launcher=read("NexusFirstUse")
+early=launcher.split('if(profile=="E09"&&ordinary&&!inLearning&&activity !is NexusKnowledgeCreationActivity){',1)[1].split('val guide =',1)[0]
+assert 'NexusKnowledgeCreationActivity.ordinary(activity,project)' in early and 'return' in early
+assert "does not need a Motion test" not in activity
 shell,shelf=(read(name) for name in ("NexusAsterionWorkspaceActivity","NexusAsterionShelf"))
 assert 'action("Create Knowledge")' in shell and 'NexusKnowledgeCreationActivity.ordinary(this)' in shell
 assert 'private var section=Section.KNOWLEDGE' in shelf
@@ -25,15 +34,25 @@ ordinary=activity.split('private fun NexusOrdinaryCreatorOpening(',1)[1]
 assert ordinary.index('NexusIntegratedExecutables.creatorStudyPin(app,null)') < ordinary.index('onClick={')
 assert ordinary.index('onClick={') < ordinary.index('NexusIntegratedExecutables.reopenSavedGeneralEdition(app,"E09",signal)')
 assert 'NexusFirstFilesActivity.firstCharacter(activity)' in screen
-assert 'NexusFirstFilesActivity.firstCharacter(activity)' in ordinary
+assert 'NexusFirstFilesActivity.firstCharacter(activity)' not in ordinary
+assert 'NexusIntegratedExecutables.hasIndexedGeneralSource(app,"E09")' in ordinary
+assert 'No approved Creator edition is available on this phone.' in ordinary
+assert 'Text("Open saved Creator")' in ordinary and 'Text("Check again")' in ordinary
+assert "NexusExecutablePackActivity::class.java" not in ordinary
 for forbidden in ("reconcile(", "NexusCreatorTraining", "NexusCreatorCore", "NexusCreatorActivity::class.java"):
     assert forbidden not in ordinary
-for manual in ("OutlinedTextField", "PickMultipleVisualMedia", "NexusVisualKnowledge.create("):
+for manual in ("OutlinedTextField", "PickMultipleVisualMedia", "NexusVisualKnowledge.create(",
+               "openStudies", "Advanced Creator", "Motion test", "NexusCreatorTraining", "NexusExecutablePackActivity"):
     assert manual not in screen
 assert 'NexusSignedCreatorTask.prepare(app,pin,project,uri,signal)' in screen
 assert 'NexusApprovedCarrierPicker(active==null,project,NexusSignedCreatorTask.carriers)' in screen
 assert 'NexusSignedCarrierStage.fromRetained(c,choice,pin,project,carriers,signal)' in task
-assert 'exact.run(app,signal)' in screen and 'Text("Run")' in screen
+assert 'exact.run(app,signal)' in screen and screen.count('Text("Generate")')==1
+assert 'enabled=chosen!=null&&active==null' in screen
+assert 'NexusSignedCreatorTask.outputs.filterNot{it=="K06"}' in screen
+assert 'internal val outputs=setOf("K02","K03","K04","K05","K06")' in task
+assert 'NexusExecutableResultsActivity.knowledgeHistory(activity,project)' in screen
+assert 'knowledgeHistory(c:Context,project:String?)=creatorHistory(c,project).putExtra("result.knowledge",true)' in read("NexusExecutableResultsActivity")
 assert 'NexusKnowledgeFiles.opening(activity,row).putExtra("project",ref.project)' in screen
 assert 'ref.revision==key.getString("revision")' in screen and 'row.has("signedCreator")' in screen
 assert "NexusKnowledgeFiles.resolve(app,key.getString" in screen

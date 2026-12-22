@@ -25,7 +25,14 @@ internal object NexusLibraryNativeTraining {
      * Retaining it is not permission to start, resume or use a candidate. */
     data class StartedRun(val requested:String,val source:NexusCorpusConsent.Scope,val id:String,
                           val pin:String,val title:String,val state:String)
-    data class Preparation(val requested:String,val source:NexusCorpusConsent.Scope,val target:NexusRetainedLibraryQuery.Source)
+    data class Preparation(val requested:String,val source:NexusCorpusConsent.Scope,val target:NexusRetainedLibraryQuery.Source){
+        val label get()=when(target.state){
+            "READY"->"Recover training catalogue"
+            "PENDING","SCANNING"->"Continue catalogue"
+            "FAILED"->"Retry catalogue"
+            else->"Prepare catalogue"
+        }
+    }
     data class Listing(val choices:List<Review>,val missing:Missing?,val preparation:Preparation?=null,
                        val saved:List<SavedRun> = emptyList(),
                        val prepared:List<NexusLibraryPreparedTraining.Choice> = emptyList(),val preparedNeedsReview:Boolean=false,
@@ -39,7 +46,9 @@ internal object NexusLibraryNativeTraining {
     internal fun canPrepare(source:NexusCorpusConsent.Scope,target:NexusRetainedLibraryQuery.Source):Boolean=
         source.inherited&&source.kind=="terabox"&&source.root=="/"&&P.uuid.matches(source.account)&&
         target.collection==source.id&&target.kind==source.kind&&target.root==source.root&&
-        target.connectionEpoch==source.connectionEpoch&&target.state in setOf("NOT_CAPTURED","PENDING","SCANNING","FAILED")
+        target.connectionEpoch==source.connectionEpoch&&
+        (target.state in setOf("NOT_CAPTURED","PENDING","SCANNING","FAILED")||
+            target.state=="READY"&&target.inventory.isNotBlank()&&target.capture.isBlank())
 
     private fun preparationTarget(c:Context,source:NexusCorpusConsent.Scope):NexusRetainedLibraryQuery.Source?=
         NexusCorpusInventory.retainedQuerySources(c,NexusPartnerBridge.embeddedOwner(c),only=source.id).singleOrNull()
@@ -61,7 +70,9 @@ internal object NexusLibraryNativeTraining {
         checkSource()
         require(preparation(shown.requested,shown.source,preparationTarget(c,shown.source))==shown){"The reviewed Library inventory changed"}
         checkSource()
-        val message=NexusLibraryInventory.observeForSearch(c,shown.target,maintainCatalogue=false)
+        val message=if(shown.target.state=="READY")
+            NexusLibraryInventory.recoverTrainingCatalogue(c,shown.target)
+        else NexusLibraryInventory.observeForSearch(c,shown.target,maintainCatalogue=false)
         checkSource()
         return message
     }

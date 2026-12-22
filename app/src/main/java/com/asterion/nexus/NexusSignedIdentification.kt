@@ -28,59 +28,25 @@ internal object NexusSignedIdentification {
             .put("originalBytes",original.bytes).put("originalMime",original.mime)
     }
 
-    internal data class Retained(val pin:NexusPrivateReviewSource.Binding,val manifest:String,val label:String="Character"){
-        init{require(pin.profile=="K01"&&pin.kind in setOf("first","knowledge")&&p.sha.matches(manifest))}
-        fun checkCarrier(carrier:JSONObject){
-            require(carrier.get("profile")==pin.profile&&carrier.get("namespace")==pin.namespace&&
-                carrier.get("revision")==pin.revision&&carrier.get("sha256")==pin.sha&&
-                carrier.getLong("bytes")==pin.bytes&&carrier.get("manifestChunk")==manifest){
-                "The saved Character no longer matches the exact selected revision."
-            }
-        }
-        fun checkCurrent(c:Context,project:String){
-            val row=if(pin.kind=="first")NexusFirstFiles.receipt(c,pin.key).also{
-                require(NexusFirstFiles.binding(it)==pin)
-            }else NexusKnowledgeFiles.metadata(c,pin).also{
-                require(NexusKnowledgeFiles.requireStudySelection(c,it)==pin&&
-                    it.optString("project").let{saved->saved.isEmpty()||saved==project})
-            }
-            require(row.getString("manifestChunk")==manifest)
-            NexusPrivateReviewSource.file(c,pin)
-        }
-    }
-
-    /** Shelf rows are only locators. Reopening performs the same independent
-     * receiver verification as a manually selected Knowledge document. */
-    fun retained(c:Context,project:String,signal:CancellationSignal):List<Retained>{
-        val current=NexusKnowledgeFiles.entries(c,signal).filter{row->
-            row.optString("profile")=="K01"&&row.optString("project").let{it.isEmpty()||it==project}
-        }.map{Retained(NexusKnowledgeFiles.binding(it),it.getString("manifestChunk"),
-            it.optString("title").trim().take(100).ifEmpty{"Character"})}
-        val first=NexusFirstFiles.entries(c).mapNotNull{row->
-            signal.throwIfCanceled()
-            if(row.optString("profile")!="K01"||row.optBoolean("incomplete"))null
-            else Retained(NexusFirstFiles.binding(row),row.getString("manifestChunk"))
-        }
-        return (current+first).distinctBy{it.pin}
-    }
+    /** Saved Characters and private first editions use the same per-row
+     * eligibility and pinned opening as other ordinary Knowledge inputs. */
+    fun retained(c:Context,project:String,signal:CancellationSignal):NexusSignedCarrierStage.RetainedList=
+        NexusSignedCarrierStage.choices(c,project,setOf("K01"),signal)
 
     internal class Choice(private val held:NexusSignedCarrierStage,val task:Task,
-                          private val receiver:NexusPrivateReviewSource.Binding,private val opening:String,
-                          private val retained:Retained?):Closeable{
+                          private val receiver:NexusPrivateReviewSource.Binding,private val opening:String):Closeable{
         fun sourceCurrent(c:Context){held.requireCurrent(c);task.checkTime()}
         fun current(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,s:CancellationSignal){
             require(pin==receiver&&project==task.project){"Choose Knowledge for this exact Identification edition and project."}
             s.throwIfCanceled()
             requireOpening(c,pin,opening,s)
             sourceCurrent(c)
-            retained?.checkCurrent(c,project)
         }
         fun commit(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,s:CancellationSignal,save:()->Unit){
             current(c,pin,project,s)
             NexusIntegratedExecutables.commitOrdinary(c,receiver,opening,s){
                 // No producer-store reentry while publishing under its lock.
                 sourceCurrent(c)
-                retained?.checkCurrent(c,project)
                 s.throwIfCanceled()
                 save()
             }
@@ -131,26 +97,25 @@ internal object NexusSignedIdentification {
         }
     }
 
-    fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,selected:Retained,s:CancellationSignal):Choice=
-        choose(c,pin,project,NexusPrivateReviewSource.uri(c,selected.pin),s,selected)
+    fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,
+               selected:NexusSignedCarrierStage.RetainedChoice,s:CancellationSignal):Choice=
+        choose(c,pin,project,s){NexusSignedCarrierStage.fromRetained(c,selected,pin,project,setOf("K01"),s)}
 
     fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,s:CancellationSignal):Choice=
-        choose(c,pin,project,uri,s,null)
+        choose(c,pin,project,s){NexusSignedCarrierStage.stage(c,uri,pin,"K01",s)}
 
-    private fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,uri:Uri,s:CancellationSignal,
-                       retained:Retained?):Choice{
+    private fun choose(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,s:CancellationSignal,
+                       open:()->NexusSignedCarrierStage):Choice{
         require(pin.kind=="integrated"&&pin.profile=="E08")
         // Do not open the carrier on behalf of an already stale workspace.
         val opening=NexusIntegratedExecutables.ordinaryOpening(c,pin,s)
-        retained?.checkCurrent(c,project)
-        val held=NexusSignedCarrierStage.stage(c,uri,pin,"K01",s)
+        val held=open()
         try{
             held.requireCurrent(c)
             requireOpening(c,pin,opening,s)
             val descriptor=held.descriptor()
-            retained?.checkCarrier(descriptor)
             val chosen=read(c,pin,project,descriptor,s)
-            return Choice(held,chosen,pin,opening,retained).also{it.current(c,pin,project,s)}
+            return Choice(held,chosen,pin,opening).also{it.current(c,pin,project,s)}
         }catch(failure:Throwable){
             try{held.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
             throw failure

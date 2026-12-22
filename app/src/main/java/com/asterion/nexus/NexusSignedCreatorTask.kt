@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal object NexusSignedCreatorTask {
     private val p=NexusCorpusProtocol
     val carriers=(1..6).map{"K0$it"}.toSet()
+    internal val outputs=setOf("K02","K03","K04","K05","K06")
     private val image=setOf("image/png","image/jpeg","image/webp")
     private val carrierFields=setOf("profile","namespace","revision","sha256","bytes","manifestChunk")
     private fun now()=System.currentTimeMillis()/1000
@@ -66,7 +67,7 @@ internal object NexusSignedCreatorTask {
         }
         val request=body.getJSONObject("request")
         val type=request.getString("derivative")
-        require(type in setOf("K02","K03","K04","K05","K06")){"First Character and K07 have separate approval routes."}
+        require(type in outputs){"First Character and K07 have separate approval routes."}
         val extra=when(type){"K05"->setOf("artist");"K06"->setOf("fps");else->emptySet()}
         request.exact(setOf("derivative","instruction","originals")+extra)
         val instruction=request.getString("instruction")

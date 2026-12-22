@@ -21,7 +21,7 @@ import org.json.JSONObject
  * Knowledge file can supply the task, and Run is a separate user action. */
 @Composable
 internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pin:NexusPrivateReviewSource.Binding,
-                                      project:String,openStudies:()->Unit){
+                                      project:String){
     val app=activity.applicationContext
     val owner=LocalLifecycleOwner.current.lifecycle
     val scope=rememberCoroutineScope()
@@ -77,7 +77,10 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             verticalArrangement=Arrangement.spacedBy(10.dp)){
             TextButton(onClick={activity.finish()}){Text("‹  Back")}
             Text("Create Knowledge",style=MaterialTheme.typography.headlineSmall)
-            Text("Choose a Knowledge file with an approved task. It supplies the originals and tells Creator what to make.")
+            Text(NexusSignedCreatorTask.outputs.filterNot{it=="K06"}.joinToString(" · "){
+                NexusInitialBaselines.profiles.getValue(it)
+            },style=MaterialTheme.typography.bodyMedium)
+            Text("Choose a Knowledge file. Its approved task sets what to create and supplies the originals.")
             NexusApprovedCarrierPicker(active==null,project,NexusSignedCreatorTask.carriers){choice->
                 select{signal->NexusSignedCreatorTask.prepare(app,pin,project,choice,signal)}
             }
@@ -107,7 +110,7 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                         "This exact Creator task could not finish. Check its approval, originals and available space."}
                     finally{if(active===signal)active=null}
                 }
-            }){Text("Run")}
+            }){Text("Generate")}
             if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}
             if(status.isNotBlank())Text(status)
             saved?.let{token->
@@ -130,13 +133,12 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                     }
                 }){Text("Open saved Knowledge")}
             }
-            TextButton(enabled=active==null,onClick={activity.startActivity(NexusExecutableResultsActivity.creatorHistory(activity,project))}){
-                Text("Saved File Creator work")
-            }
+            TextButton(enabled=active==null,onClick={
+                activity.startActivity(NexusExecutableResultsActivity.knowledgeHistory(activity,project))
+            }){Text("Saved Knowledge")}
             TextButton(enabled=active==null,onClick={
                 activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
-            }){Text("Create first Character")}
-            TextButton(enabled=active==null,onClick=openStudies){Text("Advanced Creator studies")}
+            }){Text("Character")}
         }
     }
 }

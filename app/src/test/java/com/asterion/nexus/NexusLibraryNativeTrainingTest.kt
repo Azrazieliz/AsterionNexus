@@ -133,6 +133,25 @@ class NexusLibraryNativeTrainingTest {
         assertFalse(NexusLibraryNativeTraining.canPrepare(source.copy(inherited=false),observed))
     }
 
+    @Test fun oldBrowsingOnlyReadyIsNotTrainingAndMayRecoverOnlyItsExactAccount(){
+        val legacy=NexusRetainedLibraryQuery.Source(source.id,"terabox","/","legacy-inventory",20L,
+            "READY","",source.connectionEpoch)
+        fun review(target:NexusRetainedLibraryQuery.Source,requested:String=source.account)=
+            NexusLibraryNativeTraining.reviewListing(requested,source,null,emptyList(),emptyList(),
+                NexusLibraryPreparedTraining.Available()){target}
+
+        val waiting=review(legacy)
+        assertEquals(NexusLibraryNativeTraining.Missing.CATALOGUE,waiting.missing)
+        assertEquals(legacy,waiting.preparation?.target)
+        assertEquals("Recover training catalogue",waiting.preparation?.label)
+        assertTrue(waiting.choices.isEmpty()&&waiting.prepared.isEmpty())
+        assertNull(review(legacy.copy(capture="retained capture")).preparation)
+        assertNull(review(legacy.copy(inventory="")).preparation)
+        assertNull(review(legacy.copy(connectionEpoch="reconnected")).preparation)
+        assertNull(review(legacy.copy(collection=other.id)).preparation)
+        assertNull(review(legacy,other.account).preparation)
+    }
+
     private fun trainingObservation()=JSONObject().put("collection",source.id).put("connectionEpoch",source.connectionEpoch)
         .put("inventoryKey","key").put("reviewedInventoryId","inventory").put("reviewedCatalogue",cap.json())
 

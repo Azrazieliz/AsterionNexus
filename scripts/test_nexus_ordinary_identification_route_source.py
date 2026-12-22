@@ -44,12 +44,27 @@ for manual in ("OutlinedTextField", "NexusIdentificationEvidence.observe"):
 assert "putExtra(NexusMeasuredProduction.EXTRA,route.certificate)" in surface
 signed = (source / "NexusSignedIdentification.kt").read_text()
 assert '.put("method","nexusSignedTask")' in signed
-assert 'choose(c,pin,project,NexusPrivateReviewSource.uri(c,selected.pin),s,selected)' in signed
+assert 'NexusSignedCarrierStage.choices(c,project,setOf("K01"),signal)' in signed
+assert 'NexusSignedCarrierStage.fromRetained(c,selected,pin,project,setOf("K01"),s)' in signed
+assert 'NexusPrivateReviewSource.uri(c,selected.pin)' not in signed
 share = signed[signed.index("private fun choose("):signed.index("    fun run(c:Context")]
-assert share.index("retained?.checkCurrent(c,project)") < share.index("NexusSignedCarrierStage.stage")
-assert share.index("NexusSignedCarrierStage.stage") < share.index("retained?.checkCarrier(descriptor)") < share.index("val chosen=read(")
-assert "NexusKnowledgeFiles.requireStudySelection(c,it)==pin" in signed
-assert "require(NexusFirstFiles.binding(it)==pin)" in signed
+assert share.index("ordinaryOpening(c,pin,s)") < share.index("val held=open()") < share.index("val chosen=read(")
+assert "held.requireCurrent(c)" in share and "held.requireCurrent(c);task.checkTime()" in signed
+stage = (source / "NexusSignedCarrierStage.kt").read_text()
+assert "NexusKnowledgeFiles.requireStudySelection(c,it)==pin" in stage
+assert "require(NexusFirstFiles.binding(it)==pin)" in stage
+assert 'row.optString("manifestChunk")' in stage and 'if(!p.sha.matches(manifest)){unavailable++;return null}' in stage
+assert "NexusKnowledgeFiles.entries(c,signal){unavailable++}.mapNotNull{choice(it,false)}" in stage
+assert "NexusFirstFiles.entries(c).mapNotNull{choice(it,true)}" in stage
+retained = stage.split("fun fromRetained(",1)[1].split("private fun probe(",1)[0]
+assert retained.index("retainedFile(c,choice)") < retained.index("NexusOriginalStore.matches(") < retained.index("probe(") < retained.index("choice.checkCarrier(descriptor)")
+assert all(copy not in retained for copy in ("NexusPortableStage.open(", "createNewFile(", "outputStream("))
+assert "NexusSignedIdentification.retained(c,project,signal)" in launcher
+assert ".also { skipped = it.unavailable }.rows.size" in launcher
+assert 'if((listing?.unavailable?:0)>0)Text("Some saved entries could not be read.")' in ordinary_form
+assert ordinary_form.count('Text("Generate")')==1
+assert 'Button(enabled=choice!=null&&current==null' in ordinary_form
+assert 'NexusExecutablePackActivity' not in ordinary_form and 'NexusNativeReferenceActivity' not in ordinary_form
 assert 'require(current==selected.task)' in signed
 assert 'p.hex(digest.digest())==original.sha' in signed
 assert 'put("method","nativeResourceRead")' in signed
