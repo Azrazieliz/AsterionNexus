@@ -138,6 +138,18 @@ object NexusVideoExport {
         }
         return NexusEpisodeFallbackPolicy.profile(layouts)
     }
+    /** Reviewed alternate tracks need the same PCM compatibility as the
+     * automatic main-track path. Derive format only from the actual selected
+     * tracks, not from the source's default language or another audio stream. */
+    internal fun selectedAudioProfile(profile:Profile,tracks:List<AudioTrack>):Profile{
+        if(profile.mute||profile.requiredAudioRate!=0||profile.requiredAudioChannels!=0||tracks.isEmpty()||
+            tracks.any{it.rate !in setOf(44100,48000)||it.channels !in 1..2})return profile
+        val rates=tracks.map{it.rate}.distinct()
+        val channels=tracks.map{it.channels}.distinct()
+        if(rates.size==1&&channels.size==1)return profile // retain existing single-format export identities
+        return profile.copy(requiredAudioRate=rates.singleOrNull()?:48000,requiredAudioChannels=channels.max())
+    }
+
     /** One independently configured chain per clip. This operates on decoded
      * PCM before AAC encoding, preserving each selected track and play time. */
     internal fun assemblyAudioProcessors(track:AudioTrack?,profile:Profile):List<AudioProcessor>{
@@ -245,14 +257,14 @@ object NexusVideoExport {
         onProgress:(Int)->Unit):NexusRegistry.Item =
         exportTimeline(context,title,clips,profile,cancel,reviewEvidence,ownerEdit,locations,onJournal,reviewedTracks,null,onProgress)
 
-    @Synchronized internal fun exportTimeline(context:Context,title:String,clips:List<Clip>,profile:Profile,
+    @Synchronized internal fun exportTimeline(context:Context,title:String,clips:List<Clip>,requested:Profile,
         cancel:AtomicBoolean,reviewEvidence:String,ownerEdit:Boolean,locations:Map<String,Long>,
         onJournal:(String)->Unit={},reviewedTracks:String?,retained:NexusTimelineHistory.Selection?,
         onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
         // One automatically retained episode may contain up to three
         // intervals. The number of distinct admitted originals stays bounded.
-        require(clips.size in 1..300&&clips.map{it.sha}.distinct().size<=100&&profile.width in 320..3840&&profile.height in 240..2160&&profile.width%2==0&&profile.height%2==0&&profile.bitrate in 500000..50000000)
+        require(clips.size in 1..300&&clips.map{it.sha}.distinct().size<=100&&requested.width in 320..3840&&requested.height in 240..2160&&requested.width%2==0&&requested.height%2==0&&requested.bitrate in 500000..50000000)
         val registry=NexusRegistry(context)
         val originals=clips.map{it.sha}.distinct()
         require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
@@ -262,7 +274,7 @@ object NexusVideoExport {
         val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L,checkProgress,saved[it])}
         val sources=clips.map{inputs.getValue(it.sha)}
         if(ownerEdit)require(locations.isNotEmpty() &&
-            reviewedTracks==NexusEpisodeLanguage.scope(sources,clips.map{it.audioTrack},profile.mute)){
+            reviewedTracks==NexusEpisodeLanguage.scope(sources,clips.map{it.audioTrack},requested.mute)){
             "The reviewed audio or original location changed. Reopen this timeline and check its tracks."
         }
         fun bound(originals:Map<String,NexusRegistry.Item>):JSONArray=JSONArray(locations.keys.sorted().map{sha->
@@ -288,8 +300,11 @@ object NexusVideoExport {
             }
         }
         val duration=timelineDuration(clips,sources)
-        require(profile.omitOtherTracks||sources.none{it.otherTracks>0}){"Explicitly acknowledge subtitles/other tracks retained in originals"}
-        val selected=clips.zip(sources).map{(clip,source)->NexusTrackMapping.resolve(source.audioTracks.map{it.index},clip.audioTrack,profile.mute)}
+        require(requested.omitOtherTracks||sources.none{it.otherTracks>0}){"Explicitly acknowledge subtitles/other tracks retained in originals"}
+        val selected=clips.zip(sources).map{(clip,source)->NexusTrackMapping.resolve(source.audioTracks.map{it.index},clip.audioTrack,requested.mute)}
+        val profile=if(ownerEdit) selectedAudioProfile(requested,
+            sources.zip(selected).mapNotNull{(source,track)->source.audioTracks.singleOrNull{it.index==track}})
+            else requested
         val hasAudio=selected.any{it>=0}
         // Reopened legacy automatic plans must obey current language selection
         // as well. Manual exports confirm mismatched tracks in the editor.
