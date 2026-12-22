@@ -24,7 +24,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
@@ -4621,7 +4624,7 @@ object StandaloneRuntime {
     internal fun coreArtworkAuthorityCurrent(ticket: CoreArtworkFallbackPolicy.Ticket): Boolean =
         withCoreArtworkAuthority(ticket) { true } == true
 
-    internal fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
+    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
         ensureInitialized()
         val prefs = coreModelPrefs()
         val values = prefs.all
@@ -4630,12 +4633,25 @@ object StandaloneRuntime {
             automationGeneration() != expectedGeneration) return "Core’s model choice changed. No action was taken."
         if (enable == (observed != null)) return "Core's fallback choice is unchanged."
         val selected = if (enable) {
-            val model = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
-            if (model == null) {
-                if (automationGeneration() == expectedGeneration)
-                    localAiManager.requestBundledArtworkTaggerInstallation()
-                return "WD ViT is not verified for Core yet. When it is prepared, choose the fallback again."
+            var installed = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
+            if (installed == null) {
+                if (automationGeneration() != expectedGeneration)
+                    return "Core’s model choice changed. No action was taken."
+                localAiManager.requestBundledArtworkTaggerInstallation()
+                // Complete this explicit confirmation on the same IO action.
+                // No future screen or process can silently inherit consent.
+                val prepared = withTimeoutOrNull(120_000L) {
+                    localAiManager.modelSetup.first { it != "installing" }
+                }
+                currentCoroutineContext().ensureActive()
+                if (automationGeneration() != expectedGeneration ||
+                    expectedAuthority != ((prefs.all[CORE_WD_REV] as? Long) ?: 0L))
+                    return "Core’s model choice changed. No action was taken."
+                if (prepared == null)
+                    return "WD ViT is still preparing. No fallback choice was saved."
+                installed = CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())
             }
+            val model = installed ?: return "WD ViT could not be verified. Core kept its saved position."
             val verified = localAiManager.verifyInstalledModel(mapOf("model_id" to CoreArtworkFallbackPolicy.MODEL_ID,
                 "version" to CoreArtworkFallbackPolicy.VERSION))
             if (verified["ok"] != true || resolvedNativeTaggerModel(model) == null ||
@@ -4643,6 +4659,7 @@ object StandaloneRuntime {
                 return "WD ViT verification failed or changed. Core kept its saved position."
             model
         } else null
+        currentCoroutineContext().ensureActive()
         val nextAuthority = Math.addExact(expectedAuthority, 1L)
         var committed = false
         finishAutomationControl(expectedGeneration) {
