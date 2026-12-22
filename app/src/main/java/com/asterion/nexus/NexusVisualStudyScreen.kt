@@ -338,7 +338,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
             }
             if(showStudyDetails&&!restricted&&type in setOf("K01","K02","K03")){
                 if(type=="K01")Text("Add scenes about this Character. File Creator keeps narrative associations separate from identity and voice.")
-                Text("Optional written examples · one UTF-8 document per observation. File Creator checks complete texts against available memory and your study limits, including earlier originals. Recurring associations can guide Writing. For canvas relations include lines like @scene moon inside arch in three distinct observations.")
+                Text("Optional written examples · one UTF-8 document per observation. File Creator checks complete texts against available memory and your study limits, including earlier originals. Recurring associations can guide Writing. Ordinary captions can also carry simple spatial relationships, such as ‘The moon is inside the arch.’ Recurring observations can guide canvas composition where those same parts are identified.")
                 val retained=prior?.let{row->row.optInt("writtenCount",
                     row.optJSONObject("comparison")?.optJSONObject("relations")?.optJSONArray("originals")?.length()?:0)}?:0
                 if(retained>0)Text("$retained earlier observations will stay in the study.")

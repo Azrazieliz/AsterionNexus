@@ -76,11 +76,18 @@ internal object AutomationSourcePolicy {
                 // is a connection timeout rather than an owner/OS stop.
                 is java.net.SocketTimeoutException, is java.net.ConnectException,
                 is java.net.NoRouteToHostException -> if (transport == null) transport = TransportProblem(CONNECTION)
+                // A seekable provider cannot propagate typed socket
+                // exceptions over a proxy descriptor, but Android preserves
+                // these exact errno values when its original read fails.
+                is android.system.ErrnoException -> if (transport == null && current.errno in intArrayOf(
+                    android.system.OsConstants.ETIMEDOUT, android.system.OsConstants.ENETUNREACH,
+                    android.system.OsConstants.EHOSTUNREACH,
+                )) transport = TransportProblem(CONNECTION)
                 // Keep scanning past a timeout candidate. An authoritative
                 // source refusal anywhere in the observed chain wins.
                 is SecurityException, is ArtworkOriginalIntegrityException, is java.io.FileNotFoundException,
                 is java.nio.file.AccessDeniedException, is java.nio.file.NoSuchFileException,
-                is javax.net.ssl.SSLHandshakeException, is javax.net.ssl.SSLPeerUnverifiedException,
+                is javax.net.ssl.SSLException,
                 is InterruptedException, is java.io.InterruptedIOException,
                 is java.util.concurrent.CancellationException -> return null
             }

@@ -55,9 +55,14 @@ internal object NexusSceneGoals {
         val parts=scene.getJSONArray("parts")
         if(parts.length()==0)return
         val names=(0 until parts.length()).map{parts.getJSONObject(it).getString("name")}
+        // Caption relations use case-folded role labels. A caption cannot
+        // select between two otherwise distinct names that fold identically.
+        val roleNames=names.withIndex().groupBy{it.value.lowercase(java.util.Locale.ROOT)}
+        fun role(term:String)=roleNames[term.lowercase(java.util.Locale.ROOT)]?.singleOrNull()?.index ?: -1
         val links=scene.getJSONArray("links")
         val evidence=JSONArray()
         val proposals=linkedMapOf<Triple<Int,String,Int>,MutableList<String>>()
+        val contradicted=mutableSetOf<Triple<Int,String,Int>>()
         for(i in 0 until rules.length()){
             val rule=rules.getJSONObject(i)
             val relations=rule.optJSONObject("relations")?:continue
@@ -70,7 +75,7 @@ internal object NexusSceneGoals {
                     val row=group.getJSONObject(j)
                     val terms=row.getJSONArray("terms")
                     val contrary=NexusObservedSources.opposed(row,count,status=="active")
-                    val a=names.indexOf(terms.getString(0));val z=names.indexOf(terms.getString(2))
+                    val a=role(terms.getString(0));val z=role(terms.getString(2))
                     if(a<0||z<0)continue
                     val op=terms.getString(1)
                     require(a!=z&&op in setOf("left","above","inside","larger","touch","focus"))
@@ -78,7 +83,10 @@ internal object NexusSceneGoals {
                     if(status=="active"){
                         proposals.getOrPut(key){mutableListOf()}.add(rule.getString("revision"))
                     }
-                    if(contrary)proposals.getOrPut(key){mutableListOf()}
+                    if(contrary){
+                        contradicted.add(key)
+                        proposals.getOrPut(key){mutableListOf()}
+                    }
                     evidence.put(JSONObject().put("terms",terms).put("status",status).put("revision",rule.getString("revision"))
                         .put("sourceCount",count).put("support",row.get("support")).put("opposing",row.get("opposing"))
                         .put("unconfirmed",row.get("unconfirmed")))
@@ -103,7 +111,7 @@ internal object NexusSceneGoals {
             val (a,kind,z)=key
             if(key in explicit)continue
             val inverse=Triple(z,kind,a)
-            if(kind!="touch"&&(inverse in explicit||inverse in proposals)||origin.isEmpty()){
+            if(key in contradicted || origin.isEmpty() || (kind!="touch"&&(inverse in explicit||inverse in proposals))){
                 unresolved.put(JSONArray(listOf(a,kind,z)))
                 continue
             }

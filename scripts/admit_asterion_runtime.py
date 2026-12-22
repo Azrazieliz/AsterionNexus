@@ -30,8 +30,8 @@ RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
 # Reviewed isolated Files source, not a floating branch, build or product acceptance result.
-FILES_COMMIT = "fce398310572ad3dc818069e58e352da1c56a0f9"
-FILES_TREE = "f3dd60281b66481960e7c9cc5f8cb79d154c2cf1"
+FILES_COMMIT = "b12b85f82fc556a8acaf76f41d073730cddc05f2"
+FILES_TREE = "6a48607451c22594abb7b4977d90414cfb1d349d"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
@@ -168,7 +168,7 @@ RESOLVER_VERIFY_NATIVE = {b"verify0": b"([B[B[BJ[B[B[BJ[B[B[B[B[B)[B"}
 
 # The verified pin includes exact cloud-original binding and signed task dispatch.
 # Creator Java/JNI, projection and mapped export checks remain mandatory.
-CREATOR_PAIR = ("fce398310572ad3dc818069e58e352da1c56a0f9", "f3dd60281b66481960e7c9cc5f8cb79d154c2cf1")
+CREATOR_PAIR = ("b12b85f82fc556a8acaf76f41d073730cddc05f2", "6a48607451c22594abb7b4977d90414cfb1d349d")
 CREATOR_INPUTS = PAIR_INPUTS + b"[B[B[BLjava/security/PublicKey;"
 RESOLVER_CREATOR = {
     b"lowerOperationalCreatorStored": PAIR_INPUTS + b"Ljava/io/OutputStream;)[B",
