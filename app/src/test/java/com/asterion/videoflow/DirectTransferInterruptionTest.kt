@@ -14,7 +14,8 @@ import org.junit.Test
 
 class DirectTransferInterruptionTest {
     @Test fun resumesOnlyBoundedTransportInterruptions() {
-        for (error in listOf(SocketTimeoutException(), ConnectException(), NoRouteToHostException())) {
+        for (error in listOf(SocketTimeoutException(), ConnectException(), NoRouteToHostException(),
+                DirectTransferInterruption.IncompleteBody())) {
             assertTrue(DirectTransferInterruption.canResume(IOException(error),0))
             assertTrue(DirectTransferInterruption.canResume(error,2))
             assertFalse(DirectTransferInterruption.canResume(error,3))

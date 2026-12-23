@@ -10,6 +10,9 @@ import javax.net.ssl.SSLException
 /** WorkManager may retry a transport interruption, not provider refusal,
  * bad bytes, expired authorization, or inability to validate an origin. */
 internal object DirectTransferInterruption {
+    /** The publisher ended a previously admitted HTTP body before its extent. */
+    class IncompleteBody:IOException("Original response ended before the declared range")
+
     class Resume(cause:Exception):IOException("Original transfer interrupted",cause)
 
     fun canResume(error:Throwable, attempt:Int):Boolean {
@@ -21,7 +24,7 @@ internal object DirectTransferInterruption {
             when(current){
                 is SecurityException,is SSLException,is CancellationException,is InterruptedException,
                 is IllegalStateException,is IllegalArgumentException->return false
-                is SocketTimeoutException,is ConnectException,is NoRouteToHostException->interrupted=true
+                is IncompleteBody,is SocketTimeoutException,is ConnectException,is NoRouteToHostException->interrupted=true
             }
             item=current.cause
         }

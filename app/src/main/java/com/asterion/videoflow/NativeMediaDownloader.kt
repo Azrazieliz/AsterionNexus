@@ -427,8 +427,7 @@ internal object NativeMediaDownloader {
                         var read=0
                         while(read<overlap){
                             val n=input.read(received,read,overlap-read)
-                            if(n<0)throw IOException(
-                                "Media resume overlap was truncated")
+                            if(n<0)throw DirectTransferInterruption.IncompleteBody()
                             if(n>0)read+=n
                         }
                         requireLiveRequest()
@@ -477,8 +476,8 @@ internal object NativeMediaDownloader {
                     }
                 }
                 requireLiveRequest()
-                if(expected!=null && consumed!=expected)
-                    throw IOException("Incomplete native transfer: $consumed of $expected bytes")
+                if(expected!=null && consumed<expected)
+                    throw DirectTransferInterruption.IncompleteBody()
                 if(fullRange!=null && partial.length()!=fullRange.end+1L)
                     throw IOException("Incomplete HTTP 206 chunk: "+
                         partial.length()+" of "+(fullRange.end+1L)+" bytes")
