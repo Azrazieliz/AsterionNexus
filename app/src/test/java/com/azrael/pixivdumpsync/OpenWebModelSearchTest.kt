@@ -49,7 +49,7 @@ class OpenWebModelSearchTest {
             results.single().url)
     }
 
-    @Test fun federatedSearchAcceptsOnlyFreeDownloadableActualGlbFormats(){
+    @Test fun federatedSearchAcceptsOnlyFreeDownloadableDeclaredModelFormats(){
         val data="""{"results":[
           {"id":"threedassets:bastard-sword","title":"Bastard Sword",
            "provider":"threedassets","downloadable":true,"price":{"free":true},
@@ -63,10 +63,12 @@ class OpenWebModelSearchTest {
            "downloadable":true,"price":{"free":true},"formats":["obj"]}
         ]}"""
         val found=OpenWebModelSearch.parseFederatedModels(data,"sword")
-        assertEquals(1,found.size)
-        assertTrue(found.single().url.startsWith(
+        assertEquals(2,found.size)
+        assertTrue(found.first().url.startsWith(
             "https://3d.shep.bot/v1/assets/threedassets%3Abastard-sword/download"))
-        assertEquals("GLB",found.single().format)
+        assertEquals("GLB",found.first().format)
+        assertEquals("OBJ",found.last().format)
+        assertTrue(found.last().url.endsWith("format=obj"))
     }
     @Test fun grab3dUsesOnlyPublishedFullGlbNotPreviewOrMarketingPage(){
         val data="""{"models":[{

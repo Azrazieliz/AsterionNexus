@@ -18,4 +18,10 @@ class ModelOriginalPayloadFormatTest {
         assertNull(ModelOriginalPayloadFormat.detect(byteArrayOf(0x50,0x4b)))
         assertNull(ModelOriginalPayloadFormat.detect(byteArrayOf()))
     }
+    @Test fun nonGlbPublisherOriginalsMustDeclareARealRecognisableFormat(){
+        assertEquals("BLEND",ModelOriginalPayloadFormat.detectDeclared("BLENDER-v300".toByteArray(),"blend"))
+        assertEquals("GLTF",ModelOriginalPayloadFormat.detectDeclared("""{"asset":{"version":"2.0"},"scenes":[]}""".toByteArray(),"gltf"))
+        assertEquals("OBJ",ModelOriginalPayloadFormat.detectDeclared("v 0 0 0\nv 1 0 0\nf 1 2 3\n".toByteArray(),"obj"))
+        assertNull(ModelOriginalPayloadFormat.detectDeclared("<html>download page</html>".toByteArray(),"gltf"))
+    }
 }

@@ -75,7 +75,7 @@ internal object OpenWebModelSearch {
 
     /** Public first-party JSON search results, not fabricated model files.
      * The federated endpoint reports per-provider download eligibility;
-     * only free downloadable GLB entries are offered as originals.
+     * only free directly downloadable declared model formats are offered.
      */
     internal fun parseFederatedModels(json:String,term:String):List<Candidate>{
         val array=JSONObject(json).optJSONArray("results")?:error("Model index returned no results array")
@@ -86,8 +86,10 @@ internal object OpenWebModelSearch {
                 !entry.optJSONObject("price")?.optBoolean("free").orFalse())
                 continue
             val formats=entry.optJSONArray("formats")?:continue
-            if((0 until formats.length()).none{
-                formats.optString(it).equals("glb",true)})continue
+            val declared=(0 until formats.length()).map{formats.optString(it).lowercase(Locale.ROOT)}.toSet()
+            // The documented API returns glTF/FBX/Blend/USD as well as GLB.
+            // Never fabricate a GLB variant from an asset which has none.
+            val selected=listOf("glb","gltf","blend","fbx","usd","obj","zip").firstOrNull{it in declared}?:continue
             val title=entry.optString("title").trim().take(160)
             val id=entry.optString("id")
             val keywords=tags(entry)
@@ -95,12 +97,12 @@ internal object OpenWebModelSearch {
                 !SearchExactness.matches(term,title+" "+keywords.joinToString(" ")))continue
             val page=entry.optString("url").takeIf{SearchRanking.validUrl(it)}
             val encoded=URLEncoder.encode(id,"UTF-8")
-            val url="https://3d.shep.bot/v1/assets/"+encoded+"/download?format=glb"
+            val url="https://3d.shep.bot/v1/assets/"+encoded+"/download?format="+selected
             val photo=entry.optString("thumbnailUrl").takeIf{
                 SearchRanking.validUrl(it)}
             val provider=entry.optString("provider").take(45).ifBlank{"federated"}
             out.putIfAbsent(SearchRanking.discoveryKey(url),
-                Candidate(title,url,"GLB","3d.shep.bot / "+provider,
+                Candidate(title,url,selected.uppercase(Locale.ROOT),"3d.shep.bot / "+provider,
                     photo,page,keywords))
             if(out.size>=90)break
         }
@@ -157,37 +159,129 @@ internal object OpenWebModelSearch {
         }
         return response.body()
     }
-    private fun federated(term:String):List<Candidate> =
-        parseFederatedModels(publicJson(
-            "https://3d.shep.bot/v1/search?q="+
-                URLEncoder.encode(term,"UTF-8")+
-                "&type=model&free=true&downloadable=true&limit=90",2_500_000),
-            term)
+    /** The documented provider offset is per-source. Retain the observed
+     * candidate page so non-GLB, filtered, or duplicate results do not
+     * prevent the rest of the internet index being reached. */
+    private fun federated(term:String,page:Int):IndexPage{
+        val body=publicJson("https://3d.shep.bot/v1/search?q="+URLEncoder.encode(term,"UTF-8")+
+            "&type=model&free=true&downloadable=true&limit=90&offset="+(page.toLong()*90L),3_500_000)
+        val root=JSONObject(body)
+        val results=root.optJSONArray("results")?:error("Model index response omitted results")
+        val observed=(0 until results.length()).mapNotNull{results.optJSONObject(it)?.optString("id")?.takeIf{it.isNotBlank()}}
+        val providers=root.optJSONArray("providers")
+        val failures=if(providers==null)emptyList()else (0 until providers.length()).mapNotNull{i->
+            val row=providers.optJSONObject(i)?:return@mapNotNull null
+            val status=row.optString("status")
+            if(status in setOf("error","timeout","link"))row.optString("name",row.optString("provider"))+": "+status else null
+        }
+        return IndexPage(parseFederatedModels(body,term),observed,observed.isNotEmpty(),failures)
+    }
 
-    // Published catalog is a multi-megabyte immutable JSON snapshot;
-    // cache it rather than redownloading ~2,500 records on every query.
-    @Volatile private var cachedCatalog:Pair<Long,String>?=null
+    // Stream the static publisher catalogue. Its documented collection has
+    // grown substantially; a fixed JSON body-size cap silently discarded
+    // the end of the document and forced a fresh parse for every query.
+    private val cacheLock=Any()
+    @Volatile private var cachedCatalog:Pair<Long,List<Candidate>>?=null
+    private fun streamGrab3d():List<Candidate>{
+        val connection=URI("https://grab3d.com/api/v1/models.json").toURL().openConnection() as java.net.HttpURLConnection
+        connection.instanceFollowRedirects=false
+        connection.connectTimeout=12_000;connection.readTimeout=20_000
+        connection.setRequestProperty("User-Agent","Asterion Nexus")
+        connection.setRequestProperty("Accept","application/json")
+        connection.setRequestProperty("Accept-Encoding","gzip")
+        try{
+            check(connection.responseCode in 200..299){"Public model catalogue HTTP "+connection.responseCode}
+            val stream=connection.inputStream.let{if(connection.contentEncoding.equals("gzip",true))java.util.zip.GZIPInputStream(it) else it}
+            return android.util.JsonReader(stream.reader(Charsets.UTF_8)).use{r->
+                var models=false
+                val out=linkedMapOf<String,Candidate>()
+                r.beginObject()
+                while(r.hasNext()){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Model search stopped")
+                    if(r.nextName()!="models"){r.skipValue();continue}
+                    check(!models);models=true;r.beginArray()
+                    while(r.hasNext()){
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException("Model search stopped")
+                        val item=grab3dEntry(r)?:continue
+                        out.putIfAbsent(SearchRanking.discoveryKey(item.url),item)
+                    }
+                    r.endArray()
+                }
+                r.endObject()
+                check(models&&r.peek()==android.util.JsonToken.END_DOCUMENT){"Incomplete public model catalogue"}
+                out.values.toList()
+            }
+        }finally{connection.disconnect()}
+    }
+
+    private fun grab3dEntry(r:android.util.JsonReader):Candidate?{
+        var slug="";var name="";var poster="";val terms=ArrayList<String>()
+        val files=linkedMapOf<String,String>()
+        fun nullableString():String=if(r.peek()==android.util.JsonToken.NULL){r.nextNull();""}else if(r.peek()==android.util.JsonToken.STRING)r.nextString()else{r.skipValue();""}
+        r.beginObject()
+        while(r.hasNext()){
+            when(r.nextName()){
+                "slug"->slug=nullableString()
+                "name"->if(r.peek()==android.util.JsonToken.BEGIN_OBJECT){
+                    r.beginObject();while(r.hasNext()){if(r.nextName()=="en")name=nullableString()else r.skipValue()};r.endObject()
+                }else r.skipValue()
+                "tags"->if(r.peek()==android.util.JsonToken.BEGIN_ARRAY){
+                    r.beginArray();while(r.hasNext()){val tag=nullableString();if(tag.isNotBlank()&&terms.size<200)terms+=tag};r.endArray()
+                }else r.skipValue()
+                "media"->if(r.peek()==android.util.JsonToken.BEGIN_OBJECT){
+                    r.beginObject();while(r.hasNext()){if(r.nextName()=="thumbnail")poster=nullableString()else r.skipValue()};r.endObject()
+                }else r.skipValue()
+                "files"->if(r.peek()==android.util.JsonToken.BEGIN_ARRAY){
+                    r.beginArray()
+                    while(r.hasNext()){
+                        if(r.peek()!=android.util.JsonToken.BEGIN_OBJECT){r.skipValue();continue}
+                        var variant="";var format="";var url=""
+                        r.beginObject();while(r.hasNext()){
+                            when(r.nextName()){
+                                "variant"->variant=nullableString()
+                                "format"->format=nullableString().lowercase(Locale.ROOT)
+                                "url"->url=nullableString()
+                                else->r.skipValue()
+                            }
+                        };r.endObject()
+                        if(variant.equals("full",true)&&format in setOf("glb","fbx","blend","usdz","obj-zip")){
+                            val ext=if(format=="obj-zip")"zip" else format
+                            val valid=runCatching{val address=URI(url)
+                                address.scheme=="https"&&address.host.orEmpty().lowercase(Locale.ROOT) in setOf("grab3d.com","www.grab3d.com")&&
+                                    address.userInfo==null&&address.rawFragment==null&&address.path.orEmpty().endsWith("."+ext,true)
+                            }.getOrDefault(false)
+                            if(valid)files.putIfAbsent(ext,url)
+                        }
+                    };r.endArray()
+                }else r.skipValue()
+                else->r.skipValue()
+            }
+        }
+        r.endObject()
+        val format=listOf("glb","fbx","blend","usdz","zip").firstOrNull{it in files}?:return null
+        if(!slug.matches(Regex("[A-Za-z0-9_-]{2,180}"))||name.isBlank())return null
+        return Candidate(name.trim().take(160),files.getValue(format),format.uppercase(Locale.ROOT),"grab3d.com",
+            poster.takeIf(SearchRanking::validUrl),"https://grab3d.com/models/"+slug,terms.distinct())
+    }
     private fun grab3d(term:String,page:Int):IndexPage{
         val now=System.currentTimeMillis()
         val existing=cachedCatalog
-        val json=if(existing!=null && now-existing.first<12L*3600_000L)
-            existing.second else synchronized(this){
-                val recent=cachedCatalog
-                if(recent!=null && now-recent.first<12L*3600_000L)
-                    recent.second
-                else publicJson("https://grab3d.com/api/v1/models.json",12_000_000)
-                    .also{cachedCatalog=System.currentTimeMillis() to it}
-            }
-        val rows=parseGrab3DModels(json,term)
+        val catalogue=if(existing!=null&&now-existing.first<12L*3600_000L)existing.second else synchronized(cacheLock){
+            val current=cachedCatalog
+            if(current!=null&&now-current.first<12L*3600_000L)current.second else streamGrab3d().also{cachedCatalog=System.currentTimeMillis() to it}
+        }
+        val rows=catalogue.filter{matches(term,it)}
         val offset=(page.toLong()*90L).coerceAtMost(rows.size.toLong()).toInt()
         val slice=rows.drop(offset).take(90)
         return IndexPage(slice,slice.map{it.url},offset+slice.size<rows.size)
     }
 
     private fun searchOne(term:String,engine:String,mode:Int,page:Int):IndexPage {
-        val phrase=if(mode==0)
-            term.trim()+" 3d model (filetype:glb OR filetype:fbx OR filetype:obj OR filetype:blend)"
-        else term.trim()+" free 3d model download original glb fbx obj"
+        val phrase=when(mode){
+            0->term.trim()+" 3d model (filetype:glb OR filetype:fbx OR filetype:obj OR filetype:blend)"
+            1->term.trim()+" free 3d model download original glb fbx obj"
+            else->term.trim()+" 3d character model (filetype:pmx OR filetype:vrm OR filetype:gltf OR filetype:usdz)"
+        }
         val q=URLEncoder.encode(phrase,"UTF-8")
         require(engine=="Bing"){"Unsupported search index"}
         val target="https://www.bing.com/search?q="+q+"&count=50&first="+(page.toLong()*50L+1L)
@@ -287,12 +381,9 @@ internal object OpenWebModelSearch {
         val routePages=ArrayList<SearchRoutePage>()
         var successful=0
         val tasks=LinkedHashMap<String,()->IndexPage>()
-        if(page==0)tasks["Federated 3D"]={
-            val rows=federated(term)
-            IndexPage(rows,rows.map{it.url},false)
-        }
+        tasks["Federated 3D"]={federated(term,page)}
         tasks["Grab3D CC0 originals"]={grab3d(term,page)}
-        for(mode in 0..1)tasks["Bing models-"+mode]={searchOne(term,"Bing",mode,page)}
+        for(mode in 0..2)tasks["Bing models-"+mode]={searchOne(term,"Bing",mode,page)}
         val pool=Executors.newFixedThreadPool(tasks.size)
         val completion=java.util.concurrent.ExecutorCompletionService<Pair<String,Result<IndexPage>>>(pool)
         val pending=tasks.keys.toMutableSet()
@@ -300,7 +391,10 @@ internal object OpenWebModelSearch {
             for((label,task) in tasks)completion.submit(java.util.concurrent.Callable{
                 label to runCatching{task()}
             })
-            val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(22)
+            // One model route can perform an HTML request, RSS fallback and
+            // original-detail inspection. Do not cut it off before its own
+            // complete deadline; other actual results are delivered immediately.
+            val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(35)
             while(pending.isNotEmpty()){
                 val remaining=deadline-System.nanoTime()
                 if(remaining<=0L)break
