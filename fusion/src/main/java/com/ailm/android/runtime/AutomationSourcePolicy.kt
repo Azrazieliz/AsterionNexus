@@ -11,6 +11,11 @@ class ArtworkOriginalCooldownException(val retryAtMs: Long, cause: Throwable) :
     init { require(retryAtMs > 0L) }
 }
 
+/** A verified cloud adapter exhausted its immediate recovery without
+ * obtaining any source evidence. The automatic cursor must keep this row. */
+class ArtworkOriginalConnectionException(cause: Throwable) :
+    java.io.IOException("Artwork provider connection interrupted", cause)
+
 /** An unreachable TeraBox host is not evidence about an individual image.
  * Only actual transport failures enter the alternate keyset. Integrity errors,
  * missing documents, owner revocation and failures in other providers keep
@@ -66,12 +71,15 @@ internal object AutomationSourcePolicy {
         if (!isCloud(uri) || Thread.currentThread().isInterrupted) return null
         var cause: Throwable? = error
         var transport: TransportProblem? = null
+        var provenAdapterOutage = false
+        fun result() = transport ?: if (provenAdapterOutage) TransportProblem(CONNECTION) else null
         repeat(8) {
-            val current = cause ?: return transport
+            val current = cause ?: return result()
             when (current) {
                 is ArtworkOriginalCooldownException -> if (current.retryAtMs > (transport?.retryAtMs ?: 0L))
                     transport = TransportProblem(COOLDOWN, current.retryAtMs)
                 is java.net.UnknownHostException -> if (transport == null) transport = TransportProblem(DNS)
+                is ArtworkOriginalConnectionException -> provenAdapterOutage = true
                 // SocketTimeoutException extends InterruptedIOException, but
                 // is a connection timeout rather than an owner/OS stop.
                 is java.net.SocketTimeoutException, is java.net.ConnectException,
@@ -94,7 +102,7 @@ internal object AutomationSourcePolicy {
             cause = current.cause
         }
         // A deeper or cyclic chain could conceal a source refusal.
-        return transport.takeIf { cause == null }
+        return if (cause == null) result() else null
     }
 
     fun unavailable(code: String): Boolean = code == DNS || code == CONNECTION || code == COOLDOWN

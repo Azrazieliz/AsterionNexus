@@ -33,13 +33,28 @@ object NexusCloudIdentity{
         client.requireScope(remote.account)
         return result
     }
-    /** Only the provider's typed, locally enforced cooldown becomes a
-     * Core-wide hold; ordinary IO, permission and integrity errors do not. */
+    /** A provider cooldown or confirmed connection fault leaves Core's
+     * current artwork pending. A failed integrity or identity check still
+     * follows the ordinary per-original path. */
     private inline fun <T> analysisRead(block: () -> T): T = try {
         block()
     } catch (throttle: com.openlocal.office.core.FgProviderRateGate.RateLimitedException) {
         throw com.ailm.android.runtime.ArtworkOriginalCooldownException(throttle.retryAtMs, throttle)
+    } catch (failure:IOException) {
+        if (!Thread.currentThread().isInterrupted &&
+            failure !is com.ailm.android.runtime.ArtworkOriginalIntegrityException &&
+            com.openlocal.office.core.FgCloudTransportFault.interrupted(failure))
+            throw com.ailm.android.runtime.ArtworkOriginalConnectionException(failure)
+        throw failure
     }
+
+    private fun analysisStream(input:java.io.InputStream):java.io.InputStream =
+        object : java.io.FilterInputStream(input) {
+            override fun read():Int = analysisRead { super.read() }
+            override fun read(bytes:ByteArray):Int = read(bytes,0,bytes.size)
+            override fun read(bytes:ByteArray,offset:Int,length:Int):Int =
+                analysisRead { super.read(bytes,offset,length) }
+        }
 
     internal fun openForAnalysis(context:Context,imageId:Int,uri:Uri):java.io.InputStream{
         // Resolve legacy SAF documents with the same pinned primary scope as
@@ -76,12 +91,15 @@ object NexusCloudIdentity{
         // this stream or misreport an integrity error as a network outage.
         val whole=bound.hasChecksum &&
             revision.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
-        return analysisRead {
+        val stream = analysisRead {
             NexusVerifiedImageSource(context,client,bound).open(whole,analysis=true){
                 current()
                 checkBinding()
             }
         }
+        // Opening can succeed and the final exact metadata read can still
+        // hit a cooldown. Carry the same typed result across the lazy stream.
+        return analysisStream(stream)
     }
 
     fun known(context:Context,uri:Uri):String?=
