@@ -124,6 +124,16 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             setProgressAsync(transferProgress(received,expected,receiving,unit))
             DownloadStateSignals.changed(app)
         }
+        // Scope automatic recovery to the actual exact acquisition, not
+        // foreground admission, later publication or receipt failures.
+        fun <T> receiveExact(acquire:()->T):T=try{acquire()}
+        catch(problem:Exception){
+            if(!cancelled() && !Thread.currentThread().isInterrupted &&
+                NexusDownloadRecovery.requirement(problem)==null &&
+                DirectTransferInterruption.canResume(problem,runAttemptCount))
+                throw DirectTransferInterruption.Resume(problem)
+            throw problem
+        }
         return try{
             selected?.creator?.let{entry->
                 val accepted=CrossSourceDedup(app).use{it.acceptWorker(selected.address,root)}
@@ -155,11 +165,13 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 var last=0L
                 var previous=-1L
                 val indexedJob=id.takeIf{TAG in tags}
-                val saved=SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled,transport::watch){received,expected,unit->
-                    val now=android.os.SystemClock.elapsedRealtime()
-                    if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
-                        progress(received,expected,received>0&&received!=expected,unit)
-                        last=now;previous=received
+                val saved=receiveExact {
+                    SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled,transport::watch){received,expected,unit->
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
+                            progress(received,expected,received>0&&received!=expected,unit)
+                            last=now;previous=received
+                        }
                     }
                 }
                 if(selected.creator!=null)check(CrossSourceDedup(app).use{it.completeWorker(selected.address,root)})
@@ -201,7 +213,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
                 registry.job(origin,"INDEXED",existing.length,null)
                 existing
-            } else {
+            } else receiveExact {
                 NexusDirectAcquisition.acquireRegistered(app,address,null,origin,::cancelled,{},false,
                     onBytesComplete={
                         progress(previous,total,false)
@@ -242,6 +254,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             else Result.failure(workDataOf("problem" to "Transfer interrupted; retry the selected original.","retrySealedAddress" to sealed))
         }catch(e:InterruptedException){
             Thread.currentThread().interrupt()
+            Result.retry()
+        }catch(_:DirectTransferInterruption.Resume){
+            // WorkManager retains this UUID, sealed request, byte journals
+            // and selected members while applying its normal network backoff.
             Result.retry()
         }catch(e:Exception){
             // Reuse the app's keystore-sealed locator for explicit retry only.
