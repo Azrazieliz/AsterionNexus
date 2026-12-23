@@ -11,8 +11,7 @@ internal object VideoDownloadRemedy {
     fun missingDestination(reason:String?)=reason==MISSING_DESTINATION||reason==OLD_DESTINATION||retainedDestination(reason)
 
     enum class RouteFailure(val guidance:String){
-        VPN("Connect the authorized VPN used by Nexus, then retry this video."),
-        VPN_ONLY("This downloader can use Android’s connection or VPN, not a site proxy."),
+        PROXY_UNSUPPORTED("This downloader uses Android’s connection. Clear the saved site proxy to retry it."),
         SETTINGS("Check the authorized network route for this source before retrying.")
     }
 
@@ -23,10 +22,10 @@ internal object VideoDownloadRemedy {
             detail=="Downloads require an authorized Android VPN here. Connect it and make sure it includes Nexus, then try again."||
                 detail=="Active Android VPN required for this site; connect a remote VPN exit"||
                 detail.startsWith("Acquisition requires an active authorized Android VPN or a supported configured ")||
-                detail=="Acquisition requires an active authorized Android VPN"->RouteFailure.VPN
-            detail==com.asterion.nexus.NexusDownloadRequirement.VPN_ONLY_TRANSPORT.guidance||
+                detail=="Acquisition requires an active authorized Android VPN"->RouteFailure.SETTINGS
+            detail==com.asterion.nexus.NexusDownloadRequirement.SITE_PROXY_UNSUPPORTED.guidance||
                 detail=="This download can’t use the saved site proxy. Select Android VPN in Network route, connect it, then try again."->
-                RouteFailure.VPN_ONLY
+                RouteFailure.PROXY_UNSUPPORTED
             detail==com.asterion.nexus.NexusDownloadRequirement.ROUTE.guidance||
                 detail=="Acquisition route unavailable. Check Network route for Android VPN or a supported proxy."||
                 detail=="Acquisition route unavailable because it changed. Check Network route and retry the same download."||

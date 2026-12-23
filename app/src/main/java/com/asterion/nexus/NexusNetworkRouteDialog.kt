@@ -2,7 +2,6 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -20,14 +19,14 @@ internal object NexusNetworkRouteDialog{
             orientation=LinearLayout.VERTICAL;setPadding(padding,0,padding,padding)
         }
         body.addView(TextView(activity).apply{
-            text="Android connection uses the phone's normal network. Choose Android VPN if this source must use your VPN, or a site proxy for a compatible downloader. Access still depends on the source and your account."
+            text="Downloads use Android’s connection, with or without a VPN. No network setup is required. A site proxy is optional for compatible sources."
         })
         val site=EditText(activity).apply{
             hint="Source URL or domain";isSingleLine=true
             setText(NetworkRoute.siteKey(sourceSite.orEmpty()))
         }
         val mode=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,
-            listOf("Android connection (default)","Require Android VPN","HTTP proxy","SOCKS5 proxy"))}
+            listOf("Android connection (default)","HTTP proxy","SOCKS5 proxy"))}
         val host=EditText(activity).apply{hint="Proxy host";isSingleLine=true}
         val port=EditText(activity).apply{hint="Proxy port";inputType=android.text.InputType.TYPE_CLASS_NUMBER}
         val status=TextView(activity).apply {
@@ -37,7 +36,7 @@ internal object NexusNetworkRouteDialog{
         // a different publisher, mode or proxy after an edit, even A → B → A.
         var revision=0L
         fun invalidateStatus(){revision++;status.text=""}
-        val modes=listOf("direct","vpn","http","socks5")
+        val modes=listOf("direct","http","socks5")
         fun draft()=NetworkRoute.validatedRoute(modes[mode.selectedItemPosition],
             host.text.toString().trim(),port.text.toString().toIntOrNull()?:0)
         var displayedMode=mode.selectedItemPosition
@@ -71,9 +70,8 @@ internal object NexusNetworkRouteDialog{
         })
         listOf(site,mode,host,port,status).forEach{body.addView(it,LinearLayout.LayoutParams(-1,-2))}
         val load=android.widget.Button(activity).apply{text="Load source route"}
-        val androidVpn=android.widget.Button(activity).apply{text="Android VPN settings"}
         val checkExit=android.widget.Button(activity).apply{text="Check saved acquisition exit"}
-        body.addView(load);body.addView(androidVpn);body.addView(checkExit)
+        body.addView(load);body.addView(checkExit)
         load.setOnClickListener{
             invalidateStatus()
             runCatching{
@@ -84,11 +82,6 @@ internal object NexusNetworkRouteDialog{
                 host.setText(r?.host.orEmpty());port.setText(r?.port?.takeIf{it>0}?.toString().orEmpty())
                 status.text="Stored route loaded"
             }.onFailure{status.text=it.message?:"Stored route unavailable"}
-        }
-        androidVpn.setOnClickListener{
-            invalidateStatus()
-            runCatching{activity.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))}
-                .onFailure{status.text="Open Android Settings > Connections > VPN"}
         }
         val dialog=AlertDialog.Builder(activity).setTitle("Source network route")
             .setView(android.widget.ScrollView(activity).apply{addView(body)})
@@ -109,7 +102,7 @@ internal object NexusNetworkRouteDialog{
             kotlin.concurrent.thread(name="nexus-acquisition-exit-check"){
                 val result=runCatching{
                     val app=activity.applicationContext
-                    val message=NetworkRoute.verifyVpnExit(app,address,requested)
+                    val message=NetworkRoute.verifyRouteExit(app,address,requested)
                     "$address · $message"
                 }
                 activity.runOnUiThread{

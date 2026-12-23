@@ -38,14 +38,14 @@ object TorrentTransfers {
     @Volatile private var engine:SessionManager?=null
     private var connectivity:android.net.ConnectivityManager?=null
     private var priorNetwork:android.net.Network?=null
-    private var vpnNetwork:android.net.Network?=null
+    private var sessionNetwork:android.net.Network?=null
     private var shutdownUncertain=false
 
     /** Peer discovery and peer sockets share one Android network, including
      * magnet metadata. Never bind the Activity/main process; the native
      * engine is owned exclusively by the dedicated :torrent process.
-     * Android always-on VPN lockdown remains necessary for protection
-     * against native sockets that explicitly choose another interface. */
+     * Always use the app's Android network, including a VPN when Android
+     * routes the app through one. Keep that network pinned until shutdown. */
     @Synchronized internal fun session(context:Context):SessionManager {
         check(android.app.Application.getProcessName()==context.packageName+":torrent"){
             "Native torrent networking must run in its dedicated process"
@@ -54,12 +54,12 @@ object TorrentTransfers {
         engine?.let{checkRoute(context);return it}
         val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
             ?:error("Android network service unavailable")
-        val vpn=com.asterion.videoflow.NetworkRoute.activeVpnNetwork(context)
+        val network=com.asterion.videoflow.NetworkRoute.androidNetwork(context)
         val prior=cm.boundNetworkForProcess
-        check(cm.bindProcessToNetwork(vpn)){"Unable to bind torrent engine to authorized VPN"}
+        check(cm.bindProcessToNetwork(network)){"Unable to bind torrent engine to Android’s connection"}
         connectivity=cm
         priorNetwork=prior
-        vpnNetwork=vpn
+        sessionNetwork=network
         try{
             checkRoute(context)
             val fresh=SessionManager()
@@ -73,10 +73,10 @@ object TorrentTransfers {
     }
 
     @Synchronized internal fun checkRoute(context:Context) {
-        val pinned=vpnNetwork?:error("Native torrent route has not been admitted")
-        check(com.asterion.videoflow.NetworkRoute.activeVpnNetwork(context)==pinned &&
+        val pinned=sessionNetwork?:error("Native torrent route has not been admitted")
+        check(com.asterion.videoflow.NetworkRoute.androidNetwork(context)==pinned &&
             connectivity?.boundNetworkForProcess==pinned){
-            "Acquisition VPN changed; pause and resume retained torrent pieces"
+            "Android network changed; pause and resume retained torrent pieces"
         }
     }
     /** libtorrent owns native threads, sockets and piece buffers. Android
@@ -94,12 +94,12 @@ object TorrentTransfers {
             throw failure
         }
         val cm=connectivity
-        if(cm!=null && cm.boundNetworkForProcess==vpnNetwork){
+        if(cm!=null && cm.boundNetworkForProcess==sessionNetwork){
             check(cm.bindProcessToNetwork(priorNetwork)){"Unable to release torrent network binding"}
         }
         connectivity=null
         priorNetwork=null
-        vpnNetwork=null
+        sessionNetwork=null
     }
     private fun statusDir(context:Context)=
         File(context.filesDir,"torrent-jobs").apply{mkdirs()}

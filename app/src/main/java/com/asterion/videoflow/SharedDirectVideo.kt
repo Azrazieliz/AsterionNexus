@@ -43,7 +43,7 @@ internal object SharedDirectVideo {
             !plainVideo(app,address,title))return null
         val power=NexusDownloadRecovery.power(app)
         val configured=NetworkRoute.configured(app,address)?:return null
-        if(configured.mode !in setOf("direct","vpn"))return null
+        if(configured.mode!="direct")return null
         val scope=NexusCloudPublication.directDestination(app)?:return null
         val selection=NexusCloudPublication.videoDestination(app)?:return null
         val path=selection.second?:return null // a default/title guess is not folder ownership
@@ -102,7 +102,7 @@ internal object SharedDirectVideo {
         if(!NduSettings.cloudOnly(app)||!NduSettings.enabled(app)||!NduSettings.stillAuthorized(app,account)||
             !SiteSession.mayUseAnonymousDirect(app,plan.url))
             throw NexusDownloadBlocked(NexusDownloadRequirement.ACCOUNT)
-        val (key,route)=NetworkRoute.bindSharedPublic(app,plan.url)
+        val (key,route)=NetworkRoute.bindSharedPublic(app,plan.url,plan.egress)
         if(key!=plan.egress)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
         if(verifyFolder){
             val current=try{

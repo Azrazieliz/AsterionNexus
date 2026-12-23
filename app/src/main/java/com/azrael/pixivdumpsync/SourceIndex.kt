@@ -3026,7 +3026,7 @@ object SourceIndex {
     private fun detailProblem(problem:Throwable):String=when{
         problem is com.azrael.galleryflow.HttpStatusException->
             "Provider detail unavailable (HTTP "+problem.code+"). Check access and retry."
-        problem.message.orEmpty().contains("VPN",true)->"Reconnect the configured VPN before checking this post."
+        com.asterion.nexus.NexusDownloadRecovery.requirement(problem)?.needsNetwork==true->"Check Android’s connection and the saved site route, then retry."
         problem.message.orEmpty().contains("No accessible original")->"No accessible original. Check provider access or adapter support."
         else->"Could not verify the original post. Check provider access and retry."
     }

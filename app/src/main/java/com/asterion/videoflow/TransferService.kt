@@ -478,7 +478,7 @@ object VideoEngine {
             VideoPayloadBytes.count(parent))
         val attemptStartWall=System.currentTimeMillis()
         fun checkSourceConnectionBudget(){
-            // Reject a lost required VPN instead of continuing on a newly
+            // Reject a changed Android network instead of continuing on a newly
             // selected default network. Lockdown remains the OS protection
             // for subprocess sockets during the transition itself.
             publisherRoute.checkCurrent()

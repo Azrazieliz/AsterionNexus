@@ -331,7 +331,6 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 http==429->"The provider is rate limiting downloads. Retry later."
                 http==404||http==410->"The selected original is unavailable. Check its URL."
                 http!=null&&http in 500..599->"The provider is unavailable. Retry later."
-                message.contains("VPN",true)->"Choose an authorized Android VPN for this item, then retry."
                 causes.any{it is java.net.SocketTimeoutException||it is java.net.ConnectException||
                     it is java.net.UnknownHostException||it is java.net.NoRouteToHostException}->
                     "The provider could not be reached. Check the connection and retry."

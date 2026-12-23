@@ -59,10 +59,8 @@ internal object JavGuruPythonSelectedPlayer {
         // that configuration is essential: never fall back to direct and
         // silently reveal an owner's selected-video route.
         if(route?.mode=="socks5")
-            throw IOException("Selected JAV Guru Python source requires an "+
-                "HTTP or VPN route; SOCKS5-only route cannot be honored")
-        if(route?.mode=="vpn")
-            NetworkRoute.requireVpn(context,selected)
+            throw IOException("This selected extractor can use Android’s connection or an HTTP proxy, "+
+                "but it cannot use the saved SOCKS5 proxy")
         val python=Python.getInstance()
         val urllib=python.getModule("urllib.request")
         val request=urllib.callAttr("Request",playerRelay)
@@ -78,7 +76,7 @@ internal object JavGuruPythonSelectedPlayer {
                 PyObject.fromJava(configured)
         }
         // An explicit ProxyHandler also prevents urllib from consulting an
-        // unrelated process environment proxy when mode is direct/VPN.
+        // unrelated process environment proxy when using Android’s connection.
         val opener=urllib.callAttr("build_opener",
             urllib.callAttr("ProxyHandler",settings))
         // urllib OpenerDirector.open(fullurl, data=None, timeout=...):

@@ -60,8 +60,6 @@ object ChapterScraper {
             }
             if(selected!=NetworkRoute.configured(context,routeOwner))
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
-            if(selected?.mode=="vpn"&&!NetworkRoute.isVpnActive(context))
-                throw NexusDownloadBlocked(NexusDownloadRequirement.VPN)
         }
         checkRoute()
         val proxy=NetworkRoute.javaProxy(context,routeOwner)

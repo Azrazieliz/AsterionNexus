@@ -7,8 +7,7 @@ import com.azrael.pixivdumpsync.AppPower
  * exception text, URLs, credentials or provider replies into job history. */
 internal enum class NexusDownloadRequirement(val guidance:String,val needsNetwork:Boolean=false){
     POWER("Acquisition is paused. Resume it before submitting this download."),
-    VPN("Downloads require an authorized Android VPN here. Connect it and make sure it includes Nexus, then try again.",true),
-    VPN_ONLY_TRANSPORT("This download can’t use the saved site proxy. Choose Android connection or Android VPN explicitly, then retry.",true),
+    SITE_PROXY_UNSUPPORTED("This download can’t use the saved site proxy. Choose Android connection in Network route, then retry.",true),
     ROUTE("Acquisition route unavailable. Check Android’s connection and the saved Network route.",true),
     ROUTE_CHANGED("Acquisition route unavailable because it changed. Check Network route and retry the same download.",true),
     ACCOUNT("Check Downloads → Options → TeraBox account. Browsing alone doesn’t select a download account."),
@@ -35,7 +34,7 @@ internal object NexusDownloadRecovery {
         // Match their complete known messages, not the word VPN in an
         // arbitrary provider diagnostic.
         if(reasons.any{it.message=="Active Android VPN required for this site; connect a remote VPN exit"})
-            return NexusDownloadRequirement.VPN
+            return NexusDownloadRequirement.ROUTE
         return null
     }
 }

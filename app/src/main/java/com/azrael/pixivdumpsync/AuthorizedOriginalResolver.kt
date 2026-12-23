@@ -31,7 +31,6 @@ internal class OriginalResolutionRoute(private val context:Context?,private val 
                 "Reconnect the selected publisher before retrieving its original")
         if(NetworkRoute.configured(context,publisher)!=saved)
             throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.ROUTE_CHANGED)
-        if(saved?.mode=="vpn")NetworkRoute.requireVpn(context,publisher)
     }
     fun cookie(address:String)=if(context==null)SiteSession.cookie(address) else SiteSession.cookie(context,address)
 }

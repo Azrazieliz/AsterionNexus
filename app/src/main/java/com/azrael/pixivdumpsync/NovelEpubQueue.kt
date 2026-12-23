@@ -333,7 +333,7 @@ class NovelEpubQueue(context:Context):
     }
 
     internal companion object {
-        const val ROUTE_GUIDANCE="Connect an authorized Android VPN or save a proxy in Network route, then retry. Saved chapters stay on this phone."
+        const val ROUTE_GUIDANCE="Check Android’s connection and retry. Saved chapters stay on this phone."
     }
     fun failure(item:NovelEpubTask,error:String,notBeforeEpochMs:Long=0L){
         val n=(item.attempts+1).coerceAtMost(30)

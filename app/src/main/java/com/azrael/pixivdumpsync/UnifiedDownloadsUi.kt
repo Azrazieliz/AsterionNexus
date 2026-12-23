@@ -255,7 +255,7 @@ object UnifiedDownloadsUi {
                 com.asterion.videoflow.NetworkRoute.siteKey(item.url).takeIf{it.isNotBlank()} else null
             val routeReady=routeSite!=null&&runCatching{
                 val route=com.asterion.videoflow.NetworkRoute.acquisitionRoute(a,item.url)
-                if(routeFailure==VideoDownloadRemedy.RouteFailure.VPN_ONLY)
+                if(routeFailure==VideoDownloadRemedy.RouteFailure.PROXY_UNSUPPORTED)
                     com.asterion.videoflow.NetworkRoute.requireSystemTransport(route)
                 Unit
             }.isSuccess

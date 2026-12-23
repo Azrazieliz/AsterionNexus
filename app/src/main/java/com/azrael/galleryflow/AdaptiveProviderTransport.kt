@@ -287,7 +287,6 @@ internal class AdaptiveProviderTransport(
         val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
         if (!AdaptiveProviderUrl.sameProvider(provider, selected.toString()))
             throw AdapterException("Selection is outside the registered provider")
-        NetworkRoute.requireVpn(context, provider)
         var current = initial
         val visited=hashSetOf<String>()
         val binding=NetworkRoute.bindSystemAcquisition(context,provider,initial.toString())

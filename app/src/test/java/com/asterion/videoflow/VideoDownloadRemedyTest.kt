@@ -18,9 +18,9 @@ class VideoDownloadRemedyTest {
     }
 
     @Test fun recognizesRouteAdmissionWithoutTurningProviderAuthIntoRouteAdvice(){
-        assertEquals(VideoDownloadRemedy.RouteFailure.VPN,VideoDownloadRemedy.routeFailure(
+        assertEquals(VideoDownloadRemedy.RouteFailure.SETTINGS,VideoDownloadRemedy.routeFailure(
             "source.test: Video transfer: Acquisition requires an active authorized Android VPN or a supported configured proxy."))
-        assertEquals(VideoDownloadRemedy.RouteFailure.VPN_ONLY,VideoDownloadRemedy.routeFailure(
+        assertEquals(VideoDownloadRemedy.RouteFailure.PROXY_UNSUPPORTED,VideoDownloadRemedy.routeFailure(
             "source.test: Video transfer: This download can’t use the saved site proxy. Select Android VPN in Network route, connect it, then try again."))
         assertEquals(VideoDownloadRemedy.RouteFailure.SETTINGS,VideoDownloadRemedy.routeFailure(
             "source.test: Video transfer: Stored network route is invalid; repair the site route"))

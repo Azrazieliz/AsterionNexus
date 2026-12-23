@@ -16,8 +16,8 @@ internal object NexusDownloadStaging {
     fun request(context: Context, url: String, name: String, referer: String?,
                 cookie: String?, userAgent: String, destination:java.io.File): DownloadManager.Request {
         // DownloadManager uses Android's own route, as in Asterion Download.
-        // Never submit a site-proxy request to this process. An explicit VPN
-        // still needs to be active; Android lockdown protects later reconnects.
+        // Never submit a site-proxy request to this process. When Android's
+        // active connection is a VPN, DownloadManager uses the OS routing.
         com.asterion.videoflow.NetworkRoute.acquisitionSystemNetwork(context,referer?.takeIf{SearchRanking.validUrl(it)}?:url,url)
         return DownloadManager.Request(Uri.parse(url)).apply {
             setTitle(name)

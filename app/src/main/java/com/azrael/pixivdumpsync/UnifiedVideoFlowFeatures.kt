@@ -352,12 +352,12 @@ internal object UnifiedVideoFlowFeatures {
 
         val network=ui.card(a,13)
         network.addView(ui.text(a,"Video site network routes",18f,ui.white,true))
-        network.addView(ui.text(a,"New acquisitions use an authorized Android VPN by default. Choose a site before changing its route.",13f,ui.secondary),ui.lp(a,6))
+        network.addView(ui.text(a,"Downloads use Android’s connection with or without a VPN. A per-site proxy is optional.",13f,ui.secondary),ui.lp(a,6))
         val host=edit(a,"Publisher site URL")
         network.addView(host,ui.lp(a,8))
         val mode=Spinner(a).apply{
             adapter=ArrayAdapter(a,android.R.layout.simple_spinner_dropdown_item,
-                listOf("Android VPN for acquisitions","Android VPN for all site requests","HTTP proxy","SOCKS5 proxy"))
+                listOf("Android connection (default)","HTTP proxy","SOCKS5 proxy"))
         }
         network.addView(mode,ui.lp(a,8))
         val proxy=edit(a,"Proxy hostname or address")
@@ -375,37 +375,24 @@ internal object UnifiedVideoFlowFeatures {
                     notice(a,"Check the source address, then load the saved route.")
                     return@pair
                 }
-                mode.setSelection(when(route?.mode){"vpn"->1;"http"->2;"socks5"->3;else->0})
+                mode.setSelection(when(route?.mode){"http"->1;"socks5"->2;else->0})
                 proxy.setText(route?.host.orEmpty())
                 port.setText(route?.port?.takeIf{it>0}?.toString().orEmpty())
             },{
                 runCatching{
                     NetworkRoute.save(a,host.text.toString(),
                         when(mode.selectedItemPosition){
-                            1->"vpn";2->"http";3->"socks5";else->"direct"
+                            1->"http";2->"socks5";else->"direct"
                         },proxy.text.toString().trim(),port.text.toString().toIntOrNull()?:0)
                 }.onSuccess{notice(a,"Site route saved")}
                     .onFailure{notice(a,"Site route invalid: "+it.message)}
-            })
-        pair(a,network,"ANDROID VPN SETTINGS","VERIFY EXIT",
-            {runCatching{a.startActivity(Intent("android.settings.VPN_SETTINGS"))}
-                .onFailure{notice(a,"Open Android VPN Settings")}},
-            {
-                val address=host.text.toString()
-                if(NetworkRoute.siteKey(address).isBlank()){notice(a,"Choose a source first");return@pair}
-                thread(name="asterion-video-vpn-verify"){
-                    val result=runCatching{
-                        NetworkRoute.verifyVpnExit(a.applicationContext,address)
-                    }.getOrElse{it.message?:"VPN unavailable"}
-                    a.runOnUiThread{if(host.isAttachedToWindow&&host.text.toString()==address)notice(a,result)}
-                }
             })
         action(a,network,"TEST SELECTED SITE EXIT IP"){
             val address=host.text.toString()
             if(NetworkRoute.siteKey(address).isBlank()){notice(a,"Choose a source first");return@action}
             thread(name="asterion-video-route-check"){
                 val result=runCatching{
-                    NetworkRoute.compareExitIp(a.applicationContext,address)
+                    NetworkRoute.verifyRouteExit(a.applicationContext,address)
                 }.getOrElse{"Exit not verified: "+it.message.orEmpty()}
                 a.runOnUiThread{if(host.isAttachedToWindow&&host.text.toString()==address)notice(a,result)}
             }

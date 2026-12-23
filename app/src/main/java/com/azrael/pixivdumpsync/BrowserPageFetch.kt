@@ -70,7 +70,6 @@ object BrowserPageFetch {
         observedJson: MutableSet<String>?,
         exactAdaptivePage:Boolean=observedJson!=null
     ): String {
-        com.asterion.videoflow.NetworkRoute.requireVpn(context,url)
         val attestedFrame=playerReferer?.let{
             com.asterion.videoflow.SiteSpecificOriginalSources
                 .selectedExtractorFrame(it,url)

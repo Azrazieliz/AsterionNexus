@@ -16,11 +16,11 @@ class NexusDownloadRecoveryTest {
         val source="https://publisher.example/x?token=private"
         fun safe(requirement:NexusDownloadRequirement)=NexusDownloadRecovery.requirement(
             IOException(source,NexusDownloadBlocked(requirement,IllegalStateException(source))))
-        assertTrue(requireNotNull(safe(NexusDownloadRequirement.VPN)).needsNetwork)
-        val unsupported=requireNotNull(safe(NexusDownloadRequirement.VPN_ONLY_TRANSPORT))
+        assertTrue(requireNotNull(safe(NexusDownloadRequirement.ROUTE)).needsNetwork)
+        val unsupported=requireNotNull(safe(NexusDownloadRequirement.SITE_PROXY_UNSUPPORTED))
         assertTrue(unsupported.needsNetwork)
         assertFalse(unsupported.guidance.contains(source))
-        assertFalse(unsupported.guidance==NexusDownloadRequirement.VPN.guidance)
+        assertFalse(unsupported.guidance==NexusDownloadRequirement.ROUTE.guidance)
         assertFalse(requireNotNull(safe(NexusDownloadRequirement.ANDROID)).needsNetwork)
         assertFalse(requireNotNull(safe(NexusDownloadRequirement.ROUTE)).guidance.contains(source))
         assertNull(NexusDownloadRecovery.requirement(IOException("Unrelated provider text includes VPN")))

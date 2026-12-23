@@ -2141,9 +2141,9 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     checkingRetained->"Checking for this saved website…"
                     retainedSite!=null->"Open this website’s saved catalogue in "+(AdaptiveProviderRouting.modules[retainedSite.moduleArea]?:retainedSite.moduleArea)+". Nothing will be indexed or downloaded."
                     website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
-                    route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires TeraBox and an authorized Android VPN."
+                    route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires a TeraBox download destination."
                     route.route==NexusSelectedLink.Route.NATIVE->"Use this provider’s original download route. This does not enable automatic sync."
-                    route.route==NexusSelectedLink.Route.DIRECT_VIDEO->"Download the selected video using an authorized VPN or configured proxy."
+                    route.route==NexusSelectedLink.Route.DIRECT_VIDEO->"Download the selected video using Android’s connection."
                     else->"Paste an HTTPS item, website or supported torrent link."
                 },color=MutedColor,fontSize=13.sp)
                 if(receipt!=null)Text(

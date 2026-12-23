@@ -15,7 +15,7 @@ import java.net.UnknownHostException
 internal enum class PixivAccountIssue(val guidance:String,val needsRoute:Boolean=false){
     DNS("Pixiv’s host or its configured proxy could not be resolved. Check the saved route and Android connection or DNS, then retry.",true),
     NETWORK("Pixiv could not be reached on the saved route. Check the Android connection or configured proxy, then retry.",true),
-    ROUTE("Check the saved Pixiv VPN or proxy route, then retry.",true),
+    ROUTE("Check Android’s network and the saved Pixiv route, then retry.",true),
     ACCOUNT("Verify the original Pixiv sign-in before resuming the import."),
     THROTTLED("Pixiv is rate limiting this request. Resume later."),
     RESPONSE("Pixiv did not confirm this request. The last confirmed progress is unchanged.")
@@ -44,7 +44,7 @@ internal object PixivAccountPolicy{
     fun issue(failure:Throwable):PixivAccountIssue{
         val reasons=generateSequence(failure){it.cause}.take(8).toList()
         reasons.filterIsInstance<PixivAccountRequestException>().firstOrNull()?.let{return it.issue}
-        if(NexusDownloadRecovery.requirement(failure) in setOf(NexusDownloadRequirement.VPN,NexusDownloadRequirement.ROUTE,
+        if(NexusDownloadRecovery.requirement(failure) in setOf(NexusDownloadRequirement.SITE_PROXY_UNSUPPORTED,NexusDownloadRequirement.ROUTE,
                 NexusDownloadRequirement.ROUTE_CHANGED))return PixivAccountIssue.ROUTE
         if(reasons.any{it is UnknownHostException||it is IOException&&it !is HttpStatusException&&
                 it.message.orEmpty().startsWith("Unable to resolve host ")})return PixivAccountIssue.DNS

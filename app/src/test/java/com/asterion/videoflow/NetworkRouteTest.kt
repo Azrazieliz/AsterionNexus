@@ -18,27 +18,26 @@ class NetworkRouteTest {
         assertEquals("example.org",NetworkRoute.siteKey(
             "https://www.example.org/path/private-name?token=redacted#fragment"))
     }
-    @Test fun normalConnectionAndExplicitVpnRemainDifferentSelections(){
+    @Test fun legacyVpnSelectionUsesTheSameAndroidConnection(){
         val ordinary=NetworkRoute.validatedRoute("direct","ignored",12)
         val vpn=NetworkRoute.validatedRoute("vpn","ignored",12)
         assertEquals(NetworkRoute.Route("direct"),ordinary)
-        assertEquals(NetworkRoute.Route("vpn"),vpn)
-        assertNotEquals(ordinary,vpn)
+        assertEquals(ordinary,vpn)
         val publisher="https://publisher.example.org/article"
         val cdn="https://cdn.example.net/image"
         assertEquals(publisher,NetworkRoute.selectedRouteSite(publisher,cdn,"direct"))
-        assertEquals(cdn,NetworkRoute.selectedRouteSite(publisher,cdn,"vpn"))
+        assertEquals(publisher,NetworkRoute.selectedRouteSite(publisher,cdn,"vpn"))
         assertEquals(cdn,NetworkRoute.selectedRouteSite(publisher,cdn,"socks5"))
     }
     @Test fun androidNetworkTransportsNeverSilentlyReplaceSavedProxy(){
         for(mode in listOf("direct","vpn"))
-            NetworkRoute.requireSystemTransport(NetworkRoute.Route(mode))
+            NetworkRoute.requireSystemTransport(NetworkRoute.validatedRoute(mode,"",0))
         for(mode in listOf("http","socks5")){
             val proxy=NetworkRoute.validatedRoute(mode,"proxy.example",8080)
             val blocked=assertThrows(com.asterion.nexus.NexusDownloadBlocked::class.java){
                 NetworkRoute.requireSystemTransport(proxy)
             }
-            assertEquals(com.asterion.nexus.NexusDownloadRequirement.VPN_ONLY_TRANSPORT,blocked.requirement)
+            assertEquals(com.asterion.nexus.NexusDownloadRequirement.SITE_PROXY_UNSUPPORTED,blocked.requirement)
         }
     }
     @Test fun diagnosticNeverTestsAnotherProxyModeHostOrPort(){
@@ -64,7 +63,7 @@ class NetworkRouteTest {
         assertThrows(IllegalArgumentException::class.java){
             NetworkRoute.validatedRoute("unknown","",0)
         }
-        assertEquals(NetworkRoute.Route("vpn"),NetworkRoute.validatedRoute("vpn","ignored",12))
+        assertEquals(NetworkRoute.Route("direct"),NetworkRoute.validatedRoute("vpn","ignored",12))
         assertEquals(NetworkRoute.Route("http","proxy.example",8080),
             NetworkRoute.validatedRoute("http","proxy.example",8080))
     }

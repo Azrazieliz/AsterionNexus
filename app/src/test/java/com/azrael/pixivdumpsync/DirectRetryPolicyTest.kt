@@ -49,7 +49,7 @@ class DirectRetryPolicyTest {
             assertFalse(DirectRetryPolicy.mayAttemptAfterAdmission(issue,false))
             assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(issue,true))
         }
-        assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(NexusDownloadRequirement.VPN,false))
+        assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(NexusDownloadRequirement.ROUTE,false))
         assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(null,false))
     }
 
