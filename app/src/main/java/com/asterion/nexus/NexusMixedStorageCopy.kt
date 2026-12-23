@@ -500,7 +500,12 @@ internal object NexusMixedStorageActions {
         }
         task(a,"Choose a TeraBox account",{stop->
             val directory=NexusCloudAccess(a.applicationContext,true)
-            val snapshot=directory.read()
+            var snapshot=directory.read()
+            if(!includeRoot&&!stop.get()&&snapshot.reusableSingleBrowser()){
+                NexusCloudPublication.reuseSingleBrowserForUpload(a.applicationContext,snapshot){stop.get()}
+                check(!stop.get())
+                snapshot=directory.read()
+            }
             val choice=snapshot.uploadChoice()
             val allowed=if(choice==NexusCloudAccess.UploadChoice.CHOOSE_FOLDER)
                 NduSettings.uploadAccounts(a).map{it.browserScope}.toSet() else emptySet()

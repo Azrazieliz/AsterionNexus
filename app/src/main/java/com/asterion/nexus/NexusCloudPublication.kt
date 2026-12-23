@@ -79,6 +79,55 @@ object NexusCloudPublication {
         NduSettings.saveAccount(context,account.scope,token)
         return account
     }
+    /** Repair the legacy browser-only case on an explicit upload/destination
+     * request. Use the existing exact account's credential inside the app;
+     * never request a second login, change the destination, enable automatic
+     * saving, or adopt an ambiguous historical upload namespace. */
+    @Synchronized internal fun reuseSingleBrowserForUpload(context:Context,shown:NexusCloudAccess.Snapshot,
+            stopped:()->Boolean={false}){
+        check(!stopped()&&!Thread.currentThread().isInterrupted&&shown.reusableSingleBrowser()&&com.azrael.pixivdumpsync.AppPower.enabled(context))
+        val directory=NexusCloudAccess(context.applicationContext,true)
+        check(shown.sameDownloadSettings(directory.read()))
+        val scope=shown.accounts.single().scope
+        val cloud=FgTeraboxClient.forScope(context,scope)
+        val power=com.azrael.pixivdumpsync.AppPower.ticket(context)
+        val proof=cloud.prepareRenewal(scope,null)
+        proof.verifySavedPublisher{token->
+            NduTeraboxClient(token,NduSettings.domain(context)).verifyRenewal(proof)
+        }
+        synchronized(NduSettings){
+            check(!stopped()&&!Thread.currentThread().isInterrupted&&shown.sameDownloadSettings(directory.read())&&
+                com.azrael.pixivdumpsync.AppPower.current(context,power)&&!NduSettings.hasAccount(context,scope))
+            // Lock settings before the browser fence, matching renewal's
+            // established lock ordering. Preserve an exact legacy outbox ID.
+            proof.retainSavedPublisher{token->
+                val legacy=NduSettings.session(context)
+                val binding=context.getSharedPreferences(PREF,0)
+                val oldBrowser=binding.getString("browser",null)
+                val oldUpload=binding.getString("upload",null)
+                val upload=when{
+                    !oldBrowser.isNullOrBlank()||!oldUpload.isNullOrBlank()->{
+                        check(oldBrowser==scope&&legacy!=null&&legacy.scope==oldUpload&&legacy.token==token){
+                            "Previous download account needs reconciliation"
+                        }
+                        legacy.scope
+                    }
+                    legacy!=null->{
+                        check(legacy.token==token){"Previous upload session belongs to another account"}
+                        legacy.scope
+                    }
+                    else->{
+                        check(!shown.previousUpload){"Previous upload account needs reconciliation"}
+                        scope
+                    }
+                }
+                NduSettings.saveAccount(context,scope,token,upload)
+            }
+        }
+        val retained=NduSettings.uploadAccount(context,scope)?:error("The verified upload session was not retained")
+        check(NduSettings.stillAuthorized(context,retained)&&cloud.sameAuthorizedSession(scope,retained.token))
+    }
+
     /** A stale confirmation cannot revoke uploads approved under a newer
      * policy or another destination. This is the existing global stop, not
      * a per-account toggle and not a deletion or a sign-out. */

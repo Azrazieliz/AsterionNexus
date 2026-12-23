@@ -343,6 +343,32 @@ public final class FgTeraboxClient {
             this.subject=subject;this.browsing=browsing;this.previousObservation=previousObservation;
         }
         public boolean changesCredential(){return !previous.equals(replacement);}
+        @FunctionalInterface public interface SavedPublisherCredential {
+            void run(String token)throws Exception;
+        }
+        /** In-process binding of an explicitly requested upload to the same
+         * already verified browser session. This does not enroll a new account,
+         * change the session, or make it available to a reader-only grant. */
+        public void verifySavedPublisher(SavedPublisherCredential action)throws Exception{
+            if(changesCredential()||readerLease!=null||fixedScope==null)throw new AccountUnproved();
+            requireScope(scope);
+            if(!previous.equals(cookie()))throw new AccountUnproved();
+            action.run(previous.substring(5));
+            requireScope(scope);
+            if(!previous.equals(cookie()))throw new AccountUnproved();
+        }
+        /** Commit under the same browser identity fence after the caller
+         * has checked its publication policy and independently authenticated. */
+        public void retainSavedPublisher(SavedPublisherCredential action)throws Exception{
+            synchronized(SLOT_CHANGES){
+                if(changesCredential()||readerLease!=null||fixedScope==null||
+                    Thread.currentThread().isInterrupted())throw new AccountUnproved();
+                requireScope(scope);
+                if(!previous.equals(cookie())||!java.util.Objects.equals(priorSubject,readSubject(scope)))
+                    throw new AccountUnproved();
+                action.run(previous.substring(5));
+            }
+        }
         public void requirePublisher(JSONObject authenticatedLogin)throws Exception{
             FgProviderAccountProof.Observation publisher=FgProviderAccountProof.observe(authenticatedLogin);
             if((previousObservation!=null&&previousObservation.contradicts(publisher))||

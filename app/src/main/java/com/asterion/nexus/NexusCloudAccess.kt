@@ -31,6 +31,10 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
             !automatic&&!previousUpload&&publicationScope.isBlank()&&available.isEmpty()&&uploadScopes.isEmpty()
         /** Only an explicit upload action on a complete, empty settings
          * snapshot can offer setup. A browser-only read has no policy. */
+        /** A complete directory with the owner's one existing browser
+         * can prepare publication on explicit upload selection, not on Home. */
+        fun reusableSingleBrowser()=uploadSettingsAvailable&&!partialDirectory&&
+            accounts.size==1&&available.isEmpty()&&uploadScopes.isEmpty()
         fun uploadChoice()=when{
             epoch<=0L->UploadChoice.REVIEW_SOURCES
             firstConnection(true,0)->UploadChoice.CONNECT_FIRST

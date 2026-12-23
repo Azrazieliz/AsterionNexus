@@ -426,6 +426,8 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
                         check(before.activeFor(shown.active))
                     }else{
                         val browser=select()
+                        if(before.reusableSingleBrowser()&&before.accounts.single().scope==browser)
+                            NexusCloudPublication.reuseSingleBrowserForUpload(app,before)
                         // First-account setup can span a connection check.
                         // Never override an intervening pause or selection.
                         val pending=directory.read()
@@ -476,7 +478,7 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
                     val active=observed.saved.activeFor(slot.scope)
                     val suffix=if(observed.slots.count{it.label==slot.label}>1)" · "+(index+1) else ""
                     Text(slot.label+suffix+(if(active)" · Active" else ""),style=MaterialTheme.typography.titleMedium)
-                    if(slot.scope in observed.publishers){
+                    if(slot.scope in observed.publishers||observed.saved.reusableSingleBrowser()){
                         if(!active)OutlinedButton(enabled=!busy,onClick={confirm(observed){slot.scope}}){
                             Text("Use for downloads")
                         }
