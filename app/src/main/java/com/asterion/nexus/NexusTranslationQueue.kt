@@ -1041,7 +1041,8 @@ class NexusTranslationQueue(context:Context){
         // output buffer or OCR tile. No transaction spans model execution.
         val cancelled={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
         fun cloudInterrupted(error:Throwable)=("cloud-verified"==item.sourceKind||!registry.localPresent(item))&&
-            com.openlocal.office.core.FgCloudTransportFault.interrupted(error)
+            (error is com.openlocal.office.core.FgProviderRateGate.RateLimitedException||
+                com.openlocal.office.core.FgCloudTransportFault.interrupted(error))
         try{
             checkStop(cancelled)
             // Confirm the exact original first. A disconnected source should

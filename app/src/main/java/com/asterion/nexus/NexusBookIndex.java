@@ -266,7 +266,8 @@ public final class NexusBookIndex {
                 mark(pending.sha,"queued","Interrupted safely; will resume",-1,-1);
             }else if(error instanceof NexusCloudRetention.SourceUnavailable||
                     (("cloud-verified".equals(source.sourceKind)||!registry.localPresent(source))&&
-                        com.openlocal.office.core.FgCloudTransportFault.interrupted(error))){
+                        (error instanceof com.openlocal.office.core.FgProviderRateGate.RateLimitedException||
+                            com.openlocal.office.core.FgCloudTransportFault.interrupted(error)))){
                 mark(pending.sha,"waiting_remote","Waiting for the verified TeraBox original",-1,-1);
             }else if(error instanceof NexusBookOcr.EngineUnavailable){
                 mark(pending.sha,"blocked_ocr","Compatible native offline OCR model unavailable",-1,-1);
