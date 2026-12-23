@@ -79,8 +79,10 @@ object AuthorizedOriginalResolver {
         else base.resolve(value).toString()
     }.getOrNull()
 
-    internal fun parse(html:String,page:String,hint:String):AccessibleOriginal?{
-        val doc=Jsoup.parse(html,page)
+    internal fun parse(html:String,page:String,hint:String):AccessibleOriginal?=
+        linkedOriginal(Jsoup.parse(html,page),page,hint)
+
+    private fun linkedOriginal(doc:org.jsoup.nodes.Document,page:String,hint:String):AccessibleOriginal?{
         val candidates=LinkedHashMap<String,Pair<Int,String>>()
         val filenames=HashMap<String,String>()
         fun add(raw:String,weight:Int,nameHint:String=""){
@@ -123,6 +125,31 @@ object AuthorizedOriginalResolver {
         val name=AuthorizedEndpointInspector.safeName(path)
         return AccessibleOriginal(best.key,name,best.value.second,page)
     }
+    /** A publisher can mark a sole download explicitly while leaving the
+     * type and name to Content-Disposition. Probe that endpoint, not
+     * arbitrary navigation, preview or account links on the detail page. */
+    internal fun resolvePageOriginal(doc:org.jsoup.nodes.Document,page:String,hint:String,
+                                     inspect:(String)->AccessibleOriginal?):AccessibleOriginal?{
+        linkedOriginal(doc,page,hint)?.let{return it}
+        val declared=doc.select("a[download][href],a[data-download-url],button[data-download-url]," +
+            ".attachment a[href]")
+            .asSequence().filter{it.closest("nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser")==null}
+            .map{it.attr("data-download-url").ifBlank{it.attr("href")}}
+            .mapNotNull{resolveReference(page,it)}
+            .filter{it!=page&&SourceIndexParser.safe(it)&&AuthorizedEndpointInspector.sameHttpsOrigin(page,it)}
+            .filter{
+                val path=URI(it).path.orEmpty().lowercase(Locale.ROOT)
+                URI(it).rawFragment==null&&listOf("login","signin","auth","trailer","sample","preview",
+                    "thumbnail","sprite","avatar","poster").none{part->
+                    path.split('/', '-', '_', '.').any{token->token==part}
+                }
+            }.distinct().take(2).toList().singleOrNull()?:return null
+        if(mediaType(declared).isNotBlank())return null
+        val verified=inspect(declared)?:return null
+        return verified.takeIf{kindAccepts(hint,it.kind)&&
+            SourceIndexParser.safe(it.url)&&AuthorizedEndpointInspector.sameHttpsOrigin(page,it.url)}?.copy(referer=page)
+    }
+
     fun resolve(pageOrFile:String,hint:String,context:Context?=null):AccessibleOriginal {
         require(SearchRanking.validUrl(pageOrFile)){"Invalid download source URL"}
         val route=OriginalResolutionRoute(context,pageOrFile)
@@ -215,8 +242,9 @@ object AuthorizedOriginalResolver {
             throw OriginalAccessException(OriginalAccessCause.SIGN_IN,
                 "Session expired or account sign-in required")
         val doc=finalResponse.parse()
-        val content=doc.outerHtml()
-        return parse(content,destination,hint)
+        return resolvePageOriginal(doc,destination,hint){address->
+            AuthorizedEndpointInspector.inspect(address,hint,route,originalPage=destination)
+        }
             ?:throw OriginalAccessException(OriginalAccessCause.NO_ORIGINAL,
                 "This session exposes no downloadable original; check the account's access rights")
     }

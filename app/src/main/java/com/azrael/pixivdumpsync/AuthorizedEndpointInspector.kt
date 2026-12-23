@@ -69,16 +69,24 @@ internal object AuthorizedEndpointInspector {
     internal fun mediaType(contentType:String?,filename:String):String =
         resolvedFilename(contentType,filename)?.let(AuthorizedOriginalResolver::mediaType).orEmpty()
 
-    internal fun inspect(url:String,hint:String,route:OriginalResolutionRoute):AccessibleOriginal? =
-        probe(url,hint,route::check,route::cookie){address->
+    internal fun sameHttpsOrigin(a:String,b:String):Boolean{
+        val x=URI(a)
+        val y=URI(b)
+        return x.scheme=="https"&&y.scheme=="https"&&x.host!=null&&
+            x.host.equals(y.host,true)&&(if(x.port==-1)443 else x.port)==(if(y.port==-1)443 else y.port)
+    }
+
+    internal fun inspect(url:String,hint:String,route:OriginalResolutionRoute,
+                         originalPage:String?=null):AccessibleOriginal? =
+        probe(url,hint,route::check,route::cookie,originalPage){address->
             val proxy=route.proxy
             (if(proxy!=null)URL(address).openConnection(proxy)
                 else URL(address).openConnection()) as HttpURLConnection
         }
 
     internal fun probe(url:String,hint:String,current:(String)->Unit,cookie:(String)->String?,
-                       open:(String)->HttpURLConnection):AccessibleOriginal? {
-        if(!SourceIndexParser.safe(url))return null
+                       originalPage:String?=null,open:(String)->HttpURLConnection):AccessibleOriginal? {
+        if(!SourceIndexParser.safe(url)||originalPage!=null&&!sameHttpsOrigin(originalPage,url))return null
         var address=url
         var method="HEAD"
         repeat(6){
@@ -92,11 +100,13 @@ internal object AuthorizedEndpointInspector {
                 conn.setRequestProperty("Accept","*/*")
                 conn.setRequestProperty("Accept-Encoding","identity")
                 conn.setRequestProperty("User-Agent","Mozilla/5.0 (Android) AsterionDownloader/1.3")
-                val origin=URI(url)
-                val target=URI(address)
-                if(origin.scheme==target.scheme&&origin.host.equals(target.host,true)&&origin.port==target.port){
+                if(sameHttpsOrigin(url,address)){
                     cookie(address)?.let{conn.setRequestProperty("Cookie",it)}
                 }
+                // Follow only the same HTTPS origin for attachment discovery;
+                // do not send the selected publisher path to another origin.
+                originalPage?.let{page-> ResourceDownloads.privacyReferer(address,page) }
+                    ?.let{conn.setRequestProperty("Referer",it)}
                 if(method=="GET")conn.setRequestProperty("Range","bytes=0-4095")
                 val code=conn.responseCode
                 current(address)
@@ -111,7 +121,8 @@ internal object AuthorizedEndpointInspector {
                     301,302,303,307,308->{
                         val location=conn.getHeaderField("Location")?:return null
                         val next=AuthorizedOriginalResolver.resolveReference(address,location)?:return null
-                        if(!SourceIndexParser.safe(next)||!SourceIndexParser.sameSite(url,next))
+                        if(!SourceIndexParser.safe(next)||!SourceIndexParser.sameSite(url,next)||
+                            originalPage!=null&&(!sameHttpsOrigin(originalPage,next)||URI(next).rawFragment!=null))
                             return null
                         address=next
                     }

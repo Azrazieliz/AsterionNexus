@@ -5,7 +5,9 @@ import org.junit.Test
 
 class AuthorizedOriginalResolverTest {
     private class PublisherProbe(address:String,private val getStatus:Int,
-                                 private val methods:MutableList<String>):
+                                 private val methods:MutableList<String>,
+                                 private val referer:String?=null,
+                                 private val redirect:String?=null):
         java.net.HttpURLConnection(java.net.URI(address).toURL()){
         override fun connect()=Unit
         override fun disconnect()=Unit
@@ -13,12 +15,17 @@ class AuthorizedOriginalResolverTest {
         override fun getResponseCode():Int{
             methods.add(requestMethod)
             assertEquals("selected-session",getRequestProperty("Cookie"))
+            assertEquals(referer,getRequestProperty("Referer"))
+            if(redirect!=null)return 302
             if(requestMethod=="GET")assertEquals("bytes=0-4095",getRequestProperty("Range"))
             return if(requestMethod=="HEAD")403 else getStatus
         }
         override fun getContentType()="application/epub+zip"
-        override fun getHeaderField(name:String?)=if(name.equals("Content-Disposition",true))
-            "attachment; filename=Original.epub" else null
+        override fun getHeaderField(name:String?)=when{
+            name.equals("Content-Disposition",true)->"attachment; filename=Original.epub"
+            name.equals("Location",true)->redirect
+            else->null
+        }
     }
 
     @Test fun selectedSignedGetMethodResolvesOriginalWithoutChangingAuthority(){
@@ -110,6 +117,48 @@ class AuthorizedOriginalResolverTest {
         assertEquals("https://publisher.example.org/media/original.avif",
             AuthorizedOriginalResolver.resolveReference(page,"/media/original.avif"))
         assertNull(AuthorizedOriginalResolver.resolveReference(page,"?revision=%"))
+    }
+
+    @Test fun explicitOpaquePublisherAttachmentReachesTheByteTransferWithItsPage(){
+        val page="https://publisher.example.org/creator/post%2F017?view=1"
+        val expected="https://publisher.example.org/creator/post%2F017?original=n%2B01&part=b&part=a"
+        val html="""<main><a download href="?original=n%2B01&amp;part=b&amp;part=a">Original</a></main>"""
+        val original=AuthorizedOriginalResolver.resolvePageOriginal(org.jsoup.Jsoup.parse(html,page),page,"BOOKS"){
+            assertEquals(expected,it)
+            AuthorizedEndpointInspector.probe(it,"BOOKS",{},{"selected-session"},originalPage=page){url->
+                PublisherProbe(url,206,mutableListOf(),referer=page.substringBefore('?'))
+            }
+        }
+        assertEquals(AccessibleOriginal(expected,"Original.epub","epub",page),original)
+    }
+
+    @Test fun opaqueAttachmentDoesNotFollowAThirdPartyRedirect(){
+        val page="https://publisher.example.org/post"
+        val endpoint="https://publisher.example.org/token/body"
+        val opened=mutableListOf<String>()
+        val result=AuthorizedEndpointInspector.probe(endpoint,"BOOKS",{},{"selected-session"},originalPage=page){
+            opened.add(it)
+            PublisherProbe(it,206,mutableListOf(),referer=page,
+                redirect="https://other.publisher.example.org/original.epub")
+        }
+        assertNull(result)
+        assertEquals(listOf(endpoint),opened)
+    }
+
+    @Test fun opaqueFallbackCannotProbeAnAmbiguousOrUnrelatedAttachment(){
+        val page="https://publisher.example.org/post"
+        for(html in listOf(
+            """<a download href="/token/first">One</a><a download href="/token/second">Two</a>""",
+            """<a download href="https://unrelated.example.net/token/body">External</a>""",
+            """<aside><a download href="/token/body">Recommendation</a></aside>""",
+            """<a href="/login">Sign in</a>""",
+            """<a download href="/preview/file">Preview</a>""",
+            """<a download href="/token/body#part">Fragment</a>"""
+        )){
+            assertNull(AuthorizedOriginalResolver.resolvePageOriginal(org.jsoup.Jsoup.parse(html,page),page,"BOOKS"){
+                error("Unapproved endpoint must not be probed: "+it)
+            })
+        }
     }
 
     @Test fun inaccessibleContentIsNotInvented(){
