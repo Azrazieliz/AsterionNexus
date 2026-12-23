@@ -191,6 +191,9 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item{
+                NexusEpisodeSuggestionCard(activity,libraryReload,!busy){libraryReload++}
+            }
+            item{
                 Column{
                     TextButton(enabled=!busy && !editing,onClick={timelines=true}){Text("Saved timelines · resume editing")}
                     TextButton(enabled=!busy && !editing,onClick={saved=true}){Text("Saved MP4s · review edits and upload")}

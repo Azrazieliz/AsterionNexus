@@ -33,21 +33,32 @@ internal class NexusVerifiedImageSource(
 
     private val retained = receipt()
 
+    // Core and the viewer can verify the same object concurrently. A newer
+    // verification timestamp (or a change in pin ownership for a remote read)
+    // is not a different object. Still require the exact byte commitment.
+    private fun sameOriginal(before:NexusRegistry.RemoteLocation,after:NexusRegistry.RemoteLocation?):Boolean =
+        after!=null&&before.account==after.account&&before.fsId==after.fsId&&before.path==after.path&&
+            before.length==after.length&&before.md5==after.md5&&before.sha256==after.sha256
+
     fun open(whole: Boolean, byParts: Boolean = false, analysis: Boolean = false,
              confirm: () -> Unit): InputStream {
         active()
         if (byParts && (!selected.hasChecksum || whole)) throw IOException("Missing recovery checksum")
         val row = retained
-        if (row != null && !NexusOfflinePins.same(row, receipt()))
+        val liveReceipt=receipt()
+        if (row != null && !sameOriginal(row, liveReceipt))
             throw IOException("The verified image location changed. Reopen the folder.")
-        val local = if (!byParts && row != null && row.pinned && (!whole || analysis))
-            registry.pinnedOriginal(row)?.takeIf { it.length == revision.size && it.sha256 == row.sha256 }
+        val local = if (!byParts && row != null && liveReceipt?.pinned==true && (!whole || analysis))
+            registry.pinnedOriginal(liveReceipt)?.takeIf { it.length == revision.size && it.sha256 == row.sha256 }
         else null
         fun confirmReceipt() {
-            if (row != null && !NexusOfflinePins.same(row, receipt()))
+            if (row != null && !sameOriginal(row, receipt()))
                 throw IOException("The verified image location changed. Reopen the folder.")
-            if (local != null && registry.pinnedOriginal(row)?.locationId != local.locationId)
-                throw IOException("The selected offline original changed. Reopen the folder.")
+            if (local != null) {
+                val live=receipt()
+                if(live?.pinned!=true||registry.pinnedOriginal(live)?.locationId!=local.locationId)
+                    throw IOException("The selected local original changed. Reopen the folder.")
+            }
         }
         active()
         val raw = when {

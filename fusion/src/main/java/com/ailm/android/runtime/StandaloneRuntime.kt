@@ -6664,6 +6664,10 @@ object StandaloneRuntime {
             evidence?.let{CoreOwnerArtworkRating.Observation(it.score,it.abstained)})
     }
 
+    private fun nativeRatingLearner(context:Context,choice:CoreOwnerArtworkAnalysis.Selection.Selected) =
+        ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
+            "asterion_native_art_preference_"+choice.ref.edition,Context.MODE_PRIVATE))
+
     private fun retainedOwnerArtworkRating(db:SQLiteDatabase,imageId:Int,uri:String):OwnerRatingRead{
         val choice=selectedArtworkRatingEdition()
         val observed=if(choice is CoreOwnerArtworkAnalysis.Selection.Selected)retainedOwnerArtworkEvidence(db,imageId,uri)else null
@@ -6727,7 +6731,17 @@ object StandaloneRuntime {
             }
             return label
         }
-        owner.project().caption()?.let{return checked(it)}
+        val selectedOwner=owner.choice as? CoreOwnerArtworkAnalysis.Selection.Selected
+        val ownerBase=owner.project().score
+        if(selectedOwner!=null&&ownerBase!=null){
+            val features=FusionResolutionStore(library).preferenceTagIds(imageId)
+            val (tags,pixels)=nativeRatingLearner(context,selectedOwner).predictionEvidence(features,emptyList())
+            val predicted=ArtworkPrecisionRatingPolicy.personalizedScore(ownerBase,tags,pixels)
+            check(FusionResolutionStore(library).preferenceTagIds(imageId)==features)
+            return checked(if(tags.matchingTags>0)"Learned suggestion: $predicted/100 · confirmed tag preferences"
+                else "Analysis score: $ownerBase/100 · awaiting matching personal ratings")
+        }
+        owner.project().caption()?.let{return checked(it.replace("analyse the exact original","automation pending"))}
         data class Retained(val metadata:String,val source:NexusRatingSource,val reviewedOriginal:Boolean)
         fun retained(): Retained? = db.rawQuery(
             """SELECT p.metadata_json,i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
@@ -6830,11 +6844,14 @@ object StandaloneRuntime {
         }
         val basis=ArtworkPrecisionRatingPolicy.retainedBasis(json,snapshot.reviewedOriginal)
             ?.takeIf{ownerRating.permitsLegacy&&!nexusArtworkCatalogStore().hasSourceConflict(imageId)}
-        val reviewed=basis?.learnedInput==true
+        val selectedNative=(ownerEvidence.choice as? CoreOwnerArtworkAnalysis.Selection.Selected)?.takeIf{ownerScore!=null}
+        val legacyReviewed=basis?.learnedInput==true
+        val reviewed=legacyReviewed||selectedNative!=null
         val features=if(reviewed)resolutionStore.preferenceTagIds(imageId)else emptyList()
-        val visualFeatures=if(reviewed)artworkVisualFeatures(json)else emptyList()
-        val learned=if(reviewed)ArtworkPreferenceLearning(appContext.getSharedPreferences(
-            "asterion_art_preference_precision_v2",Context.MODE_PRIVATE))else null
+        val visualFeatures=if(legacyReviewed)artworkVisualFeatures(json)else emptyList()
+        val learned=if(selectedNative!=null)nativeRatingLearner(appContext,selectedNative)
+            else if(legacyReviewed)ArtworkPreferenceLearning(appContext.getSharedPreferences(
+                "asterion_art_preference_precision_v2",Context.MODE_PRIVATE))else null
         val evidence=learned?.predictionEvidence(features,visualFeatures)
         val automaticBase=ownerScore ?: basis?.base
         val automatic=automaticBase?.let{base->
@@ -6923,6 +6940,29 @@ object StandaloneRuntime {
                     "asterion_art_preference_precision_v2",Context.MODE_PRIVATE)) }
                 fun defer(){
                     if(edit!=null)learning.retractSupersededEdit(imageId,edit.score,edit.sourceReplaced,revision)
+                }
+                val selection=ownerArtworkAnalysisSelection(includeHeldPass=false)
+                if(selection is CoreOwnerArtworkAnalysis.Selection.Selected){
+                    val native=nativeRatingLearner(appContext,selection)
+                    if(edit?.score==-1){native.revise(imageId,-1,null,emptyList(),reusePriorVisual=false);defer();return@transaction}
+                    if(!stillCurrent()||Thread.currentThread().isInterrupted||revision==null||original==null||
+                        (expected!=null&&expected!=original)||(edit!=null&&edit.selected!=original)){
+                        if(edit!=null)native.retractSupersededEdit(imageId,edit.score,edit.sourceReplaced,revision)
+                        defer();return@transaction
+                    }
+                    val observed=retainedOwnerArtworkRating(this,imageId,original.uri)
+                    val base=observed.project().score
+                    val manual=rawQuery("""SELECT rating,metadata_json FROM fusion_image_profiles
+                        WHERE image_id=? AND source_uri=?""",arrayOf(imageId.toString(),original.uri)).use{row->
+                        if(row.moveToFirst())ArtworkAutomaticEvidence.currentOwnerScore(JSONObject(row.getString(1).orEmpty().ifBlank{"{}"}),row.getInt(0))else null
+                    }
+                    val tags=resolutionStore.preferenceTagIds(imageId)
+                    if(base!=null&&manual!=null&&(edit==null||edit.score==manual)&&observed.choice==selection&&
+                        retainedOwnerArtworkRating(this,imageId,original.uri)==observed&&readNexusRatingSource(this,imageId)==original&&
+                        stillCurrent()){
+                        native.revise(imageId,manual,base,tags,emptyList(),reusePriorVisual=false,sourceRevision=revision)
+                    }else if(edit!=null)native.retractSupersededEdit(imageId,edit.score,edit.sourceReplaced,revision)
+                    defer();return@transaction
                 }
                 if(edit?.score==-1){defer();return@transaction}
                 fun legacyCurrent()=stillCurrent()&&!Thread.currentThread().isInterrupted&&

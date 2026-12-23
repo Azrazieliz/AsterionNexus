@@ -213,7 +213,13 @@ internal object OpenWebModelSearch {
             paged=false
         }
         val observed=hits.map{it.url}.distinct()
-        val relevant=hits.filter{SearchExactness.matches(term,it.title)}
+        // Publisher result titles are often generic (e.g. Download model);
+        // their exact URL path may still name the requested subject. Do not
+        // discard such a result before its declared originals can be resolved.
+        val relevant=hits.filter{hit->
+            val address=runCatching{URI(hit.url).path.orEmpty()}.getOrDefault("")
+            SearchExactness.matches(term,hit.title+" "+address.replace('_',' ').replace('-',' ').replace('/',' '))
+        }
         val direct=relevant.mapNotNull{hit->
             val address=OpenWebModelPageDiscovery.directOriginal(hit.url)?:return@mapNotNull null
             val ext=extension(address)?:return@mapNotNull null

@@ -1810,6 +1810,43 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** Positive book ownership evidence from the existing retained catalogue.
+     * Prefix is the actual series caption, never a private external query.
+     * Absence does not mean the provider listing is exhaustive. */
+    public java.util.List<String> retainedBookNames(String prefix)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(prefix==null||prefix.length()<2)return java.util.Collections.emptyList();
+        State state=state(getReadableDatabase(),scope);
+        int gen=state.active>0?state.active:state.building;
+        if(gen<=0)return java.util.Collections.emptyList();
+        String key=prefix.toLowerCase(Locale.ROOT);
+        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT name FROM objects o WHERE scope=? AND generation=? AND needle>=? AND needle<? "+
+            "AND folder=0 AND size>0 AND fs_id>0 AND kind IN ('book','comic','archive','pdf','document') "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) "+
+            "ORDER BY needle,path",new String[]{scope,Integer.toString(gen),key,key+"\uffff"})){
+            while(row.moveToNext())names.add(row.getString(0));
+        }
+        cloud.requireScope(scope);return names;
+    }
+    /** Background assembly discovery consumes only new/changed video rows.
+     * The keyset uses the existing scope/generation/kind/revision index. */
+    public java.util.List<PreviewItem> episodeDeltaPage(int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(
+            "SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects "+
+            "WHERE scope=? AND generation=? AND kind='video' AND folder=0 AND size>0 "+
+            "AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
+            "ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(gen),Long.toString(afterRevision),Long.toString(afterRevision),afterPath,
+                Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(rows.moveToNext())result.add(new PreviewItem(scope,rows));
+        }
+        cloud.requireScope(scope);return result;
+    }
     public PreviewItem previewExact(int gen,String path)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");

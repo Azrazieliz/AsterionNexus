@@ -57,13 +57,18 @@ internal object ArtworkPrecisionRatingPolicy {
     fun suggestionLabel(scores: Map<String, Any>): String {
         if (scores["read_state"] == "unavailable") return "Suggested rating unavailable. Retry the lookup."
         if (scores["read_state"] == "checking") return "Checking the suggested rating…"
+        if(scores["owner_analysis_status"]=="SCORED"&&
+            ((scores["preference_matching_tags"] as? Number)?.toInt()?:0)>0){
+            val predicted=(scores["automatic_score"] as? Number)?.toInt()
+            if(predicted!=null&&predicted in 0..100)return "Learned suggestion: $predicted/100 · confirmed tag preferences"
+        }
         CoreOwnerArtworkRating.retainedCaption(scores["owner_analysis_status"],scores["automatic_score"])?.let{return it}
         fun number(key: String) = (scores[key] as? Number)?.toInt() ?: -1
         val prediction = number("automatic_score")
         val base = number("automatic_base_score")
         val origin = scores["automatic_model"] as? String
         if (prediction !in 0..100 || base !in 0..100 || origin.isNullOrBlank()) {
-            return "Suggested rating unavailable · no current visual score. Open Artwork metadata to check the original."
+            return "Suggested rating unavailable · awaiting automatic analysis."
         }
         if(origin!=ORIGINAL_TECHNICAL||scores["automatic_reviewed_original"]!=true)
             return RetainedBasis(base,origin,false).fallbackLabel()

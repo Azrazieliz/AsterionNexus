@@ -678,7 +678,18 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
                 TextButton(onClick={retry++}){Text("Retry metadata")}
         }
         val evidence:@Composable ()->Unit={
-            Text(rating?:"Reading personal rating…",color=NexusVisual.text,fontSize=14.sp)
+            val lines=(rating?:"Reading personal rating…").lineSequence().filter{it.isNotBlank()}.toList()
+            Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                lines.forEachIndexed{index,line->
+                    val label=line.substringBefore(':',"")
+                    val value=line.substringAfter(':',line).trim()
+                    if(label.isNotBlank()&&value!=line){
+                        Text(label,color=NexusVisual.muted,fontSize=12.sp)
+                        Text(value,color=NexusVisual.text,fontSize=if(index==0)22.sp else 14.sp,
+                            fontWeight=if(index==0)FontWeight.SemiBold else FontWeight.Normal)
+                    }else Text(line,color=NexusVisual.text,fontSize=14.sp)
+                }
+            }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 TextButton(onClick={onPane(NexusViewerPane.Rating)}){Text("Rate")}
                 TextButton(onClick={onPane(NexusViewerPane.Actions)}){Text("Actions")}

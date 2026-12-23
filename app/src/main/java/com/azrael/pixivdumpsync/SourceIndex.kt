@@ -3094,6 +3094,15 @@ object SourceIndex {
             }){
                 if(stop() || !AppPower.enabled(context))return
                 if(!SourceIndexParser.autoOriginal(item)||item.kind=="video")continue
+                if(item.area in setOf("BOOKS","COMICS")&&
+                    com.asterion.nexus.NexusBookOwnership.owned(context,item.area,
+                        runCatching{SourceIndexParser.stagingFilename(item)}.getOrDefault(""),item.title)){
+                    // This is a Library ownership check, not a downloaded
+                    // receipt. Reconsider normally if the Library changes.
+                    val owned=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
+                    try{SourceIndexDb(context).use{it.defer(owned)}}finally{SourceIndexDb(context).use{it.releaseDirect(owned)}}
+                    continue
+                }
                 val claim=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
                 try{
                     if(stop()||!AppPower.enabled(context))return

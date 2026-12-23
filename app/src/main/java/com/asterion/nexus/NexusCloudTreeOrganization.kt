@@ -848,9 +848,7 @@ internal object NexusCloudTreeActions{
             AlertDialog.Builder(a).setMessage("Select items within one connected account.").setPositiveButton("Close",null).show();return
         }
         val options=buildList{
-            add("Move");if(items.size==1)add("Rename");add("Copy")
-            if(NduSettings.uploadAccounts(a).any{it.browserScope!=items.first().scope})add("Copy to another account")
-            add("Copy to device")
+            add("Move");if(items.size==1)add("Rename")
         }.toTypedArray()
         AlertDialog.Builder(a).setTitle("Organize ${items.size} selected item(s)").setItems(options){_,which->
             val mode=options[which]

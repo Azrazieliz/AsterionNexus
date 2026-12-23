@@ -363,7 +363,12 @@ internal object NexusLibraryInventory {
                 val cloud=if(cloudManaged){
                     val client=FgTeraboxClient.forScope(c,source.account)
                     FgTeraboxSearchIndex(c,client,source.account,null).use{index->
-                        index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}
+                        index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}.also{slice->
+                            if(slice.sessionVerified&&!stop()&&runCatching{
+                                NexusEpisodeProposals.capture(c,source.account,index,stop)
+                            }.getOrDefault(false))
+                                nextWake=NexusInventoryWakePolicy.earlier(nextWake,System.currentTimeMillis())
+                        }
                     }.also{slice->
                         // Reuse a successful live scan under the existing
                         // read scope; no upload grant or new probe is needed.

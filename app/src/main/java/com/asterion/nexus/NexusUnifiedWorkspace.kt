@@ -1847,6 +1847,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         if(!chromeVisible){controls=false;filtersOpen=false;providerOptions=false;pendingAreaAction=""}
     }
     Column(Modifier.fillMaxSize()){
+        if(suggestions&&area in setOf("ALL","VIDEOS"))NexusEpisodeSuggestionCard(ctx,refresh,!acquiring){onLibraryRefresh()}
         if(chromeVisible)Surface(Modifier.fillMaxWidth(),color=C_CARD){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             Text(if(suggestions&&area=="ALL")"Suggestions" else modules.firstOrNull{it.first==area}?.second?:"All sources",

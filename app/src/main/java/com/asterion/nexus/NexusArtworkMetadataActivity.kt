@@ -149,20 +149,6 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                        TextButton(enabled=!analysing&&!identifying,onClick={identify()}){Text("Identify")}
-                        TextButton(enabled=selection!=null&&!analysing,onClick=analyse@{
-                            val opened=selection?:return@analyse
-                            analysing=true;status="Analysing original"
-                            scope.launch{
-                                try{
-                                    status=withContext(Dispatchers.IO){NexusArtworkAnalysis.analyze(this@NexusArtworkMetadataActivity,uri,mime,title,opened)}
-                                    revision++
-                                }catch(cancelled:CancellationException){throw cancelled}
-                                catch(failure:Exception){status=failure.message.orEmpty().ifBlank{"Analysis unavailable"}.take(250)}
-                                catch(_:OutOfMemoryError){status="Analysis stopped: insufficient memory. Original retained."}
-                                finally{analysing=false}
-                            }
-                        }){Text("Legacy analysis")}
                     }
                     if(analysing)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                     if(status.isNotBlank())Text(status,Modifier.padding(horizontal=12.dp,vertical=5.dp),

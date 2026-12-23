@@ -285,7 +285,7 @@ object AsterionContentSuggestions {
         // Optional preference donors may be busy. A reduced pass still uses
         // explicit feedback and interests, and must never omit dismissal,
         // queue, retirement or registration checks.
-        val evidence=if(localOnly)Evidence(emptyList(),emptyList(),emptyList(),choices(a),interestTerms(interests(a).text))
+        val evidence=if(localOnly)Evidence(emptyList(),emptyList(),libraryEvidence(a),choices(a),interestTerms(interests(a).text))
             else preferenceEvidence(a)
         signal?.throwIfCanceled()
         val terms=after?.terms?:catalogueTerms(evidence)
@@ -369,15 +369,14 @@ object AsterionContentSuggestions {
         }
     }
 
-    private fun preferenceEvidence(a:Context):Evidence{
-        val library=runCatching{
+    private fun libraryEvidence(a:Context):List<String> = runCatching{
             val registry=NexusRegistry(a)
             registry.recentContinuation(true,8).map{it.name().substringBeforeLast('.')}+
                 registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
         }.getOrDefault(emptyList())
-        return Evidence(following(a),coreTerms(),library,choices(a),interestTerms(interests(a).text))
-    }
+    private fun preferenceEvidence(a:Context):Evidence =
+        Evidence(following(a),coreTerms(),libraryEvidence(a),choices(a),interestTerms(interests(a).text))
 
     /** Input comes only from discoveryRows. A missing discovery query means
      * the SQL exact active-registration check passed, never a public result. */
@@ -410,6 +409,8 @@ object AsterionContentSuggestions {
             }.mapTo(hashSetOf()){it.url}
         }else emptySet()
         val admissible=indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&eligible(it,mode,registered)}
+            .filterNot{it.area in setOf("BOOKS","COMICS")&&
+                com.asterion.nexus.NexusBookOwnership.owned(a,it.area,it.filename.orEmpty(),it.title)}
         if(admissible.isEmpty())return emptyList()
         val checked=SearchResultsDb(a).use{saved->
             val submitted=saved.queuedKeys(admissible.map{it.url},signal)

@@ -430,7 +430,7 @@ object AsterionSearchHub {
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
         fun execute(engine:NexusPublicSearchJournal.Engine?):JSONObject{
         val answer=search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,
-            externalOnly=false,session=session,engine=engine)
+            externalOnly=true,session=session,engine=engine)
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
         val rows=JSONArray()
         for(hit in answer.results){

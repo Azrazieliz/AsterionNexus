@@ -24,7 +24,8 @@ internal object NexusCloudReadback {
         active()
         try{return attempt(false)}catch(first:IOException){
             if(!allowed||(first !is Incomplete&&first !is ChecksumMismatch&&
-                first !is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange))throw first
+                first !is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange&&
+                !com.openlocal.office.core.FgCloudTransportFault.interrupted(first)))throw first
             active()
             confirm()
             active()
