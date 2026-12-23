@@ -599,7 +599,10 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
     functions = {**theme_program_functions(), **scene_math()}
     dispatch = Require(C(False), C(None), "unknown-complete-Theme-version")
     resolved_versions = resolve_theme(theme)
+    from .knowledge_theme_composition import authored_composition
     for version_id, version in reversed(sorted(keyed(theme["versions"]).items())):
+        composition = authored_composition(version.get("composition"))
+        context = I("/context") if composition is None else Merge(I("/context"), R(themeComposition=C(composition)))
         construction = version.get("construction")
         if not construction:
             fail("unacquired_Theme_construction", "Each complete Theme version needs its actual guarded native scene construction grammar", version=version_id)
@@ -664,13 +667,13 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
         ready = Filter(C(sorted(slots)), Both({"op": "not", "value": Q("in", V("role"), G(V("current"), "/settled"))},
             Q("eq", Len(Filter(G(At(C(slots), V("role")), "/dependencies", C([])), Q("in", V("item"), G(V("current"), "/settled")))),
               Len(G(At(C(slots), V("role")), "/dependencies", C([]))))), "role")
-        first = Fold(Map(ready, R(role=V("role"), choices=Call(prefix + "/options", V("role"), V("current"), I("/context"), I("/seed"))), "role"),
+        first = Fold(Map(ready, R(role=V("role"), choices=Call(prefix + "/options", V("role"), V("current"), context, I("/seed"))), "role"),
             C(None), T(Either(Q("eq", V("best"), C(None)), Q("lt", Len(G(V("item"), "/choices")), Len(G(V("best"), "/choices")))), V("item"), V("best")), accumulator="best")
         bound = T(Q("in", G(V("first"), "/role"), {"op": "keys", "value": G(V("current"), "/bindings")}),
             At(G(V("current"), "/bindings"), G(V("first"), "/role")), C([]))
         binding_key = Obj(List(List(G(V("first"), "/role"), Concat(bound, List(V("choice"))))))
         child = T(G(V("choice"), "/settle", C(False)), Merge(V("current"), R(settled=Concat(G(V("current"), "/settled"), List(G(V("first"), "/role"))))),
-            Merge(V("current"), R(native=Call(prefix + "/apply", G(V("choice"), "/production"), G(V("choice"), "/candidate"), V("current"), I("/context"), I("/seed")),
+            Merge(V("current"), R(native=Call(prefix + "/apply", G(V("choice"), "/production"), G(V("choice"), "/candidate"), V("current"), context, I("/seed")),
                 bindings=Merge(G(V("current"), "/bindings"), binding_key),
                 trace=Concat(G(V("current"), "/trace"), List(R(role=G(V("first"), "/role"), production=G(V("choice"), "/production"),
                     candidate=G(G(V("choice"), "/candidate"), "/id")))))))
@@ -686,10 +689,10 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
             reason=C("unreachable-native-support-or-environment"), evidence=V("support"))))))
         foreign_conflict = Merge(V("next"), R(rejected=Concat(G(V("search"), "/rejected"), List(R(
             reason=C("independent-canonical-subject-obligation"), solution=V("solution"), evidence=V("authorityResult"))))))
-        completed = L([("support", Call(prefix + "/support", V("current"), I("/context")))],
-            T(G(V("support"), "/valid"), L([("solution", Call(prefix + "/solve", V("current"), I("/context")))],
+        completed = L([("support", Call(prefix + "/support", V("current"), context))],
+            T(G(V("support"), "/valid"), L([("solution", Call(prefix + "/solve", V("current"), context))],
                 T(G(V("solution"), "/verification/hardValid", C(False)), L([
-                    ("authorityResult", Call(prefix + "/authority", V("solution"), V("current"), I("/context"), G(V("theme"), "/authority")))],
+                    ("authorityResult", Call(prefix + "/authority", V("solution"), V("current"), context, G(V("theme"), "/authority")))],
                     T(G(V("authorityResult"), "/accepted"), accepted, foreign_conflict)), unresolved)), unsupported))
         expand = L([("first", first)], Require(Q("ne", V("first"), C(None)),
             T(Q("le", Z("add", Len(V("rest")), Len(G(V("first"), "/choices"))), I("/maximumFrontierStates")),
@@ -702,8 +705,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
             ("next", Merge(V("search"), R(frontier=V("rest"), explored=Z("add", G(V("search"), "/explored"), C(1)))))],
             T(Q("eq", Len(G(V("current"), "/settled")), C(len(slots))), completed, expand))
         context_digest = {"op": "digest", "domain": "owned-Theme-scene-context/v1", "value": R(version=C(version_id),
-            revision=G(V("themePage"), "/revision"), construction=C(construction), resolved=V("resolved"), context=I("/context"), seed=I("/seed"))}
-        initial = R(frontier=List(R(native=Call(prefix + "/initial", V("resolved"), I("/context"), I("/seed")),
+            revision=G(V("themePage"), "/revision"), construction=C(construction), resolved=V("resolved"), context=context, seed=I("/seed"))}
+        initial = R(frontier=List(R(native=Call(prefix + "/initial", V("resolved"), context, I("/seed")),
             bindings=C({}), settled=C([]), trace=C([]), lightTargets=targets["ratio"],
             **({"frameInsets": targets["frameInset"]} if live["frameInset"] else {}))),
             solutions=C([]), unresolved=C([]), rejected=C([]), explored=C(0), resourceBound=C(False))
@@ -735,6 +738,7 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
             state=T(Q("gt", Len(G(V("search"), "/solutions")), C(0)), C("native-constructions-available"),
                     T(fixed_exhausted, C("infeasible-enumerated-native-construction"), C("unresolved-native-construction"))),
             source=R(profile=C(profile_id), version=C(version_id), revision=G(V("themePage"), "/revision"),
+                **({"composition": C(composition)} if composition is not None else {}),
                 mandatoryRules=C(sorted(name for name, rule in resolved_versions[version_id]["rules"].items()
                     if rule.get("obligation") == "mandatory"))), receiverModified=C(False),
             resourceLimit=T(complete, C(None), T(G(V("search"), "/resourceBound"), C("frontier-capacity"), C("search-work-slice"))),
@@ -742,7 +746,8 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
                 coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
             requiredAcceptance=C("independent-thematic-fidelity-rendering-and-authority-verification")))
         current_source = Both(Q("eq", G(At(G(V("theme"), "/versions"), I("/version")), "/construction"), C(construction)),
-            rules_current)
+            rules_current,
+            Q("eq", G(At(G(V("theme"), "/versions"), I("/version")), "/composition", C(None)), C(composition)))
         dispatch = T(Q("eq", I("/version"), C(version_id)), Require(current_source, result, "Theme-construction-closure-must-match-current-native-rules"), dispatch)
     program = Program(Require(Both(Q("gt", I("/maximumBranches"), C(0)), Q("gt", I("/maximumSolutions"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0))),
         L([("themePage", {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}),
@@ -781,8 +786,10 @@ def compile_theme_production(namespace, construct_operation):
     construct = {"op": "native.invoke", "request": R(operation=C(construct_operation), revision=C("self"), inputs=R(
         version=I("/version"), context=I("/context"), seed=I("/seed"), maximumBranches=I("/maximumBranches"),
         maximumSolutions=I("/maximumSolutions"), maximumFrontierStates=I("/maximumFrontierStates")))}
-    source = R(namespace=C(namespace), revision=G(V("construction"), "/source/revision"), version=I("/version"), operation=C(construct_operation),
-        mandatoryRules=G(V("construction"), "/source/mandatoryRules"))
+    source = Merge(R(namespace=C(namespace), revision=G(V("construction"), "/source/revision"), version=I("/version"), operation=C(construct_operation),
+        mandatoryRules=G(V("construction"), "/source/mandatoryRules")),
+        T(Q("ne", G(V("construction"), "/source/composition", C(None)), C(None)),
+          R(composition=G(V("construction"), "/source/composition")), C({})))
     native_state = R(native=G(V("solution"), "/native"), constraints=G(V("solution"), "/verification"),
         retainedBindings=G(V("solution"), "/bindings"), nativeInputs=G(V("solution"), "/nativeInputs", C({})),
         support=G(V("solution"), "/support"), authority=G(V("solution"), "/authority"), source=source)
@@ -865,7 +872,8 @@ def compile_theme_study(namespace, produce_operation):
         "stream":"Theme-matched-native-study"}
     return Program(L([
         ("sides",Require(Q("eq",Len(I("/sides")),C(2)),I("/sides"),"two-complete-Theme-study-selections")),
-        ("controls",Require(Both(Q("gt",Len(paths),C(0)),unique(paths),unique(changes),
+        ("controls",Require(Both(Either(Q("gt",Len(paths),C(0)),Both(
+            Q("eq",G(left,"/context"),G(right,"/context")),Q("ne",G(left,"/version"),G(right,"/version")))),unique(paths),unique(changes),
             Q("eq",Len(Filter(paths,controlled(V("item")))),Len(paths)),
             Q("eq",Len(Filter(changes,Q("in",V("item"),paths))),C(0)),
             Q("eq",Len(Filter(changes,changed(V("item")))),Len(changes)),
@@ -891,3 +899,58 @@ def compile_theme_study(namespace, produce_operation):
           objects=Concat(Map(result,G(V("item"),"/object")),Fold(result,C([]),Concat(V("acc"),G(V("item"),"/artwork/objects"))),
             List(R(id=V("id"),kind=C("Object"),type=C("theme:constructed-study"),authority=C(namespace),payload=V("study")))),
             outputs=List(V("id")),realizations=Map(result,realization_identity),scope=C("task-state"),receiverModified=C(False))),functions)
+
+
+
+def compile_theme_realization_task(namespace, operation, task_operation):
+    """Retain the actual Theme producer invocation in the native task journal.
+
+    The construction search remains independently resumable through
+    theme.construct-task. This task materializes the requested work slice
+    through the selected producer; its actual unresolved/accepted scene
+    evidence is retained, not replaced by a completion claim.
+    """
+    context={"op":"native.query","request":C({"operation":"taskContext"})}
+    invoke={"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(operation),inputs=I("/request"))}
+    return Program(L([("taskContext",context)],Require(Both(
+        Q("eq",G(V("taskContext"),"/protocol"),C("asterion.task-context/1")),
+        Q("eq",G(V("taskContext"),"/authenticated"),C(True)),
+        Q("eq",G(V("taskContext"),"/entry/mechanism"),C(task_operation)),
+        Q("eq",G(V("taskContext"),"/request"),I("/request"))),
+        L([("actual",invoke)],R(protocol=C("asterion.continuation/1"),status=C("completed"),
+            phase=C("actual-Theme-realization-retained"),nativeState=G(V("actual"),"/result"),
+            continuation=C(None),retainedArtifacts=C([]))),
+        "authenticated-Theme-realization-task")))
+
+
+def compile_theme_visual_cooperation(namespace, produce_operation):
+    """Construct the Theme from the actual selected Character observations.
+
+    E01/E02 then receive the complete native Theme realization and their own
+    independently selected K01/K04 sources through their ordinary native
+    construction roles. The Theme never replaces Character or Style authority.
+    """
+    from .owned.visual_knowledge_native import visual_knowledge_functions
+    owned=visual_knowledge_functions()
+    functions={name:owned[name] for name in ("visual.knowledge.project","visual.knowledge.character")}
+    inputs=I("")
+    producer=I("/producer")
+    original=G(producer,"/inputs")
+    character_keys=("characterSources","characterSelections")
+    style_keys=("styleKnowledgeSource","styleSelection")
+    def admitted(keys, absent):
+        return Either(absent,Both(*(Q("in",C(key),{"op":"keys","value":original}) for key in keys)))
+    chars=Map(I("/characterSelections"),Call("visual.knowledge.character",I("/characterSources"),V("item")))
+    character_updates=T(admitted(character_keys,C(False)),R(characterSources=I("/characterSources"),characterSelections=I("/characterSelections")),C({}))
+    style_updates=T(admitted(style_keys,C(False)),R(styleKnowledgeSource=I("/styleKnowledgeSource"),styleSelection=I("/styleSelection")),C({}))
+    actual=R(version=I("/version"),context=Merge(I("/context"),R(characterKnowledge=Map(V("characters"),G(V("item"),"/native")))),
+        seed=I("/seed"),maximumBranches=I("/maximumBranches"),maximumSolutions=I("/maximumSolutions"),
+        maximumFrontierStates=I("/maximumFrontierStates"),instruction=I("/instruction"),
+        producer=Merge(producer,R(inputs=Merge(original,character_updates,style_updates))))
+    invoke={"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(produce_operation),inputs=actual)}
+    return Program(Require(Both(admitted(character_keys,Q("eq",Len(I("/characterSources")),C(0))),
+        admitted(style_keys,Q("eq",I("/styleKnowledgeSource"),C(None)))),
+        L([("characters",chars),("result",invoke)],G(V("result"),"/result")),
+        "actual-visual-producer-must-own-selected-Knowledge-roles"),functions)

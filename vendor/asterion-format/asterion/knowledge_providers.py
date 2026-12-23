@@ -4658,6 +4658,10 @@ class KnowledgeProvider:
         versions = keyed(theme["versions"])
         if not versions:
             fail("incomplete_theme", "Theme has no actual complete internal versions")
+        from .knowledge_theme_composition import authored_composition
+        for version in versions.values():
+            if version.get("composition") is not None:
+                version["composition"] = authored_composition(version["composition"])
         theme["shared"]["rules"] = keyed(theme["shared"]["rules"])
         for field in ("systems", "relations"):
             theme[field] = keyed(theme.get(field, {}))
@@ -4812,6 +4816,11 @@ class KnowledgeProvider:
                 content["theme.relations"].append(relation_id)
                 native_id = assembly.record("relations", f"theme/native-relation/{identity}/{name}", relation["type"], relation)
                 assembly.native_bindings.append({"table": "relations", "id": native_id, "source": source_path, "target": "/payload", "preserve": []})
+            if version.get("composition") is not None:
+                composition_id = assembly.object(f"theme/composition/{identity}", "theme:composition",
+                    {"title": "Frozen thematic composition", **deepcopy(version["composition"])},
+                    binding=version_path + "/composition", preserve=["title"])
+                content.setdefault("theme.variation", []).append(composition_id)
             for name in version.get("variationStudies", ()):
                 content.setdefault("theme.variation", []).append(assembly.asset(f"theme/variation/{identity}/{name}",
                     self._represent(f"version/{identity}/variation/{name}", descriptors, item, theme, context, budget, retained=assembly.retained)))
@@ -4822,11 +4831,12 @@ class KnowledgeProvider:
         default = theme.get("defaultVersion", next(iter(versions)))
         if default not in versions:
             fail("unknown_theme_version", "Default Theme version is absent")
+        theme["defaultVersion"] = default
         assembly.content.update(resolved[default]["content"])
         profile_id = assembly.identity("asterion.profile")
         assembly.program("theme.resolve", compile_theme(theme, profile_id), ordinary_contract("theme", "resolve", ["version"],
             ["version", "identity", "rules", "origins", "order", "content", "objects", "systems", "relations", "source", "state"]), dependencies=[profile_id])
-        from .knowledge_scene import compile_theme_construction, compile_theme_production, compile_theme_study
+        from .knowledge_scene import compile_theme_construction, compile_theme_production, compile_theme_study, compile_theme_realization_task
         construction_inputs = ["version", "context", "seed", "maximumBranches", "maximumSolutions", "maximumFrontierStates"]
         construction_outputs = ["version", "solutions", "unresolved", "rejected", "explored", "remainingBranches", "completeDiscreteSearch",
             "requestedSolutionsReached", "globalContinuousInfeasibilityProved", "state", "source", "receiverModified", "resourceLimit", "continuation", "requiredAcceptance"]
@@ -4836,6 +4846,9 @@ class KnowledgeProvider:
         assembly.program("theme.construct-task", compile_theme_construction(theme, profile_id, task_operation=task_operation),
             ordinary_contract("theme", "construct-task", ["protocol", "request", "context", "task", "nativeState", "continuation", "streams", "artifacts", "operationSeed"],
                 ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"], nullable=["nativeState", "continuation"]), dependencies=[profile_id])
+        construction_contract=ordinary_contract("theme", "construct-request", construction_inputs, construction_outputs)
+        assembly.records["mechanisms"][task_operation]["payload"].update(
+            continuationProtocol="asterion.continuation/1", requestContract=construction_contract)
         assembly.program("theme.produce", compile_theme_production(assembly.namespace, assembly.operation("theme.construct")),
             ordinary_contract("theme", "produce", [*construction_inputs, "instruction", "producer"],
                 ["construction", "outputs", "objects", "constructionReceipt", "scope", "receiverModified"]),
@@ -4844,12 +4857,95 @@ class KnowledgeProvider:
         assembly.program("theme.study",compile_theme_study(assembly.namespace,assembly.operation("theme.produce")),
             ordinary_contract("theme","study",study_inputs,["artifacts","objects","outputs","realizations","scope","receiverModified"]),
             dependencies=[assembly.operation("theme.produce"),assembly.operation("theme.construct")],creative=True)
-        for identity,object_id in version_ids.items():
-            assembly.records["objects"][object_id]["payload"]["actions"]["Construct controlled study"]={
-                "operation":"theme.study","mode":"creative","contextualSelection":{
-                    "baselineVersion":identity,"sides":"two complete version/context/solution selections",
-                    "controls":"exact unchanged context paths","changes":"exact varied context paths or version",
-                    "producer":"same pinned compatible artwork producer","actualResultsRequired":True}}
+        production_contract=ordinary_contract("theme","produce-request",[*construction_inputs,"instruction","producer"],
+            ["construction","outputs","objects","constructionReceipt","scope","receiverModified"])
+        study_contract=ordinary_contract("theme","study-request",study_inputs,
+            ["artifacts","objects","outputs","realizations","scope","receiverModified"])
+        from .knowledge_scene import compile_theme_visual_cooperation
+        from .owned.visual_knowledge_native import visual_knowledge_slots, visual_knowledge_controls
+        visual_inputs=[*construction_inputs,"instruction","producer","characterSources","characterSelections","styleKnowledgeSource","styleSelection"]
+        visual_outputs=["construction","outputs","objects","constructionReceipt","scope","receiverModified"]
+        visual_contract=ordinary_contract("theme","produce-with-knowledge-request",visual_inputs,visual_outputs,
+            nullable=["styleKnowledgeSource","styleSelection"])
+        assembly.program("theme.produce-with-knowledge",
+            compile_theme_visual_cooperation(assembly.namespace,assembly.operation("theme.produce")),
+            ordinary_contract("theme","produce-with-knowledge",visual_inputs,visual_outputs,nullable=["styleKnowledgeSource","styleSelection"]),
+            dependencies=[assembly.operation("theme.produce")],creative=True)
+        visual_slots=[slot for slot in visual_knowledge_slots() if slot["id"]!="themeSource"]
+        visual_controls={key:value for key,value in visual_knowledge_controls().items() if key!="themeSelection"}
+        continuation_inputs=["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"]
+        continuation_outputs=["protocol","status","phase","nativeState","continuation","retainedArtifacts"]
+        for operation,contract in [("theme.produce",production_contract),("theme.study",study_contract),
+                                    ("theme.produce-with-knowledge",visual_contract)]:
+            task_name=operation+"-task"
+            task_id=assembly.identity("mechanism/"+task_name)
+            assembly.program(task_name,compile_theme_realization_task(assembly.namespace,assembly.operation(operation),task_id),
+                ordinary_contract("theme",task_name,continuation_inputs,continuation_outputs,nullable=["nativeState","continuation"]),
+                dependencies=[assembly.operation(operation)])
+            assembly.records["mechanisms"][task_id]["payload"].update(continuationProtocol="asterion.continuation/1",requestContract=contract)
+        # Each version has an actual construction workspace and a
+        # producer-backed realization workspace. They share the version's
+        # native grammar and authored context, not a shallow RGB study.
+        from .knowledge_theme_workspaces import context_controls
+        workspaces={}
+        contexts={}
+        for identity, version in versions.items():
+            context = deepcopy(version.get("taskContext", version["construction"].get("contextDefaults", {})))
+            contexts[identity]=context
+            search = version["construction"].get("search", {})
+            defaults={"version":identity, "context":context, "seed":0,
+                "maximumBranches":search.get("maximumBranches",64),
+                "maximumSolutions":search.get("maximumSolutions",1),
+                "maximumFrontierStates":search.get("maximumFrontierStates",1024)}
+            parameters=[{"id":key,"type":"integer","minimum":1,"label":label,"default":defaults[key]}
+                for key,label in (("maximumBranches","Search work per slice"),("maximumSolutions","Number of constructions"),
+                                  ("maximumFrontierStates","Retained search frontier"))]
+            parameters += context_controls(context, version.get("contextControls", ()))
+            # No prompt is required: the version, its authored context and
+            # the selected producer define the construction.
+            workspace=assembly.object(f"theme/workspace/{identity}/construct","theme:construction-workspace",{
+                "title":"Construct "+version["identity"]["title"],"inputDefaults":defaults,"parameterControls":parameters,
+                "hideInstruction":True,
+                "actions":{"Construct native scene":{"operation":"theme.construct","taskOperation":"theme.construct-task",
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative","requestDefaults":defaults,
+                    "requestContract":construction_contract,"inputs":{"version":identity}}}})
+            realization=assembly.object(f"theme/workspace/{identity}/produce","theme:realization-workspace",{
+                "title":"Realize "+version["identity"]["title"],"inputDefaults":{**defaults,"instruction":""},
+                "parameterControls":parameters,
+                "producerRole":"asterion:native/construction","hideInstruction":True,
+                "actions":{"Produce thematic work":{"operation":"theme.produce","taskOperation":"theme.produce-task",
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative","inputs":{"version":identity}}}})
+            visual_realization=assembly.object(f"theme/workspace/{identity}/artwork","theme:artwork-workspace",{
+                "title":"Artwork · "+version["identity"]["title"],
+                "inputDefaults":{**defaults,"instruction":"","characterSources":[],"characterSelections":[],
+                    "styleKnowledgeSource":None,"styleSelection":None},
+                "parameterControls":parameters,"producerRole":"asterion:native/construction","hideInstruction":True,
+                "cooperationSlots":visual_slots,"contextualOperations":visual_controls,
+                "actions":{"Create artwork with independent Knowledge":{"operation":"theme.produce-with-knowledge",
+                    "taskOperation":"theme.produce-with-knowledge-task","continuationProtocol":"asterion.continuation/1",
+                    "mode":"creative","inputs":{"version":identity}}}})
+            version["content"].setdefault("theme.variation",[]).extend([workspace,realization,visual_realization])
+            workspaces[identity]=[workspace,realization,visual_realization]
+            assembly.records["objects"][version_ids[identity]]["payload"]["workspaces"]=[
+                {"object":workspace,"title":"Native construction"},{"object":realization,"title":"Theme realization"},
+                {"object":visual_realization,"title":"Artwork with independent Character and Style"}]
+        # A single comparison workspace selects any two complete versions
+        # on demand. Do not duplicate every context into N² paired cards.
+        if len(versions)>1:
+            comparison=assembly.object("theme/workspace/compare","theme:comparison-workspace",{
+                "title":"Compare complete thematic versions","producerRole":"asterion:native/construction","hideInstruction":True,
+                "themeComparisonVersions":[{"id":identity,"title":version["identity"]["title"],"context":contexts[identity]}
+                    for identity,version in versions.items()],
+                "inputDefaults":{"title":"Controlled Theme realization","seed":0,"maximumBranches":64,
+                    "maximumSolutions":1,"maximumFrontierStates":1024,"instruction":""},
+                "parameterControls":[{"id":"maximumBranches","type":"integer","minimum":1,"label":"Search work","default":64}],
+                "actions":{"Compare actual realizations":{"operation":"theme.study","taskOperation":"theme.study-task",
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative"}}})
+            for version in versions.values():
+                version["content"]["theme.variation"].append(comparison)
+        # Refresh the default projected roster after adding actual workspace
+        # records. Every version can independently expose its own operations.
+        assembly.content.update(resolve_theme(theme)[default]["content"])
 
     def _studies(self, assembly, knowledge, descriptors, item, context, budget, domain, name):
         values = keyed(knowledge[name])

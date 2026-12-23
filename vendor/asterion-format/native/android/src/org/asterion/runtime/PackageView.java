@@ -376,6 +376,9 @@ public final class PackageView extends View implements AutoCloseable {
                 optional.setOnCheckedChangeListener((button,checked)->instruction.setVisibility(checked?View.VISIBLE:View.GONE));
                 form.addView(optional,0);
             }
+            JSONArray themeVersions=descriptor.optJSONArray("themeComparisonVersions");
+            NativeThemeComparisonPane themeComparison=themeVersions==null?null:new NativeThemeComparisonPane(getContext(),themeVersions);
+            if(themeComparison!=null)form.addView(themeComparison.view());
             JSONObject method=descriptor.optJSONObject("methodologySelection");
             final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs,fixedInputs);
             if(methodology!=null)form.addView(methodology.view());
@@ -720,12 +723,17 @@ public final class PackageView extends View implements AutoCloseable {
                     else{String text=((EditText)control).getText().toString();if(("integer".equals(type)||"number".equals(type))&&field.optBoolean("nullable")&&text.trim().isEmpty())value=JSONObject.NULL;
                         else if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else{if(field.has("maximumCharacters")&&text.codePointCount(0,text.length())>field.getLong("maximumCharacters"))throw new IOException(field.optString("label",id)+": exceeds the native text extent");value=field.optBoolean("nullable")&&text.isEmpty()?JSONObject.NULL:text;}
                         if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
-                    inputs.put(id,value);
+                    if(field.has("contextPointer")){
+                        if(!id.startsWith("theme.context"))throw new IOException("Unexpected scoped context control.");
+                        JSONObject context=inputs.getJSONObject("context");
+                        setExistingContextValue(context,field.getString("contextPointer"),value);
+                    }else inputs.put(id,value);
                 }
                 JSONObject contract=descriptor.optJSONObject("contract"),roles=contract==null?null:contract.optJSONObject("inputs");
                 if(protectedCorrection&&instruction.getText().toString().trim().isEmpty())throw new IOException("Describe the change to the selected passage.");
                 if((!hiddenInstruction||protectedCorrection)&&!fixedInstruction&&(roles==null||roles.has("instruction")))inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
                 if(methodology!=null)methodology.bind(inputs);
+                if(themeComparison!=null)themeComparison.bind(inputs);
                 if(roles!=null&&roles.has("nativeInputs")&&(fixedInputs==null||!fixedInputs.has("nativeInputs")))inputs.put("nativeInputs",originals);
                 if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                     if(offers==null||offers.length()==0)throw new IOException("Attach a compatible native executable before construction.");
@@ -1560,6 +1568,26 @@ public final class PackageView extends View implements AutoCloseable {
             else if(viewer!=null)viewer.closeWithRelease(()->{try{independent.close();}finally{lifetime.release();}});
             else {try{independent.close();}finally{lifetime.release();}}
             if(!closed)taskError(error);
+        }
+    }
+    /** Replace one authored, existing Theme context value. The receiver
+     * retains every unrelated observation and native input. */
+    static void setExistingContextValue(JSONObject context,String pointer,Object value)throws Exception{
+        if(!pointer.startsWith("/")||pointer.length()<2)throw new IOException("Missing Theme context field.");
+        String[] parts=pointer.substring(1).split("/",-1);
+        Object node=context;
+        for(int i=0;i<parts.length;i++){
+            String key=parts[i].replace("~1","/").replace("~0","~");
+            boolean last=i==parts.length-1;
+            if(node instanceof JSONObject){
+                JSONObject object=(JSONObject)node;
+                if(!object.has(key))throw new IOException("Theme context changed; reopen the selected version.");
+                if(last){object.put(key,value);return;}node=object.get(key);
+            }else if(node instanceof JSONArray){
+                JSONArray array=(JSONArray)node;int index=Integer.parseInt(key);
+                if(index<0||index>=array.length())throw new IOException("Theme context array changed.");
+                if(last){array.put(index,value);return;}node=array.get(index);
+            }else throw new IOException("Theme context field is not addressable.");
         }
     }
     public void showRetainedTasks(){showRetainedTasks(null,null);}

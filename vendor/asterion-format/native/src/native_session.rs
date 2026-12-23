@@ -799,7 +799,10 @@ impl NativeSession {
         // ever opening its immutable Knowledge bytes for mutation. All other
         // preserved-revision openings retain the original no-task rule.
         let methodology_laboratory=options["preservedMethodologyLaboratory"]==true;
-        if methodology_laboratory{
+        let theme_workspace=options["preservedThemeWorkspace"]==true;
+        let creative_workspace=methodology_laboratory||theme_workspace;
+        if methodology_laboratory&&theme_workspace{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
+        if creative_workspace{
             let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: explicit Methodology Laboratory journal required")?;
             if inspect||options["compute"]!=true||options["edit"]!=false||options["construct"]==true||
                 !options["signingKeyFile"].is_null()||!options["publication"].is_null()||
@@ -811,7 +814,7 @@ impl NativeSession {
         }
         let preserved=options.get("preservedBaselineSha256").filter(|value|!value.is_null()).map(|value|->Result<Digest>{
             if inspect||options["revision"].as_str().is_none()||options["edit"]==true||options["construct"]==true||
-                !options["publication"].is_null()||(!options["taskRuntime"].is_null()&&!methodology_laboratory){
+                !options["publication"].is_null()||(!options["taskRuntime"].is_null()&&!creative_workspace){
                 return Err("E_PERMISSION: preserved baseline opens require an exact trusted read-only revision".into());
             }
             Ok(Digest::from_str(value.as_str().ok_or("E_TYPE: exact preserved baseline digest")?)?)
@@ -845,6 +848,9 @@ impl NativeSession {
         }else{memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?};
         if methodology_laboratory&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(2)){
             return Err("E_SCOPE: the preserved Laboratory opening belongs to K02".into());
+        }
+        if theme_workspace&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(3)){
+            return Err("E_SCOPE: the preserved Theme workspace opening belongs to K03".into());
         }
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}
@@ -900,7 +906,7 @@ impl NativeSession {
         if let Some(paths)=options["dependencies"].as_array(){
             for entry in paths {
                 let path=entry.as_str().or_else(||entry["path"].as_str()).ok_or("E_TYPE: dependency file path")?;
-                let mut r=if methodology_laboratory&&entry["preservedSha256"].is_string(){
+                let mut r=if creative_workspace&&entry["preservedSha256"].is_string(){
                     let revision=Digest::from_str(operative::field(entry,"revision")?)?;
                     let sha=Digest::from_str(operative::field(entry,"preservedSha256")?)?;
                     let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: saved Laboratory dependency")?;

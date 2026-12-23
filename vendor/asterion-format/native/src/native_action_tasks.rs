@@ -865,6 +865,7 @@ impl NativeSession{
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"hideInstruction":payload["hideInstruction"]==true,"inputDefaults":defaults,
                 "parameterControls":parameter_controls,"inputSlots":input_slots,"studyForm":!study.is_null(),"producerRole":payload["producerRole"],"producers":offers,
                 "cooperationSlots":cooperation,"methodologySelection":method_form,
+                "themeComparisonVersions":if name=="theme.study-task" {payload["themeComparisonVersions"].clone()}else{Value::Null},
                 "fixedInputs":action["inputs"],"contract":mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?,
                 "selection":q.get("selection").unwrap_or(&self.view_state["selected"])}});
             b.output(&value)?;return Ok(value);

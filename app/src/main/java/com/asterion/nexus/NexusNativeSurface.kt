@@ -85,8 +85,10 @@ internal class NexusNativeSurface(
     private val integratedExecutable get()=privateReview?.kind=="integrated"
     private val ownedKnowledge get()=privateReview?.kind=="knowledge"
     private val savedMethodology get()=ownedKnowledge&&privateReview?.profile=="K02"
+    private val savedTheme get()=ownedKnowledge&&privateReview?.profile=="K03"
+    private val savedCreativeKnowledge get()=savedMethodology||savedTheme
     private var pendingMethodologyProducer:Uri?=null
-    private val canChooseCooperators get()=if(savedMethodology)active?.durableTasks!=true else !compute
+    private val canChooseCooperators get()=if(savedCreativeKnowledge)active?.durableTasks!=true else !compute
     private var pendingImprovement=false
     @Volatile private var approvedKnowledge:JSONObject?=null
     @Volatile private var measured:NexusMeasuredProduction.Route?=null
@@ -139,7 +141,7 @@ internal class NexusNativeSurface(
                 return
             }
         }
-        if(savedMethodology)pendingMethodologyProducer=intent.getStringExtra("methodologyProducer")?.let(Uri::parse)
+        if(savedCreativeKnowledge)pendingMethodologyProducer=intent.getStringExtra(if(savedTheme)"themeProducer" else "methodologyProducer")?.let(Uri::parse)
         selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
         selectedArtworkMime=intent.getStringExtra("selectedArtworkMime")?.takeIf{it.startsWith("image/")}
         selectedArtworkName=intent.getStringExtra("selectedArtworkName")?.takeIf{it.isNotBlank()}?:"Selected artwork"
@@ -161,15 +163,15 @@ internal class NexusNativeSurface(
         action=Button(this).apply{
             text="Enable computation";isAllCaps=false
             setOnClickListener{
-                if(savedMethodology){
+                if(savedCreativeKnowledge){
                     val revision=displayedRevision
                     if(revision==null){open(null,retainedRevision());return@setOnClickListener}
                     if(active?.durableTasks==true){open(null,revision);return@setOnClickListener}
                     if(dependencyIssue!=null){status.text=dependencyIssue;return@setOnClickListener}
-                    AlertDialog.Builder(this@NexusNativeSurface).setTitle("Open Methodology Laboratory?")
-                        .setMessage("Use this exact saved Methodology and the selected cooperating files. Native results and experiments are retained separately; the original Methodology is unchanged.")
+                    AlertDialog.Builder(this@NexusNativeSurface).setTitle(if(savedTheme)"Open Theme workspace?" else "Open Methodology Laboratory?")
+                        .setMessage("Use this exact saved Knowledge and the selected cooperating files. Native results and experiments are retained separately; the original file is unchanged.")
                         .setNegativeButton("Cancel",null)
-                        .setPositiveButton("Open Laboratory"){_,_->open(null,revision,durable=true)}.show()
+                        .setPositiveButton(if(savedTheme)"Open workspace" else "Open Laboratory"){_,_->open(null,revision,durable=true)}.show()
                     return@setOnClickListener
                 }
                 if(compute)open(null,displayedRevision)
@@ -197,7 +199,7 @@ internal class NexusNativeSurface(
             setOnClickListener{
                 val surface=view
                 if(!busy&&canChooseCooperators&&!pickerPending()&&surface!=null){
-                    if(savedMethodology)chooseMethodologyFiles(surface) else pickCooperators(surface)
+                    if(savedCreativeKnowledge)chooseMethodologyFiles(surface) else pickCooperators(surface)
                 }
             }
             setOnLongClickListener{
@@ -211,7 +213,7 @@ internal class NexusNativeSurface(
             }
         }
         header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
-        if(privateReview!=null&&!packedExecutable&&!savedMethodology){dependencyAction.visibility=android.view.View.GONE;action.visibility=android.view.View.GONE}
+        if(privateReview!=null&&!packedExecutable&&!savedCreativeKnowledge){dependencyAction.visibility=android.view.View.GONE;action.visibility=android.view.View.GONE}
         status=TextView(this).apply{
             setTextColor(NocturneDesign.white)
             setPadding(12,4,12,4)
@@ -224,7 +226,7 @@ internal class NexusNativeSurface(
             contentDescription="Open actual retained native production tasks"
             setOnClickListener{
                 if(!busy&&!pickerPending()&&recognitionReview==null){
-                    if(savedMethodology){view?.showRetainedTasks();return@setOnClickListener}
+                    if(savedCreativeKnowledge){view?.showRetainedTasks();return@setOnClickListener}
                     AlertDialog.Builder(this@NexusNativeSurface).setTitle("Native production")
                         .setItems(arrayOf("Inspect retained tasks","Continue a task in background","Open native jobs")){_,which->
                             if(!busy&&!pickerPending())when(which){
@@ -252,7 +254,7 @@ internal class NexusNativeSurface(
         // A recreated Activity recovers the exact previously displayed
         // revision, not whatever newer revision happens to be available.
         // Never restore trust, signing, task or compute grants from a Bundle.
-        if(integratedExecutable||ownedKnowledge&&!savedMethodology){
+        if(integratedExecutable||ownedKnowledge&&!savedCreativeKnowledge){
             action.visibility=android.view.View.GONE
             dependencyAction.visibility=android.view.View.GONE
         }
@@ -325,8 +327,8 @@ internal class NexusNativeSurface(
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false,
                      publicTrust:NexusNativeOpeningSettings.Saved?=null){
         if(busy||disposed.get()||pickerPending()||recognitionReview!=null)return
-        if(privateReview!=null&&((durable&&!savedMethodology)||(!packedExecutable&&grant!=null)))return
-        val dependencies=if(grant!=null||durable&&savedMethodology)dependencyUris.toList()else emptyList()
+        if(privateReview!=null&&((durable&&!savedCreativeKnowledge)||(!packedExecutable&&grant!=null)))return
+        val dependencies=if(grant!=null||durable&&savedCreativeKnowledge)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val drained=releaseView()
         status.text="Opening exact package revision…"
@@ -344,7 +346,7 @@ internal class NexusNativeSurface(
                 cancellation.throwIfCanceled()
                 measured=null
                 if(ownedKnowledge)NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
-                if(savedMethodology&&durable)
+                if(savedCreativeKnowledge&&durable)
                     NexusNativeOpeningSettings.rememberDependencies(applicationContext,source,checkNotNull(expected),productionProject,dependencies)
                 if(integratedExecutable)
                     pendingImprovement=NexusIntegratedExecutables.retained(applicationContext,checkNotNull(privateReview)).candidate
@@ -376,7 +378,7 @@ internal class NexusNativeSurface(
             catch(e:LinkageError){failure=e}
             catch(e:OutOfMemoryError){failure=e}
             val session=active
-            val restored=if(grant==null&&session!=null&&!durable&&(privateReview==null||savedMethodology))
+            val restored=if(grant==null&&session!=null&&!durable&&(privateReview==null||savedCreativeKnowledge))
                 runCatching{NexusNativeOpeningSettings.dependencies(applicationContext,source,session.revision,productionProject)}
                 else null
             runOnUiThread{
@@ -396,7 +398,7 @@ internal class NexusNativeSurface(
                     },onFailure={dependencyIssue="Retained cooperating file selection unavailable. Reselect the exact files."})
                     dependencyAction.text=if(dependencyUris.isEmpty())"Files" else "Files ("+dependencyUris.size+")"
                 }
-                if(savedMethodology&&!durable&&session!=null){
+                if(savedCreativeKnowledge&&!durable&&session!=null){
                     pendingMethodologyProducer?.let{chosen->
                         pendingMethodologyProducer=null
                         // The executable workspace only selects its immutable
@@ -410,11 +412,12 @@ internal class NexusNativeSurface(
                     }
                 }
                 dependencyAction.isEnabled=canChooseCooperators
-                action.text=if(savedMethodology){
-                    if(session==null)"Retry exact revision" else if(session.durableTasks)"Close Laboratory" else "Open Laboratory"
+                action.text=if(savedCreativeKnowledge){
+                    if(session==null)"Retry exact revision" else if(session.durableTasks){if(savedTheme)"Close workspace" else "Close Laboratory"}
+                    else if(savedTheme)"Open workspace" else "Open Laboratory"
                 }else if(compute)"Disable computation" else if(session==null)"Retry exact revision" else "Enable computation"
                 if(integratedExecutable||ownedKnowledge)
-                    action.visibility=if(savedMethodology||session==null)android.view.View.VISIBLE else android.view.View.GONE
+                    action.visibility=if(savedCreativeKnowledge||session==null)android.view.View.VISIBLE else android.view.View.GONE
                 status.text=openingProblem(failure)?:when{
                     integratedExecutable&&pendingImprovement->if(compute)"Trial learned revision · comparison pending" else "Candidate runtime unavailable"
                     integratedExecutable&&compute&&approvedKnowledge!=null->"Ready · "+privateReview?.profile+
@@ -422,6 +425,8 @@ internal class NexusNativeSurface(
                     integratedExecutable->if(compute)"Ready · "+privateReview?.profile else "Intelligence unavailable"
                     savedMethodology&&session?.durableTasks==true->"Methodology Laboratory · retained local production"
                     savedMethodology->"Methodology · choose cooperating files, then open Laboratory"
+                    savedTheme&&session?.durableTasks==true->"Theme workspace · retained native construction"
+                    savedTheme->"Theme · choose cooperating files, then open workspace"
                     ownedKnowledge->"Operational Knowledge · empirical quality acceptance pending"
                     packedExecutable->if(compute)"Executable · trusted computation · read-only original" else "Executable · inspection only · computation disabled"
                     privateReview?.kind=="first"->"Private first edition · inspection only · benchmark not implied"
@@ -654,6 +659,14 @@ internal class NexusNativeSurface(
                 setOnClickListener{chooseOperativeMethodology(surface,receiver)}
             })
         }
+        if(integratedExecutable&&privateReview?.profile in setOf("E01","E02","E03","E04","E07")){
+            val receiver=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Use a complete Theme"
+                isAllCaps=false
+                setOnClickListener{chooseOperativeMethodology(surface,receiver,"K03")}
+            })
+        }
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
         if(integratedExecutable){
             val pin=checkNotNull(privateReview)
@@ -841,24 +854,24 @@ internal class NexusNativeSurface(
         loadTrust(choice,trustUri,null)
     }
 
-    private fun chooseOperativeMethodology(surface:PackageView,producer:NexusPrivateReviewSource.Binding){
+    private fun chooseOperativeMethodology(surface:PackageView,producer:NexusPrivateReviewSource.Binding,profile:String="K02"){
         if(busy||disposed.get()||view!==surface)return
         selectionSignal?.cancel()
         val cancellation=CancellationSignal().also{selectionSignal=it}
         io.execute{
             val rows=runCatching{NexusKnowledgeFiles.entries(applicationContext,cancellation).filter{row->
-                row.optString("profile")=="K02"&&!row.optBoolean("visual")&&!row.optBoolean("incomplete")
+                row.optString("profile")==profile&&!row.optBoolean("visual")&&!row.optBoolean("incomplete")
             }}
             runOnUiThread{
                 if(disposed.get()||view!==surface||cancellation.isCanceled)return@runOnUiThread
                 rows.fold(onSuccess={choices->
-                    val builder=AlertDialog.Builder(activity).setTitle("Complete Methodology · native Laboratory")
+                    val builder=AlertDialog.Builder(activity).setTitle(if(profile=="K03")"Complete Theme · native workspace" else "Complete Methodology · native Laboratory")
                         .setNegativeButton("Cancel",null)
-                    if(choices.isEmpty())builder.setMessage("No complete Methodology is retained. Create or import a K02 first.")
+                    if(choices.isEmpty())builder.setMessage(if(profile=="K03")"No complete Theme is retained. Create a K03 first." else "No complete Methodology is retained. Create or import a K02 first.")
                     else builder.setItems(choices.map(NexusVisualKnowledge::label).toTypedArray()){_,index->
                         try{
                             val exact=NexusKnowledgeFiles.opening(activity,choices[index])
-                                .putExtra("methodologyProducer",NexusPrivateReviewSource.uri(activity,producer).toString())
+                                .putExtra(if(profile=="K03")"themeProducer" else "methodologyProducer",NexusPrivateReviewSource.uri(activity,producer).toString())
                                 .putExtra("project",productionProject)
                             activity.startActivity(exact)
                         }catch(failure:Exception){status.text=failure.message?:"The exact Methodology could not be opened"}
@@ -880,7 +893,7 @@ internal class NexusNativeSurface(
 
     private fun chooseMethodologyFiles(surface:PackageView){
         val receiver=privateReview?:return
-        if(busy||!savedMethodology||!canChooseCooperators)return
+        if(busy||!savedCreativeKnowledge||!canChooseCooperators)return
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
         val cancellation=CancellationSignal();signal=cancellation
         status.text="Finding retained native files…"

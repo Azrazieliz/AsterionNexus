@@ -390,7 +390,7 @@ internal object NexusKnowledgeFiles {
     fun retainIndependentCreatorKnowledge(c:Context,original:File,g:NexusNativeAcquisition.Grant,
             grant:NexusNativeCreator.Grant,receipt:JSONObject,signal:CancellationSignal):JSONObject{
         val derivative=grant.profile
-        require(derivative in setOf("K01","K02")&&receipt.getString("derivative")==derivative&&
+        require(derivative in setOf("K01","K02","K03")&&receipt.getString("derivative")==derivative&&
             receipt.getString("producerNamespace")==g.namespace&&receipt.getString("producerRevision")==g.revision&&
             receipt.getString("job")==grant.job&&receipt.getBoolean("published")&&receipt.getBoolean("publicationReadbackVerified")&&
             receipt.getString("phase")=="complete")
@@ -421,7 +421,7 @@ internal object NexusKnowledgeFiles {
                         require(total==bytes&&exact.length()==bytes&&p.hex(digest.digest())==sha)
                     }
                     val opening=knowledgeOpening(g.trust,g.trust.trust,bytes)
-                    if(derivative=="K02")opening.put("maximumStoreBytes",g.trust.maximumStoreBytes)
+                    if(derivative in setOf("K02","K03"))opening.put("maximumStoreBytes",g.trust.maximumStoreBytes)
                     val options=p.copy(g.trust.trust).put("revision",revision).put("edit",false)
                         .put("preservedBaselineSha256",sha).put("compute",false)
                     NexusNativeTaskOptions.applyOpeningGrant(options,NexusNativeTaskOptions.parse(opening.toString()))
@@ -460,6 +460,19 @@ internal object NexusKnowledgeFiles {
                                 val form=identity.getString("canonicalForm");require(form.isNotBlank())
                                 require(form==grant.request.getString("identity")){"The actual retained K01 identity differs from its E09 objective"}
                                 observed.put("identity",form).put("title",(identity.opt("name") as? String)?.takeIf{it.isNotBlank()}?:form)
+                            }else if(derivative=="K03"){
+                                val exports=metadata.getJSONObject("exports")
+                                require(listOf("theme.resolve","theme.construct","theme.construct-task","theme.produce","theme.study").all{exports.has(it)})
+                                val versions=member("/payload/content/theme.versions") as org.json.JSONArray
+                                val identity=member("/payload/content/theme.identity") as org.json.JSONArray
+                                require(versions.length()>0&&identity.length()==1)
+                                val titleResult=JSONObject(native.request(query("get").put("kind","objects")
+                                    .put("id",identity.getString(0)).put("pointer","/payload/title").put("limit",1).toString()))
+                                val titleRows=titleResult.getJSONArray("records")
+                                require(titleResult.getBoolean("complete")&&titleRows.length()==1&&
+                                    titleRows.getJSONObject(0).getString("id")==identity.getString(0)&&titleRows.getJSONObject(0).getBoolean("present"))
+                                observed.put("title",titleRows.getJSONObject(0).getString("value").ifBlank{grant.request.getString("identity")})
+                                    .put("themeVersionCount",versions.length())
                             }else{
                                 val exports=metadata.getJSONObject("exports")
                                 // A Methodology must own the real constructor,
@@ -511,6 +524,8 @@ internal object NexusKnowledgeFiles {
                                 .put("manifestChunk",observed.getString("manifestChunk")).put("sha256",sha)
                                 .put("localIdentity",observed.getString("identity")))
                         }
+                    }else if(derivative=="K03"){
+                        row.put("themeVersionCount",observed.getInt("themeVersionCount"))
                     }else if(observed.has("writtenSourceSha256")){
                         row.put("writtenSourceSha256",observed.getString("writtenSourceSha256"))
                             .put("writtenRuleCount",observed.getInt("writtenRuleCount"))

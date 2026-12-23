@@ -2056,6 +2056,7 @@ impl NativeSession{
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"hideInstruction":payload["hideInstruction"]==true,"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
                 "parameterControls":controls,"inputSlots":slots,"studyForm":!study.is_null(),"historicalBenchmark":historical_benchmark,
                 "producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
+                "themeComparisonVersions":if operation=="theme.study" {payload["themeComparisonVersions"].clone()}else{Value::Null},
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
         }

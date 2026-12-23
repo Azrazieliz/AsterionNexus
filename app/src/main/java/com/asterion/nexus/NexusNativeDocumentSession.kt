@@ -39,17 +39,19 @@ internal class NexusNativeDocumentSession private constructor(
             val integrated=if(uri.authority==context.packageName+".native-review")
                 NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind in setOf("integrated","knowledge")} else null
             val methodologyLab=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K02"
+            val themeWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K03"
+            val creativeWorkspace=methodologyLab||themeWorkspace
             val owner=if(integrated!=null){
-                require(grant==null&&inspectionTrust==null&&(!durable||methodologyLab)&&expectedRevision==integrated.revision)
+                require(grant==null&&inspectionTrust==null&&(!durable||creativeWorkspace)&&expectedRevision==integrated.revision)
                 if(integrated.kind=="knowledge")NexusKnowledgeFiles.admission(context,integrated)
                 else NexusIntegratedExecutables.retained(context,integrated).admission
             }else grant
             require(inspectionTrust==null||owner==null&&!durable&&dependencies.isEmpty()&&
                 uri.authority==context.packageName+".native-review"&&expectedRevision!=null){"Private review is inspection-only"}
-            require(!durable||(grant!=null||methodologyLab)&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
+            require(!durable||(grant!=null||creativeWorkspace)&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
             val options=if(inspectionTrust!=null)validatedTrust(inspectionTrust.toString())
                 else if(owner==null)JSONObject().put("inspectUntrusted",true)
-                else (if(methodologyLab)NexusMethodologyCooperators.trust(context,owner,dependencies)
+                else (if(creativeWorkspace)NexusMethodologyCooperators.trust(context,owner,dependencies)
                     else JSONObject(owner.trust.toString())).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             if(uri.authority==context.packageName+".native-review"){
@@ -74,13 +76,13 @@ internal class NexusNativeDocumentSession private constructor(
                 signal.throwIfCanceled()
                 client.capabilities()
                 if(owner!=null&&dependencies.isNotEmpty()){
-                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal,retainedMethodology=methodologyLab)
+                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal,retainedMethodology=creativeWorkspace)
                     options.put("dependencies",pins.bindings)
                 }
                 if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
                     checkNotNull(expectedRevision),checkNotNull(owner),productionProject))
-                val opened=if(methodologyLab){
-                    options.put("edit",false).put("preservedMethodologyLaboratory",true)
+                val opened=if(creativeWorkspace){
+                    options.put("edit",false).put(if(methodologyLab)"preservedMethodologyLaboratory" else "preservedThemeWorkspace",true)
                     DocumentPackage.openRetainedMethodology(NexusKnowledgeFiles.file(context,checkNotNull(integrated)),
                         options.toString(),client,signal)
                 }else DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
@@ -102,7 +104,7 @@ internal class NexusNativeDocumentSession private constructor(
                         throw IOException("Native runtime did not grant independently trusted computation")
                     if(options.has("preservedBaselineSha256"))require(
                         capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
-                        capabilities.getBoolean("tasks")==methodologyLab&&!capabilities.getBoolean("edit")
+                        capabilities.getBoolean("tasks")==creativeWorkspace&&!capabilities.getBoolean("edit")
                     ){"Preserved original was not opened read-only"}
                     if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
