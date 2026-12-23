@@ -1899,22 +1899,57 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return names;
     }
-    /** Background assembly discovery consumes only new/changed video rows.
-     * The keyset uses the existing scope/generation/kind/revision index. */
-    public java.util.List<PreviewItem> episodeDeltaPage(int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+    /** Same local video delta stream for additions, changes and recorded
+     * removals. A listing gap is not a removal; only removed_objects may
+     * retire a previously indexed episode path. */
+    public static final class EpisodeDelta {
+        public final String path,name,parent,checksum;
+        public final long objectId,size,revision;
+        public final boolean removed;
+        EpisodeDelta(Cursor row){
+            path=row.getString(0);name=row.getString(1);parent=row.getString(2);
+            size=row.getLong(3);objectId=row.getLong(4);checksum=row.getString(5);
+            revision=row.getLong(6);removed=row.getInt(7)!=0;
+        }
+    }
+    private static final String EPISODE_REMOVALS=
+        "SELECT r.path,r.name,r.parent,r.size,r.fs_id,r.checksum,r.removal_revision AS intake_revision,1 AS removed "+
+        "FROM removed_objects r WHERE r.scope=? AND r.generation=? AND r.kind='video' AND r.size>0 "+
+        "AND (r.removal_revision>? OR (r.removal_revision=? AND r.path>?)) "+
+        // A live video at the same path and revision supersedes a tombstone;
+        // it must not share a keyset position with its obsolete removal.
+        "AND NOT EXISTS(SELECT 1 FROM objects o WHERE o.scope=r.scope AND o.generation=r.generation "+
+        "AND o.path=r.path AND o.kind='video' AND o.folder=0 AND o.size>0 AND o.intake_revision>=r.removal_revision)";
+    private static final String EPISODE_LIVE=
+        "SELECT path,name,parent,size,fs_id,checksum,intake_revision,0 AS removed FROM objects "+
+        "WHERE scope=? AND generation=? AND kind='video' AND folder=0 AND size>0 "+
+        "AND (intake_revision>? OR (intake_revision=? AND path>?))";
+    private java.util.List<EpisodeDelta> episodeChanges(int gen,long afterRevision,String afterPath,int limit,
+            boolean removalsOnly)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
-        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
-        try(Cursor rows=getReadableDatabase().rawQuery(
-            "SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects "+
-            "WHERE scope=? AND generation=? AND kind='video' AND folder=0 AND size>0 "+
-            "AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
-            "ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
-            new String[]{scope,Integer.toString(gen),Long.toString(afterRevision),Long.toString(afterRevision),afterPath,
-                Integer.toString(Math.max(1,Math.min(256,limit)))})){
-            while(rows.moveToNext())result.add(new PreviewItem(scope,rows));
+        String generation=Integer.toString(gen),revision=Long.toString(afterRevision);
+        String size=Integer.toString(Math.max(1,Math.min(256,limit)));
+        String order=" ORDER BY intake_revision,path COLLATE BINARY LIMIT ?";
+        String query=removalsOnly?EPISODE_REMOVALS+order:EPISODE_LIVE+" UNION ALL "+EPISODE_REMOVALS+order;
+        String[] params=removalsOnly?
+            new String[]{scope,generation,revision,revision,afterPath,size}:
+            new String[]{scope,generation,revision,revision,afterPath,scope,generation,revision,revision,afterPath,size};
+        java.util.ArrayList<EpisodeDelta> result=new java.util.ArrayList<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(query,params)){
+            while(rows.moveToNext())result.add(new EpisodeDelta(rows));
         }
-        cloud.requireScope(scope);return result;
+        cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        return result;
+    }
+    public java.util.List<EpisodeDelta> episodeDeltaPage(int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        return episodeChanges(gen,afterRevision,afterPath,limit,false);
+    }
+    /** One-time local catch-up for proposal databases that previously did
+     * not consume recorded removals. No provider list or metadata reindex. */
+    public java.util.List<EpisodeDelta> episodeRemovalPage(int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        return episodeChanges(gen,afterRevision,afterPath,limit,true);
     }
     public PreviewItem previewExact(int gen,String path)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);

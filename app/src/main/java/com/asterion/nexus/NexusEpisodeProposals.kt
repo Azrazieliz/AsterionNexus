@@ -15,11 +15,12 @@ internal object NexusEpisodeProposals {
     private val changes=kotlinx.coroutines.flow.MutableStateFlow(0L)
     val version:kotlinx.coroutines.flow.StateFlow<Long> get()=changes
     @Synchronized private fun changed(){changes.value=changes.value+1L}
-    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_episode_proposals.db",null,2){
+    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_episode_proposals.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
             db.execSQL("CREATE TABLE episodes(scope TEXT NOT NULL,path TEXT NOT NULL,parent TEXT NOT NULL,title TEXT NOT NULL,name TEXT NOT NULL,season INTEGER NOT NULL,number INTEGER NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(scope,path))")
             db.execSQL("CREATE INDEX episode_groups ON episodes(scope,parent,title,season,number)")
+            createRemovalRepair(db)
             db.execSQL("CREATE TABLE decisions(fingerprint TEXT PRIMARY KEY,accepted INTEGER NOT NULL,job_id TEXT,request_pin TEXT,title TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL DEFAULT 0,resolved INTEGER NOT NULL DEFAULT 0)")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
@@ -30,6 +31,10 @@ internal object NexusEpisodeProposals {
                 db.execSQL("ALTER TABLE decisions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE decisions ADD COLUMN resolved INTEGER NOT NULL DEFAULT 1")
             }
+            if(old<3)createRemovalRepair(db)
+        }
+        private fun createRemovalRepair(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE episode_removal_repair(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL,complete INTEGER NOT NULL)")
         }
     }
     private data class Cursor(val generation:Int,val revision:Long,val path:String)
@@ -44,7 +49,7 @@ internal object NexusEpisodeProposals {
     }
     /** Called from the existing inventory worker, on its retained metadata
      * frontier. A process death resumes at the committed local keyset. */
-    fun capture(c:Context,scope:String,index:FgTeraboxSearchIndex,stop:()->Boolean):Boolean{
+    @Synchronized fun capture(c:Context,scope:String,index:FgTeraboxSearchIndex,stop:()->Boolean):Boolean{
         val client=FgTeraboxClient.forScope(c,scope)
         client.requireScope(scope)
         val frontier=index.previewFrontier()
@@ -65,23 +70,42 @@ internal object NexusEpisodeProposals {
             }
             val cursor=previous?.takeIf{it.generation==frontier.generation}?:Cursor(frontier.generation,0L,"")
             val page=index.episodeDeltaPage(cursor.generation,cursor.revision,cursor.path,128)
+            data class Repair(val revision:Long,val path:String,val complete:Boolean)
+            val repair=if(previous?.generation!=cursor.generation)Repair(0L,"",true)else
+                db.rawQuery("SELECT revision,path,complete FROM episode_removal_repair WHERE scope=? AND generation=?",
+                    arrayOf(scope,cursor.generation.toString())).use{r->
+                    if(r.moveToFirst())Repair(r.getLong(0),r.getString(1),r.getInt(2)==1)else Repair(0L,"",false)
+                }
+            val removals=if(repair.complete)emptyList()else
+                index.episodeRemovalPage(cursor.generation,repair.revision,repair.path,128)
             if(stop())return false
             db.beginTransaction()
             try{
                 if(previous?.generation!=cursor.generation)db.delete("episodes","scope=?",arrayOf(scope))
+                // Repair only confirmed historic removals. A newer re-add
+                // of that path must not be retired by the old tombstone.
+                for(row in removals){
+                    if(stop())return false
+                    db.delete("episodes","scope=? AND path=? AND revision<=?",
+                        arrayOf(scope,row.path,row.revision.toString()))
+                }
                 for(row in page){
                     if(stop())return false
-                    val m=row.media
-                    val ep=NexusEpisodeOrder.episode(m.name)
-                    db.delete("episodes","scope=? AND path=?",arrayOf(scope,m.path))
-                    // Publication recovery names are not episode originals,
-                    // including during the window before a new remote receipt.
-                    if(m.name.matches(Regex("""\.nexus-(assembly|previous)-[a-f0-9]{64}\.mp4""")))continue
-                    if(Output(m.path,m.objectId.toLongOrNull()?:-1L,m.size,m.checksum.orEmpty()) in outputs)continue
+                    if(row.removed){
+                        db.delete("episodes","scope=? AND path=? AND revision<=?",
+                            arrayOf(scope,row.path,row.revision.toString()))
+                        continue
+                    }
+                    val ep=NexusEpisodeOrder.episode(row.name)
+                    db.delete("episodes","scope=? AND path=?",arrayOf(scope,row.path))
+                    // Publication-recovery names and verified assembled
+                    // editions are not input episodes.
+                    if(row.name.matches(Regex("""\.nexus-(assembly|previous)-[a-f0-9]{64}\.mp4""")))continue
+                    if(Output(row.path,row.objectId,row.size,row.checksum.orEmpty()) in outputs)continue
                     if(ep==null||ep.number<=0||ep.season==0)continue
                     val fields=ContentValues().apply{
-                        put("scope",scope);put("path",m.path);put("parent",m.parent)
-                        put("title",ep.title);put("name",m.name);put("season",ep.season?:-1);put("number",ep.number)
+                        put("scope",scope);put("path",row.path);put("parent",row.parent)
+                        put("title",ep.title);put("name",row.name);put("season",ep.season?:-1);put("number",ep.number)
                         put("revision",row.revision)
                     }
                     db.insertOrThrow("episodes",null,fields)
@@ -90,15 +114,22 @@ internal object NexusEpisodeProposals {
                 val next=ContentValues().apply{
                     put("scope",scope);put("generation",cursor.generation)
                     put("revision",last?.revision?:maxOf(cursor.revision,frontier.revision))
-                    put("path",last?.media?.path?:if(cursor.revision>=frontier.revision)cursor.path else "")
+                    put("path",last?.path?:if(cursor.revision>=frontier.revision)cursor.path else "")
                 }
                 client.requireScope(scope)
                 if(stop()||Thread.currentThread().isInterrupted)return false
                 db.insertWithOnConflict("frontier",null,next,SQLiteDatabase.CONFLICT_REPLACE)
+                val repaired=removals.lastOrNull()
+                db.insertWithOnConflict("episode_removal_repair",null,ContentValues().apply{
+                    put("scope",scope);put("generation",cursor.generation)
+                    put("revision",repaired?.revision?:repair.revision)
+                    put("path",repaired?.path?:repair.path)
+                    put("complete",if(repair.complete||removals.size<128)1 else 0)
+                },SQLiteDatabase.CONFLICT_REPLACE)
                 db.setTransactionSuccessful()
             } finally {db.endTransaction()}
-            if(page.isNotEmpty())changed()
-            return page.size==128
+            if(page.isNotEmpty()||removals.isNotEmpty())changed()
+            return page.size==128||removals.size==128
         }
     }
 
