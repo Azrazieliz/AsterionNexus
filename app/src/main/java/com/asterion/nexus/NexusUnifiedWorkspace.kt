@@ -1765,10 +1765,11 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         val app=ctx.applicationContext
         suspend fun readPage(localOnly:Boolean,timeout:Long):FeedBatch?{
             val cancel=android.os.CancellationSignal()
-            return NexusRetainedRead.await(timeout,cancel::cancel){
+            return NexusRetainedRead.await(timeout,cancel::cancel,fast=suggestions&&localOnly){
                 if(suggestions){
                     val page=AsterionContentSuggestions.discoveryPage(app,feedKey.area,feedKey.query,
-                        recommendationCursor,includeConnected=true,signal=cancel,localOnly=localOnly)
+                        recommendationCursor,includeConnected=true,signal=cancel,localOnly=localOnly,
+                        budgetMs=(timeout-500L).coerceAtLeast(500L))
                     check(page.next==null||page.next!=recommendationCursor){"Recommendation cursor did not advance"}
                     FeedBatch(page.picks.map{it.suggestionEntry()},emptyList(),page.hasMore,
                         scanned=page.scanned,recommendationNext=page.next)

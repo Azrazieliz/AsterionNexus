@@ -83,8 +83,16 @@ internal object NexusRetainedRead {
             Thread(work,"Nexus retained lookup").apply{isDaemon=true}
         }).apply{allowCoreThreadTimeOut(true)}
 
-    suspend fun <T:Any> await(timeoutMs:Long,stop:()->Unit={},read:()->T):T?=
+    // A donor blocked on its old database cannot occupy the reserved
+    // worker used by the retained-only recommendation fallback.
+    private val fastPool=ThreadPoolExecutor(1,1,20,TimeUnit.SECONDS,ArrayBlockingQueue<Runnable>(1),
+        java.util.concurrent.ThreadFactory{work->
+            Thread(work,"Nexus retained local recommendations").apply{isDaemon=true}
+        }).apply{allowCoreThreadTimeOut(true)}
+
+    suspend fun <T:Any> await(timeoutMs:Long,stop:()->Unit={},fast:Boolean=false,read:()->T):T?=
         withTimeoutOrNull(timeoutMs){
+            val executor=if(fast)fastPool else pool
             suspendCancellableCoroutine<T>{receiver->
                 val task=FutureTask<Unit>({
                     val answer=runCatching(read)
@@ -92,12 +100,12 @@ internal object NexusRetainedRead {
                 },Unit)
                 receiver.invokeOnCancellation {
                     task.cancel(true)
-                    pool.remove(task)
+                    executor.remove(task)
                     stop()
                 }
                 if(receiver.isActive)try{
-                    pool.execute(task)
-                    if(task.isCancelled)pool.remove(task)
+                    executor.execute(task)
+                    if(task.isCancelled)executor.remove(task)
                 }catch(e:RejectedExecutionException){
                     receiver.resumeWith(Result.failure(e))
                 }

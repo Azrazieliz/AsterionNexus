@@ -289,8 +289,10 @@ object AsterionContentSuggestions {
      * The queued flags are evidence of submission, not proof of acquisition. */
     internal fun discoveryPage(a:Context,mode:String,query:String,after:DiscoveryCursor?,
                               pageSize:Int=40,includeConnected:Boolean=false,
-                              signal:android.os.CancellationSignal?=null,localOnly:Boolean=false):DiscoveryPage{
+                              signal:android.os.CancellationSignal?=null,localOnly:Boolean=false,budgetMs:Long=6000L):DiscoveryPage{
         require(pageSize in 1..80&&(after==null||after.area==mode&&after.query==query&&after.localOnly==localOnly))
+        require(budgetMs>0L)
+        val deadline=android.os.SystemClock.elapsedRealtime()+budgetMs
         signal?.throwIfCanceled()
         val areas=areas(mode)
         // Optional preference donors may be busy. A reduced pass still uses
@@ -299,8 +301,9 @@ object AsterionContentSuggestions {
         val evidence=if(localOnly){
             // The rescue path omits only expensive catalogue/favorite
             // donors, not the owner's trained preference snapshot.
-            val learned=learnedCoreTopics(a)
-            Evidence(emptyList(),learned.prefer,libraryEvidence(a),choices(a),interestTerms(interests(a).text),learned.avoid)
+            val learned=learnedCoreTopics(a,diskOnly=true)
+            val snapshot=localEvidence
+            Evidence(snapshot.follows,learned.prefer,snapshot.library,choices(a),interestTerms(interests(a).text),learned.avoid)
         }else preferenceEvidence(a)
         signal?.throwIfCanceled()
         val terms=after?.terms?:catalogueTerms(evidence)
@@ -311,14 +314,18 @@ object AsterionContentSuggestions {
             val asOf=after?.asOf?:System.currentTimeMillis()
             val through=after?.through?:db.titleCandidateEnd()
             var position=after?.position
-            val floor=if(includeConnected)after?.floor?:db.discoveryFloor(through,signal) else null
+            val floor=after?.floor?:db.discoveryFloor(through,signal)
             val range=DiscoveryCursor(through,asOf,mode,query,terms,position,floor,localOnly)
             fun finishRange()=DiscoveryPage(ranked(candidates,evidence),range.nextRange(),inspected)
             // Short foreground scan with a reusable exact cursor. Excluded
             // candidates do not occupy the display quota or exhaust later pages.
             val scanLimit=512
             while(inspected<scanLimit&&candidates.size<pageSize){
-                val extent=minOf(128,scanLimit-inspected)
+                // Return already checked matches rather than having the UI
+                // timeout discard an entire page while searching for more.
+                if(inspected>0&&android.os.SystemClock.elapsedRealtime()>=deadline)
+                    return DiscoveryPage(ranked(candidates,evidence),position?.let{range.copy(position=it)},inspected)
+                val extent=minOf(if(localOnly)32 else 64,scanLimit-inspected)
                 val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms,
                     includeConnected=includeConnected&&terms.isNotEmpty(),floor=floor,signal=signal)
                 if(rows.isEmpty())return finishRange()
@@ -361,7 +368,7 @@ object AsterionContentSuggestions {
     @Volatile private var learnedSnapshot=LearnedSnapshot(-1L,CoreTopics())
     /** This snapshot does not wait on coreLock, never starts the runtime,
      * and cannot trigger the expensive favorite/collection query. */
-    private fun learnedCoreTopics(a:Context):CoreTopics{
+    private fun learnedCoreTopics(a:Context,diskOnly:Boolean=false):CoreTopics{
         // A cold startup can use the labels retained by the last rating
         // change without starting Core, touching the image catalogue, or
         // waiting for an unrelated donor read.
@@ -374,7 +381,7 @@ object AsterionContentSuggestions {
             }.getOrDefault(emptyList())
             learnedSnapshot=LearnedSnapshot(revision,CoreTopics(labels("prefer"),labels("avoid")))
         }
-        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return learnedSnapshot.topics
+        if(diskOnly||!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return learnedSnapshot.topics
         return runCatching{
             val runtime=com.ailm.android.runtime.StandaloneRuntime
             val revision=runtime.nexusLearnedRecommendationRevision()
@@ -417,7 +424,7 @@ object AsterionContentSuggestions {
             coreCacheRevision=null
             coreCache=CoreTopics()
             if(it is InterruptedException)throw it
-            CoreTopics()
+            learnedCoreTopics(a,diskOnly=true)
         }
     }
 
@@ -428,9 +435,14 @@ object AsterionContentSuggestions {
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
         }.getOrDefault(emptyList())+
         runCatching{com.asterion.nexus.NexusBookOwnership.recentSeries(a)}.getOrDefault(emptyList())
+    private data class LocalEvidence(val follows:List<String> = emptyList(),val library:List<String> = emptyList())
+    @Volatile private var localEvidence=LocalEvidence()
     private fun preferenceEvidence(a:Context):Evidence{
         val topics=coreTerms(a)
-        return Evidence(following(a),topics.prefer,libraryEvidence(a),choices(a),interestTerms(interests(a).text),topics.avoid)
+        val follows=following(a)
+        val library=libraryEvidence(a)
+        if(!Thread.currentThread().isInterrupted)localEvidence=LocalEvidence(follows,library)
+        return Evidence(follows,topics.prefer,library,choices(a),interestTerms(interests(a).text),topics.avoid)
     }
 
     /** Input comes only from discoveryRows. A missing discovery query means
