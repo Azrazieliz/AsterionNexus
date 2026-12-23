@@ -136,30 +136,88 @@ public final class FgDerivedPreviewCache {
     private static boolean current(long expires){return expires==0||expires>System.currentTimeMillis();}
     private static File webpDirectory(File directory,String key){return new File(directory,"webp-"+key.substring(2,4));}
     private static File temporaryDirectory(File directory){return new File(directory,"temporary");}
-    private static Entry find(File directory,String key,String extension)throws Exception{
+    /** A small persistent exact-key index, populated as previews are
+     * verified or committed. It is not a second file inventory: no startup
+     * sweep, no network fetch, and no eager migration of old WebPs. */
+    private static final class PreviewIndex extends android.database.sqlite.SQLiteOpenHelper {
+        PreviewIndex(Context context){super(context.getApplicationContext(),"nexus-derived-preview-index-v1.db",null,1);setWriteAheadLoggingEnabled(true);}
+        @Override public void onCreate(android.database.sqlite.SQLiteDatabase db){
+            db.execSQL("CREATE TABLE entries(key TEXT NOT NULL,lane INTEGER NOT NULL,filename TEXT NOT NULL,PRIMARY KEY(key,lane))");
+        }
+        @Override public void onUpgrade(android.database.sqlite.SQLiteDatabase db,int previous,int next){}
+    }
+    private static volatile PreviewIndex previewIndex;
+    private static PreviewIndex index(Context context){
+        PreviewIndex current=previewIndex;
+        if(current!=null)return current;
+        synchronized(FgDerivedPreviewCache.class){
+            if(previewIndex==null)previewIndex=new PreviewIndex(context);
+            return previewIndex;
+        }
+    }
+    private static int lane(File location,String extension){
+        if(".preview".equals(extension))return 2;
+        return "temporary".equals(location.getName())?1:0;
+    }
+    private static String indexedName(Context context,String key,int lane){
+        try(android.database.Cursor row=index(context).getReadableDatabase().rawQuery(
+                "SELECT filename FROM entries WHERE key=? AND lane=?",new String[]{key,Integer.toString(lane)})){
+            return row.moveToFirst()?row.getString(0):null;
+        }catch(RuntimeException unavailable){return null;}
+    }
+    private static void forgetName(Context context,String key,int lane,String filename){
+        try{index(context).getWritableDatabase().delete("entries","key=? AND lane=? AND filename=?",
+            new String[]{key,Integer.toString(lane),filename});}
+        catch(RuntimeException unavailable){/* Payloads remain usable without the hint. */}
+    }
+    private static void rememberName(Context context,File location,String key,String extension,Entry entry){
+        try{index(context).getWritableDatabase().execSQL("INSERT OR REPLACE INTO entries(key,lane,filename) VALUES(?,?,?)",
+            new Object[]{key,lane(location,extension),entry.file.getName()});}
+        catch(RuntimeException unavailable){/* Payload commit is independent of the lookup hint. */}
+    }
+    private static File indexedFile(File directory,String key,String extension,String name){
+        if(name==null||!name.matches(java.util.regex.Pattern.quote(key)+"\\.[0-9]+\\.[a-f0-9]{64}"+java.util.regex.Pattern.quote(extension)))
+            return null;
+        File file=new File(directory,name);
+        return file.isFile()?file:null;
+    }
+    private static Entry verifyEntry(File file,String extension)throws Exception{
+        try{
+            String[] parts=file.getName().split("\\.");
+            if(parts.length!=4)throw new IOException("Bad derived cache record");
+            long expires=Long.parseLong(parts[1]);
+            if(!current(expires)){file.delete();return null;}
+            if(file.length()<32||file.length()>MAX_ENCODED||!parts[2].equals(checksum(file)))
+                throw new IOException("Derived preview checksum mismatch");
+            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
+            if(bounds.outWidth<=0||bounds.outHeight<=0||Math.max(bounds.outWidth,bounds.outHeight)>1440||
+               (long)bounds.outWidth*bounds.outHeight>1800000L)throw new IOException("Invalid derived dimensions");
+            if(".webp".equals(extension)&&!"image/webp".equals(bounds.outMimeType))throw new IOException("Invalid WebP payload");
+            long now=System.currentTimeMillis();
+            if(now-file.lastModified()>=60000L)file.setLastModified(now);
+            return new Entry(file,expires);
+        }catch(InterruptedIOException interrupted){throw interrupted;}
+        catch(Exception invalid){corrupt.incrementAndGet();return null;}
+    }
+    private static Entry find(Context context,File directory,String key,String extension)throws Exception{
+        int lane=lane(directory,extension);
+        String remembered=indexedName(context,key,lane);
+        if(remembered!=null){
+            File direct=indexedFile(directory,key,extension,remembered);
+            if(direct!=null){
+                Entry entry=verifyEntry(direct,extension);
+                if(entry!=null)return entry;
+            }
+            forgetName(context,key,lane,remembered);
+        }
+        // Old cache installations are adopted one accessed key at a time.
         File[] entries=directory.listFiles((d,n)->n.startsWith(key+".")&&n.endsWith(extension));
         if(entries==null)return null;
         Arrays.sort(entries,Comparator.comparingLong(File::lastModified).reversed());
         for(File file:entries){
-            try{
-                String[] parts=file.getName().split("\\.");
-                if(parts.length!=4)throw new IOException("Bad derived cache record");
-                long expires=Long.parseLong(parts[1]);
-                if(!current(expires)){file.delete();continue;}
-                if(file.length()<32||file.length()>MAX_ENCODED||!parts[2].equals(checksum(file)))
-                    throw new IOException("Derived preview checksum mismatch");
-                BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-                BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
-                if(bounds.outWidth<=0||bounds.outHeight<=0||Math.max(bounds.outWidth,bounds.outHeight)>1440||
-                    (long)bounds.outWidth*bounds.outHeight>1800000L)throw new IOException("Invalid derived dimensions");
-                if(".webp".equals(extension)&&!"image/webp".equals(bounds.outMimeType))throw new IOException("Invalid WebP payload");
-                long now=System.currentTimeMillis();
-                // Durable files also participate in actual LRU retention.
-                // Coalesce filesystem touches on repeatedly opened entries.
-                if(now-file.lastModified()>=60000L)file.setLastModified(now);
-                return new Entry(file,expires);
-            }catch(InterruptedIOException interrupted){throw interrupted;}
-            catch(Exception invalid){corrupt.incrementAndGet(); /* Retain unreadable legacy evidence; do not delete on transient I/O. */}
+            Entry entry=verifyEntry(file,extension);
+            if(entry!=null){rememberName(context,directory,key,extension,entry);return entry;}
         }
         return null;
     }
@@ -263,15 +321,17 @@ public final class FgDerivedPreviewCache {
             reservePayload(context,directory,partial.length(),keep);
             if(!partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
             writes.incrementAndGet();encodedBytes.addAndGet(target.length());
-            return new Entry(target,expires);
+            Entry entry=new Entry(target,expires);
+            rememberName(context,targetDir,key,".webp",entry);
+            return entry;
         }finally{if(partial.exists())partial.delete();}
     }
     /** Keep existing identities: migrate only an accessed legacy entry, using
      * local pixels, and delete it only after the WebP is verified and committed. */
     private static Entry findOrMigrate(Context context,File directory,String key)throws Exception{
-        Entry modern=find(webpDirectory(directory,key),key,".webp");
+        Entry modern=find(context,webpDirectory(directory,key),key,".webp");
         if(modern!=null)return modern;
-        Entry legacy=find(directory,key,".preview");
+        Entry legacy=find(context,directory,key,".preview");
         if(legacy!=null&&legacy.expires==0){
             Bitmap bitmap=null;
             try{
@@ -287,7 +347,7 @@ public final class FgDerivedPreviewCache {
             finally{if(bitmap!=null)bitmap.recycle();}
             return legacy;
         }
-        modern=find(temporaryDirectory(directory),key,".webp");
+        modern=find(context,temporaryDirectory(directory),key,".webp");
         return modern!=null?modern:legacy;
     }
     private static Bitmap bounded(Bitmap bitmap){
@@ -323,7 +383,9 @@ public final class FgDerivedPreviewCache {
             if(!targetDir.equals(oldDir))reservePayload(context,targetDir,old.file.length(),null);
             if(old.file.renameTo(target)){
                 migrations.incrementAndGet();
-                return new Entry(target,0);
+                Entry migrated=new Entry(target,0);
+                rememberName(context,bucket,key,".webp",migrated);
+                return migrated;
             }
         }catch(InterruptedIOException interrupted){throw interrupted;}
         catch(Exception unavailable){/* The legacy entry remains readable. */}
@@ -572,6 +634,13 @@ public final class FgDerivedPreviewCache {
                 if(candidate==null)continue;
                 File directory=directory(context,shard(candidate));
                 for(File location:new File[]{webpDirectory(directory,candidate),temporaryDirectory(directory),directory}){
+                    String extension=location.equals(directory)?".preview":".webp";
+                    String remembered=indexedName(context,candidate,lane(location,extension));
+                    File direct=indexedFile(location,candidate,extension,remembered);
+                    if(direct!=null){
+                        String[] parts=direct.getName().split("\\.");
+                        if(current(Long.parseLong(parts[1]))&&direct.length()>=32&&direct.length()<=MAX_ENCODED)return true;
+                    }
                     File[] files=location.listFiles((dir,name)->name.startsWith(candidate+".")&&(name.endsWith(".webp")||name.endsWith(".preview")));
                     if(files==null)continue;
                     for(File file:files){String[] parts=file.getName().split("\\.");

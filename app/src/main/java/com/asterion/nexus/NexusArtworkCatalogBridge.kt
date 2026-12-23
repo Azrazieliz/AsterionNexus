@@ -139,7 +139,14 @@ object NexusArtworkCatalogBridge {
                 .putLong("conflict_rows_this_run", conflicts)
                 .putLong("completed_accounts_this_run", completed).putLong("catalogue_generation", generation)
                 .putString("error_type", error)
-            if (force) for ((key, value) in store.statistics()) if (value is Number) edit.putLong(key, value.toLong())
+            // Aggregate COUNTs over a huge library are not part of intake
+            // authority. Never recount unchanged metadata on every wake.
+            val lastStatistics=evidence.getLong("statistics_at_ms",0L)
+            if(force&&(registered+changed+excluded+conflicts>0L)&&
+                (lastStatistics<=0L||now-lastStatistics>=5L*60_000L)){
+                for((key,value) in store.statistics())if(value is Number)edit.putLong(key,value.toLong())
+                edit.putLong("statistics_at_ms",now)
+            }
             check(edit.commit()) { "Catalogue preparation evidence could not be saved" }
             lastSaved = now
         }

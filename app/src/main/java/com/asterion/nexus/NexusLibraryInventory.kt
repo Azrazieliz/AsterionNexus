@@ -18,14 +18,14 @@ internal object NexusLibraryInventory {
         val sources=NexusCorpusConsent.scopes(c,owner)
         val current=load(c)
         if(current!=null){
-            current.put("maintainRetainedCatalogues",true)
+            current.put("maintainRetainedCatalogues",true).put("explicitRetainedCatalogues",true)
             val rows=current.getJSONArray("sources")
             // Recover existing request keys only within the current
             // connection. Revoked source observations remain historical.
             syncConnections(c,owner,rows,sources)
             save(c,current)
         }else{
-            save(c,JSONObject().put("maintainRetainedCatalogues",true).put("sources",JSONArray(sources.map{adopt(c,owner,it)})))
+            save(c,JSONObject().put("maintainRetainedCatalogues",true).put("explicitRetainedCatalogues",true).put("sources",JSONArray(sources.map{adopt(c,owner,it)})))
         }
         startMissing(c)
         NexusLibraryInventoryJob.schedule(c)
@@ -91,7 +91,7 @@ internal object NexusLibraryInventory {
             // dispatch cannot create a second independent observation.
             // An explicit one-source training preparation does not opt other
             // Library connections into recurring indexing or disable earlier consent.
-            if(maintainCatalogue)run.put("maintainRetainedCatalogues",true)
+            if(maintainCatalogue&&!retainedOnly)run.put("maintainRetainedCatalogues",true).put("explicitRetainedCatalogues",true)
             save(c,run)
             val key=selected.getString("key")
             val adopted=NexusCorpusInventory.latestRetainedObservation(c,owner,current.id)
@@ -330,7 +330,11 @@ internal object NexusLibraryInventory {
         val initial=load(c)?:JSONObject().put("sources",JSONArray())
         var nextWake:Long?=null
         val initialRows=initial.getJSONArray("sources")
-        initial.put("maintainRetainedCatalogues",true)
+        // A normal app launch maintains the shared provider catalogue,
+        // not an additional whole-Library native inventory. Only an explicit
+        // inventory/search request opts into that separate retained capture.
+        val explicit=initial.optBoolean("explicitRetainedCatalogues")
+        initial.put("maintainRetainedCatalogues",explicit)
         syncConnections(c,initialOwner,initialRows,connected)
         save(c,initial)
         val authorized=connected.associateBy{it.id}
@@ -338,7 +342,7 @@ internal object NexusLibraryInventory {
             if(stop()||Thread.currentThread().isInterrupted)return null
             val row=initialRows.getJSONObject(i)
             val source=authorized[row.getString("collectionId")]?:continue
-            if(!row.has("inventoryId")&&(source.kind!="terabox"||!initial.optBoolean("maintainRetainedCatalogues")))startMissing(c,source.id)
+            if(explicit&&!row.has("inventoryId")&&source.kind!="terabox")startMissing(c,source.id)
         }
         val run=load(c)?:return null
         val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -353,16 +357,9 @@ internal object NexusLibraryInventory {
             // Persist before the potentially interruptible provider call.
             run.put("lastAttemptedSource",collection);save(c,run)
             try{
-                val cloudManaged=source.kind=="terabox"&&run.optBoolean("maintainRetainedCatalogues")
-                val baseline=row.optString("inventoryId")
-                val existing=if(baseline.isBlank())null else NexusCorpusInventory.status(c,owner,baseline).getJSONObject("inventory")
-                // Resume admitted initial requests without allocating a new key.
-                if(existing!=null){
-                    if(NexusInventoryRefreshPolicy.held(existing.getString("state"),existing.optString("errorCode")))continue
-                    if(NexusInventoryRefreshPolicy.action(existing.getString("state"),existing.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.WAIT)continue
-                }
-                val heldRefresh=row.optJSONObject("retainedRefresh")
-                if(heldRefresh!=null&&NexusInventoryRefreshPolicy.held(heldRefresh.optString("state"),heldRefresh.optString("errorCode")))continue
+                // TeraBox catalogue maintenance must never be blocked by
+                // the native inventory mirror or its optional learning jobs.
+                val cloudManaged=source.kind=="terabox"
                 val cloud=if(cloudManaged){
                     val client=FgTeraboxClient.forScope(c,source.account)
                     FgTeraboxSearchIndex(c,client,source.account,null).use{index->
@@ -380,6 +377,15 @@ internal object NexusLibraryInventory {
                         save(c,run)
                     }
                 }else null
+                if(!run.optBoolean("explicitRetainedCatalogues"))continue
+                val baseline=row.optString("inventoryId")
+                val existing=if(baseline.isBlank())null else NexusCorpusInventory.status(c,owner,baseline).getJSONObject("inventory")
+                if(existing!=null){
+                    if(NexusInventoryRefreshPolicy.held(existing.getString("state"),existing.optString("errorCode")))continue
+                    if(NexusInventoryRefreshPolicy.action(existing.getString("state"),existing.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.WAIT)continue
+                }
+                val heldRefresh=row.optJSONObject("retainedRefresh")
+                if(heldRefresh!=null&&NexusInventoryRefreshPolicy.held(heldRefresh.optString("state"),heldRefresh.optString("errorCode")))continue
                 if(existing==null){
                     if(cloud?.complete==true){
                         val key=row.getString("key")

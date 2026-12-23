@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
 object RounderTreeScanner {
     private const val PREF="asterion_rounder_document_tree"
     private val running=AtomicBoolean(false)
-    private class Db(ctx:Context):SQLiteOpenHelper(ctx,"rounder_tree_index.sqlite",null,1){
+    private class Db(ctx:Context):SQLiteOpenHelper(ctx,"rounder_tree_index.sqlite",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("""CREATE TABLE dirs(
                 id TEXT PRIMARY KEY,path TEXT NOT NULL,
@@ -24,8 +24,13 @@ object RounderTreeScanner {
             db.execSQL("""CREATE TABLE files(
                 id TEXT PRIMARY KEY,path TEXT NOT NULL,name TEXT NOT NULL,
                 mime TEXT,size INTEGER,modified INTEGER,seen INTEGER NOT NULL)""")
+            db.execSQL("CREATE INDEX rounder_tree_pending ON dirs(processed,id)")
+
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){}
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){
+            if(old<2)db.execSQL("CREATE INDEX IF NOT EXISTS rounder_tree_pending ON dirs(processed,id)")
+        }
+        fun hasPending():Boolean=readableDatabase.rawQuery("SELECT 1 FROM dirs WHERE processed=0 LIMIT 1",null).use{it.moveToFirst()}
         fun nextDir():Pair<String,String>?=readableDatabase.rawQuery(
             "SELECT id,path FROM dirs WHERE processed=0 LIMIT 1",null).use{c->
                 if(c.moveToFirst())c.getString(0) to c.getString(1) else null
@@ -91,6 +96,7 @@ object RounderTreeScanner {
         try{
             Db(ctx).use{db->
                 db.addDir(DocumentsContract.getTreeDocumentId(root),"")
+                if(!db.hasPending())return
                 var scannedDirs=0
                 var scannedFiles=0
                 while(scannedDirs<240 && scannedFiles<30000){

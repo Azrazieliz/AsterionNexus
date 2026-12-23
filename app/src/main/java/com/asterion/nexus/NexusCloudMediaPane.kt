@@ -107,7 +107,7 @@ private class CloudDirectory(val physicalKey:String) {
     val next = mutableStateMapOf<String, Int>()
     val errors = mutableStateMapOf<String, Int>()
     val refreshErrors = mutableStateMapOf<String, Int>()
-    data class IndexedCursor(val generation:Int,val after:String?)
+    data class IndexedCursor(val generation:Int,val after:String?,val revision:Long)
     val indexed = mutableMapOf<String,IndexedCursor>()
     fun hasPage(account:String,page:Int)=pages.containsKey(account to page)
     fun firstProviderBoundary(account:String)=providerBoundaries[account to 1]
@@ -180,7 +180,29 @@ private class CloudDirectory(val physicalKey:String) {
                 row.kind=="folder",row.objectId,row.checksum)
         }
         updateRecords(account,page,records,retained.nextAfter!=null,refresh)
-        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter)
+        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter,retained.directoryRevision)
+    }
+
+    /** A cold reopen or local catalogue revision change never replaces an
+     * indexed keyset with provider offsets. Publish a complete local window
+     * in one step and preserve the previous one on interruption. */
+    fun replaceIndexed(account:String,replacement:List<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>){
+        require(replacement.isNotEmpty())
+        val first=replacement.first()
+        require(replacement.all{it.generation==first.generation&&it.directoryRevision==first.directoryRevision})
+        pages.keys.removeAll{it.first==account}
+        providerBoundaries.keys.removeAll{it.first==account}
+        replacement.forEachIndexed{number,page->
+            pages[account to number+1]=page.rows.map{row->
+                CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
+                    row.kind=="folder",row.objectId,row.checksum)
+            }
+        }
+        val last=replacement.last()
+        indexed[account]=IndexedCursor(last.generation,last.nextAfter,last.directoryRevision)
+        next[account]=if(last.nextAfter==null)0 else replacement.size+1
+        present.clear();folders.clear();files.clear()
+        pages.values.forEach(::append)
     }
 
     private fun updateRecords(account:String,page:Int,records:List<CloudMedia>,more:Boolean,refresh:Boolean){
@@ -420,15 +442,29 @@ internal fun NexusCloudMediaPane(
                                 clients.computeIfAbsent(id) { FgTeraboxClient.forScope(context, id) }
                             }
                             val savedCursor=directory.indexed[id]
-                            if(revisit&&!refresh&&id !in directory.errors&&id !in directory.refreshErrors){
-                                val boundary=if(savedCursor==null)directory.firstProviderBoundary(id) else null
-                                val stillCurrent=runInterruptible(listingDispatcher){
-                                    val cached=client.cachedDirectoryPage(path,1,false)?:return@runInterruptible false
-                                    // Another valid reader may already have seen a changed
-                                    // first page while this retained window was offscreen.
-                                    boundary==null||boundary==NexusCloudPlaybackCursor.providerFingerprint(path,cached)
+                            if(revisit&&!refresh&&savedCursor==null){
+                                // A provider offset window remains usable
+                                // offline even after its TTL. If the first
+                                // baseline has since completed, adopt it
+                                // without any remote listing.
+                                val loaded=directory.loadedPageCount(id)
+                                val retained=runInterruptible(listingDispatcher){
+                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
+                                        val first=retainedPage(index,"",0)?:return@runInterruptible emptyList()
+                                        val pages=mutableListOf(first)
+                                        while(pages.size<loaded&&pages.last().nextAfter!=null){
+                                            val next=retainedPage(index,checkNotNull(pages.last().nextAfter),first.generation)
+                                                ?:throw java.io.IOException("Retained directory changed")
+                                            pages+=next
+                                        }
+                                        pages
+                                    }
                                 }
-                                if(stillCurrent)return@launch
+                                if(retained.isNotEmpty()){
+                                    directory.replaceIndexed(id,retained)
+                                    directory.recovered(id)
+                                }
+                                return@launch
                             }
                             fun resumePendingBooks() {
                                 // Only an accepted live first page proves
@@ -451,7 +487,7 @@ internal fun NexusCloudMediaPane(
                             fun queueReconciliation(){
                                 try {
                                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{
-                                        it.queueRetainedDirectoryRefresh(path)
+                                        it.queueIncrementalDirectoryRefresh(path)
                                     }
                                     NexusLibraryInventoryJob.scheduleContinuation(context)
                                 }catch(cancelled:CancellationException){throw cancelled}
@@ -463,6 +499,29 @@ internal fun NexusCloudMediaPane(
                             // Refreshing a retained window, including on return
                             // after its freshness window, must not erase later
                             // pages on a page-one success or a partial failure.
+                            if(replaceWindow&&page==1&&retainedFirst&&savedCursor!=null){
+                                val loaded=directory.loadedPageCount(id)
+                                val replacement=runInterruptible(listingDispatcher){
+                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
+                                        val first=retainedPage(index,"",0)
+                                            ?:throw java.io.IOException("Retained directory unavailable")
+                                        if(!refresh&&first.generation==savedCursor.generation&&first.directoryRevision==savedCursor.revision&&
+                                            id !in directory.errors&&id !in directory.refreshErrors)return@runInterruptible emptyList()
+                                        val pages=mutableListOf(first)
+                                        while(pages.size<loaded&&pages.last().nextAfter!=null){
+                                            val next=retainedPage(index,checkNotNull(pages.last().nextAfter),first.generation)
+                                                ?:throw java.io.IOException("Retained directory changed")
+                                            if(next.directoryRevision!=first.directoryRevision)throw java.io.IOException("Retained directory changed")
+                                            pages+=next
+                                        }
+                                        pages
+                                    }
+                                }
+                                if(replacement.isNotEmpty())directory.replaceIndexed(id,replacement)
+                                if(refresh)runInterruptible(listingDispatcher){queueReconciliation()}
+                                directory.recovered(id)
+                                return@launch
+                            }
                             if(replaceWindow&&page==1&&retainedFirst){
                                 val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
                                 val replacement=runInterruptible(listingDispatcher){
@@ -492,7 +551,7 @@ internal fun NexusCloudMediaPane(
                             // SQLite catalogue, including pages never opened
                             // in this UI. Do not mix local keysets and remote
                             // offsets, which have different ordering.
-                            val retained=if(savedCursor!=null || page==1&&!refresh)
+                            val retained=if(savedCursor!=null || page==1)
                                 runInterruptible(listingDispatcher){
                                     val after=if(page==1)"" else savedCursor?.after
                                         ?:throw java.io.IOException("Missing retained directory cursor")
@@ -504,13 +563,15 @@ internal fun NexusCloudMediaPane(
                                     catch(error:Exception){
                                         // A first page can be supplied by the actual provider.
                                         // A later keyset can never be interpreted as an offset.
-                                        if(savedCursor!=null||Thread.currentThread().isInterrupted)throw error
+                                        if(Thread.currentThread().isInterrupted)throw error
+                                        if(savedCursor!=null)throw error
                                         client.requireScope(id)
                                         null
                                     }
                                 } else null
                             if(retained!=null){
                                 directory.updateIndexed(id,page,retained,refresh)
+                                if(refresh&&page==1)runInterruptible(listingDispatcher){queueReconciliation()}
                             }else{
                                 if(savedCursor!=null)throw java.io.IOException("Retained directory unavailable")
                                 val result=runInterruptible(listingDispatcher){
@@ -530,20 +591,9 @@ internal fun NexusCloudMediaPane(
                                 directory.update(id,page,result,refresh)
                             }
                             directory.recovered(id)
-                            // Show retained results immediately, including offline. Revalidate
-                            // a stale first page instead of displaying it indefinitely, and
-                            // keep its exact contents if the provider is unavailable.
-                            if(page==1&&!refresh&&runInterruptible(listingDispatcher){
-                                client.cachedDirectoryPage(path,1,false)==null
-                            }){
-                                val fresh=runInterruptible(listingDispatcher){
-                                    val rows=client.browseDirectoryPage(path,1)
-                                    confirmLiveFolder()
-                                    if(retained!=null)queueReconciliation()
-                                    directory.prepareProviderPage(id,path,1,rows).also{resumePendingBooks()}
-                                }
-                                directory.replaceProvider(id,listOf(fresh))
-                            }
+                            // A cold open never replaces retained catalogue
+                            // pages just because a short-lived network cache
+                            // expired. The persisted maintenance job owns deltas.
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (problem: Exception) {
@@ -590,6 +640,36 @@ internal fun NexusCloudMediaPane(
     }
 
     LaunchedEffect(directory) { loadPages(initial = true) }
+
+    // Apply positively committed library deltas to an already open folder.
+    // This notification only reopens local indexed windows; it never
+    // starts a provider enumeration. Coalesce unrelated folder commits.
+    var retainedChange by remember(directory){mutableIntStateOf(0)}
+    var consumedRetainedChange by remember(directory){mutableIntStateOf(0)}
+    DisposableEffect(directory,previewEnabled){
+        if(!previewEnabled)onDispose{} else{
+            val handler=android.os.Handler(android.os.Looper.getMainLooper())
+            val refreshLocal=Runnable{retainedChange++}
+            val observer=object:android.database.ContentObserver(handler){
+                override fun onChange(selfChange:Boolean){
+                    handler.removeCallbacks(refreshLocal)
+                    handler.postDelayed(refreshLocal,750L)
+                }
+            }
+            val watch=Uri.parse("content://"+context.packageName+".download-events/library-index")
+            runCatching{context.contentResolver.registerContentObserver(watch,false,observer)}
+            onDispose{
+                handler.removeCallbacks(refreshLocal)
+                runCatching{context.contentResolver.unregisterContentObserver(observer)}
+            }
+        }
+    }
+    LaunchedEffect(directory,retainedChange,directory.busy){
+        if(!directory.busy&&retainedChange!=consumedRetainedChange&&selectedIds.any{directory.hasPage(it,1)}){
+            consumedRetainedChange=retainedChange
+            if(directory.errors.isEmpty()&&directory.refreshErrors.isEmpty())loadPages(initial=true)
+        }
+    }
 
     if(filterDialog&&browse.available&&selected.isNotEmpty())key(physicalKey){
         NexusFolderMetadataFilterDialog(metadataFilter,{filterDialog=false}){value->

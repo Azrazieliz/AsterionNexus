@@ -1234,6 +1234,13 @@ public final class FgTeraboxClient {
     /** Fresh metadata for newest incoming items; bypass the browsing cache.
      * Its time-descending offsets are NOT normal directory page offsets. */
     public JSONArray listIncomingPage(String path,int page)throws Exception{
+        if(page<1||page>20)throw new IllegalArgumentException("Incoming page out of range");
+        return listIncomingCataloguePage(path,page);
+    }
+    /** The persistent catalogue owns its continuation rather than the
+     * interactive organizer's short sample. It has no total-page ceiling. */
+    JSONArray listIncomingCataloguePage(String path,int page)throws Exception{
+        if(page<1)throw new IllegalArgumentException("Incoming page out of range");
         String folder=safePath(path),scope=metadataScope();
         return underListingLock(scope,folder,()->{
             long editedAt=directoryEditedAt(scope,folder);
@@ -1241,13 +1248,14 @@ public final class FgTeraboxClient {
             if(!scope.isEmpty()){
                 requireScope(scope);
                 if(directoryEditedAt(scope,folder)!=editedAt)throw new DirectoryChanged();
+                rememberThumbnails(scope,rows); // positive newest-page hints, no original acquisition
                 observeListing(scope,folder,-1,rows);
             }
             return rows;
         });
     }
     private JSONArray readIncomingPage(String path,int page)throws Exception{
-        if(page<1||page>20)throw new IllegalArgumentException("Incoming page out of range");
+        if(page<1)throw new IllegalArgumentException("Incoming page out of range");
         Map<String,String> args=new LinkedHashMap<>();
         args.put("dir",safePath(path));
         args.put("page",Integer.toString(page));

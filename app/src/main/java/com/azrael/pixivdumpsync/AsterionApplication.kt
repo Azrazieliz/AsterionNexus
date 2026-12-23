@@ -98,6 +98,9 @@ class AsterionApplication:Application() {
             // library query, not behind a second gallery loading screen.
             kotlin.concurrent.thread(name="nexus-gallery-geometry",isDaemon=true){
                 runCatching{com.asterion.nexus.NexusGalleryRows.restore(applicationContext)}
+                runCatching{com.asterion.nexus.NexusPreviewPreparation.configure(applicationContext)}
+                    .onFailure{Log.w("NexusPreview","Retained preview preparation recovery deferred",it)}
+
             }
             kotlin.concurrent.thread(name="nexus-executables-initialization",isDaemon=true){
                 runCatching{com.asterion.nexus.NexusIntegratedResults.recover(applicationContext)}
