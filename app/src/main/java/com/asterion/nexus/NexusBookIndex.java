@@ -165,7 +165,25 @@ public final class NexusBookIndex {
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
+        boolean zip=seedZipBooks();
+        return page.more||zip;
+    }
+    private boolean seedZipBooks(){
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_zip_seed_v1",0);
+        NexusRegistry.BookSeedPage page=new NexusRegistry(app).zipBookCandidatesAfter(prefs.getLong("cursor",0),100);
+        for(NexusRegistry.Item item:page.items)if(automaticBook(item))enqueueRecord(item);
+        if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("ZIP seed cursor not saved");
         return page.more;
+    }
+    private boolean automaticBook(NexusRegistry.Item item){
+        if(item==null||!supported(item.mime))return false;
+        if(!"application/zip".equalsIgnoreCase(item.mime)&&!"application/x-zip-compressed".equalsIgnoreCase(item.mime))return true;
+        if(java.util.Set.of("downloader/comics","downloader/comic-selection","nexus-comic","nexus-book-assembly")
+                .contains(item.sourceKind))return true;
+        return NexusCloudRetention.registeredBookArchive(app,item);
+    }
+    public void enqueueAutomatic(NexusRegistry.Item item){
+        if(automaticBook(item))enqueue(item);
     }
     /** Job creation does not read media or block the initiating acquisition. */
     public void enqueue(NexusRegistry.Item item){
@@ -180,7 +198,16 @@ public final class NexusBookIndex {
             row.put("sha",item.sha256);row.put("title",item.displayName);
             row.put("source_location",item.locationId);
             row.put("mime",item.mime);row.put("updated",System.currentTimeMillis());
-            helper.getWritableDatabase().insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+            // Recover only historical MIME rejection for the exact copy.
+            // An archive already inspected and found to contain no pages
+            // keeps its unsupported result instead of looping on every open.
+            if("application/zip".equalsIgnoreCase(item.mime)){
+                db.execSQL("UPDATE books SET mime=?,state='queued',error=NULL,updated=? "+
+                    "WHERE sha=? AND source_location=? AND state='unsupported' AND mime='application/octet-stream'",
+                    new Object[]{item.mime,System.currentTimeMillis(),item.sha256,item.locationId});
+            }
         }finally{helper.close();}
     }
     public void schedule(){NexusBookWake.INDEX.request(app);}
@@ -520,6 +547,7 @@ public final class NexusBookIndex {
         try(BookArchive archive=new BookArchive(app,NexusLibraryProvider.uriForItem(app,item),false,null,
                 ()->NexusCloudRetention.openProcessingDescriptor(app,item))){
             int count=archive.imageCount();
+            if(count==0){mark(p.sha,"unsupported","This ZIP archive contains no readable comic pages.",0,0);return;}
             p.requireExtent(count);
             Turn turn=turn();
             for(int i=p.next;i<count;i++){

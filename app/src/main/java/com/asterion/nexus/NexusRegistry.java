@@ -804,7 +804,7 @@ public final class NexusRegistry {
                 if(intake!=null)NexusOriginalStore.completeRecoverable(privateRoot,intake);
                 // Index only supported original book text after byte verification.
                 // Search-index scheduling is best effort; never invalidate the saved original.
-                try{new NexusBookIndex(app).enqueue(verified);}
+                try{new NexusBookIndex(app).enqueueAutomatic(verified);}
                 catch(RuntimeException ignored){}
                 return verified;
             }
@@ -1715,7 +1715,7 @@ public final class NexusRegistry {
         // A verified cloud book has the same indexing/translation eligibility as
         // a staged original. Registration itself never creates a local copy.
         if(NexusBookIndex.supported(item.mime)){
-            try{new NexusBookIndex(app).enqueue(item);}
+            try{new NexusBookIndex(app).enqueueAutomatic(item);}
             catch(RuntimeException failure){
                 android.util.Log.w("NexusRegistry","Verified cloud book indexing could not be scheduled",failure);
             }
@@ -3279,6 +3279,31 @@ public final class NexusRegistry {
             return new BookSeedPage(items,more?cursor:ceiling,more);
         }finally{helper.close();}
     }
+    /** One independent, local incremental cursor for previously omitted
+     * ZIP candidates. It never resets the ordinary book seed or reads a
+     * cloud folder. The book index admits only a recognised book context. */
+    public BookSeedPage zipBookCandidatesAfter(long after,int limit){
+        if(after<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid ZIP seed cursor");
+        ArrayList<Item> items=new ArrayList<>();
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            long ceiling=after;
+            try(Cursor c=db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null)){
+                if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
+            }
+            long cursor=after;
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+                "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
+                "WHERE l.id>? AND l.id<=? AND (o.mime IN ('application/zip','application/x-zip-compressed') "+
+                "OR (o.mime='application/octet-stream' AND lower(l.display_name) LIKE '%.zip')) ORDER BY l.id LIMIT ?",
+                new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
+                while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
+            }
+            boolean more=items.size()==limit&&cursor<ceiling;
+            return new BookSeedPage(items,more?cursor:ceiling,more);
+        }finally{helper.close();}
+    }
     public Item find(String sha){
         if(sha==null||!sha.matches("[0-9a-f]{64}"))return null;
         Database helper=new Database(app);
@@ -3342,8 +3367,10 @@ public final class NexusRegistry {
         String lower=name==null?"":name.toLowerCase(Locale.ROOT);
         if(lower.endsWith(".cbr")&&Set.of("application/octet-stream","application/x-rar-compressed","application/vnd.rar","application/x-cbr").contains(mime))
             return "application/vnd.comicbook-rar";
-        if(lower.endsWith(".cbz")&&Set.of("application/octet-stream","application/zip","application/x-cbz").contains(mime))
+        if(lower.endsWith(".cbz")&&Set.of("application/octet-stream","application/zip","application/x-cbz","application/x-zip-compressed").contains(mime))
             return "application/vnd.comicbook+zip";
+        if(lower.endsWith(".zip")&&Set.of("application/octet-stream","application/x-zip-compressed").contains(mime))
+            return "application/zip";
         return mime;
     }
     private static Item item(Cursor c){return item(c,0L,false);}

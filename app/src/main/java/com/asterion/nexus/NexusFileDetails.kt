@@ -321,7 +321,7 @@ object NexusFileDetails {
                              ratingOnly:Boolean=false,panel:ViewerPanel?=null,observed:NexusObservedDeviceImage?=null,
                              device:NexusDeviceOrganization.RetainedDocument?=null,
                              refreshDeviceFolder:(()->Unit)?=null,changed:()->Unit={}):android.view.View?{
-        val type=mime?:activity.contentResolver.getType(uri)?:"application/octet-stream"
+        val type=NexusFileOpen.resolveMime(mime?:activity.contentResolver.getType(uri),title)
         lateinit var dialog:AlertDialog
         fun visible()=panel?.visible?:dialog.isShowing
         fun closeSheet(){if(panel!=null)panel.close() else dialog.dismiss()}

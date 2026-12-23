@@ -586,6 +586,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 if(failure is kotlinx.coroutines.CancellationException)throw failure
                 android.util.Log.e("NexusStartup","Acquisition services could not start",failure)
             }
+            // Book and translation custody do not depend on Core's model
+            // startup. Restore their own durable jobs and incremental seeds
+            // even while intelligence is unavailable or still initializing.
+            withContext(Dispatchers.IO){
+                runCatching{NexusBookIndex(applicationContext).schedule()}
+                runCatching{NexusTranslationQueue(applicationContext).resumePersisted()}
+            }
             com.ailm.android.startup.AppBootstrap.awaitInitialization()
             if(com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()){
                 kotlinx.coroutines.delay(8000)

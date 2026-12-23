@@ -47,7 +47,7 @@ internal object NexusRasterEdition{
     internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
         val uri=NexusLibraryProvider.uriForItem(context,item)
         if(item.mime=="application/pdf"){
-            val fd=context.contentResolver.openFileDescriptor(uri,"r")?:error("PDF original unavailable")
+            val fd=NexusCloudRetention.openProcessingDescriptor(context,item)
             val pdf=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
             return object:Pages{
                 override val count=pdf.pageCount
@@ -71,7 +71,12 @@ internal object NexusRasterEdition{
                 override fun close(){rar.close()}
             }
         }
-        val comic=BookArchive(context,uri,false)
+        // The worker needs the exact scoped processing descriptor. Using
+        // the UI ContentProvider loses the typed reconnect/cooldown cause
+        // and can turn a recoverable cloud ZIP into a failed translation.
+        val comic=BookArchive(context,uri,false,null){
+            NexusCloudRetention.openProcessingDescriptor(context,item)
+        }
         if(comic.imageCount()<=0){comic.close();error("This archive contains no readable comic pages.")}
         return object:Pages{
             override val count=comic.imageCount()

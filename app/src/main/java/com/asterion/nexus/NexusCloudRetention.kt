@@ -300,6 +300,14 @@ object NexusCloudRetention{
         }finally{if(!admitted)lease.close()}
     }
 
+    /** A generic ZIP may hold models or games. Automatic comic OCR is
+     * limited to the exact original's known book location; explicit opening
+     * and translation can still inspect an image archive anywhere. */
+    @JvmStatic fun registeredBookArchive(context:Context,item:NexusRegistry.Item):Boolean{
+        val remote=archiveLocation(NexusRegistry(context),item)?:return false
+        return NexusFolderPolicy.bookLocation(remote.path.substringBeforeLast('/',"/"))
+    }
+
     internal fun archiveLocation(registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? {
         val remote=selectedBacking(registry,item)?:return null
         if(remote.length!=item.length||remote.sha256!=item.sha256||remote.fsId<=0||

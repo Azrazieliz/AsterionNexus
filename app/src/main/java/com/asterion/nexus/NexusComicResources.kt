@@ -37,21 +37,18 @@ internal object NexusComicResources {
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Comic processing paused")
         val memory=ActivityManager.MemoryInfo()
         checkNotNull(context.getSystemService(ActivityManager::class.java)).getMemoryInfo(memory)
-        check(!memory.lowMemory){"Memory is low. Resume with more free memory; completed pages are retained."}
+        if(memory.lowMemory)throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
         if(Build.VERSION.SDK_INT>=29){
             val power=checkNotNull(context.getSystemService(PowerManager::class.java))
-            check(power.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE){
-                "Phone too warm for another native page. Resume after cooling."
-            }
+            if(power.currentThermalStatus>=PowerManager.THERMAL_STATUS_SEVERE)
+                throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.HEAT)
         }
         val r=Runtime.getRuntime()
         return available(r.maxMemory(),(r.totalMemory()-r.freeMemory()).coerceAtLeast(0L),memory.availMem,memory.threshold)
     }
 
     fun page(context:Context,width:Int,height:Int) {
-        check(estimate(width,height)<=budget(context)){
-            "Not enough memory for the two native page surfaces and OCR workspace. Completed pages are retained."
-        }
+        if(estimate(width,height)>budget(context))throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
     }
 
     fun directory(context:Context,count:Int) {
@@ -61,8 +58,6 @@ internal object NexusComicResources {
         // normalized path set and verification lookup by the actual phone.
         val entries=2L*count+1
         require(entries<=250_000L){"The review archive exceeds the supported ZIP directory."}
-        require(entries*4096L+8L*MIB<=budget(context)){
-            "Not enough memory for the review archive directory. Resume when more memory is available."
-        }
+        if(entries*4096L+8L*MIB>budget(context))throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.MEMORY)
     }
 }

@@ -301,6 +301,9 @@ class NexusTranslationQueue(context:Context){
         if(wake)schedule()
     }
     fun schedule(){NexusBookWake.TRANSLATION.request(app)}
+    /** Recover only already admitted work after app/OS process restart.
+     * User-paused, cancelled, and review-held jobs remain held. */
+    fun resumePersisted(){if(hasPending())schedule()}
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
         val next:Int,val total:Int,val detail:String,val location:Long=0L,val review:String="")
     /** A bounded view of the existing durable translation queue. */
@@ -1198,6 +1201,17 @@ class NexusTranslationQueue(context:Context){
             else update(job,"queued","Interrupted safely; will resume")
         }
         catch(e:NexusCloudRetention.SourceUnavailable){update(job,"waiting_remote","Waiting for the verified TeraBox original")}
+        catch(e:NexusPhoneBudget.NotReady){
+            val reason=when(e.reason){
+                NexusPhoneBudget.Readiness.MEMORY->"Waiting for available page memory"
+                NexusPhoneBudget.Readiness.HEAT->"Waiting for phone to cool"
+                NexusPhoneBudget.Readiness.POWER->"Waiting for battery charge"
+            }
+            update(job,"queued",reason+"; completed pages retained")
+            // JobService applies its existing backoff rather than spinning
+            // on an allocation or downsampling the owner's original page.
+            throw e
+        }
         catch(e:OutOfMemoryError){
             // Preserve the last completed page/checkpoint instead of losing
             // the entire worker. Do not retry the same allocation in a loop.
