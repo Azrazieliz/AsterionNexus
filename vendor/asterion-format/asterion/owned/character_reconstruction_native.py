@@ -18,6 +18,7 @@ from .production_native import native_invocation
 
 
 METRIC_FIT="character.measuredMetricSurface"
+STANDALONE_CLOTHING_FIT="character.standaloneClothing"
 METRIC_OPERATION="character.surface.read-reconstruction"
 
 
@@ -444,18 +445,28 @@ def attach_standalone_clothing(metric,clothing):
     """A retained independent garment can accompany a real metric fit but
     never manufacture one. Existing measured elements keep their identities."""
     fits=G(metric,"/fits")
+    from .creator_character_elements import STANDALONE_CATALOG,standalone_element_contract,portable_element_program
+    uncertainty=R(scope=C("Standalone Character clothing"),status=C("original-unaccepted"),
+        reason=C("Exact independently authored garment originals are retained. No worn fit or body geometry is asserted."))
+    standalone_fit=R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("K01"),
+        kind=C("standalone-clothing-acquisition"),value=R(independentElements=G(clothing,"/elements")),
+        program=C(portable_element_program(STANDALONE_CATALOG)),contract=C(standalone_element_contract()),resources=C([]),
+        sourceScope=R(sourceRoots=G(clothing,"/roots"),extractorRevisions=List(I("/revision"))),
+        uncertainty=List(uncertainty),independentlyAccepted=C(False))
+    standalone=Merge(metric,R(fits=Merge(fits,R(**{STANDALONE_CLOTHING_FIT:standalone_fit})),
+        uncertainty=Concat(G(metric,"/uncertainty"),List(uncertainty))))
     candidate=Merge(V("candidate"),R(independentElements=Concat(V("existing"),V("additional"))))
     sources=Merge(G(V("fit"),"/sourceScope"),R(sourceRoots=Unique(Concat(
         G(V("fit"),"/sourceScope/sourceRoots"),G(clothing,"/roots")))))
     fit=Merge(V("fit"),R(value=candidate,sourceScope=sources))
     updated=Merge(metric,R(fits=Merge(fits,R(**{METRIC_FIT:fit}))))
-    return T(Both(Q("in",C(METRIC_FIT),Map(Entries(fits),At(V("item"),C(0)))),
-        Q("gt",Len(G(clothing,"/elements")),C(0))),
+    return T(Q("gt",Len(G(clothing,"/elements")),C(0)),
+        T(Q("in",C(METRIC_FIT),Map(Entries(fits),At(V("item"),C(0)))),
         L([("fit",G(fits,"/"+METRIC_FIT)),("candidate",G(V("fit"),"/value")),
            ("existing",G(V("candidate"),"/independentElements",[])),
            ("existingNames",Map(V("existing"),G(V("item"),"/element"))),
            ("additional",Filter(G(clothing,"/elements"),
-               Not(Q("in",G(V("item"),"/element"),V("existingNames")))))],updated),
+               Not(Q("in",G(V("item"),"/element"),V("existingNames")))))],updated),standalone),
         metric)
 
 def compile_character_reconstruction(namespace,plan,operations):

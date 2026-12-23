@@ -342,14 +342,15 @@ def full_file_program(namespace, plan, operations):
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
     if derivative == "K01":
         from ..knowledge_character_metric_surface import METRIC_OBSERVED_PATCH
-        from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract,
+        from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, STANDALONE_CLOTHING_FIT, metric_reconstruction_contract,
             METRIC_SCENE_OPERATION, METRIC_SCENE_SCHEMA, METRIC_SCENE_RECORD_SCHEMA, METRIC_SCENE_STATE, METRIC_SCENE_OBSERVED_RIG_STATE, METRIC_SCENE_DOMAIN,
             metric_scene_contract, portable_metric_scene_program, METRIC_FROZEN_OPERATION, METRIC_FROZEN_SCHEMA,
             metric_frozen_contract, portable_metric_frozen_program, METRIC_FROZEN_DIFFUSE_SCHEMA,
             METRIC_FROZEN_DIFFUSE_RECORD, METRIC_FROZEN_DIFFUSE_STATE, METRIC_FROZEN_DIFFUSE_DOMAIN,
             METRIC_FROZEN_DIFFUSE_EXPORT, portable_metric_diffuse_export_program)
         from .character_scene_cooperation import character_diffuse_view_contract
-        from .creator_character_elements import OPERATION as MEASURED_ELEMENT_OPERATION, ROLES as ELEMENT_ROLES, element_contract, portable_element_program
+        from .creator_character_elements import (OPERATION as MEASURED_ELEMENT_OPERATION, ROLES as ELEMENT_ROLES,
+            element_contract, portable_element_program, STANDALONE_OPERATION,standalone_element_contract)
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
         from ..knowledge_character_plate_fit import plate_assembly_functions
@@ -498,6 +499,88 @@ def full_file_program(namespace, plan, operations):
         return bind([("added",added)],branch(compare("gt",length(var("added")),const(0)),
             record(**{key:concat(branch(compare("eq",retained,const(None)),const([]),
                 branch(kind_is(retained,"array"),retained,array(retained))),var("added"))}),const({})))
+    standalone_setup=[]
+    standalone_exports=[]
+    if derivative=="K01":
+        # A standalone clothing fit can be portable without inventing a
+        # metric body candidate. The existing body/scene closure above and
+        # its validation are unchanged.
+        assets=var("standalone_clothing_keys")
+        plates=var("standalone_clothing_illustrations")
+        operation_role=var("standalone_clothing_role")
+        item=var("item")
+        features=flat(map_(plates,"measured_element",map_(element_links(element_item),"measured_element_link",record(
+            key=element_link_key(element_item,element_link),type=const("character:feature"),
+            payload=record(role=const("independent-equipment-feature"),name=get(element_link,"/name"),
+                native=record(position=get(element_link,"/worldPosition"),frame=get(element_item,"/native/frame"),
+                    units=const("m"),registeredLabel=get(element_link,"/name")),
+                evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot")))))))
+        objects=concat(get(proposal,"/objects"),
+            map_(assets,"item",record(key=get(item,"/key"),type=const("native:representation"),payload=native_element(item))),
+            features,
+            map_(plates,"item",record(key=metric_element_key(item,":illustration"),type=const("native:representation"),
+                payload=get(item,"/illustration/native"))),
+            map_(plates,"item",record(key=metric_element_key(item,":annex-a"),type=const("native:representation"),
+                payload=record(title=get(item,"/element"),independent=const(True),
+                    isolation=record(includesCharacterBody=const(False)),
+                    representations=record(**{"2d":metric_element_ref(item,":illustration"),"3d":metric_element_ref(item,"")})))))
+        retained_clothing=get(proposal,"/content/character.clothing",[])
+        content=merge(get(proposal,"/content"),record(**{"character.clothing":concat(
+            branch(compare("eq",retained_clothing,const(None)),const([]),
+                branch(kind_is(retained_clothing,"array"),retained_clothing,array(retained_clothing))),
+            map_(plates,"item",metric_element_ref(item,":annex-a")))}))
+        relations=concat(get(proposal,"/relations"),flat(map_(plates,"measured_element",
+            map_(element_links(element_item),"measured_element_link",record(
+                key=concat(element_link_key(element_item,element_link),const(":registration")),
+                type=const("character:independent-equipment-registration"),payload=record(
+                    subject=element_feature_ref(element_item,element_link),
+                    ports=record(mesh=metric_element_ref(element_item,""),plate=metric_element_ref(element_item,":illustration")),
+                    evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot"))))))))
+        correspondences=concat(get(proposal,"/data/character/correspondences",[]),
+            flat(map_(plates,"measured_element",flat(map_(element_links(element_item),"measured_element_link",
+                element_edges(element_item,element_link))))))
+        element_catalog=map_(assets,"item",record(
+            element=get(item,"/element"),role=const("clothing"),source=get(item,"/source"),
+            originalEvidenceRoot=get(item,"/evidenceRoot"),originalCandidateDigest=get(item,"/sourceDigest"),
+            object=metric_element_ref(item,""),requiresExactClippedRevision=const(True),acquiredStandaloneOriginal=const(True),
+            wornCorrespondenceVerified=const(False),rigAcquisition=const(None),
+            independent2DAcquired=get(item,"/independent2DAcquired"),
+            illustration=branch(get(item,"/independent2DAcquired"),record(
+                object=metric_element_ref(item,":illustration"),nativeDigest=get(item,"/illustration/nativeDigest"),
+                source=get(item,"/illustration/source"),originalEvidenceRoot=get(item,"/illustration/originalEvidenceRoot"),
+                originalCandidateDigest=get(item,"/illustration/originalCandidateDigest"),
+                originalBitmapProvenance=get(item,"/illustration/originalBitmapProvenance",[])),const(None)),
+            e04Selectable=get(item,"/e04Selectable"),providerOperation=const(STANDALONE_OPERATION)))
+        data=merge(get(proposal,"/data"),record(character=merge(get(proposal,"/data/character",{}),
+            record(correspondences=correspondences,standaloneClothingAcquisition=record(
+                state=const("retained-independent-originals"),bodyRequired=const(False),
+                independentlyAccepted=const(False),canonical=const(False),independentElements=element_catalog)))))
+        enriched=merge(proposal,record(objects=objects,content=content,relations=relations,data=data,
+            mechanisms=concat(get(proposal,"/mechanisms"),array(record(key=operation_role,kernel=const("native.program"),
+                mode=const("deterministic"),program=const({"nativeFitProgram":STANDALONE_CLOTHING_FIT}),contract=const(standalone_element_contract())))),
+            operations=merge(get(proposal,"/operations"),record(**{STANDALONE_OPERATION:record(nativeRef=operation_role)}))))
+        standalone_setup=[
+            ("standalone_clothing_available",compare("in",const(STANDALONE_CLOTHING_FIT),keys(call("closure.fit-catalog")))),
+            ("standalone_clothing_role",const("creator-K01-standalone-clothing-reader")),
+            ("standalone_clothing_elements",branch(var("standalone_clothing_available"),
+                get(at(call("closure.fit-catalog"),const(STANDALONE_CLOTHING_FIT)),"/value/independentElements"),const([]))),
+            ("standalone_clothing_keys",map_(var("standalone_clothing_elements"),"item",merge(item,record(key=concat(
+                const("creator-standalone-K01-clothing:"),{"op":"digest","domain":"K01-retained-element-semantic-role/v1",
+                    "value":get(item,"/element")}))))),
+            ("standalone_clothing_illustrations",filter_(assets,"item",compare("eq",get(item,"/independent2DAcquired"),const(True)))),
+            ("proposal",branch(var("standalone_clothing_available"),require(and_(
+                {"op":"not","value":compare("in",const(STANDALONE_OPERATION),keys(get(proposal,"/operations")))},
+                {"op":"not","value":compare("in",const(STANDALONE_OPERATION),keys(get(proposal,"/exports")))}),
+                enriched,"retain-exact-independent-clothing-without-inventing-a-metric-body"),proposal)),
+        ]
+        roots=concat(array(record(table=const("mechanisms"),id=at(var("ids"),operation_role)),
+            record(table=const("objects"),id=var("profile_id"))),
+            map_(assets,"item",record(table=const("objects"),id=at(var("ids"),get(item,"/key")))),
+            flat(map_(plates,"item",array(record(table=const("objects"),id=at(var("ids"),metric_element_key(item,":illustration"))),
+                record(table=const("objects"),id=at(var("ids"),metric_element_key(item,":annex-a")))))))
+        standalone_exports=[("exports",merge(var("exports"),branch(var("standalone_clothing_available"),
+            record(**{STANDALONE_OPERATION:record(object=at(var("ids"),operation_role),contract=const(standalone_element_contract()),
+                policy=get(inputs,"/objective/export_policy"),closureRoots=roots)}),const({}))))]
     identity = {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=get(inputs, "/seed"), key=var("key")), "stream": "E09-owned-record"}
     rows = {}
     for name, kind in zip(groups[:3], ("Object", "Assertion", "Relation")):
@@ -702,6 +785,7 @@ def full_file_program(namespace, plan, operations):
                                 rigCatalogDigest=get(var("metric_scene"),"/actualRigCatalogDigest"),
                                 requiresExactClippedRevision=const(True)),const(None))))))))),
                 "retain-exact-K01-metric-acquisition-without-replacing-other-exports"),proposal))] if derivative=="K01" else []),
+        *standalone_setup,
         *([("creator_preview_authority",require(and_(
                 compare("eq",get(proposal,"/data/"+preview_field,None),const(None)),
                 all_(get(proposal,"/objects"),"candidate_object",compare("ne",get(var("candidate_object"),"/key"),const(preview_key)))),
@@ -921,6 +1005,7 @@ def full_file_program(namespace, plan, operations):
         *([("exports",merge(var("exports"),branch(var("metric_elements_available"),
             record(**{MEASURED_ELEMENT_OPERATION:_measured_element_export(inputs,element_contract())}),const({}))))]
             if derivative=="K01" else []),
+        *standalone_exports,
         *([("exports",merge(var("exports"),branch(compare("gt",length(var("finite_motion_systems")),const(0)),
             require({"op":"not","value":compare("in",const(FINITE_MOTION_OPERATION),keys(var("exports")))},
                 record(**{FINITE_MOTION_OPERATION:record(object=at(var("ids"),const(FINITE_MOTION_ROLE)),

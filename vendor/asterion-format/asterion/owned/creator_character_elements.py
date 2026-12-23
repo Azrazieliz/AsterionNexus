@@ -7,11 +7,19 @@ from .production_native import scoped_request
 from .resolver_native import const, get
 
 OPERATION="character.element.measured"
+STANDALONE_OPERATION="character.element.standalone-clothing"
+STANDALONE_CATALOG="/payload/data/character/standaloneClothingAcquisition/independentElements"
 ROLES=("clothing","weapons","equipment")
 
 
 def element_contract():
     return ordinary_contract("character","measured-element",["element","dimension"],
+        ["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation","spatiallySelectable","rigAcquisition"],
+        nullable=["rigAcquisition"])
+
+
+def standalone_element_contract():
+    return ordinary_contract("character","standalone-clothing-element",["element","dimension"],
         ["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation","spatiallySelectable","rigAcquisition"],
         nullable=["rigAcquisition"])
 
@@ -527,13 +535,13 @@ def element_acquisition_function():
             e04Selectable=native_element_selectable(native,detached_or_original)))}
 
 
-def portable_element_program():
+def portable_element_program(catalog_path="/payload/data/character/measuredMetricAcquisition/independentElements"):
     # The constructed closure binds the profile ID and the selected element
     # representation object. Both are in the new K01, not the E09 producer.
     profile=C({"nativeRef":"$profile"})
     return Program(L([
         ("profile",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
-            id=profile,pointer=C("/payload/data/character/measuredMetricAcquisition/independentElements"))}),
+            id=profile,pointer=C(catalog_path))}),
         ("catalog",G(At(Require(Both(Q("eq",G(V("profile"),"/complete"),C(True)),
             Q("eq",Len(G(V("profile"),"/records")),C(1))),G(V("profile"),"/records"),"actual-K01-measured-element-catalog"),C(0)),"/value")),
         ("choice",Filter(V("catalog"),Q("eq",G(V("item"),"/element"),I("/element")))),
