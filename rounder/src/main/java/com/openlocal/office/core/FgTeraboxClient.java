@@ -1828,25 +1828,25 @@ public final class FgTeraboxClient {
                         throw new IOException("TeraBox original stream HTTP "+status);
                     String encoding=c.getHeaderField("Content-Encoding");
                     if(encoding!=null&&!encoding.equalsIgnoreCase("identity"))
-                        throw new IOException("Encoded cloud original response rejected");
+                        throw new FgCloudRevision.RepresentationMismatch("Encoded cloud original response rejected");
                     if(status==206){
                         String contentRange=c.getHeaderField("Content-Range");
                         java.util.regex.Matcher range=java.util.regex.Pattern
                             .compile("^bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)$",java.util.regex.Pattern.CASE_INSENSITIVE)
                             .matcher(contentRange==null?"":contentRange.trim());
-                        if(!range.matches())throw new IOException("Cloud media byte-range mismatch");
+                        if(!range.matches())throw new FgCloudRevision.RepresentationMismatch("Cloud media byte-range mismatch");
                         long first=Long.parseLong(range.group(1)),last=Long.parseLong(range.group(2));
                         long total=range.group(3).equals("*")?-1L:Long.parseLong(range.group(3));
                         if(revision!=null&&expectedLength==revision.size)
                             revision.rejectInitialPrefix(offset,first,last,total,c.getContentLengthLong());
                         if(first!=offset||last<first||(total>=0&&last!=total-1L)||
                            (expectedLength>=0&&total!=expectedLength))
-                            throw new IOException("Cloud media range does not match the selected original");
+                            throw new FgCloudRevision.RepresentationMismatch("Cloud media range does not match the selected original");
                         long declared=c.getContentLengthLong();
-                        if(declared>=0&&declared!=last-first+1L)throw new IOException("Cloud media range length mismatch");
+                        if(declared>=0&&declared!=last-first+1L)throw new FgCloudRevision.RepresentationMismatch("Cloud media range length mismatch");
                     }else if(expectedLength>=0&&c.getContentLengthLong()>=0&&
                             c.getContentLengthLong()!=expectedLength){
-                        throw new IOException("Cloud original length changed");
+                        throw new FgCloudRevision.RepresentationMismatch("Cloud original length changed");
                     }
                     if(!scope.isEmpty())requireScope(scope);
                     final InputStream response=c.getInputStream();

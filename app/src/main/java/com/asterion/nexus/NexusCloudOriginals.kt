@@ -131,12 +131,12 @@ internal object NexusCloudOriginals {
         val reader = NexusVerifiedImageSource(context, client, selection)
         val scratch = File.createTempFile("verified-", ".part", dir)
         try {
-            val result = NexusCloudReadback.retryFresh(true, stop, { current() }) { complete ->
+            fun transfer(complete:Boolean,parts:Boolean):String {
                 val sha = MessageDigest.getInstance("SHA-256")
                 scratch.outputStream().use { out ->
                     if (source.size > NexusPhoneBudget.spendable(dir))
                         throw IOException("Free space to read this original")
-                    reader.open(whole = complete) { current() }.use { input ->
+                    reader.open(whole = complete, byParts = parts) { current() }.use { input ->
                         val buffer = ByteArray(256 * 1024)
                         var received=0L
                         while (true) {
@@ -152,8 +152,12 @@ internal object NexusCloudOriginals {
                     }
                     out.fd.sync()
                 }
-                sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                return sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             }
+            val result = if(selection.hasChecksum &&
+                source.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES) {
+                NexusCloudReadback.recoverBoundedOriginal(stop,{current()},::transfer)
+            } else NexusCloudReadback.retryFresh(true,stop,{current()}){complete->transfer(complete,false)}
             active()
             check(scratch.length() == requested.size) { "Original size changed while staging" }
             Os.link(scratch.path, File(dir, destination.name).path)

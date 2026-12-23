@@ -45,6 +45,12 @@ public final class FgCloudRevision {
         }
     }
 
+    /** A CDN response failed to represent the already selected object. A fresh
+     * independent route may be tried; this is not evidence that the file changed. */
+    public static final class RepresentationMismatch extends java.io.IOException {
+        public RepresentationMismatch(String message){super(message);}
+    }
+
     public static final class Selection {
         public final String path;
         public final long objectId,size,modified;

@@ -15,6 +15,28 @@ internal object NexusCloudReadback {
     class ChecksumMismatch(message:String="Original checksum mismatch. Retry verification.") : IOException(message)
     class Stopped : InterruptedIOException("Verification stopped")
 
+    private fun representationFailure(failure:IOException)=
+        failure is Incomplete || failure is ChecksumMismatch ||
+        failure is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange ||
+        failure is com.openlocal.office.core.FgCloudRevision.RepresentationMismatch
+
+    /** Independently staged bounded reads can attempt an exact segmented
+     * route if neither whole-body route represents the selected original.
+     * Each failed attempt must discard its own partial data. No recovery on
+     * authorization, revision, cancellation, or decoding failures. */
+    fun <T> recoverBoundedOriginal(stop:()->Boolean,confirm:()->Unit,
+                                   attempt:(complete:Boolean,parts:Boolean)->T):T {
+        try {
+            return retryFresh(true,stop,confirm){complete->attempt(complete,false)}
+        } catch(failure:IOException) {
+            if(!representationFailure(failure))throw failure
+            if(stop()||Thread.currentThread().isInterrupted)throw Stopped()
+            confirm()
+            if(stop()||Thread.currentThread().isInterrupted)throw Stopped()
+            return attempt(false,true)
+        }
+    }
+
     /** Discard the failed stage and repeat at most once using an independent
      * full response. Never append to an editor sink, retry an authorization
      * failure, or switch the selection during recovery. */
@@ -23,8 +45,7 @@ internal object NexusCloudReadback {
         fun active(){if(stop()||Thread.currentThread().isInterrupted)throw Stopped()}
         active()
         try{return attempt(false)}catch(first:IOException){
-            if(!allowed||(first !is Incomplete&&first !is ChecksumMismatch&&
-                first !is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange&&
+            if(!allowed||(!representationFailure(first)&&
                 !com.openlocal.office.core.FgCloudTransportFault.interrupted(first)))throw first
             active()
             confirm()

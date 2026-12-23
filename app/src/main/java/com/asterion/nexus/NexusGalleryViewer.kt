@@ -1234,10 +1234,10 @@ internal object NexusOriginalImage {
         onCloudOriginal(pinnedUri)
         fun confirm(){current()}
         val sourceReader=NexusVerifiedImageSource(context,client,selected)
-        fun stage(complete:Boolean=false):Decoded{
+        fun stage(complete:Boolean=false,parts:Boolean=false):Decoded{
             var acquired:FgRounderOriginalPreviews.OriginalSourceLease?=null
             try{
-                val lease=sourceReader.open(complete,byParts=recovery,confirm=::confirm).use{checked->
+                val lease=sourceReader.open(complete,byParts=parts,confirm=::confirm).use{checked->
                     FgRounderOriginalPreviews.stageOriginal(context,checked,revision.size).also{acquired=it}
                 }
                 val decoded=decode(lease.source(),viewport)
@@ -1255,9 +1255,9 @@ internal object NexusOriginalImage {
         }
         val bounded=revision.size<=FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
         // A manual segmented pass never triggers another automatic full read.
-        if(recovery && bounded && selected.hasChecksum)return stage()
-        if(bounded&&selected.hasChecksum)return NexusCloudReadback.retryFresh(
-            allowed=true,stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
+        if(recovery && bounded && selected.hasChecksum)return stage(parts=true)
+        if(bounded&&selected.hasChecksum)return NexusCloudReadback.recoverBoundedOriginal(
+            stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
         val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)
