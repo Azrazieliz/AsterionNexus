@@ -149,36 +149,51 @@ object NexusCloudPublication {
     /** Reconnect is never enrollment or account selection. Verify the old
      * account and both provider views first. An expired, unbound legacy slot
      * cannot be matched on a path or label and stays held for review. */
-    @Synchronized internal fun renewAccount(context:Context,browserScope:String,input:String,
+    internal fun renewAccount(context:Context,browserScope:String,input:String,
             expectedUpload:String):FgTeraboxClient.Account{
         val publication=expectedUpload.isNotEmpty()
         val cloud=FgTeraboxClient.forScope(context,browserScope)
         val account=FgTeraboxClient.accounts(context).singleOrNull{it.scope==browserScope}
             ?:throw SavedTeraBoxBindingChanged()
-        if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
         val supplied=input.takeIf{it.isNotBlank()}?.let(NduSettings::parseNdus)
-        if(publication){
-            val lease=NduSettings.uploadAccounts(context).singleOrNull{it.browserScope==browserScope}
+        // Provider proof may take multiple network requests. Do not hold
+        // the publication monitor which also protects read-only destination
+        // snapshots used by normal Downloads and Library actions.
+        val lease=synchronized(this){
+            if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
+            if(!publication)null else NduSettings.uploadAccounts(context).singleOrNull{it.browserScope==browserScope}
+                ?.takeIf{it.scope==expectedUpload&&cloud.sameAuthorizedSession(browserScope,it.token)}
                 ?:throw SavedTeraBoxBindingChanged()
-            if(lease.scope!=expectedUpload||!cloud.sameAuthorizedSession(browserScope,lease.token))
-                throw SavedTeraBoxBindingChanged()
-            val token=supplied?:lease.token
-            val change=cloud.prepareRenewal(browserScope,token)
-            NduTeraboxClient(token,lease.host).verifyRenewal(change)
-            if(!NduSettings.stillAuthorized(context,lease))throw SavedTeraBoxBindingChanged()
-            NduSettings.renewAuthorized(context,lease,token,change)
+        }
+        val token=supplied?:lease?.token
+        val change=cloud.prepareRenewal(browserScope,token)
+        if(lease!=null)NduTeraboxClient(checkNotNull(token),lease.host).verifyRenewal(change)
+        val renewed=synchronized(this){
+            if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
+            if(lease==null){
+                // install() also checks the same saved browser credential
+                // and account identity immediately before writing.
+                change.install()
+                null
+            }else{
+                if(!NduSettings.stillAuthorized(context,lease))throw SavedTeraBoxBindingChanged()
+                NduSettings.renewAuthorized(context,lease,checkNotNull(token),change)
+                val renewed=NduSettings.uploadAccount(context,browserScope)
+                check(renewed!=null&&renewed.scope==lease.scope&&renewed.host==lease.host&&
+                    NduSettings.stillAuthorized(context,renewed)&&cloud.sameAuthorizedSession(browserScope,renewed.token))
+                renewed
+            }
+        }
+        if(renewed!=null){
             // Credentials are already committed. A temporary ledger or
             // Android scheduling problem must not report sign-in failure.
-            val renewed=NduSettings.uploadAccount(context,browserScope)
-            check(renewed!=null&&renewed.scope==lease.scope&&renewed.host==lease.host&&
-                NduSettings.stillAuthorized(context,renewed)&&cloud.sameAuthorizedSession(browserScope,renewed.token))
             runCatching{NduSettings.acknowledgeVerifiedSession(context,renewed)}
             NduUploadEngine.reconsiderUnassigned()
             // No account selection, replay of completed jobs, pausing
             // changes, or bypass of the existing power and consent gates.
             runCatching{NduCloudScheduler.requestImmediate(context)}
             runCatching{DirectDownloadRetry.destinationAvailable(context,renewed)}
-        }else cloud.prepareRenewal(browserScope,supplied).install()
+        }
         cloud.requireScope(browserScope)
         // Scoped previews and saved rows should not retain an expired
         // access result after the same account has been verified again.
