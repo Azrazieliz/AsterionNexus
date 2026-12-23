@@ -66,7 +66,27 @@ else
     }
     case "$(uname -s)" in
         Darwin*) export ANDROID_NDK_HOST=darwin-x86_64 ;;
-        MINGW*|MSYS*) export ANDROID_NDK_HOST=windows-x86_64 ;;
+        MINGW*|MSYS*)
+            export ANDROID_NDK_HOST=windows-x86_64
+            # Rust compiles host build scripts before Android libraries. Git
+            # Bash prepends its own usr/bin/link.exe (GNU hard-link utility)
+            # even when Gradle inherited a working Visual Studio environment.
+            case "$(rustc -vV | sed -n 's/^host: //p')" in
+                x86_64-pc-windows-msvc)
+                    vc_tools=${VCToolsInstallDir:-${VCTOOLSINSTALLDIR:-}}
+                    if [[ -z "$vc_tools" ]]; then
+                        echo 'Run the Windows MSVC build in the x64 Visual Studio developer environment' >&2
+                        exit 2
+                    fi
+                    vc_bin="$(cygpath -u "$vc_tools")/bin/Hostx64/x64"
+                    test -x "$vc_bin/link.exe" || {
+                        echo 'The selected Visual Studio installation has no x64 host linker' >&2
+                        exit 2
+                    }
+                    export PATH="$vc_bin:$PATH"
+                    ;;
+            esac
+            ;;
     esac
     for target in aarch64-linux-android x86_64-linux-android; do
         target_dir=$(rustc --target "$target" --print target-libdir)
