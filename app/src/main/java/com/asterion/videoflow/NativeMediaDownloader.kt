@@ -476,8 +476,10 @@ internal object NativeMediaDownloader {
                     }
                 }
                 requireLiveRequest()
-                if(expected!=null && consumed<expected)
-                    throw DirectTransferInterruption.IncompleteBody()
+                if(expected!=null && consumed!=expected){
+                    if(consumed<expected)throw DirectTransferInterruption.IncompleteBody()
+                    throw IOException("Original response exceeds the declared range")
+                }
                 if(fullRange!=null && partial.length()!=fullRange.end+1L)
                     throw IOException("Incomplete HTTP 206 chunk: "+
                         partial.length()+" of "+(fullRange.end+1L)+" bytes")
