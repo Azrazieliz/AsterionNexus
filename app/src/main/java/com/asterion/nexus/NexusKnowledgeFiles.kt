@@ -390,7 +390,7 @@ internal object NexusKnowledgeFiles {
     fun retainIndependentCreatorKnowledge(c:Context,original:File,g:NexusNativeAcquisition.Grant,
             grant:NexusNativeCreator.Grant,receipt:JSONObject,signal:CancellationSignal):JSONObject{
         val derivative=grant.profile
-        require(derivative in setOf("K01","K02","K03")&&receipt.getString("derivative")==derivative&&
+        require(derivative in setOf("K01","K02","K03","K04")&&receipt.getString("derivative")==derivative&&
             receipt.getString("producerNamespace")==g.namespace&&receipt.getString("producerRevision")==g.revision&&
             receipt.getString("job")==grant.job&&receipt.getBoolean("published")&&receipt.getBoolean("publicationReadbackVerified")&&
             receipt.getString("phase")=="complete")
@@ -421,7 +421,7 @@ internal object NexusKnowledgeFiles {
                         require(total==bytes&&exact.length()==bytes&&p.hex(digest.digest())==sha)
                     }
                     val opening=knowledgeOpening(g.trust,g.trust.trust,bytes)
-                    if(derivative in setOf("K02","K03"))opening.put("maximumStoreBytes",g.trust.maximumStoreBytes)
+                    if(derivative in setOf("K02","K03","K04"))opening.put("maximumStoreBytes",g.trust.maximumStoreBytes)
                     val options=p.copy(g.trust.trust).put("revision",revision).put("edit",false)
                         .put("preservedBaselineSha256",sha).put("compute",false)
                     NexusNativeTaskOptions.applyOpeningGrant(options,NexusNativeTaskOptions.parse(opening.toString()))
@@ -473,6 +473,14 @@ internal object NexusKnowledgeFiles {
                                     titleRows.getJSONObject(0).getString("id")==identity.getString(0)&&titleRows.getJSONObject(0).getBoolean("present"))
                                 observed.put("title",titleRows.getJSONObject(0).getString("value").ifBlank{grant.request.getString("identity")})
                                     .put("themeVersionCount",versions.length())
+                            }else if(derivative=="K04"){
+                                val exports=metadata.getJSONObject("exports")
+                                require(listOf("style.apply","style.construct-passes","style.study").all{exports.has(it)})
+                                val identity=member("/payload/data/style/identity") as JSONObject
+                                val grammar=member("/payload/content/style.grammar") as org.json.JSONArray
+                                val illustrations=member("/payload/content/style.illustrations") as org.json.JSONArray
+                                observed.put("title",identity.optString("title").ifBlank{grant.request.getString("identity")})
+                                    .put("styleGrammarCount",grammar.length()).put("styleIllustrationCount",illustrations.length())
                             }else{
                                 val exports=metadata.getJSONObject("exports")
                                 // A Methodology must own the real constructor,
@@ -526,6 +534,9 @@ internal object NexusKnowledgeFiles {
                         }
                     }else if(derivative=="K03"){
                         row.put("themeVersionCount",observed.getInt("themeVersionCount"))
+                    }else if(derivative=="K04"){
+                        row.put("styleGrammarCount",observed.getInt("styleGrammarCount"))
+                            .put("styleIllustrationCount",observed.getInt("styleIllustrationCount"))
                     }else if(observed.has("writtenSourceSha256")){
                         row.put("writtenSourceSha256",observed.getString("writtenSourceSha256"))
                             .put("writtenRuleCount",observed.getInt("writtenRuleCount"))

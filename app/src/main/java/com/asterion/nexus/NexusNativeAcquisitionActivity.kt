@@ -36,6 +36,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         internal const val EXTRA_PRIVATE_CHARACTER="nexus.native.private-character"
         internal const val EXTRA_PRIVATE_METHODOLOGY="nexus.native.private-methodology"
         internal const val EXTRA_PRIVATE_THEME="nexus.native.private-theme"
+        internal const val EXTRA_PRIVATE_STYLE="nexus.native.private-style"
         const val EXTRA_FOCUS_JOB="nexus.native.focus-job"
         internal const val EXTRA_LIBRARY_TRAINING_PROGRESS="nexus.native.library-training-progress"
     }
@@ -52,7 +53,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val privateCharacter=intent.getBooleanExtra(EXTRA_PRIVATE_CHARACTER,false)&&!researchOnly
         val privateMethodology=intent.getBooleanExtra(EXTRA_PRIVATE_METHODOLOGY,false)&&!researchOnly
         val privateTheme=intent.getBooleanExtra(EXTRA_PRIVATE_THEME,false)&&!researchOnly
-        val privateProfile=when{privateCharacter->"K01";privateMethodology->"K02";privateTheme->"K03";else->null}
+        val privateStyle=intent.getBooleanExtra(EXTRA_PRIVATE_STYLE,false)&&!researchOnly
+        val privateProfile=when{privateCharacter->"K01";privateMethodology->"K02";privateTheme->"K03";privateStyle->"K04";else->null}
         var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
         var sourceGrantUri by remember{mutableStateOf<Uri?>(null)}
         var sourcePackageUri by remember{mutableStateOf<Uri?>(null)}
@@ -862,6 +864,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 "K01"->"Create a Character directly with E09. Save the independently reviewed file first; Identification registration follows separately."
                 "K02"->"Create a Methodology directly with E09. Written documents and comparative originals are different acquisition paths; written Methodology does not need image pairs."
                 "K03"->"Create a complete Theme directly with E09, from its approved original references and construction objective. No earlier Theme is required."
+                "K04"->"Create a complete Art Style directly with E09 from its approved illustration corpus and visual grammar acquisition objective. No earlier Theme, Character or Art Style is required."
                 else->"Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent."
             })
             if(privateMethodology){
@@ -878,7 +881,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             Button(enabled=!foregroundBusy&&!batchBusy&&(if(writtenSource!=null)writtenMatches.isNotEmpty() else
                 NexusNativeAcquisitionSetups.distinct(backgroundJobs).any{
                     privateProfile==null||it.optString("targetDerivative")==privateProfile
-                }),onClick={chooseSetup=true}){Text(when(privateProfile){"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";"K03"->"Use existing Theme setup";else->"Choose retained operation"})}
+                }),onClick={chooseSetup=true}){Text(when(privateProfile){"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";"K03"->"Use existing Theme setup";"K04"->"Use existing Art Style setup";else->"Choose retained operation"})}
             if(grant==null||showSetup){
                 Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
             }else TextButton(enabled=!busy,onClick={showSetup=true;refresh()}){Text("Change advanced configuration")}
@@ -1024,14 +1027,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 if(g!=null)runCatching{NexusNativeCreator.inspectPublished(this@NexusNativeAcquisitionActivity,g,review,dependencies,actual)}
                                     .onFailure{error=it.message?:"Published file unavailable"}
                             }){Text("Inspect constructed file")}
-                            if(review.profile in setOf("K01","K02","K03")){
+                            if(review.profile in setOf("K01","K02","K03","K04")){
                                 val character=review.profile=="K01"
                                 val theme=review.profile=="K03"
-                                val kind=when{character->"Character";theme->"Theme";else->"Methodology"}
+                                val style=review.profile=="K04"
+                                val kind=when{character->"Character";theme->"Theme";style->"Art Style";else->"Methodology"}
                                 val exact=actual.optJSONObject("knowledgeFile")
                                 if(exact!=null){
                                     Text(if(character)"Character saved independently. Identification registration is separate."
                                         else if(theme)"Theme saved independently. Open its native systems and complete versions."
+                                        else if(style)"Art Style saved independently. Open its visual grammar, studies and variation."
                                         else "Methodology saved independently. Open its owned rules and Laboratory.")
                                     Button(enabled=!busy,onClick={
                                         run{signal->
@@ -1045,7 +1050,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         }
                                     }){Text("Open saved "+kind)}
                                 }else if(g!=null){
-                                    Text(actual.optString(when{character->"characterRetentionPending";theme->"themeRetentionPending";else->"methodologyRetentionPending"},
+                                    Text(actual.optString(when{character->"characterRetentionPending";theme->"themeRetentionPending";style->"styleRetentionPending";else->"methodologyRetentionPending"},
                                         "Save the independently reviewed Knowledge into the ordinary library."))
                                     TextButton(enabled=!busy,onClick={
                                         run{signal->

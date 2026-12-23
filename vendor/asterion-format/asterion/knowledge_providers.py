@@ -3777,7 +3777,6 @@ class E09KnowledgeAcquirer:
         self.model_catalog = model_catalog
 
     def __call__(self, item, evidence, context, budget):
-        from .owned.resolver import infer_knowledge
         if item.derivative not in self.schemas:
             fail("unavailable_contract", "The owned acquirer lacks this derivative's native decoding contract", derivative=item.derivative)
         if any(record.get("native") is None and "text" not in record for record in evidence):
@@ -3785,6 +3784,7 @@ class E09KnowledgeAcquirer:
         request = {"derivative": item.derivative, "identity": item.identity, "mode": item.mode,
                    "evidence": evidence, "objective": dict(item.objective), "seed": item.seed,
                    "model_catalog": self.model_catalog(item, budget) if self.model_catalog is not None else None}
+        from .owned.resolver import infer_knowledge
         result = infer_knowledge(self.bundle, context, request, self.schemas[item.derivative], self.tokenizer,
                                  self.policy, native_validator=self.validator)
         return result["operational_native_state"]
@@ -5039,8 +5039,10 @@ class KnowledgeProvider:
             study_source=rule["examples"][0]
             study_protected=assembly.records["objects"][study_source]["payload"].get("protectedFeatures",[])
             assembly.object("style/grammar/" + name, "style:grammar", {**rule, "actions": {"Construct study": {
-                "operation":"style.study","inputs":{"source":study_source,"protectedFeatures":study_protected}}}}, role="style.grammar",
-                binding="/rules/" + pointer_segment(name), preserve=["actions"])
+                "operation":"style.study","taskOperation":"style.study-task","continuationProtocol":"asterion.continuation/1",
+                    "mode":"creative","inputs":{"source":study_source,"protectedFeatures":study_protected}}},
+                "inputDefaults":{"seed":0},"hideInstruction":True}, role="style.grammar",
+                binding="/rules/" + pointer_segment(name), preserve=["actions","hideInstruction","inputDefaults"])
         style["rules"] = rules
         self._studies(assembly, style, descriptors, item, context, budget, "style", "studies")
         self._studies(assembly, style, descriptors, item, context, budget, "style", "variation")
@@ -5064,7 +5066,20 @@ class KnowledgeProvider:
         assembly.program("style.apply", compile_style(style, profile_id, bindings), ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
             ["native", "protectedFeatures", "receiverModified"], nullable=["seed"]), dependencies=dependencies)
         from .knowledge_style import compile_style_program
-        from .knowledge_style_study import prepare_experiments,compile_variant,compile_cross_style_study,_pointer
+        from .knowledge_style_study import (prepare_experiments,compile_variant,compile_cross_style_study,
+            compile_style_task,compile_style_production,_pointer)
+        def retained_task(name, request_contract):
+            task=name+"-task"
+            task_id=assembly.identity("mechanism/"+task)
+            assembly.program(task,compile_style_task(assembly.namespace,assembly.operation(name),task_id),
+                ordinary_contract("style",task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"]),
+                dependencies=[assembly.operation(name)])
+            assembly.records["mechanisms"][task_id]["payload"].update(continuationProtocol="asterion.continuation/1",
+                requestContract=request_contract)
+            return task
+        style_apply_contract=ordinary_contract("style","apply",["native","protectedFeatures","seed"],
+            ["native","protectedFeatures","receiverModified"],nullable=["seed"])
         pass_operation=assembly.program("style.construct-passes",compile_style_program(style,profile_id,bindings,record_passes=True),
             ordinary_contract("style","construct-passes",["native","protectedFeatures","seed"],["native","passes","protectedFeatures","receiverModified"],nullable=["seed"]),
             dependencies=dependencies)
@@ -5074,6 +5089,13 @@ class KnowledgeProvider:
             ordinary_contract("style", "study", ["source", "protectedFeatures", "seed"], ["artifacts", "objects", "outputs", "source", "protectedFeatures", "scope", "receiverModified"], nullable=["seed"]),
             creative=True, dependencies=[*sorted(set([*illustrations.values(),*[example for rule in rules.values() for example in rule["examples"]]])),
                 pass_operation,assembly.operation("style.study.encode")])
+        study_outputs=["artifacts","objects","outputs","source","protectedFeatures","scope","receiverModified"]
+        retained_task("style.study",ordinary_contract("style","study-request",["source","protectedFeatures","seed"],study_outputs,nullable=["seed"]))
+        production_outputs=["outputs","source","construction","styleReceipt","scope","receiverModified"]
+        production_inputs=["source","protectedFeatures","seed","instruction","producer"]
+        assembly.program("style.produce",compile_style_production(assembly.namespace,assembly.operation("style.apply")),
+            ordinary_contract("style","produce",production_inputs,production_outputs),creative=True,dependencies=[assembly.operation("style.apply")])
+        retained_task("style.produce",ordinary_contract("style","produce-request",production_inputs,production_outputs))
         experiments=prepare_experiments(style)
         for name,experiment in experiments.items():
             label=experiment["source"]
@@ -5110,13 +5132,35 @@ class KnowledgeProvider:
                 ordinary_contract("style","compare-standardized",["otherStyle","seed"],
                     ["artifacts","objects","outputs","source","scope","receiverModified"],nullable=["seed"]),
                 dependencies=[profile_id,experiment["source"],assembly.operation("style.apply"),assembly.operation("style.study.encode")],creative=True)
-            assembly.object("style/study-constructor/"+name,"style:study-constructor",{
-                **experiment,"title":experiment.get("title",name),
-                "actions":{"Construct comparison":{"operation":operation,"mode":"creative"},
-                    "Compare independently owned Style":{"operation":cross_operation,"mode":"creative","contextualSelection":{
-                        "otherStyle":"pinned compatible style.apply export","sameSubject":True,"promptRequired":False}}},
+            retained_task(operation,ordinary_contract("style","experiment-request",["seed"],study_outputs,nullable=["seed"]))
+            cross_task=retained_task(cross_operation,ordinary_contract("style","compare-standardized-request",
+                ["otherStyle","seed"],["artifacts","objects","outputs","source","scope","receiverModified"],nullable=["seed"]))
+            comparison=assembly.object("style/study-constructor/"+name,"style:study-constructor",{
+                **experiment,"title":experiment.get("title",name),"hideInstruction":True,"inputDefaults":{"seed":0},
+                "actions":{"Construct comparison":{"operation":operation,"taskOperation":operation+"-task",
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative"}},
                 "independentArtisticAcceptance":"pending"},role="style.grammar",
-                binding="/studyConstruction/experiments/"+pointer_segment(name),preserve=["actions","independentArtisticAcceptance"])
+                binding="/studyConstruction/experiments/"+pointer_segment(name),
+                preserve=["actions","independentArtisticAcceptance","hideInstruction","inputDefaults"])
+            assembly.content.setdefault("style.studies",[]).append(comparison)
+            if any(variant.get("expectedBoundary")!="undetermined" for variant in experiment["variants"].values()):
+                assembly.content.setdefault("style.variation",[]).append(comparison)
+            assembly.object("style/cross-style/"+name,"style:comparison-workspace",{
+                "title":"Compare Art Styles · "+str(experiment.get("title",name)),"hideInstruction":True,
+                "inputDefaults":{"seed":0},
+                "cooperationSlots":[{"id":"otherStyle","label":"Independent Art Style","semanticRole":"asterion:style/native",
+                    "requiredProfile":"K04","requiredOperation":"style.apply","multiple":False,"required":True,
+                    "requiredContract":style_apply_contract}],
+                "actions":{"Compare independently owned Style":{"operation":cross_operation,"taskOperation":cross_task,
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative"}}},
+                role="style.studies")
+            assembly.object("style/production/"+name,"style:realization-workspace",{
+                "title":"Produce artwork · "+str(experiment.get("title",name)),"hideInstruction":True,
+                "producerRole":"asterion:native/construction","inputDefaults":{"instruction":"","seed":0},
+                "actions":{"Produce with complete Art Style":{"operation":"style.produce","taskOperation":"style.produce-task",
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative",
+                    "inputs":{"source":experiment["source"],"protectedFeatures":experiment["protectedFeatures"]}}}},
+                role="style.studies")
         if experiments:
             style.setdefault("studyConstruction",{})["experiments"]=experiments
 

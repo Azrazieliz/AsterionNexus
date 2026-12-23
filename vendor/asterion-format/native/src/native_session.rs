@@ -800,8 +800,9 @@ impl NativeSession {
         // preserved-revision openings retain the original no-task rule.
         let methodology_laboratory=options["preservedMethodologyLaboratory"]==true;
         let theme_workspace=options["preservedThemeWorkspace"]==true;
-        let creative_workspace=methodology_laboratory||theme_workspace;
-        if methodology_laboratory&&theme_workspace{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
+        let style_workspace=options["preservedStyleWorkspace"]==true;
+        let creative_workspace=methodology_laboratory||theme_workspace||style_workspace;
+        if [methodology_laboratory,theme_workspace,style_workspace].into_iter().filter(|enabled|*enabled).count()>1{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
         if creative_workspace{
             let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: explicit Methodology Laboratory journal required")?;
             if inspect||options["compute"]!=true||options["edit"]!=false||options["construct"]==true||
@@ -851,6 +852,9 @@ impl NativeSession {
         }
         if theme_workspace&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(3)){
             return Err("E_SCOPE: the preserved Theme workspace opening belongs to K03".into());
+        }
+        if style_workspace&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(4)){
+            return Err("E_SCOPE: the preserved Art Style studio opening belongs to K04".into());
         }
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}

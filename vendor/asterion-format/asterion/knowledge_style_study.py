@@ -348,3 +348,49 @@ def compile_cross_style_study(namespace, operation, encoder, experiment, profile
             outputs=List(V("id")),source=source_handle,scope=C("task-state"),receiverModified=C(False)),
             "actual-standardized-source-illustration-required"))
     return Program(body,functions)
+
+
+def compile_style_task(namespace, operation, task_operation):
+    """Run an exact owned Style action through the durable task journal.
+
+    The native study may retain drawings, per-rule passes and comparison
+    objects. The journal stores those actual results, not a second rendering.
+    """
+    context={"op":"native.query","request":C({"operation":"taskContext"})}
+    invoke={"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(operation),inputs=I("/request"))}
+    return Program(L([("context",context)],Require(Both(
+        Q("eq",G(V("context"),"/protocol"),C("asterion.task-context/1")),
+        Q("eq",G(V("context"),"/authenticated"),C(True)),
+        Q("eq",G(V("context"),"/entry/mechanism"),C(task_operation)),
+        Q("eq",G(V("context"),"/request"),I("/request"))),
+        L([("actual",invoke)],R(protocol=C("asterion.continuation/1"),status=C("completed"),
+            phase=C("actual-Style-study-retained"),nativeState=G(V("actual"),"/result"),
+            continuation=C(None),retainedArtifacts=C([]))),
+        "authenticated-Style-construction-task")))
+
+
+def compile_style_production(namespace, operation):
+    """Apply the exact owned grammar to a retained subject before producing."""
+    from .knowledge_providers import native_request_scope
+    source=I("/source")
+    producer=I("/producer")
+    protected=I("/protectedFeatures")
+    query={"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),id=source,limit=C(1))}
+    native=G(V("record"),"/payload")
+    style_call={"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(operation),inputs=R(native=native,protectedFeatures=protected,seed=I("/seed")))}
+    actual=G(V("style"),"/result")
+    source_pin=R(namespace=C(namespace),revision=G(V("page"),"/revision"),object=source)
+    inputs=Merge(G(producer,"/inputs"),R(instruction=I("/instruction"),seed=I("/seed")),
+        Obj(List(List(G(producer,"/constructionRole"),R(native=G(actual,"/native"),
+            source=source_pin,protectedFeatures=protected,styleReceipt=G(V("style"),"/receipt"))))))
+    production={"op":"native.invoke","request":Merge(native_request_scope(producer),R(inputs=inputs))}
+    return Program(L([("page",query),("record",At(Require(Q("eq",Len(G(V("page"),"/records")),C(1)),
+        G(V("page"),"/records"),"actual-retained-style-production-subject"),C(0))),
+        ("style",style_call),("admitted",Require(Both(Q("eq",G(actual,"/receiverModified"),C(False)),
+            Q("eq",G(actual,"/protectedFeatures"),protected),Q("ne",G(actual,"/native"),C(None))),
+            C(True),"actual-Style-construction-preserves-subject-authority")),
+        ("production",production)],R(outputs=List(V("production")),source=source_pin,
+            construction=G(actual,"/native"),styleReceipt=G(V("style"),"/receipt"),
+            scope=C("task-state"),receiverModified=C(False))))

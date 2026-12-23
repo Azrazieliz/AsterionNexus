@@ -21,7 +21,8 @@ internal class NexusNativeDocumentSession private constructor(
     val inspection:JSONObject,
     val compute:Boolean,
     val durableTasks:Boolean,
-    val reviewReadBytes:Long
+    val reviewReadBytes:Long,
+    val cooperationNotice:String?=null
 ):Closeable{
     val runtime:NativePackage get()=document.runtime()
     val revision:String get()=inspection.getString("revision")
@@ -40,7 +41,8 @@ internal class NexusNativeDocumentSession private constructor(
                 NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind in setOf("integrated","knowledge")} else null
             val methodologyLab=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K02"
             val themeWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K03"
-            val creativeWorkspace=methodologyLab||themeWorkspace
+            val styleWorkspace=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K04"
+            val creativeWorkspace=methodologyLab||themeWorkspace||styleWorkspace
             val owner=if(integrated!=null){
                 require(grant==null&&inspectionTrust==null&&(!durable||creativeWorkspace)&&expectedRevision==integrated.revision)
                 if(integrated.kind=="knowledge")NexusKnowledgeFiles.admission(context,integrated)
@@ -82,7 +84,7 @@ internal class NexusNativeDocumentSession private constructor(
                 if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
                     checkNotNull(expectedRevision),checkNotNull(owner),productionProject))
                 val opened=if(creativeWorkspace){
-                    options.put("edit",false).put(if(methodologyLab)"preservedMethodologyLaboratory" else "preservedThemeWorkspace",true)
+                    options.put("edit",false).put(when{methodologyLab->"preservedMethodologyLaboratory";themeWorkspace->"preservedThemeWorkspace";else->"preservedStyleWorkspace"},true)
                     DocumentPackage.openRetainedMethodology(NexusKnowledgeFiles.file(context,checkNotNull(integrated)),
                         options.toString(),client,signal)
                 }else DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
@@ -110,7 +112,9 @@ internal class NexusNativeDocumentSession private constructor(
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
                         throw IOException("Private review requires exact trusted read-only native inspection")
                     signal.throwIfCanceled()
-                    return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,owner?.resources?.getLong("read_bytes")?:0L)
+                    val cooperationNotice=if(styleWorkspace)NexusStyleCooperationGrants.restore(context,native,
+                        checkNotNull(integrated),dependencies,signal) else null
+                    return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,owner?.resources?.getLong("read_bytes")?:0L,cooperationNotice)
                 }finally{signal.setOnCancelListener(null)}
             }catch(failure:Throwable){
                 try{document?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
