@@ -1140,9 +1140,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     focusedContainerColor=C_CARD,unfocusedContainerColor=C_CARD),
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!searching){focus.clearFocus();submit()}}),
-                trailingIcon=if(term.isNotBlank()&&!searching)@Composable{
-                    NexusFloatingAction("Close","Clear search"){term="";invalidateSearch()}
-                } else null)
+                trailingIcon={
+                    if(term.isNotBlank()&&!searching)
+                        NexusFloatingAction("Close","Clear search"){term="";invalidateSearch()}
+                })
             Button(onClick=::submitOrStop,enabled=searching||term.isNotBlank(),
                 shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(horizontal=16.dp,vertical=14.dp),
                 modifier=Modifier.heightIn(min=52.dp)){
@@ -1159,7 +1160,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
                     modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
                         if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
-                    },trailingIcon=if(onlineMode==mode)@Composable{Text("✓",color=C_SILVER)} else null)}
+                    },trailingIcon={if(onlineMode==mode)Text("✓",color=C_SILVER)})}
                     HorizontalDivider()
                     DropdownMenuItem(text={Text("Watched searches")},onClick={modesOpen=false;manageWatches=true})
                 }
