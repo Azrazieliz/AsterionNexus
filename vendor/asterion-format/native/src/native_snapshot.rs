@@ -564,7 +564,15 @@ impl NativeSession {
             // replacing any independently authored/native identity value.
             let source=&body["data"]["collectionSource"];
             let facts=&source["canonicalFacts"];
-            if source["schema"]=="asterion.native-collection-source/1"&&source["identity"].is_string()&&
+            // The atlas renders frequently while inspecting meshes. Copying an
+            // entire research corpus into each scoped visual card spends the
+            // frame's budget on unused biography/source records. The detailed
+            // identity selection (and unscoped describe) still exposes every
+            // original locator and attributed assertion.
+            let identity_selected=selection.is_some_and(|id|contains_ref(&body["content"]["character.identity"],id));
+            let identity_atlas=selection.is_none()&&q["method"]!="derivativeValidate";
+            let detailed_identity=identity_selected||(identity_atlas&&q["section"].is_null());
+            if (identity_selected||identity_atlas)&&source["schema"]=="asterion.native-collection-source/1"&&source["identity"].is_string()&&
                 source["identity"]==character["identity"]["canonicalForm"]&&facts["identity"]==source["identity"]&&
                 facts["canonicalNamespace"]=="CH"&&facts["canonicalName"].is_string(){
                 let mut identity=serde_json::Map::new();
@@ -578,23 +586,31 @@ impl NativeSession {
                 // live resource leases, generated substitutes or source grants.
                 // Keep the content digest and record identity even if the
                 // original is not currently connected to this session.
-                let mut originals=Vec::new();
-                for evidence in source["evidencePins"].as_array().into_iter().flatten(){
-                    p.budget.charge(1,0)?;
-                    let mut row=serde_json::Map::new();let original=&evidence["source"];
-                    for (field,value) in [("root",&evidence["root"]),("sourceDigest",&evidence["digest"]),
-                        ("kind",&original["kind"]),("sha256",&original["sha256"]),("bytes",&original["bytes"]),
-                        ("mime",&original["mime"]),("modality",&original["modality"]),
-                        ("namespace",&original["resource"]["namespace"]),("revision",&original["resource"]["revision"]),
-                        ("object",&original["resource"]["object"])]{
-                        if !value.is_null(){let copied=p.copy(value)?;p.reserve(ENTRY+field.len()as u64)?;row.insert(field.into(),copied);}
+                let original_count=source["evidencePins"].as_array().map(Vec::len).unwrap_or(0);
+                let fact_count=facts["researchProvenance"]["identityFacts"].as_array().map(Vec::len).unwrap_or(0);
+                p.reserve(ENTRY*3+256)?;
+                identity.insert("retainedOriginalEvidenceCount".into(),json!(original_count));
+                identity.insert("attributedIdentityFactCount".into(),json!(fact_count));
+                identity.insert("evidenceProjection".into(),json!(if detailed_identity{"full"}else{"scoped-atlas-summary"}));
+                if detailed_identity{
+                    let mut originals=Vec::new();
+                    for evidence in source["evidencePins"].as_array().into_iter().flatten(){
+                        p.budget.charge(1,0)?;
+                        let mut row=serde_json::Map::new();let original=&evidence["source"];
+                        for (field,value) in [("root",&evidence["root"]),("sourceDigest",&evidence["digest"]),
+                            ("kind",&original["kind"]),("sha256",&original["sha256"]),("bytes",&original["bytes"]),
+                            ("mime",&original["mime"]),("modality",&original["modality"]),
+                            ("namespace",&original["resource"]["namespace"]),("revision",&original["resource"]["revision"]),
+                            ("object",&original["resource"]["object"])]{
+                            if !value.is_null(){let copied=p.copy(value)?;p.reserve(ENTRY+field.len()as u64)?;row.insert(field.into(),copied);}
+                        }
+                        p.reserve(ENTRY)?;originals.push(Value::Object(row));
                     }
-                    p.reserve(ENTRY)?;originals.push(Value::Object(row));
-                }
-                if !originals.is_empty(){p.reserve(ENTRY)?;identity.insert("retainedOriginalEvidence".into(),Value::Array(originals));}
-                if facts["researchProvenance"]["identityFacts"].is_array(){
-                    let copied=p.copy(&facts["researchProvenance"]["identityFacts"])?;
-                    p.reserve(ENTRY)?;identity.insert("attributedIdentityFacts".into(),copied);
+                    if !originals.is_empty(){p.reserve(ENTRY)?;identity.insert("retainedOriginalEvidence".into(),Value::Array(originals));}
+                    if facts["researchProvenance"]["identityFacts"].is_array(){
+                        let copied=p.copy(&facts["researchProvenance"]["identityFacts"])?;
+                        p.reserve(ENTRY)?;identity.insert("attributedIdentityFacts".into(),copied);
+                    }
                 }
                 let series=&facts["researchProvenance"]["seriesReference"];
                 if series["code"].is_string()&&series["code"]==facts["series_code"]&&series["name"].is_string(){
