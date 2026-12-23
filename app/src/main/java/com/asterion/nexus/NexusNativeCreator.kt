@@ -296,6 +296,28 @@ internal object NexusNativeCreator {
         NexusPrivateReviewSource.launch(c,NexusPrivateReviewSource.Binding("published",P.digest(grant.namespace),
             grant.namespace,grant.profile,actual.getString("revision"),sha,bytes),g.trust.trust)
     }
+    /** Persist an already independently published K01 to ordinary File
+     * Creator storage, without needing a K07 registration or rewriting it. */
+    fun retainPublishedCharacter(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
+                                 receipt:JSONObject,signal:CancellationSignal):JSONObject{
+        require(grant.profile=="K01")
+        val host=hostRoot(c,g,grant)
+        RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
+            (handle.channel.tryLock()?:throw IOException("Creator job is active")).use{
+                val prior=read(journal(c,g,grant))?:error("Inspect the signed Creator journal first")
+                require(prior.optString("binding")==binding(g,grant,dependencies)&&prior.isNull("pending"))
+                val actual=checked(prior.getJSONObject("receipt"),g,grant)
+                requireObservedStep("export",prior,receipt)
+                require(actual.getBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.getString("phase")=="complete")
+                checkReview(actual,grant)
+                val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes")
+                require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
+                val file=NexusPublishedRevisionStore.readback(root(c),P.digest(grant.namespace),sha,bytes)
+                return NexusKnowledgeFiles.retainIndependentCreatorCharacter(c,file,g,grant,actual,signal)
+            }
+        }
+    }
+
     /** Export only the actual independently reviewed and published native
      * revision, not a candidate or reconstructed host approximation. */
     fun exportPublished(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,

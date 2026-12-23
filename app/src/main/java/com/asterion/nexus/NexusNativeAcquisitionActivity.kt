@@ -33,6 +33,7 @@ import org.json.JSONObject
 class NexusNativeAcquisitionActivity:ComponentActivity(){
     companion object {
         const val EXTRA_RESEARCH_ONLY="nexus.native.research-only"
+        internal const val EXTRA_PRIVATE_CHARACTER="nexus.native.private-character"
         const val EXTRA_FOCUS_JOB="nexus.native.focus-job"
         internal const val EXTRA_LIBRARY_TRAINING_PROGRESS="nexus.native.library-training-progress"
     }
@@ -46,6 +47,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
     @Composable private fun AcquisitionPane(){
         val scope=rememberCoroutineScope()
         val researchOnly=intent.getBooleanExtra(EXTRA_RESEARCH_ONLY,false)
+        val privateCharacter=intent.getBooleanExtra(EXTRA_PRIVATE_CHARACTER,false)&&!researchOnly
         var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
         var sourceGrantUri by remember{mutableStateOf<Uri?>(null)}
         var sourcePackageUri by remember{mutableStateOf<Uri?>(null)}
@@ -88,7 +90,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         }
         var foregroundBusy by remember{mutableStateOf(false)}
         var backgroundJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
-        var pane by rememberSaveable{mutableStateOf("jobs")}
+        var pane by rememberSaveable{mutableStateOf(if(privateCharacter)"configure" else "jobs")}
         val libraryProgress=intent.getBooleanExtra(EXTRA_LIBRARY_TRAINING_PROGRESS,false)&&!researchOnly
         val showingTraining=libraryProgress&&pane=="jobs"
         var retainedSetupId by rememberSaveable{mutableStateOf<String?>(null)}
@@ -216,7 +218,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         fun restore(id:String){run(allowDuringBackground=true){signal->
             val (fresh,opening)=withContext(Dispatchers.IO){
                 val record=checkNotNull(NexusNativeAcquisitionJobs.read(applicationContext,id)){"Retained job unavailable"}
-                record to NexusNativeAcquisitionJobs.opening(applicationContext,record,signal,requireLive=false)
+                val opening=NexusNativeAcquisitionJobs.opening(applicationContext,record,signal,requireLive=false)
+                if(privateCharacter)require(opening.grant.request.getString("derivative")=="K01"){"Select a Character acquisition"}
+                record to opening
             }
             grant=opening.grant;sourceGrantUri=Uri.parse(fresh.getString("grantUri"));sourcePackageUri=null
             local=opening.file;key=opening.key;dependencies=opening.dependencies
@@ -256,6 +260,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
+                if(privateCharacter)require(g.request.getString("derivative")=="K01"){"Select an independent Character creation configuration"}
                 val restored=withContext(Dispatchers.IO){
                     NexusNativeAcquisitionJobs.retainedOpening(applicationContext,g,signal)
                 }
@@ -444,7 +449,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             catch(e:Exception){error=e.message?:"Retained Creator receipt unavailable"}
         }
         if(chooseSetup){
-            val setups=NexusNativeAcquisitionSetups.distinct(backgroundJobs)
+            val setups=NexusNativeAcquisitionSetups.distinct(backgroundJobs).filter{!privateCharacter||it.optString("targetDerivative")=="K01"}
             AlertDialog(onDismissRequest={chooseSetup=false},title={Text("Retained operations")},
                 text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
                     if(setups.isEmpty())Text("No reusable acquisition or Creator authorization is retained.")
@@ -595,7 +600,10 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     TextButton(onClick={jobChanges.trySend(Unit)}){Text("Retry")}
                 }
                 if(!showingTraining&&jobsLoaded&&backgroundJobs.isEmpty())Text("No retained native jobs. Configure an authorized operation to begin.")
-                val visibleJobs=backgroundJobs.filter{!researchOnly||it.optString("kind") in setOf("research","collection")}
+                val visibleJobs=backgroundJobs.filter{
+                    (!researchOnly||it.optString("kind") in setOf("research","collection"))&&
+                    (!privateCharacter||it.optString("targetDerivative")=="K01")
+                }
                 val observations=remember(backgroundJobs){
                     backgroundJobs.filter{it.optString("kind")=="research"}.associateWith{
                         NexusNativeResearchContinuation.retainedSummary(it)
@@ -819,8 +827,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(onClick={pane="jobs"}){Text("View active work")}
                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("Configure a different operation")}
             }
-            Text("Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent.")
-            Button(enabled=!foregroundBusy&&!batchBusy&&NexusNativeAcquisitionSetups.distinct(backgroundJobs).isNotEmpty(),onClick={chooseSetup=true}){Text("Choose retained operation")}
+            Text(if(privateCharacter)"Create a Character directly with E09. Save the independently reviewed file first; Identification registration follows separately."
+                else "Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent.")
+            Button(enabled=!foregroundBusy&&!batchBusy&&NexusNativeAcquisitionSetups.distinct(backgroundJobs).any{
+                !privateCharacter||it.optString("targetDerivative")=="K01"
+            },onClick={chooseSetup=true}){Text(if(privateCharacter)"Use existing Character setup" else "Choose retained operation")}
             if(grant==null||showSetup){
                 Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
             }else TextButton(enabled=!busy,onClick={showSetup=true;refresh()}){Text("Change advanced configuration")}
@@ -966,6 +977,33 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 if(g!=null)runCatching{NexusNativeCreator.inspectPublished(this@NexusNativeAcquisitionActivity,g,review,dependencies,actual)}
                                     .onFailure{error=it.message?:"Published file unavailable"}
                             }){Text("Inspect constructed file")}
+                            if(review.profile=="K01"){
+                                val exact=actual.optJSONObject("knowledgeFile")
+                                if(exact!=null){
+                                    Text("Character saved independently. Identification registration is separate.")
+                                    Button(enabled=!busy,onClick={
+                                        run{signal->
+                                            val opening=withContext(Dispatchers.IO){
+                                                signal.throwIfCanceled()
+                                                val row=NexusKnowledgeFiles.resolve(applicationContext,exact.getString("namespace"),exact.getString("sha256"))
+                                                require(row.getString("revision")==exact.getString("revision")&&row.getString("profile")=="K01")
+                                                NexusKnowledgeFiles.opening(applicationContext,row)
+                                            }
+                                            signal.throwIfCanceled();startActivity(opening)
+                                        }
+                                    }){Text("Open saved Character")}
+                                }else if(g!=null){
+                                    Text(actual.optString("characterRetentionPending","Save the independent Character into the ordinary Character library."))
+                                    TextButton(enabled=!busy,onClick={
+                                        run{signal->
+                                            val row=withContext(Dispatchers.IO){NexusNativeCreator.retainPublishedCharacter(
+                                                applicationContext,g,review,dependencies,actual,signal)}
+                                            creatorReceipt=JSONObject(actual.toString()).put("knowledgeFile",JSONObject()
+                                                .put("namespace",row.getString("namespace")).put("revision",row.getString("revision")).put("sha256",row.getString("sha256")))
+                                        }
+                                    }){Text("Save Character in File Creator")}
+                                }
+                            }
                             TextButton(enabled=!busy,onClick={
                                 creatorExportReceipt=actual
                                 creatorExportPicker.launch(review.profile+"-"+actual.getString("revision").take(16)+".asterion")

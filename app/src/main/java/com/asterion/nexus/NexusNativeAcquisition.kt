@@ -244,7 +244,7 @@ internal object NexusNativeAcquisition {
         val evaluation=JSONObject()
         for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
         NexusNativeHost.initialize(c)
-        NexusNativeCreator.withOpening(c,g,selection,dependencies,signal){creator,target->
+        val result=NexusNativeCreator.withOpening(c,g,selection,dependencies,signal){creator,target->
             NexusNativeMigration.pinned(c,key,signal,32){keyPath->
                 require(keyPath.length()==32L)
                 val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -281,6 +281,20 @@ internal object NexusNativeAcquisition {
                 }
             }
         }
+        // Save the independently reviewed K01 after closing the live E09
+        // runtime, not after K07 canonical admission. If retention is
+        // interrupted, the original publication and journal remain intact.
+        if(selection.grant.profile=="K01"&&result.optBoolean("published")&&
+            result.optBoolean("publicationReadbackVerified")&&result.optString("phase")=="complete"){
+            try{
+                val row=NexusNativeCreator.retainPublishedCharacter(c,g,selection.grant,dependencies,result,signal)
+                result.put("knowledgeFile",JSONObject().put("namespace",row.getString("namespace"))
+                    .put("revision",row.getString("revision")).put("sha256",row.getString("sha256")))
+                    .put("identificationRegistrationPending",row.optJSONObject("identificationRegistration")?.optString("state")=="pending-k07-association")
+            }catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(error:Exception){signal.throwIfCanceled();result.put("characterRetentionPending",error.message?:"Saved Character needs library retention")}
+        }
+        result
     }
 
     /** Only the typed upstream acquisition methods are available here. Each

@@ -263,6 +263,112 @@ internal object NexusKnowledgeFiles {
             .put("maximumScratchStorageBytes",minOf(standard,creator.maximumScratchStorageBytes))
             .put("maximumScratchWriteBytes",minOf(standard,creator.maximumScratchWriteBytes))
     }
+    /** The independent E09 Creator can publish K01 before any K07 entry
+     * exists. Reopen the exact reviewed native file and retain it in the
+     * ordinary Knowledge library. Identification registration is a separate
+     * downstream obligation; it is not evidence that Character creation ran.
+     * This does not alter the native creator, its review, or canonical writes. */
+    fun retainIndependentCreatorCharacter(c:Context,original:File,g:NexusNativeAcquisition.Grant,
+            grant:NexusNativeCreator.Grant,receipt:JSONObject,signal:CancellationSignal):JSONObject{
+        require(grant.profile=="K01"&&receipt.getString("derivative")=="K01"&&
+            receipt.getString("producerNamespace")==g.namespace&&receipt.getString("producerRevision")==g.revision&&
+            receipt.getString("job")==grant.job&&receipt.getBoolean("published")&&receipt.getBoolean("publicationReadbackVerified")&&
+            receipt.getString("phase")=="complete")
+        NexusNativeCreator.checkReview(receipt,grant)
+        val sha=receipt.getString("publishedSha256");val bytes=receipt.getLong("publishedBytes")
+        val revision=receipt.getString("revision");val namespace=grant.namespace
+        require(p.sha.matches(sha)&&p.sha.matches(revision)&&p.uuid.matches(namespace)&&
+            sha==receipt.getJSONObject("verification").getString("candidateSha256")&&
+            bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
+        require(original.isFile&&original.canonicalFile==original&&
+            original.path.startsWith(c.noBackupFilesDir.canonicalPath+File.separator))
+        val directory=folder(c,namespace)
+        RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+            (handle.channel.tryLock()?:error("Character retention is already active")).use{
+                signal.throwIfCanceled()
+                val target=File(directory,sha+".asterion");val stage=File(directory,"retaining-creator-"+sha+".asterion")
+                require(target.canonicalFile==target&&stage.canonicalFile==stage)
+                if(!target.exists()&&!stage.exists())java.nio.file.Files.createLink(stage.toPath(),original.toPath())
+                try{
+                    val exact=if(target.exists())target else stage
+                    require(exact.isFile&&exact.length()==bytes)
+                    val digest=java.security.MessageDigest.getInstance("SHA-256")
+                    exact.inputStream().buffered().use{input->
+                        val buffer=ByteArray(128*1024);var total=0L
+                        while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break
+                            require(n in 1..buffer.size&&n.toLong()<=bytes-total)
+                            digest.update(buffer,0,n);total+=n}
+                        require(total==bytes&&exact.length()==bytes&&p.hex(digest.digest())==sha)
+                    }
+                    val opening=knowledgeOpening(g.trust,g.trust.trust,bytes)
+                    val options=p.copy(g.trust.trust).put("revision",revision).put("edit",false)
+                        .put("preservedBaselineSha256",sha).put("compute",false)
+                    NexusNativeTaskOptions.applyOpeningGrant(options,NexusNativeTaskOptions.parse(opening.toString()))
+                    NexusResidentBudget.requireOpening(c,options)
+                    val observed=NativePackage.openEmbedded(exact,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
+                        signal.setOnCancelListener(native::cancel)
+                        try{
+                            val caps=JSONObject(native.request("""{"method":"capabilities"}"""))
+                            require(caps.getString("namespace")==namespace&&caps.getString("revision")==revision&&
+                                caps.getString("profile")=="K01"&&caps.getString("authority")=="Authorized"&&
+                                caps.getString("preservedBaselineSha256")==sha)
+                            val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+                            val report=closure.getJSONObject("report");val manifest=report.getString("signedManifestChunk")
+                            require(closure.getBoolean("complete")&&p.sha.matches(manifest)&&report.getString("namespace")==namespace&&
+                                report.getString("revision")==revision&&report.getString("profile")=="K01"&&
+                                report.getLong("physicalBytes")==bytes&&report.getLong("committedBytes")==bytes&&report.getLong("ignoredTailBytes")==0L)
+                            require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
+                            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                                .put("namespace",namespace).put("revision",revision)
+                            val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
+                            require(metadata.getBoolean("complete")&&metadata.getString("profile")=="K01"&&
+                                metadata.getString("namespace")==namespace&&metadata.getString("revision")==revision&&metadata.getString("manifestChunk")==manifest)
+                            val profile=metadata.getJSONObject("exports").getJSONObject("asterion.profile").getString("object")
+                            val result=JSONObject(native.request(query("get").put("kind","objects").put("id",profile)
+                                .put("pointer","/payload/data/character/identity").put("limit",1).toString()))
+                            val rows=result.getJSONArray("records")
+                            require(result.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==profile&&
+                                rows.getJSONObject(0).getBoolean("present"))
+                            val identity=rows.getJSONObject(0).getJSONObject("value")
+                            val form=identity.getString("canonicalForm");require(form.isNotBlank())
+                            require(form==grant.request.getString("identity")){"The actual retained K01 identity differs from its E09 objective"}
+                            JSONObject().put("manifestChunk",manifest).put("object",profile).put("identity",form)
+                                .put("title",(identity.opt("name") as? String)?.takeIf{it.isNotBlank()}?:form)
+                                .put("dependencies",metadata.getJSONArray("dependencies"))
+                        }finally{signal.setOnCancelListener(null)}
+                    }
+                    signal.throwIfCanceled()
+                    val rowFile=File(directory,sha+".json");val previous=selected(c,directory)
+                    val pin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,"K01",revision,sha,bytes)
+                    val row=if(rowFile.exists())metadata(c,pin)else JSONObject().put("schema","nexus.operational-knowledge/1")
+                        .put("namespace",namespace).put("profile","K01").put("revision",revision).put("sha256",sha)
+                        .put("bytes",bytes).put("opening",opening).put("manifestChunk",observed.getString("manifestChunk"))
+                        .put("title",observed.getString("title")).put("canonicalIdentity",observed.getString("identity"))
+                        .put("producer",g.namespace).put("producerRevision",g.revision).put("project","")
+                        .put("signedDependencies",observed.getJSONArray("dependencies")).put("qualityAccepted",false)
+                        .put("previousRevision",previous?.optString("revision")?:JSONObject.NULL)
+                        .put("previousSha",previous?.optString("sha256")?:"").put("created",System.currentTimeMillis())
+                    require(row.getString("manifestChunk")==observed.getString("manifestChunk"))
+                    val existing=NexusCharacterReceipt.identity(row)
+                    require(existing==null||existing==observed.getString("identity"))
+                    if(existing==null)row.put("canonicalIdentity",observed.getString("identity"))
+                    row.put("independentCreatorAdmitted",true).put("creatorReviewDigest",p.digest(receipt.getJSONObject("verification")))
+                    if(!row.optBoolean("collectionIndependentlyAdmitted")&&!row.has("canonicalAssociation")){
+                        row.put("identificationRegistration",JSONObject().put("state","pending-k07-association")
+                            .put("namespace",namespace).put("revision",revision).put("object",observed.getString("object"))
+                            .put("manifestChunk",observed.getString("manifestChunk")).put("sha256",sha)
+                            .put("localIdentity",observed.getString("identity")))
+                    }
+                    if(exact==stage&&!target.exists())java.nio.file.Files.createLink(target.toPath(),stage.toPath())
+                    save(rowFile,row)
+                    if(previous==null)save(File(directory,"head.json"),row)
+                    NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+                    return row
+                }finally{stage.delete()}
+            }
+        }
+    }
+
     /** Adopt the exact independently admitted K01 returned by the native
      * collection journal. This uses the ordinary immutable Knowledge index,
      * not a second library or a fresh construction grant. The private target

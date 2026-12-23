@@ -10,6 +10,7 @@ import org.json.JSONObject
 internal object NexusCharacterReceipt {
     enum class Status(val description:String) {
         ADMITTED("K01 · independently admitted"),
+        CREATOR_REVIEWED("K01 · E09 independently reviewed"),
         PARTIAL("K01 · partial, inspection available"),
         UNKNOWN("K01 · completeness unverified")
     }
@@ -41,7 +42,10 @@ internal object NexusCharacterReceipt {
     }
     fun status(row:JSONObject):Status {
         if(row.opt("incomplete")==true || row.opt("knowledgeStatus")=="operationally_partial")return Status.PARTIAL
-        val missing=row.optJSONArray("missingObligations")?:return Status.UNKNOWN
+        val missing=row.optJSONArray("missingObligations")
+        if(row.optBoolean("independentCreatorAdmitted")&&!row.optBoolean("collectionIndependentlyAdmitted")&&
+            (missing==null||missing.length()==0))return Status.CREATOR_REVIEWED
+        if(missing==null)return Status.UNKNOWN
         if(missing.length()>0)return Status.PARTIAL
         return if(row.opt("collectionIndependentlyAdmitted")==true && row.opt("incomplete")==false &&
             row.opt("knowledgeStatus")=="independently_admitted")Status.ADMITTED else Status.UNKNOWN

@@ -339,11 +339,15 @@ class NexusFirstFilesActivity:ComponentActivity(){
                     item{
                         if (editionAddress != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         if(firstCharacter){
-                            Text("Open an exact saved Character revision or start research for another.")
+                            Text("Create and save an independent Character with E09. Identification registration follows afterward.")
                             Button(enabled=!busy,onClick={
+                                startActivity(Intent(this@NexusFirstFilesActivity,NexusNativeAcquisitionActivity::class.java)
+                                    .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_CHARACTER,true))
+                            }){Text("Create Character with E09")}
+                            OutlinedButton(enabled=!busy,onClick={
                                 startActivity(NexusNativeResearchActivity.characterReferences(this@NexusFirstFilesActivity))
                             }){Text("Find Character references")}
-                            Text("Start with a name and series. Review the evidence before creating a Character file.")
+                            Text("Search by name and series when you need more original references.")
                             OutlinedTextField(value=characterSearch,onValueChange={characterSearch=it},
                                 modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Find by name, alias, series or ID")})
                             when{
@@ -393,6 +397,8 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 NexusCharacterReceipt.identity(row)?.let{Text("Identity $it",style=MaterialTheme.typography.bodySmall)}
                                 NexusCharacterReceipt.aliasPreview(row)?.let{Text(it,maxLines=2,style=MaterialTheme.typography.bodySmall)}
                                 Text(NexusCharacterReceipt.status(row).description)
+                                if(row.optJSONObject("identificationRegistration")?.optString("state")=="pending-k07-association")
+                                    Text("Identification registration pending",style=MaterialTheme.typography.bodySmall)
                                 Text(when{row.optBoolean("selectionUnavailable")->"Current selection unavailable";row.optBoolean("selected")->"Selected revision";else->"Historical revision"},style=MaterialTheme.typography.bodySmall)
                                 NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
                                 Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,pin.bytes)+" · revision "+pin.revision.take(16))
