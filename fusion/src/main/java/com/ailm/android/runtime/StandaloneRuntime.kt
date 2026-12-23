@@ -3410,15 +3410,25 @@ object StandaloneRuntime {
      * independent catalogue pass has not reached this particular file, read
      * its exact bound bytes using the same serialized preflight. This never
      * invokes Analysis, estimates a rating, or moves an original. */
-    fun nexusPrepareComparisonFingerprint(imageId:Int,expected:NexusRatingSource):NexusRatingSource?{
+    fun nexusPrepareComparisonFingerprint(imageId:Int,expected:NexusRatingSource,
+                                          personalEvidence:Boolean=false):NexusRatingSource?{
         ensureInitialized()
-        if(expected.sha256!=null)return nexusRatingSource(imageId)?.takeIf{expected.matchesRevision(it)}
+        fun ready(selected:NexusRatingSource):Boolean {
+            if(selected.sha256==null)return false
+            if(!personalEvidence)return true
+            return database.readableDatabase.rawQuery("""SELECT 1 FROM fusion_image_fingerprints f
+                JOIN images i ON i.image_id=f.image_id
+                WHERE f.image_id=? AND f.sha256=? AND ${FusionArtworkOrder.currentFingerprint}
+                AND f.personal_visual_json IS NOT NULL""",
+                arrayOf(imageId.toString(),selected.sha256)).use{it.moveToFirst()}
+        }
+        nexusRatingSource(imageId)?.takeIf{expected.matchesRevision(it)&&ready(it)}?.let{return it}
         autonomousImageGate.lockInterruptibly()
         var staged:File?=null
         try{
             if(Thread.currentThread().isInterrupted)return null
             val selected=nexusRatingSource(imageId)?.takeIf{expected.matchesRevision(it)}?:return null
-            if(selected.sha256!=null)return selected
+            if(ready(selected))return selected
             val record=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()?:return null
             if(nexusArtworkCatalogStore().hasSourceConflict(imageId)||record.uri!=selected.uri||
                 record.sizeBytes!=selected.bytes)return null
@@ -3432,7 +3442,10 @@ object StandaloneRuntime {
             automationImagePreflight(imageId,selected,staged,source?.sha256,null){publish->
                 if(Thread.currentThread().isInterrupted)null else publish()
             }
-            return nexusRatingSource(imageId)?.takeIf{selected.matchesRevision(it)&&it.sha256!=null}
+            return nexusRatingSource(imageId)?.takeIf{selected.matchesRevision(it)&&it.sha256!=null}?.also{
+                if(personalEvidence&&!Thread.currentThread().isInterrupted)
+                    refreshArtworkPreference(imageId,expected=it)
+            }
         }finally{
             staged?.delete()
             autonomousImageGate.unlock()
@@ -6962,6 +6975,12 @@ object StandaloneRuntime {
                                      val tags:List<String>,val pixels:List<Double>)
     private fun personalLearner(context:Context)=ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
         "asterion_personal_absolute_v1",Context.MODE_PRIVATE))
+    /** A selected rating can use the technical original reader before the
+     * independent catalogue cursor reaches it. No semantic model is required. */
+    fun nexusPersonalEvidenceUseful(context:Context,imageId:Int):Boolean =
+        manualArtworkRating(imageId) in 0..100 ||
+            personalLearner(context).examples()>=ArtworkVisualPreferenceModel.MIN_EXAMPLES
+
 
     /** Read actual current original descriptors and explicit labels. The
      * independent learner is not an alternate semantic Analysis executable;

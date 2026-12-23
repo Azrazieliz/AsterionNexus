@@ -99,6 +99,35 @@ internal object NexusArtworkAnalysis {
         // and Review location pinned to this account's exact original URI.
         ensureActive()
         val locationSelected=uri.authority==activity.packageName+".library"&&uri.getQueryParameter("location")!=null
+        // The metadata cursor may be days behind a newly selected original.
+        // Admit the exact live object through normal Core catalogue rules,
+        // without advancing the cursor, doing recognition, or copying bytes.
+        if(remote!=null&&stored==null&&remote.md5.isNotEmpty()){
+            val client=FgTeraboxClient.forScope(context,remote.account)
+            val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
+            val selected=NexusViewerOriginalPin().bind(remote.account,remote.path,remote.bytes,requested,
+                client.selectedFileDetails(remote.path))
+            check(selected.revision.objectId==remote.fsId&&selected.md5==remote.md5){"Original changed during registration"}
+            val canonicalUri=checkNotNull(canonical)
+            val stable=StandaloneRuntime.nexusArtworkId(canonicalUri,null)
+            val provisional=if(canonicalUri!=uri.toString())StandaloneRuntime.nexusArtworkId(uri.toString(),null)else stable
+            // Do not create a second row over historical unbound recognition.
+            check(provisional==null||stable==provisional){"Previous artwork identity requires catalogue reconciliation"}
+            val parent=remote.path.substringBeforeLast('/').ifEmpty{"/"}
+            val catalogue=StandaloneRuntime.nexusArtworkCatalogStore()
+            val admitted=catalogue.admitSelected(com.ailm.android.runtime.NexusArtworkCatalogEntry(
+                remote.account,remote.path,remote.fsId,canonicalUri,
+                FgTeraboxDocumentsProvider.folderUriForAccount(remote.account,"/").toString(),
+                FgTeraboxDocumentsProvider.folderUriForAccount(remote.account,parent).toString(),
+                remote.path.substringAfterLast('/'),mime,remote.bytes,selected.revision.modified,remote.md5
+            )){
+                ensureActive()
+                client.requireScope(remote.account)
+                true
+            }
+            check(admitted.conflicts==0&&admitted.excluded==0){"Selected artwork is unavailable to the active catalogue"}
+            client.requireScope(remote.account)
+        }
         val existing=if(stored!=null)stored.imageId else if(remote!=null){
             val stable=StandaloneRuntime.nexusArtworkId(coreUri,null)
             val provisional=if(coreUri!=uri.toString())StandaloneRuntime.nexusArtworkId(uri.toString(),null)else stable

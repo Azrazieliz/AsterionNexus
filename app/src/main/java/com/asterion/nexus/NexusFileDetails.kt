@@ -140,6 +140,14 @@ object NexusFileDetails {
             }
         }else null
         if(stored!=null)return Target(sha,stored.imageId,remote,true,stored.uri,stored.manual)
+        if(!metadataOnly&&remote!=null&&mime.startsWith("image/")&&remote.md5.isNotEmpty()&&
+            NexusFolderPolicy.visible("Gallery",remote.path,mime,false)){
+            val admitted=NexusArtworkAnalysis.registerSelection(activity,uri,mime,remote.path.substringAfterLast('/'),null)
+            check(admitted.remote==remote){"Selected artwork changed"}
+            val verified=NexusCloudIdentity.boundArtwork(activity,uri,remote)
+            if(verified!=null&&verified.imageId==admitted.id)
+                return Target(sha,verified.imageId,remote,true,verified.uri,verified.manual)
+        }
         var bound=false
         val runtimeReady=com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()
         val core=if(mime.startsWith("image/")&&
@@ -398,19 +406,6 @@ object NexusFileDetails {
             text="Artwork metadata"
             setOnClickListener{closeSheet();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
         })
-        if (type.startsWith("image/")) body.addView(android.widget.Button(activity).apply {
-            text = "Analyse artwork"
-            setOnClickListener {
-                closeSheet()
-                NexusArtworkAnalysis.show(activity, uri, type, title ?: "Artwork")
-            }
-        })
-        if(NexusArchiveOperation.available(activity,uri)||type.startsWith("image/")||uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
-            body.addView(android.widget.Button(activity).apply{
-                text="Add to collection"
-                setOnClickListener{NexusCollectionActions.add(activity,uri,type,title?:"File",::visible)}
-            })
-        }
         if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
                 text="Verify cloud identity"
@@ -424,10 +419,6 @@ object NexusFileDetails {
             if(type.startsWith("video/"))body.addView(android.widget.Button(activity).apply{
                 text="Edit cloud video / transcode"
                 setOnClickListener{NexusVideoCloudEdit.open(activity,uri,title?:"Video",type)}
-            })
-            body.addView(android.widget.Button(activity).apply{
-                text="Pin offline"
-                setOnClickListener{NexusCloudActions.pin(activity,uri,title?: "File",type)}
             })
             if(NexusCanonicalNaming.available(type,title.orEmpty()))body.addView(android.widget.Button(activity).apply{
                 text=if(type.startsWith("image/"))"Confirm cosplay identity" else "Confirm model identity"
@@ -672,79 +663,6 @@ object NexusFileDetails {
             }
         }
         if(type.startsWith("image/")){
-            val nativeSimilar=android.widget.Button(activity).apply{
-                text="Find native visual matches";isEnabled=false
-            }
-            body.addView(nativeSimilar)
-            val comparisonSignal=android.os.CancellationSignal()
-            var comparisonBusy=false
-            fun exactBefore(expected:Target,input:String){
-                comparisonSignal.throwIfCanceled()
-                val reopened=identify(activity,uri,type)
-                require(reopened.sha==input&&reopened.remote==expected.remote&&
-                    reopened.localSource==expected.localSource&&
-                    (!expected.boundCloud||reopened.boundCloud&&reopened.coreUri==expected.coreUri)){
-                    "The current original could not be reverified."
-                }
-            }
-            fun matchingPage(expected:Target,input:String,after:NexusResultIndex.Cursor?){
-                comparisonBusy=true;nativeSimilar.isEnabled=false;nativeSimilar.text="Checking the original…"
-                worker.execute{
-                    val found=runCatching{
-                        exactBefore(expected,input)
-                        NexusIdentificationSimilarity.forOriginal(activity.applicationContext,input,comparisonSignal,after)
-                    }
-                    activity.runOnUiThread nativePageUi@{
-                        if(activity.isFinishing||activity.isDestroyed||!visible())return@nativePageUi
-                        comparisonBusy=false;nativeSimilar.isEnabled=target?.sha!=null;nativeSimilar.text="Find native visual matches"
-                        if(target?.sha!=input||target?.remote!=expected.remote)return@nativePageUi
-                        found.onSuccess{(matches,next)->
-                            val labels=matches.map{row->
-                                (if(row.project.isNullOrEmpty())"Independent work" else "Project "+row.project.take(8))+
-                                    " · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.created))+
-                                    " · E08 "+row.revision.take(8)
-                            }+(if(next!=null)listOf("Continue through saved observations")else emptyList())
-                            val sheet=AlertDialog.Builder(activity).setTitle("Choose an exact saved observation")
-                                .setNegativeButton("Close",null)
-                            if(labels.isEmpty())sheet.setMessage("No retained native visual response is indexed for this exact original. Identification can observe it on the phone with your approval. No new analysis ran.")
-                            else sheet.setItems(labels.toTypedArray()){_,index->
-                                val row=matches.getOrNull(index)
-                                if(row==null&&next!=null)matchingPage(expected,input,next)
-                                else if(row!=null){
-                                    comparisonBusy=true;nativeSimilar.isEnabled=false;nativeSimilar.text="Checking the original…"
-                                    worker.execute{
-                                        val result=runCatching{
-                                            exactBefore(expected,input)
-                                            NexusIdentificationSimilarity.checkOriginal(activity.applicationContext,row,input,comparisonSignal)
-                                        }
-                                        activity.runOnUiThread nativeOpenUi@{
-                                            if(activity.isFinishing||activity.isDestroyed||!visible())return@nativeOpenUi
-                                            comparisonBusy=false;nativeSimilar.isEnabled=target?.sha!=null;nativeSimilar.text="Find native visual matches"
-                                            if(target?.sha!=input||target?.remote!=expected.remote)return@nativeOpenUi
-                                            result.onSuccess{activity.startActivity(NexusExecutableResultsActivity.similar(activity,row))}
-                                                .onFailure{AlertDialog.Builder(activity).setMessage("The exact original or observation changed. Choose it again.")
-                                                    .setPositiveButton("Close",null).show()}
-                                        }
-                                    }
-                                }
-                            }
-                            sheet.show()
-                        }.onFailure{
-                            AlertDialog.Builder(activity).setMessage("Could not verify native visual evidence for this exact original.")
-                                .setPositiveButton("Close",null).show()
-                        }
-                    }
-                }
-            }
-            nativeSimilar.setOnClickListener{
-                val original=target?:return@setOnClickListener
-                val digest=original.sha?:return@setOnClickListener
-                if(!comparisonBusy)matchingPage(original,digest,null)
-            }
-            nativeSimilar.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
-                override fun onViewAttachedToWindow(v:android.view.View){}
-                override fun onViewDetachedFromWindow(v:android.view.View){comparisonSignal.cancel()}
-            })
             val similar=android.widget.Button(activity).apply{text="Find similar artwork"}
             val copies=android.widget.Button(activity).apply{text="Find exact copies"}
             body.addView(similar)
@@ -753,33 +671,28 @@ object NexusFileDetails {
             // rating may time out independently of this original and its pin.
             fun compareArtwork(exact:Boolean){
                 val chosen=if(exact)copies else similar
-                if(!chosen.isEnabled||!chosen.hasWindowFocus()||!visible())return
+                if(!chosen.isEnabled||!visible())return
                 val identity=target
                 similar.isEnabled=false;copies.isEnabled=false
                 chosen.text="Checking original…"
                 reads.launch{
                     val job=coroutineContext[kotlinx.coroutines.Job]!!
-                    val observer=chosen.viewTreeObserver
-                    val cancel=android.view.ViewTreeObserver.OnWindowFocusChangeListener{focused->
-                        if(!focused)job.cancel()
-                    }
-                    observer.addOnWindowFocusChangeListener(cancel)
                     fun active()=job.isActive && visible() && chosen.isAttachedToWindow &&
-                        chosen.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
+                        !activity.isFinishing && !activity.isDestroyed
                     try{
-                        val result=NexusMetadataRead.read{
+                        val result=kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
                             StandaloneRuntime.initialize(activity.applicationContext)
                             if(observed!=null){
                                 val now=checkNotNull(NexusDeviceRevision.observe(activity,uri))
                                 check(observed.matches(now.size(),now.modified()))
                             }
                             val reopened=identify(activity,uri,type)
-                            if(identity!=null)check(reopened.coreId==identity.coreId &&
+                            if(identity!=null)check((identity.coreId==null||reopened.coreId==identity.coreId) &&
                                 reopened.remote==identity.remote &&
                                 (identity.sha==null || reopened.sha==identity.sha) &&
                                 reopened.localSource==identity.localSource &&
                                 (!identity.boundCloud || reopened.boundCloud && reopened.coreUri==identity.coreUri))
-                            val id=reopened.coreId?:return@read null
+                            val id=reopened.coreId?:return@runInterruptible null
                             val source=checkNotNull(StandaloneRuntime.nexusRatingSource(id))
                             if(exact){
                                 // A matching SHA elsewhere can give this file
@@ -788,7 +701,7 @@ object NexusFileDetails {
                                 val remote=reopened.remote
                                 if(remote==null){
                                     check(source==reopened.localSource)
-                                    if(source.uri!=uri.toString())return@read null
+                                    if(source.uri!=uri.toString())return@runInterruptible null
                                 }else check(source.account==remote.account && source.path==remote.path &&
                                     source.remoteId==remote.fsId && source.bytes==remote.bytes &&
                                     remote.md5.isNotBlank() && source.checksum.equals(remote.md5,true))
@@ -824,7 +737,6 @@ object NexusFileDetails {
                                 .setPositiveButton("Close",null).show()
                         }
                     }finally{
-                        if(observer.isAlive)observer.removeOnWindowFocusChangeListener(cancel)
                         copies.text="Find exact copies";copies.isEnabled=true
                         similar.text="Find similar artwork";similar.isEnabled=true
                     }
@@ -832,13 +744,6 @@ object NexusFileDetails {
             }
             similar.setOnClickListener{compareArtwork(false)}
             copies.setOnClickListener{compareArtwork(true)}
-            status.addTextChangedListener(object:android.text.TextWatcher{
-                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
-                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
-                    nativeSimilar.isEnabled=!comparisonBusy&&target?.sha!=null
-                }
-                override fun afterTextChanged(s:android.text.Editable?){}
-            })
         }
         styleActions(body)
         groupActions(body,type,panel!=null)
@@ -881,6 +786,20 @@ object NexusFileDetails {
                         val label=NexusMetadataRead.read{suggestion(activity,uri,identity)}
                         if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed)
                             view.text=label
+                        val id=identity.coreId
+                        if(id!=null&&identity.boundCloud&&!label.startsWith("Learned preference:")){
+                            val updated=try{
+                                kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
+                                    val expected=StandaloneRuntime.nexusRatingSource(id)
+                                    if(expected==null||!StandaloneRuntime.nexusPersonalEvidenceUseful(activity,id))null
+                                    else if(StandaloneRuntime.nexusPrepareComparisonFingerprint(id,expected,personalEvidence=true)==null)null
+                                    else suggestion(activity,uri,identity)
+                                }
+                            }catch(cancelled:CancellationException){throw cancelled}
+                            catch(_:Exception){null}
+                            if(updated!=null&&visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed)
+                                view.text=updated
+                        }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){
                         if(visible()&&target===identity&&!activity.isFinishing&&!activity.isDestroyed){
@@ -972,7 +891,7 @@ object NexusFileDetails {
                 status.text="Reading personal rating…"
                 reads.launch{
                     try{
-                        val (identity,scores)=NexusMetadataRead.read{
+                        val (identity,scores)=kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
                             val current=identify(activity,uri,type)
                             check(current.sha!=null||current.coreId!=null||current.remote!=null){"Stable file identity unavailable"}
                             current to read(activity,current)

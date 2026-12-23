@@ -359,9 +359,19 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
     fun importDeltaPage(account:String,generation:Int,after:DeltaCursor,entries:List<NexusArtworkCatalogEntry>,
         keepGoing:()->Boolean={true}):PageResult = importOrderedPage(account,generation,after.encoded(),entries,true,keepGoing)
 
+    /** An explicit selected original can be admitted immediately, using the
+     * very same catalogue identity rules as background intake. It must not
+     * advance the incremental catalogue cursor or reconcile unrelated rows. */
+    fun admitSelected(entry:NexusArtworkCatalogEntry,stillAuthorized:()->Boolean):PageResult {
+        require(entry.remoteId>0&&entry.modifiedAtMs>0&&entry.eligible&&!entry.removed&&
+            entry.checksum.matches(Regex("[0-9a-f]{32}")))
+        return importOrderedPage(entry.account,0,"",listOf(entry),false,stillAuthorized,targeted=true)
+    }
+
     private fun importOrderedPage(account:String,generation:Int,after:String,entries:List<NexusArtworkCatalogEntry>,
-        delta:Boolean,keepGoing:()->Boolean):PageResult {
-        require(entries.size in 1..256 && accountPattern.matches(account) && generation > 0)
+        delta:Boolean,keepGoing:()->Boolean,targeted:Boolean=false):PageResult {
+        require(entries.size in 1..256 && accountPattern.matches(account) && (generation > 0||targeted))
+        require(!targeted||entries.size==1&&!delta)
         require(entries.all { it.account == account })
         if(delta){
             val cursor=DeltaCursor.parse(after)
@@ -382,17 +392,26 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         var conflicts = 0
         db.beginTransactionNonExclusive()
         try {
-            val intakePolicy = db.rawQuery(
-                "SELECT policy FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND cursor_path=? AND complete=0",
-                arrayOf(account, generation.toString(), after),
-            ).use { if (it.moveToFirst()) it.getString(0) else null }
-            check(intakePolicy != null) { "Catalogue cursor or authorization changed" }
-            val stable=intakePolicy.startsWith("stable-delta\n")
-            check(delta==(stable||intakePolicy.startsWith("partial-delta\n"))){"Catalogue cursor kind changed"}
-            val tail=intakePolicy.substringAfter('\n')
-            val policyRoots=if(intakePolicy.startsWith("complete\nsource_revision="))tail.substringAfter('\n') else tail
-            check(policyRoots==roots.joinToString("\n")){"Artwork scope policy changed during intake"}
-            val seenGeneration = if (stable||intakePolicy.startsWith("complete\n")) generation else -generation
+            val seenGeneration=if(targeted){
+                check(keepGoing()&& !Thread.currentThread().isInterrupted){"Selected artwork access changed"}
+                // A verified, currently connected provider can establish the
+                // first account record, but not silently reopen a revoked one.
+                db.execSQL("INSERT OR IGNORE INTO nexus_artwork_catalog_accounts(account,authorized) VALUES(?,1)",arrayOf(account))
+                db.rawQuery("SELECT generation FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1",
+                    arrayOf(account)).use{row->check(row.moveToFirst()){"Artwork account unavailable"};row.getInt(0)}
+            }else{
+                val intakePolicy = db.rawQuery(
+                    "SELECT policy FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND cursor_path=? AND complete=0",
+                    arrayOf(account, generation.toString(), after),
+                ).use { if (it.moveToFirst()) it.getString(0) else null }
+                check(intakePolicy != null) { "Catalogue cursor or authorization changed" }
+                val stable=intakePolicy.startsWith("stable-delta\n")
+                check(delta==(stable||intakePolicy.startsWith("partial-delta\n"))){"Catalogue cursor kind changed"}
+                val tail=intakePolicy.substringAfter('\n')
+                val policyRoots=if(intakePolicy.startsWith("complete\nsource_revision="))tail.substringAfter('\n') else tail
+                check(policyRoots==roots.joinToString("\n")){"Artwork scope policy changed during intake"}
+                if(stable||intakePolicy.startsWith("complete\n")) generation else -generation
+            }
             for (entry in entries) {
                 if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
                 require(entry.bytes > 0 && entry.filename.isNotBlank() && entry.mime.startsWith("image/"))
@@ -494,7 +513,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
             }
             if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
             val cursor = entries.last().let{if(delta)DeltaCursor(it.intakeRevision,it.path).encoded() else it.path}
-            db.execSQL("UPDATE nexus_artwork_catalog_accounts SET cursor_path=?,rows_seen=rows_seen+?,updated_at_ms=? WHERE account=? AND generation=?",
+            if(!targeted)db.execSQL("UPDATE nexus_artwork_catalog_accounts SET cursor_path=?,rows_seen=rows_seen+?,updated_at_ms=? WHERE account=? AND generation=?",
                 arrayOf(cursor, entries.size, timestamp, account, generation))
             db.setTransactionSuccessful()
             return PageResult(registered, changed, excluded, conflicts, cursor)
