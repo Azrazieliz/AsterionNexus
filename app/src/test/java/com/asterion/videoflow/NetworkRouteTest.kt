@@ -18,19 +18,25 @@ class NetworkRouteTest {
         assertEquals("example.org",NetworkRoute.siteKey(
             "https://www.example.org/path/private-name?token=redacted#fragment"))
     }
-    @Test fun acquisitionNeverSelectsOrdinaryDirectMode(){
-        assertEquals("vpn",NetworkRoute.acquisitionMode("direct"))
-        assertEquals("vpn",NetworkRoute.acquisitionMode("vpn"))
-        assertEquals("http",NetworkRoute.acquisitionMode("http"))
-        assertEquals("socks5",NetworkRoute.acquisitionMode("socks5"))
+    @Test fun normalConnectionAndExplicitVpnRemainDifferentSelections(){
+        val ordinary=NetworkRoute.validatedRoute("direct","ignored",12)
+        val vpn=NetworkRoute.validatedRoute("vpn","ignored",12)
+        assertEquals(NetworkRoute.Route("direct"),ordinary)
+        assertEquals(NetworkRoute.Route("vpn"),vpn)
+        assertNotEquals(ordinary,vpn)
+        val publisher="https://publisher.example.org/article"
+        val cdn="https://cdn.example.net/image"
+        assertEquals(publisher,NetworkRoute.selectedRouteSite(publisher,cdn,"direct"))
+        assertEquals(cdn,NetworkRoute.selectedRouteSite(publisher,cdn,"vpn"))
+        assertEquals(cdn,NetworkRoute.selectedRouteSite(publisher,cdn,"socks5"))
     }
-    @Test fun vpnOnlyTransportsNeverSilentlyReplaceSavedProxy(){
+    @Test fun androidNetworkTransportsNeverSilentlyReplaceSavedProxy(){
         for(mode in listOf("direct","vpn"))
-            NetworkRoute.requireVpnTransport(NetworkRoute.Route(mode))
+            NetworkRoute.requireSystemTransport(NetworkRoute.Route(mode))
         for(mode in listOf("http","socks5")){
             val proxy=NetworkRoute.validatedRoute(mode,"proxy.example",8080)
             val blocked=assertThrows(com.asterion.nexus.NexusDownloadBlocked::class.java){
-                NetworkRoute.requireVpnTransport(proxy)
+                NetworkRoute.requireSystemTransport(proxy)
             }
             assertEquals(com.asterion.nexus.NexusDownloadRequirement.VPN_ONLY_TRANSPORT,blocked.requirement)
         }
@@ -39,7 +45,7 @@ class NetworkRouteTest {
         val saved=NetworkRoute.Route("http","proxy.example",8080)
         assertEquals(saved,NetworkRoute.diagnosticRoute(saved,saved))
         assertEquals(saved,NetworkRoute.diagnosticRoute(saved,null))
-        assertEquals(NetworkRoute.Route("vpn"),NetworkRoute.diagnosticRoute(NetworkRoute.Route("direct"),null))
+        assertEquals(NetworkRoute.Route("direct"),NetworkRoute.diagnosticRoute(NetworkRoute.Route("direct"),null))
         for(draft in listOf(saved.copy(mode="socks5"),saved.copy(host="other.example"),
             saved.copy(port=8081),NetworkRoute.Route("direct"),NetworkRoute.Route("vpn"))){
             assertThrows(IllegalStateException::class.java){NetworkRoute.diagnosticRoute(saved,draft)}

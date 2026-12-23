@@ -290,7 +290,8 @@ internal class AdaptiveProviderTransport(
         NetworkRoute.requireVpn(context, provider)
         var current = initial
         val visited=hashSetOf<String>()
-        var pinnedNetwork:android.net.Network?=null
+        val binding=NetworkRoute.bindSystemAcquisition(context,provider,initial.toString())
+        val pinnedNetwork=binding.systemNetwork()
         repeat(5) {
             if (!checkpoint()) throw SyncCancelledException()
             if (++requests > MAX_REQUESTS) throw AdaptiveInspectionLimit()
@@ -320,21 +321,10 @@ internal class AdaptiveProviderTransport(
             if (inProvider&&(!transfer||current.host==initial.host)&&SiteSession.bound(context,current.toString()))
                 SiteSession.cookie(context, current.toString())?.let { request.header("Cookie", it) }
             val opened = try {
-                val route=NetworkRoute.configured(context,provider)
-                val network=when{
-                    transfer||route?.mode=="vpn"->NetworkRoute.acquisitionVpn(context,provider,current.toString())
-                    route?.mode in setOf("http","socks5")->throw com.asterion.nexus.NexusDownloadBlocked(
-                        com.asterion.nexus.NexusDownloadRequirement.VPN_ONLY_TRANSPORT)
-                    NetworkRoute.isVpnActive(context)->NetworkRoute.activeVpnNetwork(context)
-                    else->null
-                }
-                if(transfer){
-                    if(pinnedNetwork!=null&&network!=pinnedNetwork)
-                        throw AdapterException("Acquisition route changed; resume the retained original")
-                    pinnedNetwork=network
-                    if(!checkpoint())throw SyncCancelledException()
-                }
-                val call=(if(network!=null)routedClient(network,transfer) else if(transfer)throw IOException("Acquisition route unavailable") else inspectionClient)
+                binding.checkCurrent()
+                if(current!=initial)binding.requireSameRoute(current.toString())
+                if(!checkpoint())throw SyncCancelledException()
+                val call=routedClient(pinnedNetwork,transfer)
                     .newCall(request.build())
                 val lease=watch?.invoke{call.cancel()}
                 try{
@@ -371,19 +361,9 @@ internal class AdaptiveProviderTransport(
         internal const val MAX_REQUESTS = 220
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val RANGE = Regex("""bytes 0-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
-        private val publicDns = object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val resolved = Dns.SYSTEM.lookup(hostname)
-                if (resolved.isEmpty() || resolved.any { !AdaptiveProviderUrl.isPublicAddress(it) })
-                    throw UnknownHostException("Provider DNS returned a non-public destination")
-                return resolved
-            }
-        }
-        private val inspectionClient = OkHttpClient.Builder().dns(publicDns)
+        private val inspectionClient = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).callTimeout(15, TimeUnit.SECONDS).build()
-        private val transferClient = inspectionClient.newBuilder().callTimeout(0, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS).build()
 
         // A 200 carrying Content-Range, an empty body or a short page
         // cannot prove there were no more cards, pages or originals. Inspect

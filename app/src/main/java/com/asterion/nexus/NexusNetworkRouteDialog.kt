@@ -20,14 +20,14 @@ internal object NexusNetworkRouteDialog{
             orientation=LinearLayout.VERTICAL;setPadding(padding,0,padding,padding)
         }
         body.addView(TextView(activity).apply{
-            text="Use an authorized exit in a region where this source is available. Downloads use Android VPN by default; supported clients can use an explicit site proxy. Enable Android's always-on VPN and block connections without VPN to protect across reconnects."
+            text="Android connection uses the phone's normal network. Choose Android VPN if this source must use your VPN, or a site proxy for a compatible downloader. Access still depends on the source and your account."
         })
         val site=EditText(activity).apply{
             hint="Source URL or domain";isSingleLine=true
             setText(NetworkRoute.siteKey(sourceSite.orEmpty()))
         }
         val mode=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,
-            listOf("Android VPN for acquisitions","Android VPN for all site requests","HTTP proxy","SOCKS5 proxy"))}
+            listOf("Android connection (default)","Require Android VPN","HTTP proxy","SOCKS5 proxy"))}
         val host=EditText(activity).apply{hint="Proxy host";isSingleLine=true}
         val port=EditText(activity).apply{hint="Proxy port";inputType=android.text.InputType.TYPE_CLASS_NUMBER}
         val status=TextView(activity).apply {

@@ -8,8 +8,8 @@ import com.azrael.pixivdumpsync.AppPower
 internal enum class NexusDownloadRequirement(val guidance:String,val needsNetwork:Boolean=false){
     POWER("Acquisition is paused. Resume it before submitting this download."),
     VPN("Downloads require an authorized Android VPN here. Connect it and make sure it includes Nexus, then try again.",true),
-    VPN_ONLY_TRANSPORT("This download can’t use the saved site proxy. Select Android VPN in Network route, connect it, then try again.",true),
-    ROUTE("Acquisition route unavailable. Check Network route for Android VPN or a supported proxy.",true),
+    VPN_ONLY_TRANSPORT("This download can’t use the saved site proxy. Choose Android connection or Android VPN explicitly, then retry.",true),
+    ROUTE("Acquisition route unavailable. Check Android’s connection and the saved Network route.",true),
     ROUTE_CHANGED("Acquisition route unavailable because it changed. Check Network route and retry the same download.",true),
     ACCOUNT("Check Downloads → Options → TeraBox account. Browsing alone doesn’t select a download account."),
     FOLDER("Check Downloads → Options → Download destinations. Existing requests keep their original folder."),

@@ -496,7 +496,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
             NexusDownloadRecovery.power(context)
             val selected=SelectedPageTransfer.request(context,address,area)
-            NetworkRoute.acquisitionVpn(context,selected.address)
+            NetworkRoute.acquisitionSystemNetwork(context,selected.address)
             val value=selected.encoded()
             return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job,true)
         }

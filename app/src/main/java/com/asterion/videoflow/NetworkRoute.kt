@@ -237,56 +237,67 @@ internal object NetworkRoute {
      * the admitted exit so a concurrent edit cannot redirect the diagnostic. */
     internal fun diagnosticRoute(saved:Route,requested:Route?):Route{
         check(requested==null||requested==saved){"Route changed. Save or load the source route before checking."}
-        return if(acquisitionMode(saved.mode)=="vpn")Route("vpn") else validatedRoute(saved.mode,saved.host,saved.port)
+        return validatedRoute(saved.mode,saved.host,saved.port)
     }
     private fun publisherExit(context:Context,url:String,requested:Route?):VerifiedExit {
-        val saved=checkNotNull(configured(context,url)){"Enter a valid source domain"}
-        val route=diagnosticRoute(saved,requested)
-        val binding=bindRoute(context,url,url,route)
+        val choice=acquisitionSelection(context,url,url)
+        val saved=choice.snapshot.route
+        diagnosticRoute(saved,requested)
+        val binding=bindSelected(context,url,url,choice)
         val exit=probeCountry(binding,android.os.SystemClock.elapsedRealtime())
         binding.checkCurrent()
         check(configured(context,url)==saved){"Saved route changed. Check again."}
         return exit
     }
 
-    /** Acquisition must use a real alternate egress, not the owner's
-     * ordinary unconfigured connection. Historical direct selections mean
-     * Android's VPN route for acquisitions; browsing settings are unchanged.
-     * The owner chooses an authorized exit; we never guess a country, create
-     * a relay, or interpret a public IP as permission to access content. */
-    internal fun acquisitionMode(mode:String):String=if(mode=="direct")"vpn" else mode
-
-    private fun requestedAcquisitionRoute(context:Context,publisher:String,selected:String):Route{
-        require(siteKey(publisher).isNotBlank()&&siteKey(selected).isNotBlank()){"Invalid acquisition source"}
+    /** Direct restores the Download engine's ordinary Android route. An
+     * explicit publisher or selected CDN override never falls back to it. */
+    private data class AcquisitionSelection(val site:String,val snapshot:RouteSnapshot)
+    private fun acquisitionSelection(context:Context,publisher:String,selected:String):AcquisitionSelection{
+        val owner=siteKey(publisher)
+        val target=siteKey(selected)
+        require(owner.isNotBlank()&&target.isNotBlank()){"Invalid acquisition source"}
         return try{
-            val chosen=selectedRouteSite(publisher,selected,configured(context,selected)?.mode)
-            val requested=checkNotNull(configured(context,chosen))
-            if(acquisitionMode(requested.mode)=="vpn")Route("vpn") else requested
+            val targetConfig=configuredSnapshot(context,target)
+            val chosen=siteKey(selectedRouteSite(publisher,selected,targetConfig.route.mode))
+            AcquisitionSelection(chosen,if(chosen==target)targetConfig else configuredSnapshot(context,owner))
         }catch(e:Exception){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,e)}
     }
+    private fun requestedAcquisitionRoute(context:Context,publisher:String,selected:String):Route =
+        acquisitionSelection(context,publisher,selected).snapshot.route
+
     fun acquisitionRoute(context:Context,publisher:String,selected:String=publisher):Route{
         val requested=requestedAcquisitionRoute(context,publisher,selected)
-        if(requested.mode=="vpn")activeVpnNetwork(context)
+        if(requested.mode in setOf("direct","vpn"))routeNetwork(context,requested)
         return requested
     }
-    fun activeVpnNetwork(context:Context):android.net.Network{
-        val requirement=NexusDownloadRequirement.VPN
-        val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
+    private fun routeNetwork(context:Context,route:Route):Network{
+        require(route.mode=="direct"||route.mode=="vpn")
+        val requirement=if(route.mode=="vpn")NexusDownloadRequirement.VPN else NexusDownloadRequirement.ROUTE
+        val cm=context.getSystemService(ConnectivityManager::class.java)
             ?:throw NexusDownloadBlocked(requirement)
         val network=cm.activeNetwork?:throw NexusDownloadBlocked(requirement)
-        if(cm.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)!=true)
+        val capabilities=cm.getNetworkCapabilities(network)?:throw NexusDownloadBlocked(requirement)
+        if(route.mode=="vpn"&&!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
             throw NexusDownloadBlocked(requirement)
         return network
     }
-    internal fun requireVpnTransport(route:Route){
-        // A per-site explicit proxy is not interchangeable with the VPN
-        // used by transports that must control Android DNS and range reads.
-        if(acquisitionMode(route.mode) in setOf("http","socks5"))
+    fun activeVpnNetwork(context:Context):Network=routeNetwork(context,Route("vpn"))
+
+    internal fun requireSystemTransport(route:Route){
+        // Some engines can only bind Android's network. Never start them
+        // on the ordinary network while an explicit site proxy is selected.
+        if(route.mode !in setOf("direct","vpn"))
             throw NexusDownloadBlocked(NexusDownloadRequirement.VPN_ONLY_TRANSPORT)
     }
-    fun acquisitionVpn(context:Context,publisher:String,selected:String=publisher):android.net.Network{
-        requireVpnTransport(requestedAcquisitionRoute(context,publisher,selected))
-        return activeVpnNetwork(context)
+    fun acquisitionSystemNetwork(context:Context,publisher:String,selected:String=publisher):Network =
+        bindSystemAcquisition(context,publisher,selected).systemNetwork()
+
+    internal fun bindSystemAcquisition(context:Context,publisher:String,selected:String):AcquisitionBinding{
+        val app=context.applicationContext
+        val choice=acquisitionSelection(app,publisher,selected)
+        requireSystemTransport(choice.snapshot.route)
+        return bindSelected(app,publisher,selected,choice)
     }
     /** A multi-request original transfer owns one concrete route. Redirects,
      * ranges and fragments must not select a newly available ordinary network.
@@ -294,42 +305,55 @@ internal object NetworkRoute {
      * staging receipts remain available for the next authorized attempt. */
     class AcquisitionBinding internal constructor(private val context:Context,
             private val publisher:String,private val selected:String,
-            private val route:Route,private val vpn:android.net.Network?,
+            private val route:Route,private val network:Network?,
             private val exactConfiguration:(()->Boolean)?=null){
         fun checkCurrent(){
             if(exactConfiguration?.invoke()==false||requestedAcquisitionRoute(context,publisher,selected)!=route)
                 throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
-            if(vpn!=null){
-                val now=try{activeVpnNetwork(context)}catch(lost:NexusDownloadBlocked){
+            if(network!=null){
+                val now=try{routeNetwork(context,route)}catch(lost:NexusDownloadBlocked){
                     throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED,lost)
                 }
-                if(now!=vpn)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+                if(now!=network)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
             }
+        }
+        fun requireSameRoute(address:String){
+            checkCurrent()
+            if(requestedAcquisitionRoute(context,publisher,address)!=route)
+                throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+        }
+        fun systemNetwork():Network{
+            requireSystemTransport(route)
+            checkCurrent()
+            return checkNotNull(network)
         }
         fun open(address:String):HttpURLConnection{
             checkCurrent()
-            return openOnAcquisitionRoute(context,route,URL(address),vpn)
+            return openOnAcquisitionRoute(context,route,URL(address),network)
         }
-        private val anonymous by lazy{PublicVideoConnection.onNetwork(checkNotNull(vpn))}
+        private val anonymous by lazy{PublicVideoConnection.onNetwork(checkNotNull(network))}
         internal fun openAnonymous(address:String):HttpURLConnection{
             checkCurrent()
-            require(route.mode=="vpn"&&vpn!=null&&PublicVideoConnection.samePublicOrigin(selected,address)){
+            require(network!=null&&PublicVideoConnection.samePublicOrigin(selected,address)){
                 "Anonymous video redirect outside the selected HTTPS origin"}
             return PublicVideoConnection(anonymous,URL(address))
         }
         fun extractorProxy():String?{
             checkCurrent()
-            return if(route.mode=="vpn")null else
+            return if(network!=null)null else
                 (if(route.mode=="socks5")"socks5h" else "http")+"://"+route.host+":"+route.port
         }
     }
     fun bindAcquisition(context:Context,publisher:String,selected:String=publisher):AcquisitionBinding{
         val app=context.applicationContext
-        return bindRoute(app,publisher,selected,acquisitionRoute(app,publisher,selected))
+        return bindSelected(app,publisher,selected,acquisitionSelection(app,publisher,selected))
     }
-    private fun bindRoute(app:Context,publisher:String,selected:String,route:Route):AcquisitionBinding{
-        val network=if(route.mode=="vpn")activeVpnNetwork(app)else null
-        return AcquisitionBinding(app,publisher,selected,route,network).also{it.checkCurrent()}
+    private fun bindSelected(app:Context,publisher:String,selected:String,choice:AcquisitionSelection):AcquisitionBinding{
+        val route=choice.snapshot.route
+        val network=if(route.mode in setOf("direct","vpn"))routeNetwork(app,route)else null
+        return AcquisitionBinding(app,publisher,selected,route,network){
+            acquisitionSelection(app,publisher,selected)==choice
+        }.also{it.checkCurrent()}
     }
     /** The public direct lane must not join work prepared on another VPN
      * or proxy generation, or silently resume through a changed exit. */
@@ -340,9 +364,9 @@ internal object NetworkRoute {
         val configured=try{configuredSnapshot(app,site)}
             catch(problem:Exception){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,problem)}
         val desired=configured.route
-        if(acquisitionMode(desired.mode)!="vpn")throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
-        val route=Route("vpn")
-        val network=activeVpnNetwork(app)
+        if(desired.mode !in setOf("direct","vpn"))throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+        val route=desired
+        val network=routeNetwork(app,route)
         val boot=android.provider.Settings.Global.getInt(app.contentResolver,"boot_count",-1)
         if(boot<0)throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE)
         val witness=DirectRangeJournal.digest(listOf("shared-egress/1",site,desired.mode,desired.host,
@@ -408,10 +432,11 @@ internal object NetworkRoute {
     private fun openOnAcquisitionRoute(context:Context,route:Route,target:URL,
                                       network:android.net.Network?=null):HttpURLConnection{
         require(target.protocol in setOf("https","http")){"Unsupported acquisition URL"}
-        check(route.mode in setOf("vpn","http","socks5")){"Ordinary connection is not an acquisition route"}
-        return if(route.mode=="vpn")
-            (network?:activeVpnNetwork(context)).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
-        else target.openConnection(proxyFor(route)) as HttpURLConnection
+        return when(route.mode){
+            "direct"->(network?:routeNetwork(context,route)).openConnection(target) as HttpURLConnection
+            "vpn"->(network?:routeNetwork(context,route)).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
+            else->target.openConnection(proxyFor(route)) as HttpURLConnection
+        }
     }
 
     /** Validate the source's configured route before execution. Native

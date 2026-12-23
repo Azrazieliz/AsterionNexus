@@ -259,7 +259,7 @@ internal object SelectedPageTransfer {
             // permission to inspect today's different page. This includes
             // single originals and many pages assembled into one comic.
             if(history.hasFrozenSelection(root))throw FrozenSelectionUnavailable()
-            com.asterion.videoflow.NetworkRoute.acquisitionVpn(app,address,address)
+            com.asterion.videoflow.NetworkRoute.acquisitionSystemNetwork(app,address,address)
             inspect(app,request,watch){checkActive();true}.also{checkActive()}
         }
         checkActive()
