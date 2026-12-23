@@ -351,6 +351,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             NexusCharacterReceipt.aliasPreview(row)?.let{Text(it,maxLines=2,style=MaterialTheme.typography.bodySmall)}
                             Text(NexusCharacterReceipt.status(row).description)
                             NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
+                            TextButton(enabled=!busy&&pending==null,onClick={
+                                startActivity(NexusCharacterFactsActivity.intent(this@NexusExecutableResultsActivity,row))
+                            }){Text("Inspect identity facts")}
                         }
                         Text(projectTitle(row.opt("project") as? String),style=MaterialTheme.typography.bodySmall)
                         val digest=row.getString("sha256")

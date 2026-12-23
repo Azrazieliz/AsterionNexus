@@ -59,6 +59,8 @@
         <activity android:name="com.asterion.nexus.NexusRegionComparisonActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusExecutableResultsActivity"
             android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusCharacterFactsActivity"
+            android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusKnowledgeCreationActivity"
             android:exported="false"/>
         <provider android:name="com.asterion.nexus.NexusGeneratedContentProvider"

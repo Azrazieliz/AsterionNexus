@@ -396,6 +396,9 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 Text(when{row.optBoolean("selectionUnavailable")->"Current selection unavailable";row.optBoolean("selected")->"Selected revision";else->"Historical revision"},style=MaterialTheme.typography.bodySmall)
                                 NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
                                 Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,pin.bytes)+" · revision "+pin.revision.take(16))
+                                TextButton(enabled=!busy,onClick={
+                                    startActivity(NexusCharacterFactsActivity.intent(this@NexusFirstFilesActivity,row))
+                                }){Text("Inspect identity facts")}
                             }
                         }
                     }
