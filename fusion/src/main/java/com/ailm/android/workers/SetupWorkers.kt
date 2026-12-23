@@ -516,6 +516,12 @@ class LibraryAutomationWorker(
             val afterCatalogue = StandaloneRuntime.automationReadiness()
             val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
+            val moreRatingHistory=runInterruptible(Dispatchers.IO){
+                StandaloneRuntime.recoverHistoricalPersonalRatings(generation){
+                    isStopped||!StandaloneRuntime.automationRunIsCurrent(generation)
+                }
+            }
+            if (!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped) return Result.success()
             if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
                 // User-authorized Core can still verify originals and find
                 // exact copies while the native semantic Analysis is absent.
@@ -538,11 +544,10 @@ class LibraryAutomationWorker(
                             "Verified fingerprints and duplicate evidence retained; Analysis still pending.",delayMs=wait)
                     }
                 }
-                if ((catalogueContinuation||catalogueRetryAt>0L) &&
-                    imageDecision != AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
+                if (catalogueContinuation||catalogueRetryAt>0L||moreRatingHistory) {
                     return continuePass(generation, forceAll,
-                        "Library indexing will continue from its saved page. " + afterCatalogue["message"].toString(),
-                        delayMs=catalogueDelay())
+                        "Library indexing and retained rating learning will continue. " + afterCatalogue["message"].toString(),
+                        delayMs=if(moreRatingHistory)0L else catalogueDelay())
                 }
                 return holdForReadiness(afterCatalogue, imageDecision)
             }
@@ -683,6 +688,9 @@ class LibraryAutomationWorker(
                     status("more_pending", "Previously checked artwork changed. A new pass will check those versions; unverified accounts remain pending.")
                     requestNextDiscovery()
                     return Result.success()
+                }
+                if(moreRatingHistory){
+                    return continuePass(generation,forceAll,"Recovering existing personal rating evidence.")
                 }
                 if(!cataloguePrepared&&(catalogueContinuation||catalogueRetryAt>0L)){
                     // A provider-page wait is not a read failure of already

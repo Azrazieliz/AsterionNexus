@@ -53,6 +53,7 @@ object StandaloneRuntime {
     @Volatile private var nexusArtworkCatalogReconciliationProbe: ((Boolean, () -> Boolean) -> Boolean)? = null
 
     @Volatile private var nexusOriginalReader: ((Int, Uri) -> java.io.InputStream?)? = null
+    @Volatile private var nexusOriginalRecoveryReader: ((Int, Uri) -> java.io.InputStream?)? = null
 
     @Volatile private var ownerArtworkAnalysis: CoreOwnerArtworkAnalysis? = null
     private data class OwnerAnalysisCall(
@@ -75,6 +76,10 @@ object StandaloneRuntime {
 
     fun installNexusOriginalReader(reader: (Int, Uri) -> java.io.InputStream?) {
         nexusOriginalReader = reader
+    }
+
+    fun installNexusOriginalRecoveryReader(reader:(Int,Uri)->java.io.InputStream?){
+        nexusOriginalRecoveryReader=reader
     }
 
     fun installNexusArtworkCatalogPreparation(preparer: (() -> Boolean) -> Map<String, Any>) {
@@ -3319,6 +3324,50 @@ object StandaloneRuntime {
             // Also executes for cancellation or exceptions during inference.
             cleanupPreparedRemoteImage(stagedPayload)
         }
+    }
+
+    /** Recover the owner's existing explicit ratings from retained current
+     * evidence once, by keyset. No original read or catalogue regeneration.
+     * Newly rated or newly verified originals enter through the normal live
+     * edit/fingerprint path; this only migrates historical supervision. */
+    internal fun recoverHistoricalPersonalRatings(generation:Long,stop:()->Boolean):Boolean {
+        ensureInitialized()
+        val progress=appContext.getSharedPreferences("core_personal_rating_history_v1",Context.MODE_PRIVATE)
+        if(progress.getBoolean("complete",false))return false
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&automationRunIsCurrent(generation)
+        if(!active())return false
+        val after=progress.getInt("after",0)
+        val rows=database.readableDatabase.rawQuery("""SELECT p.image_id,i.uri
+            FROM fusion_image_profiles p JOIN images i ON i.image_id=p.image_id AND i.uri=p.source_uri
+            WHERE p.image_id>? AND p.rating BETWEEN 0 AND 100 AND i.active=1
+            AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY p.image_id LIMIT 32""",arrayOf(after.toString())).use{cursor->
+            buildList{while(cursor.moveToNext())add(cursor.getInt(0) to cursor.getString(1))}
+        }
+        val learner=personalLearner(appContext)
+        for((id,uri) in rows){
+            if(!active())return false
+            synchronized(ratingEditLock){
+                database.writableDatabase.transaction(exclusive=false){
+                    val sample=personalInput(this,id,uri)
+                    val revision=ReviewProcessing.revision(id,sample?.source)
+                    if(active()&&sample?.manual!=null&&revision!=null&&
+                        (sample.tags.isNotEmpty()||ArtworkVisualPreferenceModel.valid(sample.pixels))){
+                        learner.revise(id,sample.manual,50,sample.tags,sample.pixels,
+                            reusePriorVisual=false,sourceRevision=revision)
+                    }
+                }
+            }
+            if(!active())return false
+            if(commitAutomationResult(generation){check(progress.edit().putInt("after",id).commit())}==null)return false
+        }
+        if(rows.size<32){
+            if(commitAutomationResult(generation){check(progress.edit().putBoolean("complete",true).commit())}==null)return false
+            if(active())runCatching{nexusLearnedRecommendationPreferences()}
+            return false
+        }
+        if(active())runCatching{nexusLearnedRecommendationPreferences()}
+        return active()
     }
 
     /** Exact byte fingerprints, geometry and conservative duplicate review
@@ -9380,45 +9429,60 @@ object StandaloneRuntime {
             val available = directory.usableSpace
             if (available > 0 && expectedBytes > 0 && expectedBytes > available - reserve)
                 return failed(AutomationSourcePolicy.STAGING_STORAGE)
-            val digest = MessageDigest.getInstance("SHA-256")
-            val sourceStream = if (parsed.scheme.isNullOrBlank()) {
-                File(sourceUri).inputStream()
-            } else if (exactReview && AutomationSourcePolicy.isCloud(sourceUri)) {
-                nexusOriginalReader?.invoke(imageId, parsed)
-            } else {
-                nexusOriginalReader?.invoke(imageId, parsed) ?: storageProvider.openInputStream(sourceUri)
-            } ?: return failed("provider_returned_no_stream")
-            sourceStream.use { input ->
-                target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var bytes = 0L
-                    var nextSpaceCheck = 0L
-                    while (true) {
-                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        if (n == 0) throw java.io.IOException("provider_zero_length_read")
-                        bytes += n.toLong()
-                        if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
-                        if (bytes > maximumBytes) return failed(OWNER_ANALYSIS_ORIGINAL_LIMIT)
-                        if (bytes >= nextSpaceCheck) {
-                            if (directory.usableSpace in 1..reserve) return failed(AutomationSourcePolicy.STAGING_STORAGE)
-                            nextSpaceCheck = bytes + 1024L * 1024L
+            val original=if(AutomationSourcePolicy.isCloud(sourceUri))nexusRatingSource(imageId) else null
+            fun copy(recovery:Boolean):AiSourceStage {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val sourceStream = if(recovery){
+                    nexusOriginalRecoveryReader?.invoke(imageId,parsed)
+                        ?:throw ArtworkOriginalIntegrityException()
+                }else if (parsed.scheme.isNullOrBlank()) {
+                    File(sourceUri).inputStream()
+                } else if (exactReview && AutomationSourcePolicy.isCloud(sourceUri)) {
+                    nexusOriginalReader?.invoke(imageId, parsed)
+                } else {
+                    nexusOriginalReader?.invoke(imageId, parsed) ?: storageProvider.openInputStream(sourceUri)
+                } ?: return failed("provider_returned_no_stream")
+                sourceStream.use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var bytes = 0L
+                        var nextSpaceCheck = 0L
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            if (n == 0) throw java.io.IOException("provider_zero_length_read")
+                            bytes += n.toLong()
+                            if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
+                            if (bytes > maximumBytes) return failed(OWNER_ANALYSIS_ORIGINAL_LIMIT)
+                            if (bytes >= nextSpaceCheck) {
+                                if (directory.usableSpace in 1..reserve) return failed(AutomationSourcePolicy.STAGING_STORAGE)
+                                nextSpaceCheck = bytes + 1024L * 1024L
+                            }
+                            // Hash the same exact bytes already being copied to
+                            // the staging file. The old separate SHA re-open
+                            // could fail and lose the underlying error class.
+                            digest.update(buffer, 0, n)
+                            output.write(buffer, 0, n)
                         }
-                        // Hash the same exact bytes already being copied to
-                        // the staging file. The old separate SHA re-open
-                        // could fail and lose the underlying error class.
-                        digest.update(buffer, 0, n)
-                        output.write(buffer, 0, n)
                     }
                 }
+                return if (!target.isFile || target.length() == 0L) failed("empty_source_stream")
+                else if(expectedBytes>0L&&target.length()!=expectedBytes)failed("source_size_mismatch")
+                else AiSourceStage(
+                    file = target,
+                    sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
+                )
             }
-            if (!target.isFile || target.length() == 0L) failed("empty_source_stream")
-            else if(expectedBytes>0L&&target.length()!=expectedBytes)failed("source_size_mismatch")
-            else AiSourceStage(
-                file = target,
-                sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
-            )
+            try{copy(false)}catch(rejected:ArtworkOriginalIntegrityException){
+                // The first body has been closed. Never append its bytes or
+                // retry a different/revoked original. The app supplies only a
+                // checksum-verified independent segmented recovery route.
+                if(original==null||!original.matchesRevision(nexusRatingSource(imageId))||
+                    Thread.currentThread().isInterrupted||nexusOriginalRecoveryReader==null)throw rejected
+                target.delete()
+                copy(true)
+            }
         } catch (error: InterruptedException) {
             target.delete()
             Thread.currentThread().interrupt()

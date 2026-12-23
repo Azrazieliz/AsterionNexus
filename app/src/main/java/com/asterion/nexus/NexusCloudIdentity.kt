@@ -41,6 +41,10 @@ object NexusCloudIdentity{
     } catch (throttle: com.openlocal.office.core.FgProviderRateGate.RateLimitedException) {
         throw com.ailm.android.runtime.ArtworkOriginalCooldownException(throttle.retryAtMs, throttle)
     } catch (failure:IOException) {
+        if(failure is NexusCloudReadback.Incomplete || failure is NexusCloudReadback.ChecksumMismatch ||
+            failure is com.openlocal.office.core.FgCloudRevision.IncompleteInitialRange ||
+            failure is com.openlocal.office.core.FgCloudRevision.RepresentationMismatch)
+            throw com.ailm.android.runtime.ArtworkOriginalIntegrityException(failure)
         if (!Thread.currentThread().isInterrupted &&
             failure !is com.ailm.android.runtime.ArtworkOriginalIntegrityException &&
             com.openlocal.office.core.FgCloudTransportFault.interrupted(failure))
@@ -56,7 +60,7 @@ object NexusCloudIdentity{
                 analysisRead { super.read(bytes,offset,length) }
         }
 
-    internal fun openForAnalysis(context:Context,imageId:Int,uri:Uri):java.io.InputStream{
+    internal fun openForAnalysis(context:Context,imageId:Int,uri:Uri,parts:Boolean=false):java.io.InputStream{
         // Resolve legacy SAF documents with the same pinned primary scope as
         // Rounder. A disconnected account must fail before any original read.
         val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
@@ -91,8 +95,12 @@ object NexusCloudIdentity{
         // this stream or misreport an integrity error as a network outage.
         val whole=bound.hasChecksum &&
             revision.size<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        if(parts){
+            check(whole&&store.matchesVerifiedBoundOriginal(imageId,uri.toString(),scope,path,remote.fsId,
+                remote.bytes,remote.md5)){"Exact bounded recovery is unavailable for this selection"}
+        }
         val stream = analysisRead {
-            NexusVerifiedImageSource(context,client,bound).open(whole,analysis=true){
+            NexusVerifiedImageSource(context,client,bound).open(whole&&!parts,byParts=parts,analysis=true){
                 current()
                 checkBinding()
             }
@@ -185,7 +193,7 @@ object NexusCloudIdentity{
             return pin.bind(file.scope,file.path,file.size,requested,row)
         }
         val selected=current()
-        val revision=selected.revision
+        val revision=selected.qualifiedRevision()
         check(selected.hasChecksum){"Cloud checksum unavailable"}
         val remote=NexusCloudOperations.Remote(file.scope,revision.objectId,file.path,revision.size,selected.md5)
         check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}
@@ -196,14 +204,12 @@ object NexusCloudIdentity{
         try{
             registry.job(key,"RECEIVING",0,null)
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
-            val fingerprint=NexusCloudReadback.withExactStream(
-                replayAfterRead=destination==null,stop=stop,confirm={current()},open={complete->
-                    if(complete)client.openCompleteVerificationStream(remote.path,revision)
-                    else client.openVerificationStream(remote.path,remote.bytes,revision)
-                }){input,complete->
-                if(complete){count=0L;progress(0L,remote.bytes)}
+            fun open(complete:Boolean)=if(complete)client.openCompleteVerificationStream(remote.path,revision)
+                else client.openVerificationStream(remote.path,remote.bytes,revision)
+            fun consume(input:java.io.InputStream,restarting:Boolean):String {
+                if(restarting){count=0L;progress(0L,remote.bytes)}
                 var last=0L
-                NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
+                return NexusCloudReadback.read(input,remote.bytes,remote.md5,destination,stop){received->
                     count=received
                     if(count-last>=4L*1024*1024){
                         client.requireScope(remote.account)
@@ -212,6 +218,18 @@ object NexusCloudIdentity{
                     }
                 }
             }
+            val fingerprint=if(destination==null&&
+                remote.bytes<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES){
+                NexusCloudReadback.recoverBoundedOriginal(stop,{current()}){complete,parts->
+                    val input=if(parts)NexusImageRead.ranges(remote.bytes,{
+                        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+                        client.requireScope(remote.account)
+                    }){offset,length->client.readOriginalVerificationRange(revision,offset,length)}
+                    else open(complete)
+                    input.use{consume(it,complete||parts)}
+                }
+            }else NexusCloudReadback.withExactStream(
+                replayAfterRead=destination==null,stop=stop,confirm={current()},open=::open,consume=::consume)
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             current()
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()

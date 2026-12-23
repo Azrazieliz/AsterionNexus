@@ -25,6 +25,11 @@ object NexusArtworkCatalogBridge {
             if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY) null
             else NexusCloudIdentity.openForAnalysis(app,imageId,uri)
         }
+        StandaloneRuntime.installNexusOriginalRecoveryReader { imageId,uri ->
+            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY||
+                FgTeraboxDocumentsProvider.sizeHint(uri) !in 1L..com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES) null
+            else NexusCloudIdentity.openForAnalysis(app,imageId,uri,parts=true)
+        }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
         StandaloneRuntime.installNexusArtworkCatalogReconciliationProbe { checkFrontier, keepGoing ->
             needsReconciliation(app, checkFrontier, keepGoing)
