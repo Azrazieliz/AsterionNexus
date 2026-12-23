@@ -58,3 +58,55 @@ pub(super) fn query(snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases:
     // all fictional or real-world knowledge has been acquired.
     out["exhaustiveKnowledge"]=json!(false);b.check()?;Ok(out)
 }
+
+/// Exact identity of an existing independently modeled component and its
+/// two authored representation objects. The ordinary consumer can reopen
+/// those native records with its existing query lease, without rediscovering
+/// them from a display frame or requesting another construction.
+pub(super) fn asset_pair(snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases::Lease,now:u64,b:&mut Budget<'_>)->Result<Value>{
+    let namespace=snapshot.namespace();let revision=snapshot.revision();
+    lease.check(namespace,revision,"query",now)?;
+    if q["revision"]!=revision||snapshot.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
+        return Err("E_STALE: exact K01 revision required".into());
+    }
+    let manifest=&snapshot.reader.manifest().manifest;
+    let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K01 profile export")?.object.to_string();
+    let id=operative::field(q,"id")?;let role=operative::field(q,"role")?;
+    // These are the existing fixed independent-asset atlas slots, not a
+    // classification of image content. Other K01 records use ordinary query.
+    let definition=crate::derivatives::profile("K01")?;
+    let independent=definition["sections"].as_array().into_iter().flatten().any(|section|
+        section["slots"].as_array().into_iter().flatten().any(|slot|slot["role"]==role&&slot["media"]=="independent-asset"));
+    if !independent{return Err("E_TYPE: actual independent Character asset role required".into());}
+    lease.select(&profile_id,"")?;lease.select(id,"")?;
+    let profile=snapshot.record("objects",&profile_id,b)?.ok_or("E_UNAVAILABLE: actual K01 profile")?;
+    let references=&profile["payload"]["content"][role];
+    let bound=if let Some(value)=references.as_str(){value==id}else if let Some(values)=references.as_array(){
+        let mut found=false;
+        for value in values{b.branch()?;found|=value.as_str().or_else(||value["id"].as_str())==Some(id);}
+        found
+    }else{false};
+    if !bound{return Err("E_SCOPE: selected object does not belong to the requested retained K01 role".into());}
+    drop(profile);
+    let root=snapshot.record("objects",id,b)?.ok_or("E_UNAVAILABLE: actual retained independent asset")?;
+    let native=&root["payload"];
+    let image=operative::field(&native["representations"],"2d")?.to_owned();
+    let mesh=operative::field(&native["representations"],"3d")?.to_owned();
+    let title=native["title"].clone();drop(root);
+    if image==mesh||image==id||mesh==id{return Err("E_INTEGRITY: independent asset representations are not distinct".into());}
+    let mut representations=serde_json::Map::new();
+    for (dimension,child) in [("2d",image),("3d",mesh)]{
+        b.branch()?;lease.select(&child,"")?;
+        let record=snapshot.record("objects",&child,b)?.ok_or("E_UNAVAILABLE: exact retained asset representation")?;
+        let payload=&record["payload"];
+        // The native child handle is sufficient to open its own resource,
+        // material or palette through the existing metered query operations.
+        // Do not copy model bytes or any host path into this receipt.
+        representations.insert(dimension.into(),json!({"namespace":namespace,"revision":revision,"object":child,
+            "type":record["type"],"title":payload["title"],"format":payload["format"],"mime":payload["mime"]}));
+    }
+    let output=json!({"schema":"asterion.native-character-asset-pair/1","namespace":namespace,"revision":revision,
+        "profileObject":profile_id,"object":id,"role":role,"title":title,"representations":representations,
+        "state":"retained-exact-pair","generationPerformed":false,"canonicalMutation":false,"complete":true});
+    b.check()?;Ok(output)
+}

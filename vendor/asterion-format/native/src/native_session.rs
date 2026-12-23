@@ -1682,7 +1682,7 @@ impl NativeSession {
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     let info=self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?;
                     Ok(json!({"info":info,"namespace":self.source.namespace(),"revision":self.source.revision(),"budget":b.receipt()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"characterIdentityFacts"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"characterIdentityFacts"|"characterAssetPair"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let retained=RetainedOutputRecords{namespace:self.source.namespace(),revision:self.source.revision(),records:&self.generated};
@@ -3227,6 +3227,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }
                 else if q["operation"]=="characterIdentityFacts"{
                     character_identity_facts::query(&snapshot,&q,&lease,self.now,&mut b)?
+                }
+                else if q["operation"]=="characterAssetPair"{
+                    character_identity_facts::asset_pair(&snapshot,&q,&lease,self.now,&mut b)?
                 }
                 else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
