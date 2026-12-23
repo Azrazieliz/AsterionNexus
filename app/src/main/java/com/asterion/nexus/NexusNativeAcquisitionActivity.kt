@@ -725,6 +725,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         if(counts!=null)Text(counts.keys().asSequence().map{it+": "+counts.optLong(it)}.joinToString(" · "))
                                         Text(if(result.optBoolean("approvedSubsetComplete"))"Approved subset independently verified"
                                             else "Approved subset not yet independently verified")
+                                        if(result.optBoolean("approvedSubsetComplete")){
+                                            if(result.optBoolean("publishedKnowledgeRetained"))
+                                                Text(result.optLong("retainedCharacterFiles").toString()+" saved Character files are available in File Creator and Knowledge selection.")
+                                            else if(state=="boundary")TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                                changeJob{NexusNativeAcquisitionJobs.retainCompletedCollection(applicationContext,id)}
+                                            }){Text("Retain saved Characters in File Creator")}
+                                            else Text("Retaining the independently verified Character files in the Knowledge library.")
+                                        }
                                         val reviewedPage=if(state=="blocked"&&result.has("entryPage"))
                                             remember(job){runCatching{NexusNativeCollectionContinuation.reviewedPage(job)}.getOrNull()} else null
                                         val reviewedGeneration=job.optLong("generation")

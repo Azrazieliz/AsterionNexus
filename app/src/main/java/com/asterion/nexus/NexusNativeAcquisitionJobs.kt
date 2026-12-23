@@ -154,7 +154,8 @@ internal object NexusNativeAcquisitionJobs {
     }
     internal fun recoverable(j:JSONObject):Boolean= !j.optBoolean("unreadable")&&
         ids.matches(j.optString("id"))&&ids.matches(j.optString("family"))&&j.optLong("generation",0L)>0L&&
-        j.optString("mode") in setOf("start","advance","cancel")&&j.optString("state") in activeStates
+        (j.optString("mode") in setOf("start","advance","cancel")||
+            j.optString("kind")=="collection"&&j.optString("mode")=="retain")&&j.optString("state") in activeStates
 
     /** Repair the AtomicFile-to-WorkManager transaction gap on main-process
      * restart or explicit owner recovery. KEEP preserves any still-enqueued
@@ -622,6 +623,21 @@ internal object NexusNativeAcquisitionJobs {
         val next=resumedRow(j,System.currentTimeMillis())
         write(c,next);cancelActivation(c,j);schedule(c,next)
     }
+    /** Reopen a previously completed native collection only for its ordinary
+     * published Knowledge shelf. This cannot start or advance construction. */
+    @Synchronized fun retainCompletedCollection(c:Context,id:String){
+        val row=read(c,id)?:error("Retained Character collection unavailable")
+        val receipt=row.getJSONObject("receipt")
+        require(row.getString("kind")=="collection"&&row.getString("state")=="boundary"&&
+            receipt.getBoolean("approvedSubsetComplete")&&!receipt.optBoolean("publishedKnowledgeRetained"))
+        require(records(c).none{it.getString("family")==row.getString("family")&&it.getString("state") in activeStates}){
+            "Wait for the other operation on this exact Character collection."
+        }
+        requirePermissions(c,row)
+        val next=P.copy(row).put("generation",Math.addExact(row.getLong("generation"),1L)).put("state","queued")
+            .put("mode","retain").put("updated",System.currentTimeMillis())
+        next.remove("error");write(c,next);schedule(c,next)
+    }
     /** Requeue only its host activation. Retain the exact source binding,
      * job and numerical receipt even if the current Library has changed. */
     internal fun resumedRow(previous:JSONObject,now:Long):JSONObject{
@@ -931,11 +947,29 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
             }
             val attempted=job.optBoolean("collectionRetryAttempted")
             val retry=job.optString("collectionRetryIdentity").takeIf{it.isNotBlank()&&!attempted}
-            NexusNativeCollectionContinuation.run(scope,job.getString("mode")=="cancel",
-                {SystemClock.elapsedRealtime()<deadline},request,{receipt->
+            val prior=job.optJSONObject("receipt")
+            fun save(receipt:JSONObject):Boolean{
+                // Once the final native sweep is complete, preserve the exact
+                // app-retention cursor even across a killed worker activation.
+                if(receipt.optBoolean("approvedSubsetComplete")&&prior!=null&&prior.has("retentionSweepRevision")&&
+                    prior.optString("retentionSweepRevision")==receipt.optString("sweepRevision")&&
+                    prior.optString("retentionIdentityPin")==receipt.optString("approvedResearchIdentities")&&!receipt.has("retentionSweepRevision")){
+                    for(field in listOf("retentionSweepRevision","retentionIdentityPin","retainedAfter","retainedCharacterFiles","publishedKnowledgeRetained"))
+                        if(prior.has(field))receipt.put(field,prior.get(field))
+                }
                 val saved=NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
-                if(saved&&(attempted||receipt.has("lastRetry")))NexusNativeAcquisitionJobs.clearCollectionRetry(c,id,generation) else saved
-            },retry,job.optJSONObject("receipt"))
+                return if(saved&&(attempted||receipt.has("lastRetry")))NexusNativeAcquisitionJobs.clearCollectionRetry(c,id,generation) else saved
+            }
+            val outcome=if(job.getString("mode")=="retain"){
+                val inspected=scope.inspect(request(scope.request("inspect")))
+                require(inspected.getBoolean("approvedSubsetComplete")){"The exact prior Character collection is no longer independently complete"}
+                NexusNativeContinuation.Outcome(NexusNativeContinuation.End.BOUNDARY,inspected)
+            }else NexusNativeCollectionContinuation.run(scope,job.getString("mode")=="cancel",
+                {SystemClock.elapsedRealtime()<deadline},request,::save,retry,prior)
+            if(outcome.end==NexusNativeContinuation.End.BOUNDARY&&outcome.receipt.optBoolean("approvedSubsetComplete")&&job.getString("mode")!="cancel"){
+                NexusNativeCollectionContinuation.retainPublished(scope,outcome.receipt,prior,{SystemClock.elapsedRealtime()<deadline},request,
+                    {published->signal.throwIfCanceled();check(current());NexusKnowledgeFiles.retainPublishedCharacter(c,published,signal)},::save)
+            }else outcome
         }
     private fun runResearch(c:Context,job:JSONObject,id:String,generation:Long,deadline:Long,current:()->Boolean):NexusNativeContinuation.Outcome{
         val opening=NexusNativeAcquisitionJobs.researchOpening(c,job,signal)

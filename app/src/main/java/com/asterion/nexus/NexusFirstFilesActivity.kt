@@ -60,6 +60,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
     @Composable private fun Editions(){
         val scope=rememberCoroutineScope()
         var entries by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var savedCharacters by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var loaded by remember{mutableStateOf(false)}
         var generation by remember{mutableLongStateOf(0L)}
         var genesis by rememberSaveable{mutableStateOf(intent.getStringExtra(ROLE)?.takeIf { it in NexusExecutableStream.roles })}
@@ -94,8 +95,18 @@ class NexusFirstFilesActivity:ComponentActivity(){
         fun refresh()=scope.launch{
             val version=++generation
             try {
-                val rows=withContext(Dispatchers.IO){NexusFirstFiles.entries(applicationContext)}
-                if(version==generation){entries=rows;loaded=true}
+                val (rows,characters,warning)=withContext(Dispatchers.IO){
+                    var unavailable=false
+                    fun scan(block:()->List<JSONObject>)=try{block()}
+                        catch(cancel:CancellationException){throw cancel}
+                        catch(_:Exception){unavailable=true;emptyList()}
+                    val first=scan{NexusFirstFiles.entries(applicationContext)}
+                    val saved=if(firstCharacter)scan{NexusKnowledgeFiles.entries(applicationContext,unavailable={unavailable=true})
+                        .filter{it.optString("profile")=="K01"}}else emptyList()
+                    Triple(first,saved,unavailable)
+                }
+                if(version==generation){entries=rows;savedCharacters=characters;loaded=true
+                    if(warning&&message.isBlank())message="Some retained Character files could not be checked; the originals are untouched."}
             } catch(e:CancellationException){throw e}
             catch(_:Exception){if(version==generation)message="Private first editions unavailable"}
         }
@@ -291,12 +302,16 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         if (editionAddress != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         if(firstCharacter){
                             if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
-                            else if(visible.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file is needed.")
+                            else if(visible.isEmpty()&&savedCharacters.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file is needed.")
                             else Text("Open a saved Character or start research for another.")
                             Button(enabled=!busy,onClick={
                                 startActivity(NexusNativeResearchActivity.characterReferences(this@NexusFirstFilesActivity))
                             }){Text("Find Character references")}
                             Text("Start with a name and series. Review the evidence before creating a Character file.")
+                            TextButton(enabled=!busy,onClick={
+                                startActivity(Intent(this@NexusFirstFilesActivity,NexusNativeAcquisitionActivity::class.java)
+                                    .putExtra(NexusNativeAcquisitionActivity.EXTRA_RESEARCH_ONLY,true))
+                            }){Text("Retained Character research and construction")}
                             OutlinedButton(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){
                                 Text("Use an existing first-file approval")
                             }
@@ -309,6 +324,22 @@ class NexusFirstFilesActivity:ComponentActivity(){
                             OutlinedButton(enabled=!busy,onClick={
                                 startActivity(Intent(this@NexusFirstFilesActivity,NexusExecutablePackActivity::class.java))
                             }){Text("Import or open an Executable pack")}
+                        }
+                    }
+                    if(firstCharacter)items(savedCharacters,key={"knowledge:"+NexusKnowledgeFiles.binding(it).sha}){row->
+                        val pin=NexusKnowledgeFiles.binding(row)
+                        Card(Modifier.fillMaxWidth().clickable(enabled=!busy){
+                            work{signal->
+                                signal.throwIfCanceled()
+                                val intent=withContext(Dispatchers.IO){NexusKnowledgeFiles.opening(applicationContext,row)}
+                                signal.throwIfCanceled();startActivity(intent)
+                            }
+                        }){
+                            Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                Text(row.optString("title","Character"),style=MaterialTheme.typography.titleMedium)
+                                Text("K01 · signed Knowledge")
+                                Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,pin.bytes)+" · revision "+pin.revision.take(16))
+                            }
                         }
                     }
                     items(visible,key={it.getString("key")}){row->

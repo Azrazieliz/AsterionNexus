@@ -162,6 +162,42 @@ class NexusNativeCollectionContinuationTest {
         assertEquals(NexusNativeContinuation.End.CONTINUE,result.end)
         assertEquals(2,result.receipt.getInt("entries"))
     }
+    @Test fun publishedCharacterRetentionResumesExactCensusWithoutConstruction(){
+        val complete=inspect(complete=true).put("sweepRevision","c".repeat(64)).put("approvedResearchIdentities","d".repeat(64))
+        val retained=mutableListOf<String>()
+        var cursor:JSONObject?=null
+        val calls=mutableListOf<String>()
+        fun invoke(q:JSONObject):JSONObject{
+            val op=q.getString("operation");calls.add(op)
+            return when(op){
+                "inspect"->JSONObject(complete.toString())
+                "list"->page(2,if(q.has("after"))q.getInt("after")+1 else 0).also{page->
+                    val entries=page.getJSONArray("entries")
+                    for(i in 0 until entries.length())entries.getJSONObject(i).put("status","associated")
+                }
+                "inspectEntry"->base().put("identity",q.getString("identity")).put("independentlyAdmitted",true)
+                else->error("Retained files may not execute "+op)
+            }
+        }
+        fun retain(value:JSONObject){retained.add(value.getString("identity"))}
+        val first=NexusNativeCollectionContinuation.retainPublished(scope,JSONObject(complete.toString()),null,{retained.isEmpty()},::invoke,::retain,
+            {cursor=JSONObject(it.toString());true})
+        assertEquals(NexusNativeContinuation.End.CONTINUE,first.end)
+        assertEquals(listOf("entry-0"),retained)
+        assertEquals(0L,cursor!!.getLong("retainedAfter"))
+        assertFalse(cursor!!.getBoolean("publishedKnowledgeRetained"))
+        val second=NexusNativeCollectionContinuation.retainPublished(scope,JSONObject(complete.toString()),cursor,{true},::invoke,::retain,{true})
+        assertEquals(NexusNativeContinuation.End.BOUNDARY,second.end)
+        assertEquals(listOf("entry-0","entry-1"),retained)
+        assertTrue(second.receipt.getBoolean("publishedKnowledgeRetained"))
+        assertEquals(2L,second.receipt.getLong("retainedCharacterFiles"))
+        assertTrue(calls.all{it in setOf("list","inspectEntry","inspect")})
+        // A new native census must restart the readback instead of skipping
+        // an ordinal that may now name a newer independently admitted file.
+        retained.clear();complete.put("sweepRevision","e".repeat(64))
+        NexusNativeCollectionContinuation.retainPublished(scope,JSONObject(complete.toString()),cursor,{true},::invoke,::retain,{true})
+        assertEquals(listOf("entry-0","entry-1"),retained)
+    }
     @Test fun wholePopulationClaimAndMismatchedCountsAreRejected(){
         for(report in listOf(inspect().put("populationComplete",true),
             inspect().put("counts",JSONObject().put("associated",1)),

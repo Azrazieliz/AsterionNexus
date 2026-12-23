@@ -596,8 +596,16 @@ impl NativeSession{
         registration["edit"]=json!(true);registration["construct"]=json!(true);registration["registrationGrant"]=json!(true);registration["title"]=json!(identity);
         registration["expectedCharacterIdentity"]=json!(identity);
         let actual=self.register_constructed(&registration,b,cancel.clone())?;
+        // Expose only the same read-only published view already used by the
+        // native document viewer. The host can retain this exact signed file
+        // as an ordinary Knowledge result without reopening research later.
+        let view=self.constructed_view(&json!({"namespace":actual["namespace"],"revision":actual["revision"]}),b)?;
+        if view["published"]!=true||view["privateCandidate"]!=false||view["readOnly"]!=true||view["profile"]!="K01"||
+            view["namespace"]!=actual["namespace"]||view["revision"]!=actual["revision"]||view["object"]!=actual["object"]{
+            return Err("E_INTEGRITY: actual independently admitted Character view changed".into());
+        }
         let mut response=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"identity":identity,
-            "targetFile":actual,
+            "targetFile":actual,"publishedView":view,"canonicalName":current["payload"]["canonicalName"],"seriesCode":current["payload"]["series_code"],
             "independentlyAdmitted":true,"populationComplete":false});b.output(&response)?;response["budget"]=b.receipt();Ok(response)
     }
     fn current_collection_census(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{

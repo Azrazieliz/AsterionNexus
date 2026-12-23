@@ -97,6 +97,58 @@ internal object NexusNativeCollectionContinuation {
         return page
     }
 
+    /** After native canonical admission, retain each exact published K01 in
+     * the existing Knowledge index. The cursor is bound to the actual final
+     * census; restart on a changed census instead of skipping a new revision.
+     * Inspection is read-only and never advances or constructs another file. */
+    fun retainPublished(scope:Scope,latest:JSONObject,prior:JSONObject?,hasTime:()->Boolean,
+        invoke:(JSONObject)->JSONObject,retain:(JSONObject)->Unit,persist:(JSONObject)->Boolean):NexusNativeContinuation.Outcome{
+        val result=scope.inspect(latest)
+        if(!result.getBoolean("approvedSubsetComplete"))return NexusNativeContinuation.Outcome(NexusNativeContinuation.End.BOUNDARY,result)
+        val revision=result.getString("sweepRevision");val identities=result.getString("approvedResearchIdentities")
+        require(NexusCorpusProtocol.sha.matches(revision)&&NexusCorpusProtocol.sha.matches(identities))
+        val resumed=prior!=null&&prior.optString("retentionSweepRevision")==revision&&prior.optString("retentionIdentityPin")==identities&&
+            !prior.optBoolean("publishedKnowledgeRetained")
+        if(resumed)require(scope.inspect(checkNotNull(prior)).getBoolean("approvedSubsetComplete"))
+        var after:Long?=if(resumed)ordinal(prior?.opt("retainedAfter"))else null
+        var retained=if(resumed)ordinal(prior?.opt("retainedCharacterFiles"))?:0L else 0L
+        require(retained>=0&&retained<=(after?:-1L)+1L&&retained<=scope.count&&
+            (after?.let{it in 0L until scope.count.toLong()}?:true))
+        result.put("publishedKnowledgeRetained",false)
+        fun checkpoint():JSONObject{
+            result.put("retentionSweepRevision",revision).put("retentionIdentityPin",identities).put("retainedCharacterFiles",retained)
+            if(after==null)result.remove("retainedAfter")else result.put("retainedAfter",after)
+            return result
+        }
+        fun finish(end:NexusNativeContinuation.End)=NexusNativeContinuation.Outcome(end,checkpoint())
+        if(!persist(checkpoint()))return finish(NexusNativeContinuation.End.PAUSED)
+        while((after?:-1L)+1<scope.count){
+            if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
+            val page=list(scope,after,invoke)
+            val entries=page.raw.getJSONArray("entries")
+            for(i in 0 until entries.length()){
+                if(!hasTime())return finish(NexusNativeContinuation.End.CONTINUE)
+                val item=entries.getJSONObject(i);val identity=item.getString("identity")
+                when(item.getString("status")){
+                    "associated","unchanged"->{
+                        val exact=invoke(scope.request("inspectEntry").put("identity",identity)).also(scope::check)
+                        require(exact.getString("identity")==identity&&exact.getBoolean("independentlyAdmitted"))
+                        retain(exact);retained++
+                    }
+                    "retired"->Unit // An actual retired identity has no current associated file to import.
+                    else->error("The native final roster changed before Knowledge retention")
+                }
+                after=ordinal(item.get("ordinal"))
+                if(!persist(checkpoint()))return finish(NexusNativeContinuation.End.PAUSED)
+            }
+        }
+        val current=scope.inspect(invoke(scope.request("inspect")))
+        require(current.getBoolean("approvedSubsetComplete")&&current.getString("sweepRevision")==revision&&
+            current.getString("approvedResearchIdentities")==identities){"Canonical association changed during Knowledge retention"}
+        result.put("publishedKnowledgeRetained",true)
+        return if(persist(checkpoint()))finish(NexusNativeContinuation.End.BOUNDARY)else finish(NexusNativeContinuation.End.PAUSED)
+    }
+
     fun run(scope:Scope,cancel:Boolean,hasTime:()->Boolean,invoke:(JSONObject)->JSONObject,
             persist:(JSONObject)->Boolean,retryIdentity:String?=null,prior:JSONObject?=null):NexusNativeContinuation.Outcome{
         fun call(op:String,configure:(JSONObject)->Unit={}):JSONObject=
