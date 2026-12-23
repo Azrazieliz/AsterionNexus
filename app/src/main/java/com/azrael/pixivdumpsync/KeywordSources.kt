@@ -814,7 +814,8 @@ object KeywordSources {
     fun searchDetailed(context:Context,keyword:String,
                        area:VideoSearchArea=VideoSearchArea.PORN,
                        indexPage:Int=0,externalOnly:Boolean=false,
-                       cursor:SearchIndexCursor=SearchIndexCursor()):SearchOutcome {
+                       cursor:SearchIndexCursor=SearchIndexCursor(),
+                       onFound:((List<RankedHit>)->Unit)?=null):SearchOutcome {
         require(keyword.trim().isNotBlank()){"Enter a search term"}
         require(indexPage>=0){"Negative search page"}
         val registered=if(externalOnly)NexusSourceScope.registeredHosts(context) else emptySet()
@@ -867,6 +868,10 @@ object KeywordSources {
                 val (_,page,error)=future.get()
                 if(page!=null){
                     collected.addAll(page.hits)
+                    if(onFound!=null&&page.hits.isNotEmpty()){
+                        val admitted=SearchRanking.deduplicateDiscovery(keyword,page.hits.filter{eligibleDiscoveryUrl(it.url)})
+                        if(admitted.isNotEmpty())runCatching{onFound(admitted)}
+                    }
                     successful++
                     routePages+=SearchRoutePage.observed(route.id,page.paged,page.hits.map{it.url},label).copy(index=page.step)
                     if(page.step?.incomplete==true)errors.add(label+": results retained; next position not verified")

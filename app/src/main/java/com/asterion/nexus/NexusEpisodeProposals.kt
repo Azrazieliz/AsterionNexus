@@ -12,6 +12,9 @@ import java.util.UUID
  * and no assembly without an owner's approval. Changes to a group create a
  * different proposal fingerprint; a refusal survives process death. */
 internal object NexusEpisodeProposals {
+    private val changes=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val version:kotlinx.coroutines.flow.StateFlow<Long> get()=changes
+    @Synchronized private fun changed(){changes.value=changes.value+1L}
     private class DB(c:Context):SQLiteOpenHelper(c,"nexus_episode_proposals.db",null,1){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
@@ -76,6 +79,7 @@ internal object NexusEpisodeProposals {
                 db.insertWithOnConflict("frontier",null,next,SQLiteDatabase.CONFLICT_REPLACE)
                 db.setTransactionSuccessful()
             } finally {db.endTransaction()}
+            if(page.isNotEmpty())changed()
             return page.size==128
         }
     }
@@ -179,6 +183,7 @@ internal object NexusEpisodeProposals {
             val values=ContentValues().apply{put("fingerprint",proposal.fingerprint);put("accepted",if(accepted)1 else 0)}
             helper.writableDatabase.insertWithOnConflict("decisions",null,values,SQLiteDatabase.CONFLICT_REPLACE)
         }
+        changed()
     }
     fun refuse(c:Context,proposal:Proposal)=decide(c,proposal,false)
     fun approve(c:Context,proposal:Proposal){

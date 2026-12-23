@@ -163,7 +163,8 @@ object AsterionSearchHub {
     }
     private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,
         saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null,
-        engine:NexusPublicSearchJournal.Engine?=null,cursor:SearchIndexCursor=engine?.cursor?:SearchIndexCursor()):Reply {
+        engine:NexusPublicSearchJournal.Engine?=null,cursor:SearchIndexCursor=engine?.cursor?:SearchIndexCursor(),
+        onFound:((List<Found>)->Unit)?=null):Reply {
         require(watchable(term)) { "Use 2–180 characters of search text. Open a link separately in Add a link." }
         val ctx=context.applicationContext
         if(mode==COMICS){
@@ -173,10 +174,11 @@ object AsterionSearchHub {
                 emptyList(),1,titles.hasMore)
         }
         if(mode==MODELS){
-            val models=OpenWebModelSearch.findPage(term,indexPage)
-            val results=models.candidates.map{Found(it.title,it.url,it.host,it.thumbnail.orEmpty(),
+            fun model(it:OpenWebModelSearch.Candidate)=Found(it.title,it.url,it.host,it.thumbnail.orEmpty(),
                 CatalogDiscovery.safeFilename(it.title,it.format),it.format.uppercase(java.util.Locale.ROOT),
-                "model",it.referer.orEmpty(),sources=it.sources.ifEmpty{listOf(it.host)})}
+                "model",it.referer.orEmpty(),sources=it.sources.ifEmpty{listOf(it.host)})
+            val models=OpenWebModelSearch.findPage(term,indexPage){hits->onFound?.invoke(hits.map(::model))}
+            val results=models.candidates.map(::model)
             return Reply(results,models.errors,models.successful,
                 models.routePages.any{it.paged&&it.count>0},models.routePages)
         }
@@ -219,7 +221,13 @@ object AsterionSearchHub {
             val completion=java.util.concurrent.ExecutorCompletionService<
                 Triple<VideoSearchArea,SearchOutcome?,String?>>(workers)
             for(area in areas)completion.submit(java.util.concurrent.Callable{
-                runCatching{KeywordSources.searchDetailed(ctx,term,area,indexPage,externalOnly,cursor)}
+                runCatching{KeywordSources.searchDetailed(ctx,term,area,indexPage,externalOnly,cursor){partial->
+                    val rows=partial.map{Found(it.title,it.url,it.source,it.thumbnail.orEmpty(),"",it.description,
+                        sources=it.sources,videoEvidence=it.videoEvidence)}
+                        .filter{videoCandidate(it)&&SearchExactness.mediaMatches(term,it.title)&&
+                            IndexedMediaQuality.visibleVideoTitle(it.title,it.url,it.videoEvidence)}
+                    if(rows.isNotEmpty())onFound?.invoke(rows)
+                }}
                     .fold({Triple(area,it,null)},{
                         Triple(area,null,(it.message?:it.javaClass.simpleName).take(130))
                     })
@@ -424,16 +432,17 @@ object AsterionSearchHub {
      * reopened or retried but are not scheduled watches. Do not remove live
      * items merely because part of their publisher has been indexed. */
     @JvmStatic
-    fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0,session:String?=null):JSONObject {
+    fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0,session:String?=null):JSONObject =
+        searchForNexusProgress(a,term,mode,page,session,null)
+
+    internal fun searchForNexusProgress(a:Activity,term:String,mode:Int,page:Int,session:String?,
+                                        onPartial:((JSONArray)->Unit)?):JSONObject {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
-        fun execute(engine:NexusPublicSearchJournal.Engine?):JSONObject{
-        val answer=search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,
-            externalOnly=true,session=session,engine=engine)
-        if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
+        fun encode(results:List<Found>):JSONArray{
         val rows=JSONArray()
-        for(hit in answer.results){
+        for(hit in results){
             if(ProviderRetirement.isRetired(hit.url)||ProviderRetirement.isRetired(hit.referer))continue
             rows.put(JSONObject().put("title",hit.title)
                 .put("url",hit.url).put("source",hit.source)
@@ -442,6 +451,18 @@ object AsterionSearchHub {
                 .put("referer",hit.referer).put("creators",JSONArray(hit.creators))
                 .put("sources",JSONArray(hit.sources)))
         }
+        return rows
+        }
+        fun execute(engine:NexusPublicSearchJournal.Engine?):JSONObject{
+        // A public query can use both independent web indexes and the
+        // owner's approved registered providers; it never includes private
+        // Library text. Results are delivered as individual routes finish.
+        val answer=search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,
+            externalOnly=false,session=session,engine=engine,onFound={partial->
+                if(!Thread.currentThread().isInterrupted)onPartial?.invoke(encode(partial))
+            })
+        if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
+        val rows=encode(answer.results)
         val errors=JSONArray()
         for(error in answer.errors)errors.put(error)
         return JSONObject().put("query",requested)

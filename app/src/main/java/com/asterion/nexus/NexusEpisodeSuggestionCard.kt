@@ -19,7 +19,8 @@ internal fun NexusEpisodeSuggestionCard(context:android.content.Context,refresh:
     var reload by remember{mutableIntStateOf(0)}
     var submitting by remember{mutableStateOf(false)}
     var problem by remember{mutableStateOf("")}
-    val proposal by produceState<NexusEpisodeProposals.Proposal?>(null,app,refresh,reload){
+    val version by NexusEpisodeProposals.version.collectAsState()
+    val proposal by produceState<NexusEpisodeProposals.Proposal?>(null,app,refresh,reload,version){
         value=runInterruptible(Dispatchers.IO){
             runCatching{NexusEpisodeProposals.list(app).firstOrNull()}.getOrNull()
         }

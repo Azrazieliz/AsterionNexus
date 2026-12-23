@@ -38,20 +38,36 @@ internal object NexusBookOwnership {
         }.getOrDefault(emptyList())
     }.distinct()
 
-    fun owned(c:Context,area:String,name:String,title:String):Boolean{
-        val type=when(area){"BOOKS"->"epub";"COMICS"->"zip";else->return false}
-        val candidate=edition(name,type)?:edition(title,type)?:return false
-        if(candidate.format!=type)return false
+    enum class State { OWNED, MISSING, UNKNOWN, NOT_NUMBERED }
+
+    /** Do not confuse an incomplete or disconnected catalogue with absence.
+     * Only the autonomous numbered release path waits for this evidence;
+     * a direct owner-requested download is not blocked by the index. */
+    fun state(c:Context,area:String,name:String,title:String):State{
+        val type=when(area){"BOOKS"->"epub";"COMICS"->"zip";else->return State.NOT_NUMBERED}
+        val candidate=edition(name,type)?:edition(title,type)?:return State.NOT_NUMBERED
+        if(candidate.format!=type)return State.NOT_NUMBERED
         val prefixes=listOf(candidate.title,candidate.title.replace('_',' '),candidate.title.replace(' ','_')).distinct()
-        return FgTeraboxClient.accounts(c).any{account->
-            runCatching{
+        val accounts=runCatching{FgTeraboxClient.accounts(c)}.getOrDefault(emptyList())
+        if(accounts.isEmpty())return State.UNKNOWN
+        var complete=true
+        for(account in accounts){
+            val result=runCatching{
                 FgTeraboxSearchIndex(c,FgTeraboxClient.forScope(c,account.scope),account.scope,null).use{index->
-                    prefixes.any{prefix->index.retainedBookNames(prefix).any{stored->
+                    val frontier=index.previewFrontier()
+                    val found=prefixes.any{prefix->index.retainedBookNames(prefix).any{stored->
                         edition(stored)?.let{it.format==candidate.format&&it.key==candidate.key&&
                             (it.kind==null||candidate.kind==null||it.kind==candidate.kind)}==true
                     }}
+                    val current=index.previewFrontier()
+                    found to (frontier.complete&&current.complete&&current.generation==frontier.generation&&current.revision==frontier.revision)
                 }
-            }.getOrDefault(false)
+            }.getOrNull()
+            if(result?.first==true)return State.OWNED
+            if(result?.second!=true)complete=false
         }
+        return if(complete)State.MISSING else State.UNKNOWN
     }
+
+    fun owned(c:Context,area:String,name:String,title:String):Boolean=state(c,area,name,title)==State.OWNED
 }

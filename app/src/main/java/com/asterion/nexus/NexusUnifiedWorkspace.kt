@@ -617,6 +617,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var status by remember{mutableStateOf(restoredWeb?.status.orEmpty())}
     var loading by remember{mutableStateOf(false)}
     var hits by remember{mutableStateOf(restoredWeb?.rows.orEmpty())}
+    var partialBefore by remember{mutableStateOf<Pair<Int,List<NexusUnifiedEntry>>?>(null)}
     var providerErrors by remember{mutableStateOf<List<String>>(emptyList())}
     var providerCount by remember{mutableIntStateOf(restoredWeb?.responders?:0)}
     var coverageByPage by remember{mutableStateOf<Map<Int,List<String>>>(emptyMap())}
@@ -727,7 +728,58 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 else if(moreOnline)" · more catalogue pages available" else ""
             return
         }
-        val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page,publicSearchInstance+":"+token)}
+        fun decode(a:JSONArray):List<NexusUnifiedEntry> = (0 until a.length()).mapNotNull{i->
+            val j=a.optJSONObject(i)?:return@mapNotNull null
+            val url=j.optString("url")
+            if(!url.startsWith("https://")&&!url.startsWith("magnet:"))return@mapNotNull null
+            val creators=j.optJSONArray("creators")?:JSONArray()
+            val sources=j.optJSONArray("sources")?:JSONArray()
+            NexusUnifiedEntry(j.optString("title",url),j.optString("detail",""),
+                j.optString("source","Web"),web=url,preview=j.optString("thumbnail").takeIf{it.isNotBlank()},
+                area=when(mode){1->"ADULT";2->"HENTAI";3->"GAMES";4->"BOOKS";
+                    AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"},
+                kind=j.optString("kind").ifBlank{if(mode==0)"video" else ""},
+                origin=j.optString("referer"),
+                filename=j.optString("filename").takeIf{it.isNotBlank()},
+                creators=(0 until creators.length()).map{creators.optString(it)}.filter{it.isNotBlank()},
+                sources=(0 until sources.length()).map{sources.optString(it)}.filter{it.isNotBlank()}
+                    .ifEmpty{listOf(j.optString("source","Web"))})
+        }
+        fun merge(incoming:List<NexusUnifiedEntry>){
+        val indexed=hits.associateByTo(linkedMapOf()){com.azrael.pixivdumpsync.SearchRanking.discoveryKey(it.web.orEmpty())}
+        for(result in incoming){
+            val key=com.azrael.pixivdumpsync.SearchRanking.discoveryKey(result.web.orEmpty())
+            val prior=indexed[key]
+            indexed[key]=prior?.copy(
+                preview=prior.preview?:result.preview,
+                creators=(prior.creators+result.creators).distinct(),
+                sources=(prior.sources+result.sources+prior.source+result.source).distinct()
+            )?:result
+        }
+        hits=indexed.values.toList()
+        }
+        val previousRows=hits.toList()
+        partialBefore=token to previousRows
+        val accepting=java.util.concurrent.atomic.AtomicBoolean(true)
+        val main=Handler(Looper.getMainLooper())
+        val response=try{
+            runInterruptible(Dispatchers.IO){
+                AsterionSearchHub.searchForNexusProgress(ctx as Activity,query,mode,page,publicSearchInstance+":"+token){partial->
+                    main.post{
+                        if(accepting.get()&&token==generation.get()&&loading){
+                            merge(decode(partial))
+                            status="${hits.size} matches so far · searching remaining sources"
+                        }
+                    }
+                }
+            }
+        }catch(e:Exception){
+            if(token==generation.get())hits=previousRows
+            throw e
+        }finally{
+            accepting.set(false)
+            if(partialBefore?.first==token)partialBefore=null
+        }
         if(token!=generation.get())return
         val responded=response.optInt("searched")
         val errors=response.optJSONArray("errors")?:JSONArray()
@@ -755,37 +807,13 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         // successful observations, but replace a route's own retried result.
         routePages=routePages+(page to (routePages[page].orEmpty()+observed)
             .associateBy{it.id}.values.toList())
-        val a=response.optJSONArray("items")?:JSONArray()
-        val incoming=(0 until a.length()).mapNotNull{i->
-            val j=a.optJSONObject(i)?:return@mapNotNull null
-            val url=j.optString("url")
-            if(!url.startsWith("https://")&&!url.startsWith("magnet:"))return@mapNotNull null
-            val creators=j.optJSONArray("creators")?:JSONArray()
-            val sources=j.optJSONArray("sources")?:JSONArray()
-            NexusUnifiedEntry(j.optString("title",url),j.optString("detail",""),
-                j.optString("source","Web"),web=url,preview=j.optString("thumbnail").takeIf{it.isNotBlank()},
-                area=when(mode){1->"ADULT";2->"HENTAI";3->"GAMES";4->"BOOKS";
-                    AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"},
-                kind=j.optString("kind").ifBlank{if(mode==0)"video" else ""},
-                origin=j.optString("referer"),
-                filename=j.optString("filename").takeIf{it.isNotBlank()},
-                creators=(0 until creators.length()).map{creators.optString(it)}.filter{it.isNotBlank()},
-                sources=(0 until sources.length()).map{sources.optString(it)}.filter{it.isNotBlank()}
-                    .ifEmpty{listOf(j.optString("source","Web"))})
-        }
-        if(responded==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded on page "+(page+1))
-        val previous=hits.size
-        val indexed=hits.associateByTo(linkedMapOf()){com.azrael.pixivdumpsync.SearchRanking.discoveryKey(it.web.orEmpty())}
-        for(result in incoming){
-            val key=com.azrael.pixivdumpsync.SearchRanking.discoveryKey(result.web.orEmpty())
-            val prior=indexed[key]
-            indexed[key]=prior?.copy(
-                preview=prior.preview?:result.preview,
-                creators=(prior.creators+result.creators).distinct(),
-                sources=(prior.sources+result.sources+prior.source+result.source).distinct()
-            )?:result
-        }
-        hits=indexed.values.toList()
+        val incoming=decode(response.optJSONArray("items")?:JSONArray())
+        // Only the final committed search receipt is eligible for acquisition.
+        // Partial results were visible progress, never a substituted receipt.
+        hits=previousRows
+        if(responded==0&&incoming.isEmpty())throw java.io.IOException("No provider responded on page "+(page+1))
+        val previous=previousRows.size
+        merge(incoming)
         // A filtered or duplicate-only page can still advance an independent
         // publisher route. End it only on actual empty/repeated route evidence.
         // Do not automatically spin through empty pages; the next action stays usable.
@@ -1119,6 +1147,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search once"){
                         if(onlineSearching){onlineStop++}
                         else if(loading){
+                            partialBefore?.takeIf{it.first==generation.get()}?.let{hits=it.second}
+                            partialBefore=null
                             val stopped=generation.incrementAndGet()
                             activeSearch?.cancel();loading=false;status="Search stopped"
                             // Only a new explicit tap may replay the interrupted request.
@@ -1215,6 +1245,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                         }
                     }
                 }else NexusExternalSearchTile(item){
+                    if(loading&&partialBefore?.second?.none{it.web==item.web}==true){
+                        status="Search is receiving results; wait for this page to finish."
+                        return@NexusExternalSearchTile
+                    }
                     if(item.web!=null)admission.submit(scope,ctx as Activity,NexusOriginalAdmission.Surface.Search,
                         item,searchId=selectionId,stillCurrent={
                             generation.get()==requestGeneration&&visibleSelectionId==selectionId&&

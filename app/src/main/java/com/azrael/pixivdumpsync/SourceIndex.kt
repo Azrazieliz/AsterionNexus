@@ -1496,6 +1496,10 @@ class SourceIndexDb(context:Context):
         put("queued",1);put("attempts",0);put("retry_after",0L)
     })
     internal fun releaseDirect(claim:Dispatch)=finish(claim,ContentValues())
+    internal fun deferLibraryOwnership(claim:Dispatch,owned:Boolean)=finish(claim,ContentValues().apply{
+        // Already-owned or not-yet-indexed is not a failed download.
+        put("retry_after",System.currentTimeMillis()+if(owned)3_600_000L else 300_000L)
+    })
     internal fun defer(claim:Dispatch){
         readableDatabase.rawQuery("SELECT attempts FROM entries WHERE $directIdentity AND dispatch_claim=?",
             identity(claim.item)+claim.token).use{c->
@@ -3094,13 +3098,18 @@ object SourceIndex {
             }){
                 if(stop() || !AppPower.enabled(context))return
                 if(!SourceIndexParser.autoOriginal(item)||item.kind=="video")continue
-                if(item.area in setOf("BOOKS","COMICS")&&
-                    com.asterion.nexus.NexusBookOwnership.owned(context,item.area,
-                        runCatching{SourceIndexParser.stagingFilename(item)}.getOrDefault(""),item.title)){
-                    // This is a Library ownership check, not a downloaded
-                    // receipt. Reconsider normally if the Library changes.
+                val ownership=if(item.area in setOf("BOOKS","COMICS"))
+                    com.asterion.nexus.NexusBookOwnership.state(context,item.area,
+                        runCatching{SourceIndexParser.stagingFilename(item)}.getOrDefault(""),item.title)
+                    else com.asterion.nexus.NexusBookOwnership.State.NOT_NUMBERED
+                if(ownership in setOf(com.asterion.nexus.NexusBookOwnership.State.OWNED,
+                        com.asterion.nexus.NexusBookOwnership.State.UNKNOWN)){
+                    // Ownership or incomplete evidence is not a download
+                    // receipt. Reconsider normally as the Library advances.
                     val owned=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
-                    try{SourceIndexDb(context).use{it.defer(owned)}}finally{SourceIndexDb(context).use{it.releaseDirect(owned)}}
+                    try{SourceIndexDb(context).use{it.deferLibraryOwnership(owned,
+                        ownership==com.asterion.nexus.NexusBookOwnership.State.OWNED)}}
+                    finally{SourceIndexDb(context).use{it.releaseDirect(owned)}}
                     continue
                 }
                 val claim=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
