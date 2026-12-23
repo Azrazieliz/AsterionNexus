@@ -383,6 +383,12 @@ final class NativeResearchPane implements AutoCloseable {
                 });
             }
             text(body,"Series placement: "+state.opt("placementDecision"));
+            int seriesAssertions=rows(proposal,"sourceAssertions").length();
+            int seriesUnresolved=rows(proposal,"unresolved").length();
+            if(seriesAssertions>0||seriesUnresolved>0||rows(obj(proposal,"placement"),"relations").length()>0){
+                text(body,"Series evidence: "+seriesAssertions+" attributed · "+seriesUnresolved+" unresolved");
+                action("Inspect series evidence and conflicting titles",()->inspectSeriesEvidence(proposal));
+            }
             if(reviewAllowed())action("Choose canonical series placement",this::placement);
             action("Continue investigation",()->send("continueResearch",null));
             if(reviewAllowed()){Button submit=action("Submit reviewed roster",()->confirm("Submit owner selection","Freeze only the reviewed decisions and placement. Undecided identities are not included.",()->send("submit",null)));submit.setEnabled(!state.isNull("placementDecision")&&rows(state,"staleSelections").length()==0);}
@@ -463,6 +469,19 @@ final class NativeResearchPane implements AutoCloseable {
             default:return role;
         }
     }
+    private void inspectSeriesEvidence(JSONObject proposal){
+        JSONObject placement=obj(proposal,"placement");
+        JSONArray[] groups={rows(proposal,"sourceAssertions"),rows(placement,"relations"),rows(proposal,"unresolved")};
+        String[] titles={"Attributed series assertions","Investigated series relationships","Unresolved series assertions (not applied)"};
+        ArrayList<String> labels=new ArrayList<>();ArrayList<Integer> available=new ArrayList<>();
+        for(int i=0;i<groups.length;i++){
+            if(groups[i].length()==0)continue;
+            available.add(i);labels.add(titles[i]+" ("+groups[i].length()+")");
+        }
+        choose("Series evidence",labels,index->{
+            int group=available.get(index);inspectEvidencePage(titles[group],groups[group],0);
+        });
+    }
     private void inspectCandidateEvidence(JSONObject candidate){
         String[] keys={"evidence","unresolved","unboundIdentityEvidence","portraitAttributions","portraitAttributionConflicts"};
         String[] titles={"Attributed assertions","Conflicting assertions","Unbound identity claims (not applied)","Original attributions","Conflicting original attributions"};
@@ -494,12 +513,26 @@ final class NativeResearchPane implements AutoCloseable {
             JSONObject row=evidence.optJSONObject(item);if(row==null)return;
             LinearLayout details=column();
             text(details,evidenceRole(row));text(details,evidenceEndpoint(row,"subject")+" → "+evidenceEndpoint(row,"object"));
-            text(details,"Evidence state: "+("unresolved-name-only".equals(row.optString("identityBinding"))?
+            text(details,"Evidence state: "+("unresolved-title-only".equals(row.optString("seriesBinding"))?
+                (row.optBoolean("contested")?"Title-only and conflicting, not applied":"Title-only series claim, not applied"):
+                "unresolved-name-only".equals(row.optString("identityBinding"))?
                 (row.optBoolean("contested")?"Unbound and conflicting, not applied":"Unbound identity, not applied"):
                 row.optBoolean("contested")?"Conflicting":"Attributed source assertion"));
             JSONObject assertion=obj(row,"sourceAssertion");
             text(details,"Source assertion: "+assertion.optString("commitment","Unspecified")+" · "+assertion.optString("polarity","Unspecified"));
             String hash=row.optString("sourceSha256","");if(!hash.isEmpty())text(details,"Exact source SHA-256\n"+hash);
+            JSONObject anchor=obj(row,"anchor");
+            if(anchor.has("startScalar")&&anchor.has("endScalar"))text(details,"Original assertion span: "+anchor.optLong("startScalar")+"–"+anchor.optLong("endScalar"));
+            for(String side:new String[]{"subject","object"}){
+                JSONObject endpoint=obj(row,side);
+                if("pinned-correspondence".equals(endpoint.optString("kind"))){
+                    text(details,side+" exact identity: "+endpoint.optString("namespace")+" · "+endpoint.optString("id"));
+                }else if("local-source-mention".equals(endpoint.optString("kind"))){
+                    JSONObject mention=obj(endpoint,"anchor");
+                    if(mention.has("startScalar"))text(details,side+" original mention: "+mention.optLong("startScalar")+
+                        (mention.has("endScalar")?"–"+mention.optLong("endScalar"):""));
+                }
+            }
             String reference=row.optString("exactReference","");if(!reference.isEmpty())text(details,"Exact original reference\n"+reference);
             String lineage=obj(row,"lineage").optString("status","");if(!lineage.isEmpty())text(details,"Independent lineage: "+lineage);
             ScrollView scroll=new ScrollView(context());scroll.addView(details);
