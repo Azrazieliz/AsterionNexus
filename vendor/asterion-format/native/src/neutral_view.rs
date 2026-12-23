@@ -786,13 +786,35 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         return audio_card(s,snapshot,card,f,r,grant,held,c);}
     if medium=="identity"{return identity(snapshot,card,f,r,&ui);}
     if medium=="independent-asset"{
-        let gap=16.;let half=(r[2]-gap)*0.5;
+        let pair_id=card["id"].as_str().ok_or("E_TYPE: independent asset identity")?;
+        let mut area=r;
+        if expanded&&r[3]>=96.{
+            let gap=8.;let width=(r[2]-gap)*0.5;
+            for (index,(dimension,title)) in [("illustration","Open 2D illustration"),("mesh","Open 3D model")].into_iter().enumerate(){
+                let id=card[dimension]["id"].as_str().ok_or("E_INCOMPLETE: independent asset representation")?;
+                let mut request=select_action(snapshot,id);request["pairedAsset"]=json!(pair_id);request["pane"]=json!("representation");
+                ui.button(f,[r[0]+index as f32*(width+gap),r[1],width,32.],title,request,false)?;
+            }
+            area[1]+=40.;area[3]-=40.;
+        }
+        // Portrait phones need both retained originals in their own full-width
+        // regions. Landscape retains side-by-side correspondence. The child
+        // records, selections and representations are unchanged.
+        let gap=12.;let stacked=area[2]<560.&&area[3]>area[2]*1.12;
+        let (image_area,mesh_area)=if stacked{
+            let height=(area[3]-gap)*0.5;
+            ([area[0],area[1],area[2],height],[area[0],area[1]+height+gap,area[2],height])
+        }else{
+            let half=((area[2]-gap)*0.5).max(1.);
+            ([area[0],area[1],half,area[3]],[area[0]+half+gap,area[1],half,area[3]])
+        };
         let pair=card["id"].as_str().filter(|_|expanded);
-        let below=palette_panel_height(&card["illustration"],half).min((r[3]-12.).max(0.));
-        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,(r[3]-below).max(1.)],expanded,grant,held,c,pair,None)?;
-        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-below+8.,half,(below-8.).max(0.)],&ui,
-            card["id"].as_str())?;
-        return draw_mesh_linked(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c,pair);
+        let illustration=&card["illustration"];
+        let below=if illustration["palette"].is_null()&&illustration["legend"].is_null(){0.}
+            else{palette_panel_height(illustration,image_area[2]).min((image_area[3]-36.).max(0.))};
+        draw_image_linked(s,snapshot,illustration,f,[image_area[0],image_area[1],image_area[2],(image_area[3]-below).max(1.)],expanded,grant,held,c,pair,None)?;
+        if below>0.{palette(snapshot,illustration,f,[image_area[0],image_area[1]+image_area[3]-below+8.,image_area[2],(below-8.).max(0.)],&ui,Some(pair_id))?;}
+        return draw_mesh_linked(s,snapshot,&card["mesh"],f,mesh_area,grant,held,c,pair);
     }
     if is_image(snapshot,card){
         let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}
@@ -932,7 +954,8 @@ fn footer_heights(h:f32)->(f32,f32){
 fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     let _projection=grant.cap(available(s,held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: expanded selection frame")?)?)?;
     let selected=selected_card(snapshot,&json!({"object":id,"feature":s.view_state["selected"]["feature"],"nativePath":s.view_state["selected"]["nativePath"]}),grant)?;let card=&selected["content"];
-    let w=f.pixels.width() as f32;let h=f.pixels.height() as f32;let mut back=action(snapshot,"viewSelect");back["object"]=Value::Null;
+    let w=f.pixels.width() as f32;let h=f.pixels.height() as f32;let mut back=action(snapshot,"viewSelect");
+    back["object"]=s.view_state["pairedParent"].clone();back["pane"]=json!("representation");
     let (footer,action_h)=footer_heights(h);
     let controls_y=h-footer-action_h;
     let side=if w>=900.{300.}else{0.};let content=[24.,150.,w-48.-side-if side>0.{20.}else{0.},controls_y-150.];grant.charge(pixel_extent(f,content,content)?.checked_mul(8).ok_or("E_LIMIT: expanded content fill")?)?;f.rect(content,CARD);
@@ -1259,7 +1282,9 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
         if info["playable"]==true{let mut request=action(snapshot,"mediaSelect");request["object"]=json!(id);request["playing"]=json!(s.view_state["playing"]!=true);
             push(if s.view_state["playing"]==true{"Pause"}else{"Play"},request)?;}
     }else if card["medium"]=="independent-asset"{
-        for(key,label)in [("illustration","Explore illustration"),("mesh","Explore model")]{if let Some(id)=card[key]["id"].as_str(){push(label,select_action(snapshot,id))?;}}
+        for(key,label)in [("illustration","Explore illustration"),("mesh","Explore model")]{if let Some(child)=card[key]["id"].as_str(){
+            let mut request=select_action(snapshot,child);request["pairedAsset"]=json!(id);request["pane"]=json!("representation");push(label,request)?;
+        }}
         if selected(s)==Some(id)&&card["mesh"]["id"].is_string(){
             let yaw=s.view_state["yaw"].as_f64().unwrap_or(0.35);
             for (step,label) in [(-0.4,"Rotate model left"),(0.4,"Rotate model right")]{
@@ -1358,11 +1383,11 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
     if bytes>work.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: native presentation state grant".into());}work.charge(bytes.div_ceil(16)+1,0)?;
     let _memory=s.reserve_external(bytes)?;let mut state=s.view_state.clone();
     match method{
-        "viewSelect"=>state["selected"]=Value::Null,
+        "viewSelect"=>{state["selected"]=Value::Null;state["pairedParent"]=Value::Null;},
         "viewSection"=>{let profile=s.source.reader.manifest().manifest.profile.ok_or("E_PROFILE: native derivative")?.to_string();let definition=crate::derivatives::profile(&profile)?;
             let id=q["section"].as_str().ok_or("E_TYPE: section")?;work.charge(4096,0)?;
             if !definition["sections"].as_array().is_some_and(|sections|sections.iter().any(|value|value["id"]==id)){return Err("E_SCOPE: derivative section".into());}
-            state["section"]=json!(id);state["selected"]=Value::Null;state["scroll"]=json!(0);},
+            state["section"]=json!(id);state["selected"]=Value::Null;state["pairedParent"]=Value::Null;state["scroll"]=json!(0);},
         "viewOrbit"|"viewMode"|"viewIsolate"=>{let validated=view(s,q)?;let value=validated.value();
             for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}
             if method=="viewOrbit"{state["authoredCameraNode"]=Value::Null;state["authoredCameraObject"]=Value::Null;}
@@ -1418,7 +1443,7 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
         let grant=media::Grant::from_caller(s,budget,s.available_memory()?.min(budget.limits.memory_bytes-state_bytes))?;
         let output=(||->Result<Value>{grant.charge(state_bytes.div_ceil(32))?;
         let mut scope=q.clone();
-        if matches!(method,"imagePick"|"scenePick"){if let Some(value)=q.get("pairedAsset"){
+        if matches!(method,"imagePick"|"scenePick"|"viewSelect"){if let Some(value)=q.get("pairedAsset"){
             let pair=value.as_str().ok_or("E_TYPE: paired independent asset identity")?;
             if selected(s)!=Some(pair){return Err("E_STALE: equipment pair is not the selected native card".into());}
             // Load the actual parent and its two closure children, never a
@@ -1562,6 +1587,14 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             Ok(result)
         },
         "viewSelect"=>{
+            let paired_parent=if let Some(parent)=q["pairedAsset"].as_str(){
+                let pair=card_for(snapshot,parent,grant)?;
+                let child=q["object"].as_str().ok_or("E_TYPE: independent asset child")?;
+                if pair["medium"]!="independent-asset"||(pair["illustration"]["id"]!=child&&pair["mesh"]["id"]!=child){
+                    return Err("E_SCOPE: selected object is not a representation of the retained pair".into());
+                }
+                json!(parent)
+            }else if q["object"]==state["selected"]["object"]{state["pairedParent"].clone()}else{Value::Null};
             let result=selected_card(snapshot,q,grant)?;let _result=grant.hold(value_memory(&[&result])?)?;
             if identification::applicable(&result["content"]["native"]){identification::select(&result["content"]["native"],q,state,snapshot)?;}
             let mut handle=result["selection"].clone();for key in ["feature","node","frame","time","nativePath"]{if let Some(value)=q.get(key){handle[key]=value.clone();}}
@@ -1573,7 +1606,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             }
             if state["selected"]["object"]!=handle["object"]{state["palettePage"]=json!(0);state["legendPage"]=json!(0);}
             if state["selected"]!=handle{state["detailScroll"]=json!(0);state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);}
-            state["selected"]=handle;Ok(result)},
+            state["pairedParent"]=paired_parent;state["selected"]=handle;Ok(result)},
         "viewVersion"=>{let id=q["version"].as_str().ok_or("E_TYPE: Theme version")?;
             let result=grant.with_budget(|budget|crate::derivatives::resolve_theme_bounded(snapshot,id,budget))?;
             if result["state"]!="resolved"{return Err("E_CONFLICT: Theme version resolution".into());}state["version"]=json!(id);state["selected"]=Value::Null;state["section"]=json!("overview");Ok(result)},
