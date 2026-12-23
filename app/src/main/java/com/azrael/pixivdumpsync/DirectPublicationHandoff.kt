@@ -102,12 +102,17 @@ internal data class DirectPublicationHandoff(
         }
         val verified=verifyRetained(app,request)
         check(DirectRetryVault.find(app,request.id)==request&&OriginalReceiptState.staged(app,request.id)==this)
-        if(exists){
-            check(AppPower.enabled(app)&&!Thread.currentThread().isInterrupted)
-            check(manager.remove(request.id)==1){"Temporary Android file release unconfirmed"}
-        }
+        // Preserve the openable Library entry before deleting the OS
+        // staging source. A failed or interrupted history write must keep the
+        // original Android transfer intact for the same cleanup recovery.
+        check(AppPower.enabled(app)&&!Thread.currentThread().isInterrupted)
         com.asterion.videoflow.DirectTransferIndex(app).use{
             it.libraryHandoff(java.util.UUID.fromString(checkNotNull(request.selection)),verified)
+        }
+        if(exists){
+            check(AppPower.enabled(app)&&!Thread.currentThread().isInterrupted&&
+                DirectRetryVault.find(app,request.id)==request&&OriginalReceiptState.staged(app,request.id)==this)
+            check(manager.remove(request.id)==1){"Temporary Android file release unconfirmed"}
         }
     }
 

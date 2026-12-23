@@ -136,9 +136,9 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             })
         }
     }
-    /** Android DownloadManager has released its private temporary ID.
-     * Project the acknowledged Library copy, not that disappearing OS row,
-     * alongside other direct selections. Never manufacture a WorkInfo. */
+    /** Persist the acknowledged Library copy alongside the other direct
+     * selections before releasing the temporary Android DownloadManager ID.
+     * Never manufacture a WorkInfo. */
     fun libraryHandoff(root:UUID,item:com.asterion.nexus.NexusRegistry.Item){
         if(DirectTransferControl.hidden(app,root))return
         val uri=com.asterion.nexus.NexusLibraryProvider.uriForItem(app,item).toString()
