@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -62,12 +63,16 @@ class NexusFirstFilesActivity:ComponentActivity(){
 
     @Composable private fun Editions(){
         val scope=rememberCoroutineScope()
+        val firstCharacter=intent.getBooleanExtra(FIRST_CHARACTER,false)
         var entries by remember{mutableStateOf<List<JSONObject>>(emptyList())}
-        var savedCharacters by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var characterSearch by rememberSaveable{mutableStateOf("")}
-        val matchingCharacters=remember(savedCharacters,characterSearch){
-            savedCharacters.filter{NexusCharacterReceipt.matches(it,characterSearch)}
-        }
+        val characterFilter=remember(characterSearch){NexusResultIndex.Filter(profile="K01",knowledgeOnly=true,query=characterSearch)}
+        var characterCursor by rememberResultCursor(characterFilter)
+        val cursor=characterCursor
+        var characterRefresh by remember{mutableIntStateOf(0)}
+        var characterPage by remember(characterFilter,cursor,characterRefresh){mutableStateOf<NexusResultIndex.Page?>(null)}
+        var savedCharacters by remember(characterFilter,cursor,characterRefresh){mutableStateOf<List<JSONObject>>(emptyList())}
+        var characterError by remember(characterFilter,cursor,characterRefresh){mutableStateOf(false)}
         var loaded by remember{mutableStateOf(false)}
         var generation by remember{mutableLongStateOf(0L)}
         var genesis by rememberSaveable{mutableStateOf(intent.getStringExtra(ROLE)?.takeIf { it in NexusExecutableStream.roles })}
@@ -82,7 +87,6 @@ class NexusFirstFilesActivity:ComponentActivity(){
         fun selectEdition(pin:NexusPrivateReviewSource.Binding?){
             editionAddress=pin?.let{NexusPrivateReviewSource.uri(applicationContext,it).toString()}
         }
-        val firstCharacter=intent.getBooleanExtra(FIRST_CHARACTER,false)
         var editing by remember{mutableStateOf(false)}
         var approvalDetails by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(false)}
@@ -101,18 +105,17 @@ class NexusFirstFilesActivity:ComponentActivity(){
         }
         fun refresh()=scope.launch{
             val version=++generation
+            if(firstCharacter)characterRefresh++
             try {
-                val (rows,characters,warning)=withContext(Dispatchers.IO){
+                val (rows,warning)=withContext(Dispatchers.IO){
                     var unavailable=false
                     fun scan(block:()->List<JSONObject>)=try{block()}
                         catch(cancel:CancellationException){throw cancel}
                         catch(_:Exception){unavailable=true;emptyList()}
                     val first=scan{NexusFirstFiles.entries(applicationContext)}
-                    val saved=if(firstCharacter)scan{NexusKnowledgeFiles.entries(applicationContext,unavailable={unavailable=true})
-                        .filter{it.optString("profile")=="K01"}}else emptyList()
-                    Triple(first,saved,unavailable)
+                    first to unavailable
                 }
-                if(version==generation){entries=rows;savedCharacters=characters;loaded=true
+                if(version==generation){entries=rows;loaded=true
                     if(warning&&message.isBlank())message="Some retained Character files could not be checked; the originals are untouched."}
             } catch(e:CancellationException){throw e}
             catch(_:Exception){if(version==generation)message="Private first editions unavailable"}
@@ -137,6 +140,27 @@ class NexusFirstFilesActivity:ComponentActivity(){
             lifecycle.addObserver(observer)
             onDispose{lifecycle.removeObserver(observer)}
         }else LaunchedEffect(Unit){refresh()}
+        LaunchedEffect(firstCharacter,characterFilter,cursor,characterRefresh){
+            if(!firstCharacter)return@LaunchedEffect
+            try{
+                // Use the ordinary durable result index and its bounded
+                // revision pages. Never load every Character receipt merely
+                // to open File Creator, and never search only the visible page.
+                val (page,rows)=runInterruptible(Dispatchers.IO){
+                    val found=NexusResultIndex.page(applicationContext,characterFilter,cursor,8)
+                    var partial=found.incomplete
+                    val actual=found.items.mapNotNull{item->
+                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                        try{NexusKnowledgeFiles.reviewRow(applicationContext,item.ref)}
+                        catch(stop:java.io.InterruptedIOException){throw stop}
+                        catch(_:Exception){partial=true;null}
+                    }
+                    found.copy(incomplete=partial) to actual
+                }
+                characterPage=page;savedCharacters=rows
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){characterError=true}
+        }
         fun work(action:suspend(CancellationSignal)->Unit){
             if(busy)return
             busy=true;message=""
@@ -315,17 +339,23 @@ class NexusFirstFilesActivity:ComponentActivity(){
                     item{
                         if (editionAddress != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         if(firstCharacter){
-                            if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
-                            else if(savedCharacters.none{NexusCharacterReceipt.status(it)==NexusCharacterReceipt.Status.ADMITTED})Text("No independently completed Character is recorded. Saved Character files can still be inspected. To create one, start with a name and series.")
-                            else Text("Open a saved Character or start research for another.")
+                            Text("Open an exact saved Character revision or start research for another.")
                             Button(enabled=!busy,onClick={
                                 startActivity(NexusNativeResearchActivity.characterReferences(this@NexusFirstFilesActivity))
                             }){Text("Find Character references")}
                             Text("Start with a name and series. Review the evidence before creating a Character file.")
-                            if(savedCharacters.isNotEmpty()){
-                                OutlinedTextField(value=characterSearch,onValueChange={characterSearch=it},
-                                    modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Find by name, alias, series or ID")})
-                                Text("${matchingCharacters.size} of ${savedCharacters.size} saved Characters",style=MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(value=characterSearch,onValueChange={characterSearch=it},
+                                modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Find by name, alias, series or ID")})
+                            when{
+                                characterError->Text("Saved Character references could not be opened.",color=MaterialTheme.colorScheme.error)
+                                characterPage==null->LinearProgressIndicator(Modifier.fillMaxWidth())
+                                characterPage?.incomplete==true->Text("Some retained references could not be verified.",color=MaterialTheme.colorScheme.error)
+                                savedCharacters.isEmpty()->Text(if(characterSearch.isBlank())"No saved Character revisions." else "No matching Character revisions.")
+                            }
+                            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                                characterPage?.previous?.let{previous->TextButton(enabled=!busy,onClick={characterCursor=previous}){Text("Newer")}}
+                                characterPage?.next?.let{next->TextButton(enabled=!busy,onClick={characterCursor=next}){Text("Older")}}
+                                TextButton(enabled=!busy,onClick={characterCursor=null;characterRefresh++}){Text("Refresh") }
                             }
                             TextButton(enabled=!busy,onClick={
                                 startActivity(Intent(this@NexusFirstFilesActivity,NexusNativeAcquisitionActivity::class.java)
@@ -348,7 +378,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                             }){Text("Import or open an Executable pack")}
                         }
                     }
-                    if(firstCharacter)items(matchingCharacters,key={"knowledge:"+NexusKnowledgeFiles.binding(it).namespace+":"+NexusKnowledgeFiles.binding(it).sha}){row->
+                    if(firstCharacter)items(savedCharacters,key={"knowledge:"+NexusKnowledgeFiles.binding(it).namespace+":"+NexusKnowledgeFiles.binding(it).sha}){row->
                         val pin=NexusKnowledgeFiles.binding(row)
                         Card(Modifier.fillMaxWidth().clickable(enabled=!busy){
                             work{signal->
@@ -363,6 +393,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 NexusCharacterReceipt.identity(row)?.let{Text("Identity $it",style=MaterialTheme.typography.bodySmall)}
                                 NexusCharacterReceipt.aliasPreview(row)?.let{Text(it,maxLines=2,style=MaterialTheme.typography.bodySmall)}
                                 Text(NexusCharacterReceipt.status(row).description)
+                                Text(when{row.optBoolean("selectionUnavailable")->"Current selection unavailable";row.optBoolean("selected")->"Selected revision";else->"Historical revision"},style=MaterialTheme.typography.bodySmall)
                                 NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
                                 Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,pin.bytes)+" · revision "+pin.revision.take(16))
                             }
