@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal object NexusMethodologyCooperators {
     data class Choice(val uri:Uri,val title:String)
     fun choices(c:Context,receiver:NexusPrivateReviewSource.Binding,signal:CancellationSignal):List<Choice>{
-        require(receiver.kind=="knowledge"&&receiver.profile in setOf("K02","K03","K04","K05"))
+        require(receiver.kind=="knowledge"&&receiver.profile in setOf("K02","K03","K04","K05","K06"))
         val results=mutableListOf<Choice>()
         for(i in 1..9){
             signal.throwIfCanceled()

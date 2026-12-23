@@ -2323,8 +2323,17 @@ def compile_dpo(methodology, namespace, *, profile_id=None):
 
 def compile_motion(motion, profile_id=None):
     """Compile file-owned periodic field evaluation, including exact derivative."""
+    from .knowledge_motion_temporal import CYCLIC, validate_temporal_driver,temporal_functions
+    owned=keyed(motion["drivers"])
+    if any(driver.get("basis") not in CYCLIC for driver in owned.values()):
+        owned={identity:validate_temporal_driver(driver) for identity,driver in owned.items()}
+        functions=temporal_functions()
+        source=G(owned_profile_domain(profile_id,"motion"),"/drivers") if profile_id is not None else C(owned)
+        values=Map(Entries(source),L([("driver",At(V("entry"),C(1)))],
+            Merge(V("driver"),R(id=At(V("entry"),C(0))),Call("temporal.sample",V("driver"),I("/time")))),"entry")
+        return Program(R(time=I("/time"),drivers=values,scope=C("task-state"),receiverModified=C(False)),functions)
     rows = []
-    for identity, driver in keyed(motion["drivers"]).items():
+    for identity, driver in owned.items():
         numerator, denominator = driver["period"]
         if type(numerator) is not int or type(denominator) is not int or min(numerator, denominator) <= 0:
             fail("invalid_period", "Motion period must be an exact positive rational")
@@ -3690,6 +3699,12 @@ def validate_native_candidate(request, value, context):
             if assertion["status"] == "authored" and request["mode"] != "original":
                 fail("unsupported_canonical_fact", "Native reconstruction proposes invented canonical truth")
         profile = request["derivative"]
+        if profile=="K06":
+            knowledge.setdefault("loops",[])
+            knowledge.setdefault("interactions",{})
+            knowledge.setdefault("variation",{})
+            knowledge.setdefault("retargeting",{})
+            knowledge.setdefault("closure",{})
         required = {
             "K01": ("identity", "features", "graph", "voice", "correspondences", "detailRoles"),
             "K02": ("purpose", "rules", "controls", "taxonomy", "selectionPolicy", "differentiation", "invariants", "integration"),
@@ -3744,8 +3759,8 @@ def validate_native_candidate(request, value, context):
             if not knowledge.get("scoreObservations"):
                 compile_artist(knowledge)
         elif profile == "K06":
-            if len(knowledge["loops"]) < 2:
-                fail("incomplete_motion", "Motion requires multiple actual cyclic examples")
+            if not (knowledge["loops"] or knowledge.get("sequences")):
+                fail("incomplete_motion", "Motion needs an actual representative sequence or cycle")
             if not any(driver.get("observations") for driver in keyed(knowledge["drivers"]).values()):
                 compile_motion(knowledge)
         else:
@@ -5365,6 +5380,10 @@ class KnowledgeProvider:
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
         from .knowledge_motion_force_envelope import (PORT as FORCE_ENVELOPE, SOFT_PORT as SOFT_ENVELOPE,
             owned_force_envelope, owned_soft_target_envelope)
+        from .knowledge_motion_temporal import (CYCLIC,FINITE,RESPONSIVE,validate_temporal_driver,
+            temporal_sample_program,temporal_sample_contract,response_program,response_contract,remap_program,remap_contract,
+            timeline_study_program,timeline_study_contract,retained_motion_task,
+            composite_timeline_program,composite_timeline_contract,file_physical_operations)
         drivers = keyed(motion["drivers"])
         if not drivers:
             fail("unacquired_motion", "Motion has no actual native time field")
@@ -5426,6 +5445,8 @@ class KnowledgeProvider:
                         else:
                             parent[component] = value["value"]
                 driver["physicalAcquisitionRecord"] = fitted
+            driver=validate_temporal_driver(driver)
+            drivers[identity]=driver
             if driver.get("representation") not in ("native-2d", "native-3d", "appearance"):
                 fail("incomplete_motion", "Motion driver must retain its actual native representation domain", driver=identity)
             variation = driver.get("intensityVariation")
@@ -5441,7 +5462,12 @@ class KnowledgeProvider:
                 driver[FORCE_ENVELOPE] = owned_force_envelope(driver, evidence)
             if driver.get(SOFT_ENVELOPE) is not None:
                 driver[SOFT_ENVELOPE] = owned_soft_target_envelope(driver, evidence)
-            actions={"Evaluate field":"motion.evaluate","Inspect trajectory":"motion.trace"}
+            actions={"Evaluate field":"motion.evaluate"}
+            if driver["timeDomain"]=="cyclic":
+                actions["Inspect trajectory"]="motion.trace"
+            elif driver["timeDomain"]=="finite":
+                actions["Inspect native interval"]={"operation":"motion.sample-timeline",
+                    "inputs":{"times":sorted(set([v for segment in driver["segments"] for v in (segment["start"],segment["end"])]))}}
             variation={}
             if "variationBounds" in driver:
                 from .knowledge_motion_variation import OPERATION,validate_variation
@@ -5451,14 +5477,16 @@ class KnowledgeProvider:
                 actions["Inspect permitted amplitude variation"]=OPERATION
                 variation={"amplitudeControl":{"operation":OPERATION,"driver":identity,"minimum":bounds["minimumAmplitudeScale"],
                     "maximum":bounds["maximumAmplitudeScale"],"default":1.0,"requiresExactObservationClock":True}}
-            assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
+            assembly.object("motion/dynamics/" + identity, ("motion:periodic-field" if driver["timeDomain"]=="cyclic" else "motion:"+driver["timeDomain"]+"-field"), {**driver, "id": identity,
                 "actions":actions,**variation}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity),
                 preserve=["id","actions","demonstrations","amplitudeControl"])
         motion["drivers"] = drivers
-        retargeting = motion["retargeting"]
-        prototypes = keyed(retargeting["prototypes"])
-        if set(prototypes) != set(drivers):
-            fail("incomplete_motion_correspondence", "Every native Motion driver requires its actual source anchor/prototype representation")
+        retargeting = motion.get("retargeting",{})
+        prototypes = keyed(retargeting.get("prototypes",{}))
+        if set(prototypes)-set(drivers):
+            fail("incomplete_motion_correspondence", "A source prototype must belong to an actual Motion driver")
+        all_cyclic=all(driver["timeDomain"]=="cyclic" for driver in drivers.values())
+        full_retarget=bool(retargeting) and set(prototypes)==set(drivers) and all_cyclic
         prototype_objects = {}
         for identity, descriptor_name in prototypes.items():
             if not isinstance(descriptor_name, str) or not descriptor_name:
@@ -5473,10 +5501,11 @@ class KnowledgeProvider:
                 fail("unacquired_motion_correspondence", "A driver must own its actual required-role and retargeting scope", driver=identity)
         retargeting["prototypes"] = prototype_objects
         assembly.object("motion/identity", "motion:identity", motion["identity"], role="motion.identity", binding="/identity")
-        if len(motion["loops"]) < 2:
-            fail("incomplete_motion_examples", "Motion requires multiple actual representative cyclic clips")
+        examples=list(dict.fromkeys([*motion.get("loops",()),*motion.get("sequences",())]))
+        if not examples:
+            fail("incomplete_motion_examples", "Motion needs one actual representative cycle or sequence")
         loop_objects = {}
-        for name in motion["loops"]:
+        for name in examples:
             loop_objects[name] = assembly.asset("motion/loop/" + name, self._represent(name, descriptors, item, motion, context, budget, retained=assembly.retained), role="motion.loops")
         motion["loopObjects"] = loop_objects
         for identity, driver in drivers.items():
@@ -5484,48 +5513,96 @@ class KnowledgeProvider:
             if any(example not in loop_objects for example in examples):
                 fail("unavailable_motion_example", "Native phase inspection references no actual owned cyclic work", driver=identity)
             assembly.records["objects"][assembly.identity("motion/dynamics/" + identity)]["payload"]["demonstrations"] = [loop_objects[name] for name in examples]
-        motion["interactions"] = keyed(motion["interactions"])
+        motion["interactions"] = keyed(motion.get("interactions",{}))
         for identity, interaction in motion["interactions"].items():
             if not interaction.get("ports") or not interaction.get("type"):
                 fail("incomplete_motion_interaction", "Motion interaction must name actual native region/field participants")
             assembly.object("motion/interaction/" + identity, "motion:interaction", interaction, role="motion.interactions", binding="/interactions/" + pointer_segment(identity))
             relation_id = assembly.record("relations", "motion/relation/" + identity, interaction["type"], interaction)
             assembly.native_bindings.append({"table": "relations", "id": relation_id, "source": "/interactions/" + pointer_segment(identity), "target": "/payload", "preserve": []})
-        self._studies(assembly, motion, descriptors, item, context, budget, "motion", "variation")
+        if motion.get("variation"):
+            self._studies(assembly, motion, descriptors, item, context, budget, "motion", "variation")
         profile_id = assembly.identity("asterion.profile")
         mechanical_operation = None
         mechanical_policy = motion.get("compositionPolicy", {}).get("mechanics")
-        if mechanical_policy is not None:
+        file_physical_operations(assembly,motion,profile_id)
+        if mechanical_policy is not None and all_cyclic:
             from .knowledge_motion import mechanics_program, MECHANICAL_CYCLE_OUTPUTS
             mechanical_operation = assembly.program("motion.mechanical-cycle", mechanics_program(mechanical_policy),
                 ordinary_contract("motion", "mechanical-cycle", ["initial", "stateScale", "fixed", "steps"], MECHANICAL_CYCLE_OUTPUTS))
         assembly.program("motion.evaluate", compile_motion(motion, profile_id), ordinary_contract("motion", "evaluate", ["time"], ["time", "drivers", "scope", "receiverModified"]),
             dependencies=[profile_id])
-        assembly.program("motion.compose", compile_motion_compose(motion, profile_id, mechanical_operation), ordinary_contract("motion", "compose",
-            ["sources", "systems", "framesPerSecond", "maximumDuration"],
-            ["period", "frameCount", "framesPerSecond", "periodSchedule", "physical", "kinematic", "seams", "conflicts", "state", "duplicateEndpointFrame", "requiredVerification"]),
-            dependencies=[profile_id, *([mechanical_operation] if mechanical_operation is not None else [])])
-        assembly.program("motion.trace", compile_motion_trace(profile_id), ordinary_contract("motion", "trace", ["driver", "samples", "start", "end"],
-            ["driver", "period", "points", "frame", "units", "scope", "includesInspectionEndpoint"]), dependencies=[profile_id])
+        assembly.program("motion.sample-timeline",temporal_sample_program(profile_id),temporal_sample_contract(),dependencies=[profile_id])
+        assembly.program("motion.remap-fields",remap_program(profile_id),remap_contract(),dependencies=[profile_id])
+        if any(driver["timeDomain"]=="responsive" for driver in drivers.values()):
+            assembly.program("motion.respond",response_program(motion,profile_id),response_contract(),dependencies=[profile_id])
+            assembly.program("motion.composite-timeline",
+                composite_timeline_program(assembly.namespace,assembly.operation("motion.respond"),assembly.operation("motion.sample-timeline"),drivers),
+                composite_timeline_contract(),dependencies=[profile_id,assembly.operation("motion.respond"),assembly.operation("motion.sample-timeline")])
+        if all_cyclic:
+            assembly.program("motion.compose", compile_motion_compose(motion, profile_id, mechanical_operation), ordinary_contract("motion", "compose",
+                ["sources", "systems", "framesPerSecond", "maximumDuration"],
+                ["period", "frameCount", "framesPerSecond", "periodSchedule", "physical", "kinematic", "seams", "conflicts", "state", "duplicateEndpointFrame", "requiredVerification"]),
+                dependencies=[profile_id, *([mechanical_operation] if mechanical_operation is not None else [])])
+        if any(driver["timeDomain"]=="cyclic" for driver in drivers.values()):
+            assembly.program("motion.trace", compile_motion_trace(profile_id), ordinary_contract("motion", "trace", ["driver", "samples", "start", "end"],
+                ["driver", "period", "points", "frame", "units", "scope", "includesInspectionEndpoint"]), dependencies=[profile_id])
         if any("variationBounds" in driver for driver in drivers.values()):
             from .knowledge_motion_variation import OPERATION,contract as variation_contract,program as variation_program
             assembly.program(OPERATION,variation_program(profile_id),variation_contract(),dependencies=[profile_id])
-        from .knowledge_motion_retarget import compile_motion_retarget
-        assembly.program("motion.retarget", compile_motion_retarget(motion, profile_id), ordinary_contract("motion", "retarget",
-            ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence",
-                "receiverModified", "sourceAuthorityUnchanged", "empiricalMorphologyAcceptance"], nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"]),
-            dependencies=[profile_id, *prototype_objects.values()])
-        from .knowledge_motion import compile_motion_mechanical_fields, mechanical_fields_contract
-        assembly.program("motion.mechanical-fields", compile_motion_mechanical_fields(motion, profile_id, assembly.operation("motion.retarget")),
-            mechanical_fields_contract(), dependencies=[profile_id, assembly.operation("motion.retarget")])
-        from .knowledge_motion_samples import compile_motion_samples, sample_contract
-        assembly.program("motion.sample-fields", compile_motion_samples(assembly.operation("motion.mechanical-fields")),
-            sample_contract(),
-            dependencies=[profile_id, assembly.operation("motion.mechanical-fields")])
-        from .knowledge_motion_closure import compile_motion_cycle_verification
-        assembly.program("motion.verify-cycle", compile_motion_cycle_verification(motion, profile_id, assembly.operation("motion.retarget")),
-            ordinary_contract("motion", "verify-cycle", ["observation"], ["state", "complete", "localCoherent", "obligations", "phaseClocks", "source", "receiver",
-                "observationDigest", "clock", "inputAuthority", "canonicalAdmission", "empiricalAcceptance"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
+        if full_retarget:
+            from .knowledge_motion_retarget import compile_motion_retarget
+            assembly.program("motion.retarget", compile_motion_retarget(motion, profile_id), ordinary_contract("motion", "retarget",
+                ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence",
+                    "receiverModified", "sourceAuthorityUnchanged", "empiricalMorphologyAcceptance"], nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"]),
+                dependencies=[profile_id, *prototype_objects.values()])
+            from .knowledge_motion import compile_motion_mechanical_fields, mechanical_fields_contract
+            assembly.program("motion.mechanical-fields", compile_motion_mechanical_fields(motion, profile_id, assembly.operation("motion.retarget")),
+                mechanical_fields_contract(), dependencies=[profile_id, assembly.operation("motion.retarget")])
+            from .knowledge_motion_samples import compile_motion_samples, sample_contract
+            assembly.program("motion.sample-fields", compile_motion_samples(assembly.operation("motion.mechanical-fields")),
+                sample_contract(),
+                dependencies=[profile_id, assembly.operation("motion.mechanical-fields")])
+            from .knowledge_motion_closure import compile_motion_cycle_verification
+            assembly.program("motion.verify-cycle", compile_motion_cycle_verification(motion, profile_id, assembly.operation("motion.retarget")),
+                ordinary_contract("motion", "verify-cycle", ["observation"], ["state", "complete", "localCoherent", "obligations", "phaseClocks", "source", "receiver",
+                    "observationDigest", "clock", "inputAuthority", "canonicalAdmission", "empiricalAcceptance"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
+
+        def retain_study(name,source,request_contract,respond=False):
+            assembly.program(name,timeline_study_program(assembly.namespace,assembly.operation(source),responsive=respond,drivers=drivers),
+                request_contract,dependencies=[assembly.operation(source)],creative=True)
+            task=name+"-task";task_id=assembly.identity("mechanism/"+task)
+            assembly.program(task,retained_motion_task(assembly.namespace,assembly.operation(name),task_id),
+                ordinary_contract("motion",task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"]),
+                dependencies=[assembly.operation(name)])
+            assembly.records["mechanisms"][task_id]["payload"].update(continuationProtocol="asterion.continuation/1",requestContract=request_contract)
+        retain_study("motion.timeline-study","motion.sample-timeline",timeline_study_contract())
+        if assembly.has_operation("motion.respond"):
+            retain_study("motion.response-study","motion.respond",timeline_study_contract(True),True)
+        for name,driver in drivers.items():
+            if driver["timeDomain"]=="finite":
+                interval=driver["interval"]
+                times=sorted(set([value for segment in driver["segments"] for value in (segment["start"],segment["end"])]))
+                assembly.object("motion/inspect/"+name,"motion:temporal-workspace",{
+                    "title":"Finite trajectory · "+name,"hideInstruction":True,"actions":{"Inspect actual finite motion":{
+                    "operation":"motion.timeline-study","taskOperation":"motion.timeline-study-task","continuationProtocol":"asterion.continuation/1",
+                    "mode":"creative","inputs":{"times":times}}}},role="motion.temporal.studies")
+            elif driver["timeDomain"]=="cyclic":
+                duration=driver["period"][0]/driver["period"][1]
+                assembly.object("motion/inspect/"+name,"motion:temporal-workspace",{
+                    "title":"Cycle · "+name,"hideInstruction":True,"actions":{"Inspect complete cycle":{
+                    "operation":"motion.timeline-study","taskOperation":"motion.timeline-study-task","continuationProtocol":"asterion.continuation/1",
+                    "mode":"creative","inputs":{"times":[0.,duration/4,duration/2,3*duration/4,duration]}}}},role="motion.temporal.studies")
+        for identity,study in keyed(motion.get("responseStudies",{})).items():
+            if not study.get("segments") or not study.get("evidence"):continue
+            if not assembly.has_operation("motion.respond"):continue
+            assembly.object("motion/response/"+identity,"motion:response-workspace",{
+                "title":study.get("title","Responsive motion"),"hideInstruction":True,"evidence":study["evidence"],
+                "actions":{"Advance actual coupled response":{"operation":"motion.response-study","taskOperation":"motion.response-study-task",
+                    "continuationProtocol":"asterion.continuation/1","mode":"creative","inputs":{
+                    "start":study.get("start",0.),"initialState":study.get("initialState"),"segments":study["segments"]}}}},
+                role="motion.temporal.studies")
 
     def _taxonomy(self, assembly, taxonomy, descriptors, item, evidence, context, budget):
         profile_id = assembly.identity("asterion.profile")

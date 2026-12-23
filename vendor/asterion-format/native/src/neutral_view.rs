@@ -775,6 +775,81 @@ fn clinical_pair(s:&NativeSession,snapshot:&Value,panel:&Value,f:&mut Frame,r:[f
 fn draw_content(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     draw_content_at(s,snapshot,card,f,r,expanded,0,grant,held,c)
 }
+/// A Motion card shows its actual owned trajectory on the source clock.
+/// Sampling density is a viewport choice, not a limit on the field. Missing
+/// intervals remain gaps; a responsive driver is not rendered as a fake loop.
+fn motion_graph(s:&NativeSession,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<bool>{
+    let native=&card["native"];
+    let study=card["handle"]["type"]=="motion:trajectory-study"&&native["samples"].is_array();
+    let basis=native["basis"].as_str().unwrap_or("");
+    let supported=matches!(basis,"harmonic"|"periodic-cubic"|"finite-linear"|"finite-hermite"|"observed-finite-hermite"|"observed-periodic-hermite");
+    if !study&&!supported{return Ok(false);}
+    if r[2]<80.||r[3]<100.{return Ok(false);}
+    let ui=Ui{session:s,grant,held,cancel:c};
+    let (start,end)=if study{
+        let rows=native["samples"].as_array().ok_or("E_TYPE: actual Motion study samples")?;
+        let start=rows.first().and_then(|row|row["time"].as_f64()).ok_or("E_TYPE: actual study start")?;
+        let end=rows.last().and_then(|row|row["time"].as_f64()).ok_or("E_TYPE: actual study end")?;
+        (start,end)
+    }else if matches!(basis,"finite-linear"|"finite-hermite"){
+        let rows=native["segments"].as_array().ok_or("E_TYPE: actual finite intervals")?;
+        (rows.first().and_then(|p|p["start"].as_f64()).ok_or("E_TYPE: finite start")?,
+         rows.last().and_then(|p|p["end"].as_f64()).ok_or("E_TYPE: finite end")?)
+    }else if basis=="observed-finite-hermite"{
+        let n=native["controls"].as_array().ok_or("E_TYPE: observed controls")?.len();
+        let fps=native["samplesPerSecond"].as_f64().filter(|v|*v>0.).ok_or("E_TYPE: observed clock")?;
+        (0.,n.saturating_sub(1)as f64/fps)
+    }else{
+        (0.,native["period"][0].as_f64().ok_or("E_TYPE: Motion period")?/
+             native["period"][1].as_f64().filter(|v|*v>0.).ok_or("E_TYPE: Motion period denominator")?)
+    };
+    if !start.is_finite()||!end.is_finite()||end<=start{return Ok(false);}
+    let count=(r[2] as usize).clamp(16,256);
+    let palette=[[195,176,246],[102,199,210],[245,174,112],[143,215,164],[244,118,169],[214,210,119]];
+    // Each plotted channel is separately metered and independently scaled
+    // using the observed extrema; no fabricated value bridges a gap.
+    let first=if study{native["samples"].as_array().into_iter().flatten().find_map(|row|row["value"].as_array().map(Vec::len))}
+        else{let t=start+(end-start)*0.000001;crate::knowledge_native::driver_at(native,t).ok().map(|v|v.0.len())}.unwrap_or(0);
+    if first==0{return Ok(false);}
+    let per_channel=(count as u64).checked_mul(32).ok_or("E_LIMIT: trajectory viewport")?;
+    let _scratch=grant.hold(per_channel.saturating_add(4096))?;
+    let chart=[r[0]+34.,r[1]+43.,(r[2]-44.).max(1.),(r[3]-76.).max(1.)];
+    ui.text(f,r[0],r[1]+15.,14.,if study{"Retained native trajectory"}else if matches!(basis,"finite-linear"|"finite-hermite"|"observed-finite-hermite"){"Finite trajectory (no wrap)"}else{"Complete native cycle"},INK,r[2],Face::Sans)?;
+    let units=native["units"].as_str().or_else(||native["frame"].as_str()).unwrap_or("native channels");
+    ui.text(f,r[0],r[1]+35.,11.,units,MUTED,r[2],Face::Sans)?;
+    for line in 0..=4{let y=chart[1]+chart[3]*line as f32/4.;f.path(&[[chart[0],y],[chart[0]+chart[2],y]],[52,49,65],false);}
+    for dimension in 0..first{
+        check(c)?;let mut points=Vec::<(f64,Option<f64>)>::new();
+        if study{
+            let rows=native["samples"].as_array().ok_or("E_TYPE: retained trajectory")?;
+            // Retain original time/value samples; downsample only the viewport.
+            let stride=rows.len().div_ceil(count).max(1);
+            for (index,row) in rows.iter().enumerate(){if index%stride!=0&&index+1!=rows.len(){continue;}
+                grant.charge(1)?;let Some(time)=row["time"].as_f64()else{continue;};
+                points.push((time,row["value"][dimension].as_f64().filter(|n|n.is_finite())));
+            }
+        }else{
+            for i in 0..count{check(c)?;let t=start+(end-start)*i as f64/(count-1)as f64;
+                grant.charge(1+native["harmonics"].as_array().map_or(0,Vec::len) as u64+native["segments"].as_array().map_or(0,Vec::len) as u64)?;
+                points.push((t,crate::knowledge_native::driver_at(native,t).ok().and_then(|x|x.0.get(dimension).copied())));
+            }
+        }
+        let (mut lo,mut hi)=(f64::INFINITY,f64::NEG_INFINITY);
+        for (_,v) in &points{if let Some(v)=v{lo=lo.min(*v);hi=hi.max(*v);}}
+        if !lo.is_finite()||!hi.is_finite(){continue;}
+        let span=(hi-lo).abs().max(f64::EPSILON);let mut path=Vec::new();
+        for (t,v) in points{
+            if let Some(value)=v{
+                path.push([chart[0]+chart[2]*((t-start)/(end-start))as f32,
+                    chart[1]+chart[3]*(1.-((value-lo)/span)as f32)]);
+            }else if !path.is_empty(){f.path(&path,palette[dimension%palette.len()],false);path.clear();}
+        }
+        if !path.is_empty(){f.path(&path,palette[dimension%palette.len()],false);}
+    }
+    ui.text(f,chart[0],r[1]+r[3]-10.,12.,&format!("{start:.3} s"),MUTED,chart[2]*0.5,Face::Sans)?;
+    ui.text(f,chart[0]+chart[2]*0.57,r[1]+r[3]-10.,12.,&format!("{end:.3} s"),MUTED,chart[2]*0.43,Face::Sans)?;
+    Ok(true)
+}
 fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,depth:usize,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     if depth>32{return Err("E_LIMIT: representation reference depth".into());}
     let ui=Ui{session:s,grant,held,cancel:c};
@@ -828,7 +903,8 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         return Ok(());
     }
     if music::available(v){return music::draw(s,snapshot,card,f,r,grant,held,c);}
-    if card["handle"]["type"]=="theme:relation"&&v["ports"].is_object(){
+    if (medium=="motion"||card["handle"]["type"]=="motion:trajectory-study")&&motion_graph(s,card,f,r,grant,held,c)?{return Ok(());}
+    if matches!(card["handle"]["type"].as_str(),Some("theme:relation"|"motion:interaction"))&&v["ports"].is_object(){
         // A typed relation owns participants, not an invented spatial graph.
         // Display each actual role and navigate to its exact local object.
         let mut y=r[1];

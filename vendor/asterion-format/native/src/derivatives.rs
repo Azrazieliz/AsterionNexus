@@ -110,16 +110,17 @@ const ARTIST: &[Section] = &[
 const MOTION: &[Section] = &[
     Section { id: "overview", title: "Overview", slots: &[
         slot("motion.identity", "Motion", "knowledge", true, false),
-        slot("motion.loops", "Representative loops", "animation", true, true),
+        slot("motion.loops", "Representative motion", "animation", true, true),
     ] },
     Section { id: "dynamics", title: "Dynamics", slots: &[
         slot("motion.dynamics", "Movement and phases", "motion", true, true),
     ] },
     Section { id: "interactions", title: "Interactions", slots: &[
-        slot("motion.interactions", "Regions, contact and material", "relations", true, true),
+        slot("motion.interactions", "Regions, contact and material", "relations", false, true),
     ] },
     Section { id: "variation", title: "Variation", slots: &[
-        slot("motion.variation", "Adaptation and boundaries", "animation-study", true, true),
+        slot("motion.variation", "Adaptation and boundaries", "animation-study", false, true),
+        slot("motion.temporal.studies", "Native temporal studies", "knowledge", false, true),
     ] },
 ];
 const EXECUTABLE: &[Section] = &[

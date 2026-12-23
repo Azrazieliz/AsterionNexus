@@ -1158,7 +1158,36 @@ fn rational(v:&Value)->Result<Rational>{
 }
 #[path="knowledge_motion_preview.rs"]mod motion_inspection;
 pub(crate) use motion_inspection::motion_preview;
-fn driver_at(driver:&Value,time:f64)->Result<(Vec<f64>,Vec<f64>)>{
+pub(crate) fn driver_at(driver:&Value,time:f64)->Result<(Vec<f64>,Vec<f64>)>{
+    if matches!(driver["basis"].as_str(),Some("finite-linear"|"finite-hermite")){
+        let pieces=array(&driver["segments"])?;
+        if !time.is_finite()||pieces.is_empty(){return Err("E_RANGE: finite Motion clock".into());}
+        let mut selected=None;let mut endpoint=None;
+        for piece in pieces{
+            let a=number(&piece["start"])?;let z=number(&piece["end"])?;
+            if a>=z{return Err("E_RANGE: finite Motion interval".into());}
+            if time>=a&&time<z{selected=Some((piece,a,z));break;}
+            if time==z{endpoint=Some((piece,a,z));}
+        }
+        let(piece,a,z)=selected.or(endpoint).ok_or("E_RANGE: outside actual finite observation")?;
+        let span=z-a;let u=(time-a)/span;let first=array(&piece["first"])?;let last=array(&piece["last"])?;
+        if first.is_empty()||first.len()!=last.len(){return Err("E_SHAPE: finite Motion channel mismatch".into());}
+        let hermite=driver["basis"]=="finite-hermite";
+        let tangents=if hermite{let va=array(&piece["firstVelocity"])?;let vb=array(&piece["lastVelocity"])?;
+            if va.len()!=first.len()||vb.len()!=first.len(){return Err("E_SHAPE: finite Motion velocity mismatch".into());}Some((va,vb))}else{None};
+        let(mut values,mut velocities)=(Vec::with_capacity(first.len()),Vec::with_capacity(first.len()));
+        for i in 0..first.len(){
+            let p=number(&first[i])?;let q=number(&last[i])?;
+            let(value,velocity)=if let Some((va,vb))=tangents{
+                let v0=number(&va[i])?;let v1=number(&vb[i])?;let u2=u*u;let u3=u2*u;
+                ((2.*u3-3.*u2+1.)*p+(u3-2.*u2+u)*span*v0+(-2.*u3+3.*u2)*q+(u3-u2)*span*v1,
+                 ((6.*u2-6.*u)*p+(6.*u-6.*u2)*q)/span+(3.*u2-4.*u+1.)*v0+(3.*u2-2.*u)*v1)
+            }else{(p+(q-p)*u,(q-p)/span)};
+            if !value.is_finite()||!velocity.is_finite(){return Err("E_RANGE: finite Motion numerical overflow".into());}
+            values.push(value);velocities.push(velocity);
+        }
+        return Ok((values,velocities));
+    }
     let periodic=driver["basis"]=="observed-periodic-hermite";
     if periodic||driver["basis"]=="observed-finite-hermite"{
         let points=array(&driver["controls"])?;let slopes=array(&driver["slopes"])?;
@@ -1223,7 +1252,20 @@ pub fn motion_evaluate(snapshot:&Value,q:&Value)->Result<Value>{
     let motion=knowledge(snapshot,"motion");let time=number(&q["time"])?;
     let drivers=keyed(&motion["drivers"])?;let mut values=Vec::new();let mut transformed=q["native"].clone();
     for (id,driver) in drivers{
-        let (value,derivative)=driver_at(&driver,time)?;
+        if driver["basis"]=="responsive-state"{
+            values.push(json!({"id":id,"target":driver["target"],"frame":driver["frame"],"units":driver["units"],
+                "state":"requires-context-and-state","value":Value::Null,"derivative":Value::Null,"source":pin(snapshot)}));
+            continue;
+        }
+        let finite=matches!(driver["basis"].as_str(),Some("finite-linear"|"finite-hermite"));
+        let(value,derivative)=match driver_at(&driver,time){
+            Ok(value)=>value,
+            Err(error) if finite&&error.to_string()=="E_RANGE: outside actual finite observation"=>{
+                values.push(json!({"id":id,"target":driver["target"],"frame":driver["frame"],"units":driver["units"],
+                    "state":"out-of-observation-support","value":Value::Null,"derivative":Value::Null,"source":pin(snapshot)}));continue;
+            },
+            Err(error)=>return Err(error),
+        };
         let target=text(&driver,"target")?;let effect=text(&driver,"effect")?;
         if effect=="displacement"&&transformed.is_object(){
             if let Some(regions)=transformed["regions"].as_array_mut(){for region in regions{

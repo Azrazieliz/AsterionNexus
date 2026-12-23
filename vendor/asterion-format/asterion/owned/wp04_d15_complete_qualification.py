@@ -103,7 +103,9 @@ def _sections(description, motion, loop_object, driver, pin, budget):
     lookup = {}
     for section in description["sections"]:
         rows = section.get("cards", ())
-        if section.get("loaded") is not True or {card["role"] for card in rows} != SECTIONS[section["id"]]:
+        actual_roles={card["role"] for card in rows}
+        optional={"motion.temporal.studies"} if section["id"]=="variation" else set()
+        if section.get("loaded") is not True or not SECTIONS[section["id"]] <= actual_roles or not actual_roles <= SECTIONS[section["id"]]|optional:
             fail("actual section is missing operative inspection cards")
         for card in rows:
             budget.charge(work=64)

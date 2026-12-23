@@ -802,8 +802,9 @@ impl NativeSession {
         let theme_workspace=options["preservedThemeWorkspace"]==true;
         let style_workspace=options["preservedStyleWorkspace"]==true;
         let artist_workspace=options["preservedArtistWorkspace"]==true;
-        let creative_workspace=methodology_laboratory||theme_workspace||style_workspace||artist_workspace;
-        if [methodology_laboratory,theme_workspace,style_workspace,artist_workspace].into_iter().filter(|enabled|*enabled).count()>1{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
+        let motion_workspace=options["preservedMotionWorkspace"]==true;
+        let creative_workspace=methodology_laboratory||theme_workspace||style_workspace||artist_workspace||motion_workspace;
+        if [methodology_laboratory,theme_workspace,style_workspace,artist_workspace,motion_workspace].into_iter().filter(|enabled|*enabled).count()>1{return Err("E_SCOPE: select one exact preserved Knowledge workspace".into());}
         if creative_workspace{
             let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: explicit Methodology Laboratory journal required")?;
             if inspect||options["compute"]!=true||options["edit"]!=false||options["construct"]==true||
@@ -859,6 +860,9 @@ impl NativeSession {
         }
         if artist_workspace&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(5)){
             return Err("E_SCOPE: the preserved Artist studio opening belongs to K05".into());
+        }
+        if motion_workspace&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(6)){
+            return Err("E_SCOPE: the preserved Motion studio opening belongs to K06".into());
         }
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}

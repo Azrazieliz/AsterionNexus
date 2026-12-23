@@ -34,7 +34,7 @@ internal object NexusStyleCooperationGrants {
 
     private fun exactRequest(raw:JSONObject,root:NexusPrivateReviewSource.Binding,receiver:NexusPrivateReviewSource.Binding,
                              source:NexusPrivateReviewSource.Binding):JSONObject{
-        require(root.profile in setOf("K04","K05")&&root.kind=="knowledge"&&source.namespace!=receiver.namespace)
+        require(root.profile in setOf("K04","K05","K06")&&root.kind=="knowledge"&&source.namespace!=receiver.namespace)
         require(root==receiver||root.profile=="K05")
         require(raw.optString("namespace")==source.namespace&&raw.optString("revision")==source.revision)
         if(root!=receiver){

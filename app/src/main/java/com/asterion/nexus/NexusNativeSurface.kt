@@ -90,7 +90,9 @@ internal class NexusNativeSurface(
     private val savedStyle get()=ownedKnowledge&&privateReview?.profile=="K04"&&completeStyle
     private var completeArtist=false
     private val savedArtist get()=ownedKnowledge&&privateReview?.profile=="K05"&&completeArtist
-    private val savedCreativeKnowledge get()=savedMethodology||savedTheme||savedStyle||savedArtist
+    private var completeMotion=false
+    private val savedMotion get()=ownedKnowledge&&privateReview?.profile=="K06"&&completeMotion
+    private val savedCreativeKnowledge get()=savedMethodology||savedTheme||savedStyle||savedArtist||savedMotion
     private var pendingMethodologyProducer:Uri?=null
     private val canChooseCooperators get()=if(savedCreativeKnowledge)active?.durableTasks!=true else !compute
     private var pendingImprovement=false
@@ -147,6 +149,10 @@ internal class NexusNativeSurface(
                     val row=NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
                     completeArtist=!row.optBoolean("visual")&&!row.optBoolean("incomplete")
                 }
+                if(ownedKnowledge&&privateReview?.profile=="K06"){
+                    val row=NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
+                    completeMotion=!row.optBoolean("visual")&&!row.optBoolean("incomplete")
+                }
                 if(!integratedExecutable&&!ownedKnowledge)
                     privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
                         ?:throw IOException("Exact public trust is required for private review"))
@@ -155,7 +161,7 @@ internal class NexusNativeSurface(
                 return
             }
         }
-        if(savedCreativeKnowledge)pendingMethodologyProducer=intent.getStringExtra(when{savedTheme->"themeProducer";savedStyle->"styleProducer";savedArtist->"artistProducer";else->"methodologyProducer"})?.let(Uri::parse)
+        if(savedCreativeKnowledge)pendingMethodologyProducer=intent.getStringExtra(when{savedTheme->"themeProducer";savedStyle->"styleProducer";savedArtist->"artistProducer";savedMotion->"motionProducer";else->"methodologyProducer"})?.let(Uri::parse)
         selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
         selectedArtworkMime=intent.getStringExtra("selectedArtworkMime")?.takeIf{it.startsWith("image/")}
         selectedArtworkName=intent.getStringExtra("selectedArtworkName")?.takeIf{it.isNotBlank()}?:"Selected artwork"
@@ -182,10 +188,10 @@ internal class NexusNativeSurface(
                     if(revision==null){open(null,retainedRevision());return@setOnClickListener}
                     if(active?.durableTasks==true){open(null,revision);return@setOnClickListener}
                     if(dependencyIssue!=null){status.text=dependencyIssue;return@setOnClickListener}
-                    AlertDialog.Builder(this@NexusNativeSurface).setTitle(when{savedTheme->"Open Theme workspace?";savedStyle->"Open Art Style studio?";savedArtist->"Open Artist studio?";else->"Open Methodology Laboratory?"})
+                    AlertDialog.Builder(this@NexusNativeSurface).setTitle(when{savedTheme->"Open Theme workspace?";savedStyle->"Open Art Style studio?";savedArtist->"Open Artist studio?";savedMotion->"Open Motion studio?";else->"Open Methodology Laboratory?"})
                         .setMessage("Use this exact saved Knowledge and the selected cooperating files. Native results and experiments are retained separately; the original file is unchanged.")
                         .setNegativeButton("Cancel",null)
-                        .setPositiveButton(when{savedTheme->"Open workspace";savedStyle||savedArtist->"Open studio";else->"Open Laboratory"}){_,_->open(null,revision,durable=true)}.show()
+                        .setPositiveButton(when{savedTheme->"Open workspace";savedStyle||savedArtist||savedMotion->"Open studio";else->"Open Laboratory"}){_,_->open(null,revision,durable=true)}.show()
                     return@setOnClickListener
                 }
                 if(compute)open(null,displayedRevision)
@@ -427,8 +433,8 @@ internal class NexusNativeSurface(
                 }
                 dependencyAction.isEnabled=canChooseCooperators
                 action.text=if(savedCreativeKnowledge){
-                    if(session==null)"Retry exact revision" else if(session.durableTasks){when{savedTheme->"Close workspace";savedStyle||savedArtist->"Close studio";else->"Close Laboratory"}}
-                    else when{savedTheme->"Open workspace";savedStyle||savedArtist->"Open studio";else->"Open Laboratory"}
+                    if(session==null)"Retry exact revision" else if(session.durableTasks){when{savedTheme->"Close workspace";savedStyle||savedArtist||savedMotion->"Close studio";else->"Close Laboratory"}}
+                    else when{savedTheme->"Open workspace";savedStyle||savedArtist||savedMotion->"Open studio";else->"Open Laboratory"}
                 }else if(compute)"Disable computation" else if(session==null)"Retry exact revision" else "Enable computation"
                 if(integratedExecutable||ownedKnowledge)
                     action.visibility=if(savedCreativeKnowledge||session==null)android.view.View.VISIBLE else android.view.View.GONE
@@ -445,6 +451,8 @@ internal class NexusNativeSurface(
                     savedStyle->"Art Style · choose cooperating files, then open studio"
                     savedArtist&&session?.durableTasks==true->"Artist studio · retained musical and vocal studies"
                     savedArtist->"Artist · choose cooperating files, then open studio"
+                    savedMotion&&session?.durableTasks==true->"Motion studio · retained native motion studies"
+                    savedMotion->"Motion · choose cooperating files, then open studio"
                     ownedKnowledge->"Operational Knowledge · empirical quality acceptance pending"
                     packedExecutable->if(compute)"Executable · trusted computation · read-only original" else "Executable · inspection only · computation disabled"
                     privateReview?.kind=="first"->"Private first edition · inspection only · benchmark not implied"
@@ -700,7 +708,14 @@ internal class NexusNativeSurface(
                 setOnClickListener{chooseOperativeMethodology(surface,receiver,"K05")}
             })
         }
-        if((savedStyle||savedArtist)&&active?.durableTasks==true){
+        if(integratedExecutable&&privateReview?.profile=="E04"){
+            val receiver=checkNotNull(privateReview)
+            panel.addView(Button(activity).apply{
+                text="Use a complete Motion";isAllCaps=false
+                setOnClickListener{chooseOperativeMethodology(surface,receiver,"K06")}
+            })
+        }
+        if((savedStyle||savedArtist||savedMotion)&&active?.durableTasks==true){
             panel.addView(Button(activity).apply{
                 text="Enroll signed cooperation grant";isAllCaps=false
                 setOnClickListener{
@@ -840,7 +855,7 @@ internal class NexusNativeSurface(
             val uri=data?.data
             val receiver=privateReview
             if(!wasPending||resultCode!=RESULT_OK||uri==null||receiver==null||busy||disposed.get()||
-                !(savedStyle||savedArtist)||active?.durableTasks!=true||!granted(uri,data?.flags?:0,Intent.FLAG_GRANT_READ_URI_PERMISSION))return
+                !(savedStyle||savedArtist||savedMotion)||active?.durableTasks!=true||!granted(uri,data?.flags?:0,Intent.FLAG_GRANT_READ_URI_PERMISSION))return
             val exact=dependencyUris.toList();val revision=displayedRevision?:return
             val session=active?:return
             busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
@@ -936,13 +951,13 @@ internal class NexusNativeSurface(
             runOnUiThread{
                 if(disposed.get()||view!==surface||cancellation.isCanceled)return@runOnUiThread
                 rows.fold(onSuccess={choices->
-                    val builder=AlertDialog.Builder(activity).setTitle(when(profile){"K03"->"Complete Theme · native workspace";"K04"->"Complete Art Style · native studio";"K05"->"Complete Artist · native studio";else->"Complete Methodology · native Laboratory"})
+                    val builder=AlertDialog.Builder(activity).setTitle(when(profile){"K03"->"Complete Theme · native workspace";"K04"->"Complete Art Style · native studio";"K05"->"Complete Artist · native studio";"K06"->"Complete Motion · native studio";else->"Complete Methodology · native Laboratory"})
                         .setNegativeButton("Cancel",null)
-                    if(choices.isEmpty())builder.setMessage(when(profile){"K03"->"No complete Theme is retained. Create a K03 first.";"K04"->"No complete Art Style is retained. Create a K04 first.";"K05"->"No complete Artist is retained. Create a K05 first.";else->"No complete Methodology is retained. Create or import a K02 first."})
+                    if(choices.isEmpty())builder.setMessage(when(profile){"K03"->"No complete Theme is retained. Create a K03 first.";"K04"->"No complete Art Style is retained. Create a K04 first.";"K05"->"No complete Artist is retained. Create a K05 first.";"K06"->"No complete Motion is retained. Create a K06 first.";else->"No complete Methodology is retained. Create or import a K02 first."})
                     else builder.setItems(choices.map(NexusVisualKnowledge::label).toTypedArray()){_,index->
                         try{
                             val exact=NexusKnowledgeFiles.opening(activity,choices[index])
-                                .putExtra(when(profile){"K03"->"themeProducer";"K04"->"styleProducer";"K05"->"artistProducer";else->"methodologyProducer"},NexusPrivateReviewSource.uri(activity,producer).toString())
+                                .putExtra(when(profile){"K03"->"themeProducer";"K04"->"styleProducer";"K05"->"artistProducer";"K06"->"motionProducer";else->"methodologyProducer"},NexusPrivateReviewSource.uri(activity,producer).toString())
                                 .putExtra("project",productionProject)
                             activity.startActivity(exact)
                         }catch(failure:Exception){status.text=failure.message?:"The exact Methodology could not be opened"}

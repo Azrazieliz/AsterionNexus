@@ -308,7 +308,7 @@ internal object NexusNativeCreator {
      * boundary as K01, without requiring any pre-existing Knowledge file. */
     fun retainPublishedKnowledge(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
                                  receipt:JSONObject,signal:CancellationSignal):JSONObject{
-        require(grant.profile in setOf("K01","K02","K03","K04","K05"))
+        require(grant.profile in setOf("K01","K02","K03","K04","K05","K06"))
         val host=hostRoot(c,g,grant)
         RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
             (handle.channel.tryLock()?:throw IOException("Creator job is active")).use{

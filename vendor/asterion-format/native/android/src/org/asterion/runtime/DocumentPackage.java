@@ -48,7 +48,7 @@ public final class DocumentPackage implements Closeable {
         NativePackage.checkEmbeddedOptions(ownerOptions,library);
         try{
             JSONObject owner=new JSONObject(ownerOptions);
-            NexusCorpusClient.require((owner.optBoolean("preservedMethodologyLaboratory")||owner.optBoolean("preservedThemeWorkspace")||owner.optBoolean("preservedStyleWorkspace")||owner.optBoolean("preservedArtistWorkspace"))&&
+            NexusCorpusClient.require((owner.optBoolean("preservedMethodologyLaboratory")||owner.optBoolean("preservedThemeWorkspace")||owner.optBoolean("preservedStyleWorkspace")||owner.optBoolean("preservedArtistWorkspace")||owner.optBoolean("preservedMotionWorkspace"))&&
                 owner.optBoolean("compute")&&!owner.optBoolean("edit")&&!owner.has("signingKeyFile")&&
                 owner.has("preservedBaselineSha256")&&exact.isFile()&&exact.equals(exact.getCanonicalFile()),
                 "E_PERMISSION: exact retained read-only Methodology Laboratory required");

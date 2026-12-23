@@ -167,6 +167,11 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                     .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_ARTIST,true))
             }){Text("Create an Artist")}
             Text("Acquire musical grammar, creative eras, audible studies and the artist's vocal package. No existing K05 needed.")
+            OutlinedButton(enabled=idle,onClick={
+                if(idle&&foreground())activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java)
+                    .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_MOTION,true))
+            }){Text("Create a Motion")}
+            Text("A complete cycle, finite action or continuously responsive native behavior. No existing K06 or Character needed.")
 
             OutlinedButton(enabled=idle,onClick={externalPicker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
                 Text("Import a finished Methodology")
