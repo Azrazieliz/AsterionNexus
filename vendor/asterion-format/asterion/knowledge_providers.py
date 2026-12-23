@@ -4108,6 +4108,29 @@ class KnowledgeProvider:
                             evidence=feature.get("evidence", ()), binding="/features/" + pointer_segment(feature_ids[name]), preserve=["canonicalLabel"])
         character["features"] = {feature_ids[name]: {**feature, "id": feature_ids[name], "canonicalLabel": feature_labels[name][len("character/feature/"):]} for name, feature in features.items()}
         representations = {}
+        retained = assembly.retained
+        # A biography/identity enrichment is not a request to reconstruct the
+        # already authored visual assets. Recover the exact prior canonical
+        # model and independent illustration when the newly acquired evidence
+        # is exclusively textual and the producer did not propose a replacement.
+        # Existing visual corrections or new visual evidence follow the normal
+        # producer route. The separate clinical representation is untouched.
+        if retained is not None and not item.objective.get("counterexamples"):
+            prior_roots = set(retained.manifest["evidenceRoots"])
+            new_sources = [record for record in evidence if record["root"] not in prior_roots]
+            textual = bool(new_sources) and all(
+                isinstance(record.get("mime"), str) and record["mime"].startswith("text/")
+                for record in new_sources)
+            if textual:
+                for label, role in (("model", "character.model"), ("canonical", "character.canonical")):
+                    if label in descriptors:
+                        continue
+                    previous = retained.identities.get("character/" + label)
+                    references = retained.body.get("content", {}).get(role)
+                    if previous is not None and references in (previous, [previous]):
+                        descriptors[label] = {"retainedObject": {
+                            "namespace": retained.handle.namespace,
+                            "revision": retained.handle.revision, "object": previous}}
         for label, role in (("model", "character.model"), ("canonical", "character.canonical"), ("clinical", "character.clinical")):
             descriptor = rebind_features(self._represent(label, descriptors, item, character, context, budget, retained=assembly.retained))
             if label != "model" and (not descriptor.get("palette") or not descriptor.get("legend")):
