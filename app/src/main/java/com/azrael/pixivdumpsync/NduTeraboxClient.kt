@@ -135,7 +135,9 @@ class NduTeraboxClient(private val ndus: String,
     private fun urlFor(path: String, params: Map<String,String> = emptyMap()): String {
         val common=linkedMapOf("app_id" to "250528","web" to "1",
             "channel" to "dubox","clienttype" to "0")
-        if (jsToken.isNotBlank()) common["jsToken"]=jsToken
+        // An expired write token is not evidence that the underlying
+        // authenticated browser session or account has expired.
+        if (jsToken.isNotBlank()&&path!="/api/check/login") common["jsToken"]=jsToken
         common.putAll(params)
         return base+path+"?"+formEncode(common)
     }
@@ -303,6 +305,41 @@ class NduTeraboxClient(private val ndus: String,
         checkDestination()
     }
 
+    private fun exactFileObservation(path:String,cancelled:()->Boolean={false}):JSONObject{
+        NduBoundUpload.active(cancelled)
+        val response=request("/api/filemetas","GET",mapOf(
+            "target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
+        NduBoundUpload.active(cancelled)
+        try{
+            if(remoteImportRateContext!=null)remoteImportOk(response,"File metadata")else ok(response,"File metadata")
+            NduRemoteProof.exactPathRow(response,path)
+            return response
+        }catch(e:SessionRejected){throw e}
+        catch(e:FgProviderRateGate.RateLimitedException){throw e}
+        catch(e:java.io.InterruptedIOException){throw e}
+        catch(metadata:java.io.IOException){
+            // Do not infer either login expiry or absence from filemetas
+            // error codes. Check the same credential, then the live parent
+            // listing. This recovers the normal new-destination path when
+            // the provider does not return an empty info array.
+            authenticatedLogin()
+            val parent=path.substringBeforeLast('/').ifEmpty{"/"}
+            val row=try{NduRemoteProof.exactChildFromDirectory(path,100){page->
+                NduBoundUpload.active(cancelled)
+                val listing=request("/api/list","GET",mapOf("dir" to parent,"num" to "100",
+                    "page" to page.toString(),"order" to "name","desc" to "0"))
+                NduBoundUpload.active(cancelled)
+                listing
+            }}catch(probe:Exception){
+                if(probe is java.io.InterruptedIOException||probe is FgProviderRateGate.RateLimitedException)throw probe
+                // The independent login already succeeded. An unresolved
+                // parent lookup is a location problem, not another sign-in.
+                throw java.io.IOException("Exact TeraBox destination could not be verified",probe).also{it.addSuppressed(metadata)}
+            }
+            return JSONObject().put("errno",0).put("info",JSONArray().apply{if(row!=null)put(row)})
+        }
+    }
+
     /** Do not mark an upload complete just because /api/create accepted the request.
      * Check that the remote object exists at the expected path with exact file size.
      * When a remote whole-file hash is available, require it to match as well.
@@ -315,11 +352,7 @@ class NduTeraboxClient(private val ndus: String,
             Thread.sleep(wait)
         }){
             NduBoundUpload.active(cancelled)
-            val response=request("/api/filemetas","GET",mapOf(
-                "target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
-            NduBoundUpload.active(cancelled)
-            ok(response,"File metadata")
-            response
+            exactFileObservation(path,cancelled)
         }?:return null
         val observed=NduRemoteProof.exactFile(item)
         val remoteMd5=item.optString("md5").trim()
@@ -408,7 +441,7 @@ class NduTeraboxClient(private val ndus: String,
         active()
         // Only a matching read-after-write final receipt can complete a
         // recovered session, including death after /api/create.
-        verifyPinned(plan,name,folder,cancelled,settle=openPrivate==null||session==null||session.uploadId!=null)
+        verifyPinned(plan,name,folder,cancelled,settle=session==null||session.uploadId!=null)
             ?.let{active();session?.clear();progress(size,size);return it}
         fun negotiate():JSONObject{
             // Preserve the established provider negotiation. A new upload ID
@@ -483,7 +516,7 @@ class NduTeraboxClient(private val ndus: String,
             // A concurrent publication may have populated the stage while
             // parts were in flight. Accept exact bytes only; do not finalize
             // across a conflict or an unconfirmed metadata response.
-            verifyPinned(plan,name,folder,cancelled,settle=openPrivate==null||recovered||session==null)
+            verifyPinned(plan,name,folder,cancelled,settle=recovered||session==null)
                 ?.let{active();session?.clear();progress(size,size);return it}
             active()
             val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "0"),mapOf(
@@ -640,9 +673,7 @@ class NduTeraboxClient(private val ndus: String,
             "/"+safeFileName(path.substringAfterLast('/'))==path){
             "Untrusted TeraBox remote receipt path"
         }
-        val response=request("/api/filemetas","GET",
-            mapOf("target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
-        remoteImportOk(response,"TeraBox original read-after-write")
+        val response=exactFileObservation(path)
         val item=NduRemoteProof.exactPathRow(response,path)?:return null
         val observed=NduRemoteProof.exactFile(item)
         return NduRemoteReceipt(path,observed.size,observed.fsId,

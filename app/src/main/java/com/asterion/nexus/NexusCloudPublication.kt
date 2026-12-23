@@ -1079,7 +1079,7 @@ object NexusCloudPublication {
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
         val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
-        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource,reviewedPhoneName=reviewedFinal)
+        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=false,reviewedPhoneName=reviewedFinal)
         if(existing?.hashVerified==true){
             val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop,observe)
             folderCheck()
@@ -1101,7 +1101,7 @@ object NexusCloudPublication {
             NduBoundUpload.operationStageName(checkNotNull(destinationFolderId),sha,safeName,sharedVideoKey)
             else destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
-        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop,settle=!phoneSource)
+        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop,settle=false)
             // Direct phone uploads never used the old truncated-name stage.
             // Do not claim a matching legacy object's move for this request.
             ?:(if(!privateSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)

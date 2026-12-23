@@ -50,6 +50,53 @@ object NduRemoteProof {
         return row
     }
 
+    /** Some valid account sessions reject filemetas for a missing object.
+     * A checked parent listing is independent evidence: reject malformed,
+     * duplicate or shifting pages, and accept absence only at an exhausted
+     * boundary. Never reinterpret a provider error as "not found". */
+    internal fun exactChildFromDirectory(path:String,pageSize:Int,query:(Int)->org.json.JSONObject):org.json.JSONObject?{
+        require(path.startsWith("/")&&path.substringAfterLast('/').isNotBlank()&&pageSize>0)
+        val parent=path.substringBeforeLast('/').ifEmpty{"/"}
+        val prefix=parent.trimEnd('/')+"/"
+        fun checked(page:Int):List<org.json.JSONObject>{
+            val response=query(page)
+            if(response.opt("errno")?.toString()!="0")throw java.io.IOException("Destination listing rejected")
+            val rows=response.optJSONArray("list")?:throw java.io.IOException("Destination listing missing")
+            if(rows.length()>pageSize)throw java.io.IOException("Unexpected destination page size")
+            val seen=hashSetOf<String>()
+            return List(rows.length()){i->
+                val row=rows.optJSONObject(i)?:throw java.io.IOException("Invalid destination listing row")
+                val child=row.optString("path")
+                val leaf=child.removePrefix(prefix)
+                if(!child.startsWith(prefix)||leaf.isBlank()||leaf=="."||leaf==".."||leaf.any{it=='/'||it=='\\'||it.isISOControl()}||
+                    !seen.add(child)||row.opt("errno")?.toString()?.let{it!="0"}==true||
+                    row.opt("isdir")?.toString() !in setOf("0","1")||
+                    (row.opt("fs_id")?.toString()?.toLongOrNull()?:0L)<=0)
+                    throw java.io.IOException("Unconfirmed destination listing row")
+                row
+            }
+        }
+        fun stamp(rows:List<org.json.JSONObject>)=rows.map{row->
+            listOf("path","fs_id","size","server_mtime","md5","isdir").map{row.opt(it)?.toString()}
+        }
+        val seen=hashSetOf<String>()
+        var previous:List<List<String?>>?=null
+        for(page in 1..100000){
+            val old=previous
+            if(old!=null&&stamp(checked(page-1))!=old)throw java.io.IOException("Destination listing changed")
+            val rows=checked(page)
+            if(old!=null&&stamp(checked(page-1))!=old)throw java.io.IOException("Destination listing changed")
+            for(row in rows)if(!seen.add(row.getString("path")))throw java.io.IOException("Destination pages overlap")
+            rows.singleOrNull{it.getString("path")==path}?.let{return it}
+            if(rows.size<pageSize){
+                if(stamp(checked(page))!=stamp(rows))throw java.io.IOException("Destination listing changed")
+                return null
+            }
+            previous=stamp(rows)
+        }
+        throw java.io.IOException("Destination listing not exhausted")
+    }
+
     internal data class FileMetadata(val size:Long,val fsId:Long,val modified:Long)
 
     /** Android's JSONObject.optLong may round string-valued numbers via
