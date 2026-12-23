@@ -543,7 +543,7 @@ def full_file_program(namespace, plan, operations):
             element=get(item,"/element"),role=const("clothing"),source=get(item,"/source"),
             originalEvidenceRoot=get(item,"/evidenceRoot"),originalCandidateDigest=get(item,"/sourceDigest"),
             object=metric_element_ref(item,""),requiresExactClippedRevision=const(True),acquiredStandaloneOriginal=const(True),
-            wornCorrespondenceVerified=const(False),rigAcquisition=const(None),
+            wornCorrespondenceVerified=const(False),originalAppearancePreserved=get(item,"/originalAppearancePreserved",None),rigAcquisition=const(None),
             independent2DAcquired=get(item,"/independent2DAcquired"),
             illustration=branch(get(item,"/independent2DAcquired"),record(
                 object=metric_element_ref(item,":illustration"),nativeDigest=get(item,"/illustration/nativeDigest"),
@@ -733,6 +733,9 @@ def full_file_program(namespace, plan, operations):
                             independentElements=map_(var("metric_element_keys"),"item",record(
                                 element=get(var("item"),"/element"),role=get(var("item"),"/role"),source=get(var("item"),"/source"),
                                 originalEvidenceRoot=get(var("item"),"/evidenceRoot"),originalCandidateDigest=get(var("item"),"/sourceDigest"),
+                                acquiredStandaloneOriginal=get(var("item"),"/acquiredStandaloneOriginal",False),
+                                wornCorrespondenceVerified=get(var("item"),"/wornCorrespondenceVerified",None),
+                                originalAppearancePreserved=get(var("item"),"/originalAppearancePreserved",None),
                                 acquisition=get(var("item"),"/acquisition",None),rigAcquisition=get(var("item"),"/rigAcquisition",None),
                                 geometryDigest=branch(compare("ne",get(var("item"),"/acquisition",None),const(None)),
                                     {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":get(var("item"),"/native")},const(None)),

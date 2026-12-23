@@ -217,6 +217,30 @@ def native_element_selectable(native, detached=False):
     return Both(world,no_unproved_skin,use_material)
 
 
+def standalone_material_signature(mesh):
+    """Compare actual per-face material records, not fragile local ordinals.
+
+    Isolating a garment can compact its material table. The original fabric,
+    texture and physical material records must still be identical on each
+    face even when the local slot number changes.
+    """
+    digest=lambda value:{"op":"digest","domain":"K01-standalone-garment-material/v1","value":value}
+    material=optional_get(mesh,"/material",None)
+    entries=Map(optional_get(mesh,"/materials",[]),
+        R(name=optional_get(V("item"),"/id",optional_get(V("item"),"/name",None)),digest=digest(V("item"))))
+    slots=Concat(entries,T(kind_is(material,"object"),List(R(name=C(None),digest=digest(material))),C([])))
+    def at_slot(value):
+        matching=Filter(V("garmentSlots"),Q("eq",G(V("candidate"),"/name"),value),"candidate")
+        return T(kind_is(value,"integer"),G(At(V("garmentSlots"),value),"/digest"),
+            T(kind_is(value,"string"),G(At(Require(Q("eq",Len(matching),C(1)),matching,
+                "actual-named-garment-material-slot"),C(0)),"/digest"),
+                T(kind_is(value,"object"),digest(value),C(None))))
+    assignments=optional_get(mesh,"/faceMaterials",[])
+    return L([("garmentSlots",slots),("garmentAssignments",assignments)],
+        T(Q("gt",Len(V("garmentAssignments")),C(0)),Map(V("garmentAssignments"),at_slot(V("item"))),
+            List(at_slot(material))))
+
+
 def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register,depth_policy,existing,*,retain_candidate=False,measured_body=False):
     """Compile the existing controlled-pair acquisition before the final Character exists.
 
@@ -526,11 +550,17 @@ def element_acquisition_function():
             Q("eq",G(native,"/isolation/bodyGeometryIncluded"),C(False)),
             Q("eq",G(native,"/isolation/owner"),owner),Q("eq",G(native,"/units"),C("m")),
             Q("eq",G(native,"/frame"),G(scope,"/frame"))),C(True),"element-reopen-excludes-foreign-geometry-and-preserves-original-buffer")),
+        ("appearance",Require(T(standalone,Both(
+            *[Q("eq",optional_get(native,"/"+field,None),optional_get(pick,"/"+field,None))
+                for field in ("normals","tangents","uv","uvSets","texcoords","colors")],
+            Q("eq",standalone_material_signature(native),standalone_material_signature(pick))),C(True)),
+            C(True),"standalone-garment-original-appearance-preserved-across-material-slot-remap")),
         ("plate",T(Q("ne",G(grant,"/illustration"),C(None)),_element_plate(G(grant,"/illustration"),owner,scope,native,G(grant,"/candidateDigest")),C(None)))],
         R(element=owner,role=G(grant,"/role"),native=native,source=handle,evidenceRoot=G(grant,"/evidenceRoot"),
             sourceDigest=G(grant,"/candidateDigest"),canonicalMutation=C(False),
             independent2DAcquired=Q("ne",V("plate"),C(None)), illustration=V("plate"),appliedToCharacterBody=C(False),
             acquiredStandaloneOriginal=standalone,
+            originalAppearancePreserved=T(standalone,V("appearance"),C(None)),
             wornCorrespondenceVerified=T(standalone,C(False),detached),
             e04Selectable=native_element_selectable(native,detached_or_original)))}
 
