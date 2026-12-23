@@ -15,6 +15,7 @@ _SCHEMA = "asterion.written-method-rules/1"
 _COMPOSED_SCHEMA = "asterion.written-method-rules/2"
 _RATIO_SCHEMA = "asterion.written-method-rules/3"
 _PROCEDURE_SCHEMA = "asterion.written-method-rules/4"
+_RELATIONAL_SCHEMA = "asterion.written-method-rules/5"
 _MAX_BOOLEAN_DEPTH = 16
 _I64_MIN, _I64_MAX = -(1 << 63), (1 << 63) - 1
 _ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -201,7 +202,7 @@ def _case_only(rule):
         return False
     if len(rule) == 1:
         key, value = next(iter(rule.items()))
-        if key == "ratio":
+        if key in {"ratio", "compare"}:
             return value["left"]["from"] == value["right"]["from"] == "case"
         if key == "not":
             return _case_only(value)
@@ -220,7 +221,7 @@ def guarded_leaf_orders(method, entries):
     """
     from .knowledge_providers import pointer_segment
     policy = method.get("writtenPolicy", {})
-    if policy.get("schema") != _PROCEDURE_SCHEMA:
+    if policy.get("schema") not in (_PROCEDURE_SCHEMA, _RELATIONAL_SCHEMA):
         return {}
     paths = {"/writtenProcedures/" + pointer_segment(leaf): leaf for leaf in entries}
     result = {}
@@ -250,7 +251,7 @@ def compile_guarded_order(steps, base, guards):
     dependencies = [[ordinal[name] for name in sorted(base[step])] for step in steps]
     case = G(V("state"), "/writtenCase", C(None))
     edges = List(*(R(before=C(ordinal[before]), after=C(ordinal[after]),
-        required=Q("eq", Q("in", C(True), List(*(_condition(item, 4, case=case) for item in exceptions))), C(False)))
+        required=Q("eq", Q("in", C(True), List(*(_condition(item, 5, case=case) for item in exceptions))), C(False)))
         for before, after, exceptions in guards))
     table = Map(C(list(range(len(steps)))), R(step=V("stepOrdinal"), needed=Concat(
         At(C(dependencies), V("stepOrdinal")),
@@ -315,6 +316,24 @@ def _dimension(address, unit, case=None):
         return raw
     return L([("dimension", raw)], T(Q("eq", G(V("dimension"), "/unit", C(None)), C(unit)),
                                    G(V("dimension"), "/value", C(None)), C(None)))
+
+
+def _compare(rule, case=None):
+    """Compare two signed integer observations in their common unit."""
+    _exact(rule, {"left", "right", "op"}, {"unit"})
+    op = rule["op"]
+    if not isinstance(op, str) or op not in _COMPARATORS:
+        fail("invalid_written_rule", "A relational written rule needs a comparator")
+    unit = rule.get("unit")
+    if "unit" in rule and (not isinstance(unit, str) or not unit.strip() or len(_utf8(unit)) > 64):
+        fail("invalid_written_rule", "A relational written rule needs a valid common unit")
+    def admitted(name):
+        value = V(name)
+        return T(_typed(value, "integer"), Both(Q("ge", value, C(_I64_MIN)), Q("le", value, C(_I64_MAX))), C(False))
+    return L([("compareLeft", _dimension(rule["left"], unit, case)),
+              ("compareRight", _dimension(rule["right"], unit, case))],
+             T(Both(admitted("compareLeft"), admitted("compareRight")),
+               Q(op, V("compareLeft"), V("compareRight")), C(None)))
 
 
 def _ratio(rule, case=None):
@@ -387,6 +406,8 @@ def _condition(rule, version, depth=0, *, case=None):
         fail("invalid_written_rule", "Authored expression nesting exceeds the admitted depth")
     if version >= 2 and isinstance(rule, dict) and len(rule) == 1:
         key, value = next(iter(rule.items()))
+        if key == "compare" and version >= 5:
+            return _compare(value, case)
         if key == "ratio" and version >= 3:
             return _ratio(value, case)
         if key == "procedure" and version >= 4:
@@ -410,7 +431,7 @@ def compile_written_evaluation(policy):
     _exact(policy, {"schema", "source", "rules"})
     source = _utf8(policy["source"])
     rules = policy["rules"]
-    schemas = (_SCHEMA, _COMPOSED_SCHEMA, _RATIO_SCHEMA, _PROCEDURE_SCHEMA)
+    schemas = (_SCHEMA, _COMPOSED_SCHEMA, _RATIO_SCHEMA, _PROCEDURE_SCHEMA, _RELATIONAL_SCHEMA)
     if policy["schema"] not in schemas or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
         fail("invalid_written_methodology", "Expected a written Methodology and an admitted rule collection")
     version = schemas.index(policy["schema"]) + 1

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from fractions import Fraction
 
 from .owned.contracts import OwnedFault
 
@@ -18,7 +19,8 @@ _CMP = {
     "greater than": "gt", "more than": "gt", "above": "gt", ">": "gt",
     "less than": "lt", "below": "lt", "<": "lt",
     "is not": "ne", "must not be": "ne", "should not be": "ne", "shall not be": "ne", "!=": "ne", "≠": "ne",
-    "equal to": "eq", "exactly": "eq", "must be": "eq", "should be": "eq", "shall be": "eq",
+    "equal to": "eq", "equals": "eq", "must equal": "eq", "shall equal": "eq", "should equal": "eq",
+    "the same as": "eq", "same as": "eq", "exactly": "eq", "must be": "eq", "should be": "eq", "shall be": "eq",
     "is": "eq", "=": "eq",
 }
 _OP = re.compile(r"\s*(>=|<=|!=|[≥≤≠<>=])\s*|\s+(" + "|".join(
@@ -144,7 +146,7 @@ def _atom(text, symbols):
             # "must be at least" and "is ≥" describe one comparator,
             # not a literal value beginning with comparison language.
             for phrase in sorted(_CMP, key=len, reverse=True):
-                if _CMP[phrase] == "eq":
+                if _CMP[phrase] == "eq" and phrase not in ("equal to", "the same as", "same as", "exactly"):
                     continue
                 prefix = re.match(re.escape(phrase) + (r"\b" if phrase[-1].isalpha() else ""), raw, re.IGNORECASE)
                 if prefix:
@@ -154,13 +156,30 @@ def _atom(text, symbols):
         if typ == "sequence":
             continue
         if typ == "integer":
+            clean = lambda term: _key(_PREFIX.sub("", term.strip(), count=1))
+            address = lambda observed: {"from": observed["from"], "path": observed["path"]}
+            # An observed property is an operand, not a hardcoded threshold.
+            # Unlike a physical proportion, direct ordering is meaningful
+            # over zero and signed offsets as well as positive dimensions.
+            other = symbols.get(clean(raw))
+            if other is not None:
+                if other["type"] != "integer" or other.get("unit") != unit:
+                    raise ValueError("Both compared observations need the same measured unit.")
+                return {"compare": {"left": address(symbol), "right": address(other), "op": op,
+                                    **({"unit": unit} if unit is not None else {})}}
             ratio = re.fullmatch(r"(?:(twice|half)(?:\s+of)?|([0-9]{1,19})\s*/\s*([0-9]{1,19})\s+(?:of|times))\s+(.+)", raw, re.IGNORECASE)
-            if ratio:
-                word, numerator, denominator, target = ratio.groups()
-                other = symbols.get(_key(_PREFIX.sub("", target.strip(), count=1)))
+            decimal = re.fullmatch(r"([0-9]{1,19}(?:\.[0-9]{1,19})?)\s+times\s+(?:of\s+)?(.+)", raw, re.IGNORECASE)
+            if ratio or decimal:
+                if ratio:
+                    word, numerator, denominator, target = ratio.groups()
+                    n, d = ((2, 1) if _key(word) == "twice" else (1, 2)) if word else (int(numerator), int(denominator))
+                else:
+                    amount, target = decimal.groups()
+                    factor = Fraction(amount)
+                    n, d = factor.numerator, factor.denominator
+                other = symbols.get(clean(target))
                 if not other or other["type"] != "integer" or other.get("unit") != unit:
                     raise ValueError("Both dimensions in the proportion need known observations with the same exact unit.")
-                n, d = ((2, 1) if _key(word) == "twice" else (1, 2)) if word else (int(numerator), int(denominator))
                 if not (1 <= n < 1 << 63 and 1 <= d < 1 << 63):
                     raise ValueError("Use a positive exact proportion between the two dimensions.")
                 return {"ratio": {"left": {"from": symbol["from"], "path": symbol["path"]},
@@ -208,6 +227,19 @@ def _expression(text, symbols, remaining=15):
         raise ValueError("This condition is incomplete or nested beyond its execution depth.")
     tokens = list(_words(text))
     operators = {token for token, _, _ in tokens}
+    # A range clause contains one grammatical AND, not two unrelated
+    # conditions. Lower the inclusive bounds into exact existing predicates.
+    if len(tokens) == 1 and tokens[0][0] == "and":
+        interval = re.fullmatch(r"(.+?)\s+(?:(?:must|shall|should)\s+)?(?:be|is)\s+between\s+(.+?)\s+and\s+(.+)", text, re.IGNORECASE)
+        if interval:
+            name, lower, upper = interval.groups()
+            symbol = symbols.get(_key(_PREFIX.sub("", name.strip(), count=1)))
+            if symbol is None or symbol["type"] != "integer":
+                raise ValueError("A range requires an actual measured property.")
+            low, high = _atom(name+" >= "+lower, symbols), _atom(name+" <= "+upper, symbols)
+            if "value" in low and "value" in high and low["value"] > high["value"]:
+                raise ValueError("The lower range bound exceeds the upper bound.")
+            return {"all": [low, high]}
     if {"and", "or"} <= operators:
         raise ValueError("Group AND and OR conditions so their scope is explicit.")
     for marker, key in (("or", "any"), ("and", "all")):
@@ -335,6 +367,8 @@ def induce_written_rules(source, bindings, *, budget=None):
         raise OwnedFault("unresolved_written_methodology", "Some writing cannot yet be turned into executable rules.",
                          unresolved=unresolved)
     def format_version(expr):
+        if "compare" in expr:
+            return 5
         if "procedure" in expr:
             return 4
         if "ratio" in expr:

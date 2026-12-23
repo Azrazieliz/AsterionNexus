@@ -66,6 +66,40 @@ fn predicate(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
 
+fn compare_observations(row: &Value, case: &Value, native: &Value) -> Result<Check> {
+    shape(row, &["left","right","op"], &["unit"])?;
+    let op = row["op"].as_str().filter(|op| matches!(*op,"eq"|"ne"|"lt"|"le"|"gt"|"ge"))
+        .ok_or("E_TYPE: relational written comparator")?;
+    let unit = row.get("unit").map(|v| v.as_str().filter(|s| !s.trim().is_empty() && s.len() <= 64)
+        .ok_or("E_TYPE: relational written common unit")).transpose()?;
+    let observed = |address: &Value| -> Result<Option<i64>> {
+        shape(address, &["from","path"], &[])?;
+        let root = match address["from"].as_str() {
+            Some("case") => case, Some("native") => native,
+            _ => return Err("E_SCOPE: relational written observation scope".into()),
+        };
+        let path = address["path"].as_str().filter(|s| s.starts_with('/') && s.len() <= 2048)
+            .ok_or("E_TYPE: relational written observation path")?;
+        if path.as_bytes().iter().enumerate().any(|(i,x)| *x == b'~' &&
+            !matches!(path.as_bytes().get(i+1), Some(b'0' | b'1'))) {
+            return Err("E_TYPE: malformed written observation pointer escape".into());
+        }
+        let value = match unit {
+            None => root.pointer(path),
+            Some(unit) => root.pointer(path).filter(|v| v["unit"].as_str() == Some(unit)).and_then(|v| v.get("value")),
+        };
+        Ok(value.and_then(Value::as_i64))
+    };
+    let (Some(left), Some(right)) = (observed(&row["left"])?, observed(&row["right"])?) else {
+        return Ok(Check::Unknown);
+    };
+    let pass = match op {
+        "eq" => left == right, "ne" => left != right, "lt" => left < right, "le" => left <= right,
+        "gt" => left > right, "ge" => left >= right, _ => unreachable!(),
+    };
+    Ok(if pass { Check::Pass } else { Check::Fail })
+}
+
 fn ratio(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     shape(row, &["left","right","op","numerator","denominator"], &["unit"])?;
     let factor = |key: &str| row[key].as_i64().filter(|x| *x > 0).ok_or("E_TYPE: positive exact ratio factor");
@@ -148,6 +182,9 @@ fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
     charge(2048)?;
     if version >= 2 {
         if let Some(fields) = row.as_object().filter(|fields| fields.len() == 1) {
+            if version >= 5 {
+                if let Some(row) = fields.get("compare") { return compare_observations(row, case, native); }
+            }
             if version >= 4 {
                 if let Some(row) = fields.get("procedure") { return procedure(row, case, native, charge); }
             }
@@ -188,6 +225,7 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
         Some("asterion.written-method-rules/2") => 2,
         Some("asterion.written-method-rules/3") => 3,
         Some("asterion.written-method-rules/4") => 4,
+        Some("asterion.written-method-rules/5") => 5,
         _ => return Err("E_TYPE: authored rule schema".into()),
     };
     let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
