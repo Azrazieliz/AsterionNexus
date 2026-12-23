@@ -77,9 +77,34 @@ internal object NexusBookAssembly {
                 val request=OneTimeWorkRequestBuilder<NexusBookAssemblyWorker>()
                     .setInputData(workDataOf("selection" to key))
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-                WorkManager.getInstance(a.applicationContext).enqueueUniqueWork("nexus-book-assembly-"+key,ExistingWorkPolicy.KEEP,request)
-                dialog.dismiss()
-                android.widget.Toast.makeText(a,"Book assembly queued",android.widget.Toast.LENGTH_SHORT).show()
+                val button=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                button.isEnabled=false
+                val workName="nexus-book-assembly-"+key
+                Thread{
+                    val admission=runCatching{
+                        val manager=WorkManager.getInstance(a.applicationContext)
+                        manager.enqueueUniqueWork(workName,ExistingWorkPolicy.KEEP,request)
+                            .result.get(30,java.util.concurrent.TimeUnit.SECONDS)
+                        val jobs=manager.getWorkInfosForUniqueWork(workName)
+                            .get(30,java.util.concurrent.TimeUnit.SECONDS)
+                        check(jobs.any{!it.state.isFinished||it.state==androidx.work.WorkInfo.State.SUCCEEDED}){
+                            "Assembly was not admitted"
+                        }
+                        if(jobs.any{!it.state.isFinished})"Book assembly queued"
+                        else "Assembled book saved in Library"
+                    }
+                    a.runOnUiThread{
+                        if(!a.isFinishing&&!a.isDestroyed&&dialog.isShowing){
+                            admission.onSuccess{
+                                dialog.dismiss()
+                                android.widget.Toast.makeText(a,it,android.widget.Toast.LENGTH_SHORT).show()
+                            }.onFailure{
+                                button.isEnabled=true
+                                name.error="Could not confirm assembly. Retry this selection."
+                            }
+                        }
+                    }
+                }.start()
             }
         }
         dialog.show()

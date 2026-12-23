@@ -1242,7 +1242,6 @@ private fun NexusHome(
                             if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                 activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
                             }})
-                            if(section!="Collections")DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
                             if(!episodeContext)DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
                             DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
                         }

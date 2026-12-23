@@ -55,11 +55,16 @@ internal fun NexusRegisteredSelectionBar(
         cancelLookup()
         selected=emptyList()
     }
-    val collection=NexusSelectionAction("Add to collection",exact&&!loading&&!indexFailure){
+    val videoAssembly=chosen.size>1&&chosen.all{it.mime.startsWith("video/")}
+    val uploadable=chosen.any(NexusPhoneUpload::libraryCandidate)
+    val upload=NexusSelectionAction("Upload to TeraBox",!loading){
         if(selected==expected){
             handoff.cancel()
-            NexusCollectionActions.addRegistered(activity,chosen,::clear)
+            NexusPhoneUploadActions.offerLibraryBatch(activity,chosen)
         }
+    }
+    val assemble=NexusSelectionAction("Assemble episodes",!loading){
+        if(selected==expected)NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)
     }
     val primary=when{
         lookup!=null->NexusSelectionAction("Cancel check",run=::cancelLookup)
@@ -67,7 +72,9 @@ internal fun NexusRegisteredSelectionBar(
         exact&&chosen.size==1->NexusSelectionAction("File actions"){
             if(selected==expected)details(chosen.single())
         }
-        exact->collection
+        exact&&videoAssembly->assemble
+        exact&&uploadable->upload
+        exact->NexusSelectionAction("Clear",run=::clear)
         !resolved->NexusSelectionAction(if(lookupFailed)"Retry selection" else "Find selected",!loading){
             if(selected==expected&&lookup==null){
                 lookupFailed=false
@@ -93,21 +100,11 @@ internal fun NexusRegisteredSelectionBar(
         Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
         options=buildList{
             if(lookup==null&&!indexFailure){
-                if(exact&&chosen.size==1)add(collection)
-                if(exact&&chosen.any(NexusPhoneUpload::libraryCandidate))
-                    add(NexusSelectionAction("Upload to TeraBox",!loading){
-                        if(selected==expected){
-                            handoff.cancel()
-                            NexusPhoneUploadActions.offerLibraryBatch(activity,chosen)
-                        }
-                    })
+                if(exact&&uploadable&&primary!=upload)add(upload)
                 if(loadedVersions.isNotEmpty())add(NexusSelectionAction("Select all loaded files"){
                     if(selected==expected)selected=(expected+loadedVersions.keys).distinct()
                 })
-                if(exact&&chosen.size>1&&chosen.all{it.mime.startsWith("video/")})
-                    add(NexusSelectionAction("Assemble episodes",!loading){
-                        if(selected==expected)NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)
-                    })
+                if(exact&&videoAssembly&&primary!=assemble)add(assemble)
             }
         },onClear=::clear)
 }

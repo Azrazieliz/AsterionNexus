@@ -197,7 +197,10 @@ internal class NexusEpisodeReplacementWorker(c:Context,p:WorkerParameters):Corou
         val sha=inputData.getString("sha")?:return Result.failure()
         val item=NexusRegistry(c).findLocation(inputData.getLong("location",0L),sha)?:return Result.failure()
         return try{
-            if(runInterruptible(Dispatchers.IO){NexusEpisodeReplacement.finalize(c,item){isStopped}})Result.success()
+            val row=runInterruptible(Dispatchers.IO){NexusEpisodePublication.row(c,item)}
+            if(row?.state in setOf("CANCELLED","PAUSED")||
+                com.azrael.pixivdumpsync.NduCloudQueue.reviewRequired(row?.error))Result.success()
+            else if(runInterruptible(Dispatchers.IO){NexusEpisodeReplacement.finalize(c,item){isStopped}})Result.success()
             else Result.retry()
         }catch(e:CancellationException){throw e}
         catch(e:Exception){

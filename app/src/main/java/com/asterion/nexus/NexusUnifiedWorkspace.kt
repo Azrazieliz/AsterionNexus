@@ -3475,7 +3475,6 @@ private fun NexusUnifiedCloud(
                         else Text("Automatic saving off. You can still upload from your phone.")
                     }
                     UnifiedButton("Authorize device folder"){showSources=false;picker.launch(null)}
-                    UnifiedButton("Offline pins"){showSources=false;NexusCloudActions.pins(ctx as Activity)}
                     if(sourceRootsState.isNotEmpty())Text(sourceRootsState)
                     sourceRoots.forEach{(tree,epoch)->
                         val root=runCatching{NexusDeviceRootLabel.of(tree).full}.getOrNull()
@@ -3644,7 +3643,7 @@ private fun NexusUnifiedCloud(
     selected?.let{entry->
         AlertDialog(onDismissRequest={selected=null},
             title={Text(NexusCloudTreeActions.literal(entry.title))},
-            text={Text("Open, view metadata or create a verified offline copy.")},
+            text={Text("Open or view file metadata.")},
             confirmButton={
                 TextButton(onClick={
                     selected=null
@@ -3656,13 +3655,6 @@ private fun NexusUnifiedCloud(
                     selected=null
                     currentCloudFile(entry)?.let{NexusFileDetails.show(ctx as Activity,it,entry.mime,entry.title)}
                 }){Text("Details")}
-                TextButton(onClick={
-                    selected=null
-                    val selection=currentCloudFile(entry)?:return@TextButton
-                    NexusCloudActions.pin(ctx as Activity,selection,entry.title,entry.mime){
-                        status="Pinned: "+entry.title;onRefresh()
-                    }
-                }){Text("Pin offline")}
             }
         )
     }

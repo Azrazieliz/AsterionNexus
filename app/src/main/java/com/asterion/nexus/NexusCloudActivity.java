@@ -243,14 +243,6 @@ public final class NexusCloudActivity extends Activity {
                     searchInput.setText("");currentPath=path;page=1;browse();
                 } else openUri(FgTeraboxDocumentsProvider.uriFor(path,size),mime,name);
             });
-            if(!folder){
-                TextView keep=button("Save offline",()->new AlertDialog.Builder(this)
-                    .setTitle("Save verified original offline?")
-                    .setMessage(name+"\nThis creates a private verified copy; the cloud source remains unchanged.")
-                    .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Save",(d,which)->saveOffline(path,name,mime,size)).show());
-                row.addView(keep,spacing(10));
-            }
             results.addView(row,spacing(9));
         }
         if(!searching){

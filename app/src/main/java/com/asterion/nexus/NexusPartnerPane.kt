@@ -124,7 +124,7 @@ object NexusPartnerActions{
     private val worker=Executors.newSingleThreadExecutor()
     fun show(activity:Activity,uri:Uri,title:String,mime:String){
         if(NexusLibraryProvider.retainedPin(activity,uri)){
-            NativeAlertDialog.Builder(activity).setTitle("Offline copy selected")
+            NativeAlertDialog.Builder(activity).setTitle("Retained local copy selected")
                 .setMessage("Specialists need the connected original. Open it from the Library to review sharing; this offline selection will not request cloud access.")
                 .setPositiveButton("Close",null).show()
             return

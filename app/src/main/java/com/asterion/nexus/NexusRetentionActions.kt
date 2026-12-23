@@ -68,7 +68,7 @@ object NexusRetentionActions{
 
     private fun restore(a:Activity,item:NexusRegistry.Item,remote:NexusRegistry.RemoteLocation){
         val stop=AtomicBoolean(false)
-        val progress=AlertDialog.Builder(a).setTitle("Restoring offline")
+        val progress=AlertDialog.Builder(a).setTitle("Restoring local copy")
             .setMessage("Checking the selected location and reading the complete original.")
             .setNegativeButton("Stop",null).setCancelable(false).show()
         val future=worker.submit{

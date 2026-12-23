@@ -213,7 +213,7 @@ internal fun NexusLibraryHome(
     // search and indexed artwork must never silently open that cloud route.
     val shortcutChoices=linkedMapOf("Folders" to "TeraBox folders",
         "Library:DeviceFolders" to "Device files and folders","Library:RetainedSearch" to "Search saved sources",
-        "Core:AdvancedSearch" to "Advanced artwork search","Collections" to "Collections",
+        "Core:AdvancedSearch" to "Advanced artwork search",
         "Review" to "Review","Activity" to "Automation",
         "Transfers" to "Downloads","SavingHistory" to "TeraBox uploads",
         AcquisitionModule.Models.route to "Followed models",
@@ -956,7 +956,7 @@ internal fun NexusLibraryHome(
                         reading.isNotEmpty()->"Continue reading"
                         else->"Continue watching"
                     }
-                    HomeShelfHeader(heading,"Collections"){onRoute("Collections")}
+                    HomeShelfHeader(heading,null){}
                     if(mixed)HomeHistoryChoices(visibleFilter){historyFilter=it}
                     if(opening){
                         Text("Checking original…",color=NexusVisual.silver,fontSize=12.sp)
