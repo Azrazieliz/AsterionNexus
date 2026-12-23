@@ -221,6 +221,19 @@ fn add_scoped_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str
     }
     Ok(())
 }
+// A single identifying portrait is not reconstruction coverage. Search for
+// independently authored evidence of other aspects of the same Character.
+// These are retrieval objectives, never claims about the source's actual view.
+fn add_subject_reference_goal(goals:&mut Vec<Value>,seen:&mut BTreeSet<String>,subject:&str,candidate:&str,purpose:&str,b:&mut Budget<'_>)->Result<()>{
+    if !exact_digest(candidate){return Err("E_TYPE: exact Character reference objective".into());}
+    let identity=json!({"subject":normalize(subject),"role":"portrait","kind":"image","candidateKey":candidate,"referencePurpose":purpose});
+    let key=digest("research-goal",&identity,b)?;
+    if seen.insert(key.clone()){
+        goals.push(json!({"key":key,"subject":subject,"role":"portrait","kind":"image",
+            "candidateKey":candidate,"referencePurpose":purpose,"query":format!("{subject} {purpose}")}));
+    }
+    Ok(())
+}
 fn features(candidate:&Value)->Vec<String>{
     let mut keys=BTreeSet::from(["global".to_owned()]);
     for (field,role) in [("classification","classification"),("continuity","continuity"),("affiliations","affiliation"),("franchise","franchise")]{
@@ -571,6 +584,20 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         candidates.push(candidate);
     }
     mark_roster_overlaps(&mut candidates,b)?;
+    if subject{
+        // Add diversity goals after the required identity/factual goals.
+        // A search result is not coverage; the existing identity and source
+        // verification still determine which originals can be used.
+        let primary=goals.iter().filter(|goal|goal["role"]=="portrait"&&goal["kind"]=="image")
+            .filter_map(|goal|Some((goal["subject"].as_str()?.to_owned(),goal["candidateKey"].as_str()?.to_owned())))
+            .collect::<Vec<_>>();
+        for purpose in ["official full body character design","character reference different viewing angles","canonical outfits and equipment reference"]{
+            for (name,key) in &primary{
+                b.branch()?;
+                if goals.len()<maximum_goals{add_subject_reference_goal(&mut goals,&mut seen_goals,name,key,purpose,b)?;}
+            }
+        }
+    }
     candidates.sort_by(|a,b|{
         let p=|v:&Value|v["recommendation"]["probability"].as_f64().unwrap_or(0.0);
         p(b).total_cmp(&p(a)).then(a["key"].as_str().cmp(&b["key"].as_str()))
@@ -585,8 +612,8 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     let mut attempts=BTreeMap::<&str,usize>::new();
     let mut tried=BTreeSet::<&str>::new();
     let portrait_goals=goals.iter().filter(|goal|goal["role"]=="portrait"&&goal["kind"]=="image")
-        .filter_map(|goal|goal["key"].as_str()).collect::<BTreeSet<_>>();
-    let mut portrait_tried=BTreeSet::<(&str,&str)>::new();
+        .filter_map(|goal|Some((goal["key"].as_str()?,goal["candidateKey"].as_str()?))).collect::<BTreeMap<_,_>>();
+    let mut portrait_tried=BTreeMap::<String,BTreeSet<&str>>::new();
     let mut continued=BTreeSet::<(&str,&str)>::new();
     let mut pages=BTreeMap::<&str,Vec<&Value>>::new();
     let mut reuse=BTreeMap::<&str,usize>::new();
@@ -598,8 +625,8 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         }
         if row["kind"]=="acquire"||row["kind"]=="reuse-image"{if let Some(locator)=row["locator"].as_str(){
             tried.insert(locator);
-            if let Some(goal)=row["goal"].as_str().filter(|goal|portrait_goals.contains(goal)){
-                portrait_tried.insert((goal,locator));
+            if let Some(candidate)=row["goal"].as_str().and_then(|goal|portrait_goals.get(goal)){
+                portrait_tried.entry((*candidate).to_owned()).or_default().insert(locator);
             }
         }}
     }
@@ -607,8 +634,8 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         b.branch()?;
         if let Some(locator)=row["locator"].as_str(){
             tried.insert(locator);
-            if let Some(goal)=row["goal"].as_str().filter(|goal|portrait_goals.contains(goal)){
-                portrait_tried.insert((goal,locator));
+            if let Some(candidate)=row["goal"].as_str().and_then(|goal|portrait_goals.get(goal)){
+                portrait_tried.entry((*candidate).to_owned()).or_default().insert(locator);
             }
         }
         if let Some(group)=row["sourceGroup"].as_str(){*reuse.entry(group).or_default()+=1;}
@@ -645,9 +672,10 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                     let Some(locator)=label(&hit["locator"])else{continue;};
                     let attributed=attributed_portrait_hit(&exact_refs,locator,hit);
                     // An exact separately attributed group original may answer
-                    // two Character goals. Never retry its same goal, or
-                    // repeat a generic hit merely because its name appears.
-                    if !eligible_portrait_hit(attributed,tried.contains(locator),portrait_tried.contains(&(key,locator))){continue;}
+                    // two Character identities. Never retry it for the same
+                    // candidate under another reference purpose, or repeat
+                    // a generic hit merely because its name appears.
+                    if !eligible_portrait_hit(attributed,tried.contains(locator),goal["candidateKey"].as_str().and_then(|candidate|portrait_tried.get(candidate)).is_some_and(|locators|locators.contains(locator))){continue;}
                     if text_blocked||!original_fits(hit,room){
                         if blocked.is_null(){
                             blocked=json!({"kind":"acquire","goal":goal["key"],"media":goal["kind"],"locator":hit["locator"],"discoveryPin":page["pin"],"hit":hit["id"]});
@@ -793,6 +821,17 @@ mod future_research_exact_shared_portrait{
         claim["objectMention"]["sha256"]=json!(sha);
         claim["objectMention"]["endScalar"]=json!(112);
         assert_eq!(original_label(&claim,"object"),None);
+    }
+    #[test]fn subject_reference_goals_preserve_candidate_and_have_distinct_search_objectives(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let mut goals=Vec::new();let mut seen=BTreeSet::new();let candidate="9".repeat(64);
+        add_subject_reference_goal(&mut goals,&mut seen,"Series Knight",&candidate,"full body design",&mut b).unwrap();
+        add_subject_reference_goal(&mut goals,&mut seen,"Series Knight",&candidate,"viewing angles",&mut b).unwrap();
+        add_subject_reference_goal(&mut goals,&mut seen,"Series Knight",&candidate,"full body design",&mut b).unwrap();
+        assert_eq!(goals.len(),2);assert_ne!(goals[0]["key"],goals[1]["key"]);
+        assert!(goals.iter().all(|goal|goal["candidateKey"]==candidate&&goal["subject"]=="Series Knight"&&goal["role"]=="portrait"));
+        assert_ne!(goals[0]["query"],goals[1]["query"]);
     }
     #[test]fn second_candidate_can_select_only_an_exact_separately_attributed_group_original(){
         let digest="7".repeat(64);
