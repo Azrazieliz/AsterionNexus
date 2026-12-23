@@ -497,6 +497,8 @@ def element_acquisition_function():
             Q("eq",G(record,"/state"),C("independently-verified-observed-element-geometry")),
             Q("eq",G(record,"/existingEquipmentIdentity"),owner),Q("eq",G(record,"/exactNativeElementIsolationReopened"),C(True)),
             Q("eq",G(record,"/unobservedCapsAdded"),C(False))))))
+    admitted=T(Q("eq",optional_get(grant,"/standaloneOnly",False),C(True)),
+        Both(standalone,original_admission),admitted)
     original_faces=T(Q("eq",optional_get(pick,"/faces",None),C(None)),G(pick,"/triangles"),G(pick,"/faces"))
     return {"parameters":["grant","scope"],"body":L([
         ("page",_query_pinned_element(grant)),

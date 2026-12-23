@@ -868,19 +868,38 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
     return Program(body,functions)
 
 
-def install_metric_element_reader(assembly,scopes,prepared,authorized):
+def install_metric_element_reader(assembly,scopes,prepared,authorized,standalone=None):
     """Reuse exact sealed controlled 3D geometry and separately authored 2D assets."""
     from .owned.creator_character_elements import OPERATION,element_acquisition_function,element_contract,prepare_elements
     if hasattr(assembly,"has_operation") and assembly.has_operation(OPERATION):
         return
     enrolled=[]
+    used=set()
     for key,scope in scopes.items():
-        if scope.get("independentElements") is None:
+        if scope.get("independentElements") is None and not standalone:
             continue
         actual=prepared[key]
+        occupied=metric_enrollment_occupied(actual)
+        used.update(occupied)
+        if scope.get("independentElements") is None:
+            continue
         grants=prepare_elements(scope["independentElements"],actual["scope"],authorized,
-            metric_enrollment_occupied(actual),lambda *args,**kwargs:None,scope.get("maximumIndependentPlateBitmapBytes",0))
+            occupied,lambda *args,**kwargs:None,scope.get("maximumIndependentPlateBitmapBytes",0))
+        used.update(occupied)
         enrolled.extend({"owner":row["owner"],"grant":row,"scope":actual["scope"]} for row in grants)
+    if standalone:
+        # A garment made independently by an original author can be read into
+        # the K01 wardrobe even before any metric Character body is enrolled.
+        # Each retained original has its own exact frame, authored state and
+        # distinct source lane. It cannot certify worn fit or body geometry.
+        for key,row in standalone.items():
+            scope=row["scope"]
+            grants=prepare_elements(row["elements"],scope,authorized,used,lambda *args,**kwargs:None,
+                row.get("maximumIndependentPlateBitmapBytes",0))
+            for grant in grants:
+                if grant["role"]!="clothing":
+                    fail("invalid_standalone_clothing_scope","Standalone clothing enrollment must refer to an authored garment")
+                enrolled.append({"owner":grant["owner"],"grant":dict(grant,standaloneOnly=True),"scope":scope})
     if not enrolled:
         return
     if len({row["owner"] for row in enrolled})!=len(enrolled):
@@ -901,6 +920,26 @@ def install_metric_element_reader(assembly,scopes,prepared,authorized):
         receiverTrainingRequired=C(False),canonicalMutation=C(False),
         spatiallySelectable=T(planar,C(False),G(actual,"/e04Selectable")),rigAcquisition=C(None)))
     assembly.program(OPERATION,Program(result,functions),element_contract())
+
+
+def standalone_clothing_scopes(character):
+    source=character.get("nativeStandaloneClothing")
+    if source is None:
+        return {}
+    form=character.get("identity",{}).get("canonicalForm")
+    if not isinstance(source,dict) or not source or not isinstance(form,str) or not form:
+        fail("invalid_standalone_clothing_scope","Standalone original clothing needs the actual Character identity")
+    result={}
+    for key,row in source.items():
+        if (not isinstance(key,str) or not key or not isinstance(row,dict)
+                or set(row)-{"maximumIndependentPlateBitmapBytes"}!={"frame","registeredPose","elements"}
+                or not isinstance(row["frame"],str) or not row["frame"]
+                or not isinstance(row["registeredPose"],str) or len(row["registeredPose"])!=64
+                or not isinstance(row["elements"],dict) or not row["elements"]):
+            fail("invalid_standalone_clothing_scope","The signed original needs its actual frame, authored state and element references")
+        result[key]={"scope":{"canonicalForm":form,"registeredPose":row["registeredPose"],"frame":row["frame"]},
+            "elements":row["elements"],"maximumIndependentPlateBitmapBytes":row.get("maximumIndependentPlateBitmapBytes",0)}
+    return result
 
 
 def install_metric_element_capture(assembly,character,prepared,decode,policy,authorized):
@@ -959,7 +998,10 @@ def install_metric_element_capture(assembly,character,prepared,decode,policy,aut
 
 def install_metric_surface(assembly, character, authorized):
     source=character.get("nativeMetricSurface")
+    standalone=standalone_clothing_scopes(character)
     if source is None:
+        if standalone:
+            install_metric_element_reader(assembly,{}, {},authorized,standalone)
         return
     prepared,p,largest=prepare_metric_surface(source,assembly.item.identity,
         character.get("identity",{}).get("canonicalForm"),authorized)
@@ -981,7 +1023,7 @@ def install_metric_surface(assembly, character, authorized):
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
     install_metric_appearance(assembly,scopes,prepared,retained,authorized,p)
     install_metric_element_capture(assembly,character,prepared,assembly.operation(decode),p,authorized)
-    install_metric_element_reader(assembly,scopes,prepared,authorized)
+    install_metric_element_reader(assembly,scopes,prepared,authorized,standalone)
     install_matched_metric_body(assembly,source,prepared,authorized)
 
 
