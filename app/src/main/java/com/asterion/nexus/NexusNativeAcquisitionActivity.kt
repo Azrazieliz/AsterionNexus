@@ -99,6 +99,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var retainedSetupId by rememberSaveable{mutableStateOf<String?>(null)}
         var showSetup by rememberSaveable{mutableStateOf(false)}
         var chooseSetup by remember{mutableStateOf(false)}
+        var writtenSource by remember{mutableStateOf<NexusWrittenMethodologySource.Selection?>(null)}
+        var writtenMatches by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var jobsLoaded by remember{mutableStateOf(false)}
         // Selection only: an incoming row ID cannot authorize opening keys,
         // executing, resuming a task or substituting another operation.
@@ -142,6 +144,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         fun resetConfiguration(){
             if(foregroundBusy||batchBusy)return
             grant=null;sourceGrantUri=null;sourcePackageUri=null;local=null;key=null;dependencies=emptyList()
+            writtenSource=null;writtenMatches=emptyList()
             targetGrant=null;targetGrantUri=null;targetKey=null
             creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null
             receipt=null;retained=null;creatorReceipt=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
@@ -223,6 +226,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 val record=checkNotNull(NexusNativeAcquisitionJobs.read(applicationContext,id)){"Retained job unavailable"}
                 val opening=NexusNativeAcquisitionJobs.opening(applicationContext,record,signal,requireLive=false)
                 if(privateProfile!=null)require(opening.grant.request.getString("derivative")==privateProfile){"Select the matching independent Knowledge acquisition"}
+                writtenSource?.let{NexusWrittenMethodologySource.requireExact(opening.grant,it)}
                 record to opening
             }
             grant=opening.grant;sourceGrantUri=Uri.parse(fresh.getString("grantUri"));sourcePackageUri=null
@@ -258,12 +262,33 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val repairTree=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
             finishAccessRepair(listOfNotNull(uri),true)
         }
+        val writingPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null&&privateMethodology)run{signal->
+                // The selected prose is evidence identity, not a synthetic
+                // acquisition grant. Reopen the already reviewed setup(s)
+                // for this exact original instead of asking for JSON first.
+                val (source,matches)=withContext(Dispatchers.IO){
+                    val selected=NexusWrittenMethodologySource.select(applicationContext,uri,signal)
+                    selected to NexusWrittenMethodologySource.retainedMatches(applicationContext,selected,signal)
+                }
+                kotlin.run {
+                    grant=null;sourceGrantUri=null;sourcePackageUri=null;local=null;key=null;dependencies=emptyList()
+                    targetGrant=null;targetGrantUri=null;targetKey=null
+                    creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null
+                    receipt=null;retained=null;creatorReceipt=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
+                    confirming=null;confirmedRoster=null;confirmedPreparation=null;authorized=false;retainedSetupId=null
+                    showSetup=matches.isEmpty();writtenSource=source;writtenMatches=matches
+                }
+                if(matches.isNotEmpty())chooseSetup=true
+            }
+        }
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)run{signal->
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
                 if(privateProfile!=null)require(g.request.getString("derivative")==privateProfile){"Select the matching independent Knowledge creation configuration"}
+                writtenSource?.let{NexusWrittenMethodologySource.requireExact(g,it)}
                 val restored=withContext(Dispatchers.IO){
                     NexusNativeAcquisitionJobs.retainedOpening(applicationContext,g,signal)
                 }
@@ -452,10 +477,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             catch(e:Exception){error=e.message?:"Retained Creator receipt unavailable"}
         }
         if(chooseSetup){
-            val setups=NexusNativeAcquisitionSetups.distinct(backgroundJobs).filter{privateProfile==null||it.optString("targetDerivative")==privateProfile}
+            val setups=if(writtenSource!=null)writtenMatches else
+                NexusNativeAcquisitionSetups.distinct(backgroundJobs).filter{privateProfile==null||it.optString("targetDerivative")==privateProfile}
             AlertDialog(onDismissRequest={chooseSetup=false},title={Text("Retained operations")},
                 text={Column(Modifier.heightIn(max=320.dp).verticalScroll(rememberScrollState())){
-                    if(setups.isEmpty())Text("No reusable acquisition or Creator authorization is retained.")
+                    if(setups.isEmpty())Text(if(writtenSource!=null)"No retained E09 setup names this exact writing." else "No reusable acquisition or Creator authorization is retained.")
                     for(row in setups){
                         TextButton(onClick={chooseSetup=false;restore(row.getString("id"))}){
                             Column{
@@ -835,9 +861,21 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 "K02"->"Create a Methodology directly with E09. Written documents and comparative originals are different acquisition paths; written Methodology does not need image pairs."
                 else->"Configure native work once, then start or resume the retained operation. Ordinary Library reading remains independent."
             })
-            Button(enabled=!foregroundBusy&&!batchBusy&&NexusNativeAcquisitionSetups.distinct(backgroundJobs).any{
-                privateProfile==null||it.optString("targetDerivative")==privateProfile
-            },onClick={chooseSetup=true}){Text(when(privateProfile){"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";else->"Choose retained operation"})}
+            if(privateMethodology){
+                Button(enabled=!busy,onClick={writingPicker.launch(arrayOf("text/plain","text/markdown"))}){
+                    Text(if(writtenSource==null)"Choose written Methodology" else "Choose another written Methodology")
+                }
+                writtenSource?.let{source->
+                    Text(source.name+" · "+source.bytes.toString()+" bytes")
+                    Text("Original SHA-256 "+source.sha256.take(16)+"…",style=MaterialTheme.typography.bodySmall)
+                    if(writtenMatches.isEmpty()&&grant==null)Text("No approved E09 setup currently names this exact document. Select its existing acquisition approval below, or prepare its evidence and Creator setup first.")
+                    TextButton(enabled=!busy,onClick={writtenSource=null;writtenMatches=emptyList()}){Text("Return to all Methodology creation methods")}
+                }
+            }
+            Button(enabled=!foregroundBusy&&!batchBusy&&(if(writtenSource!=null)writtenMatches.isNotEmpty() else
+                NexusNativeAcquisitionSetups.distinct(backgroundJobs).any{
+                    privateProfile==null||it.optString("targetDerivative")==privateProfile
+                }),onClick={chooseSetup=true}){Text(when(privateProfile){"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";else->"Choose retained operation"})}
             if(grant==null||showSetup){
                 Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
             }else TextButton(enabled=!busy,onClick={showSetup=true;refresh()}){Text("Change advanced configuration")}

@@ -142,7 +142,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
         previousNative=G(V("current"), "/previous"), counterexamples=G(V("current"), "/counterexamples"),
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
 
-    if methodology.get("writtenPolicy", {}).get("schema") in ("asterion.written-method-rules/4", "asterion.written-method-rules/5"):
+    if methodology.get("writtenPolicy", {}).get("schema") in ("asterion.written-method-rules/4", "asterion.written-method-rules/5", "asterion.written-method-rules/6"):
         from .knowledge_written_methodology import guarded_leaf_orders
         from .knowledge_providers import keyed
         if guarded_leaf_orders(methodology, keyed(methodology["taxonomy"]["entries"])):

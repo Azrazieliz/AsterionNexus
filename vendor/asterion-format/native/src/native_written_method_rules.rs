@@ -66,13 +66,21 @@ fn predicate(row: &Value, case: &Value, native: &Value) -> Result<Check> {
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
 
-fn compare_observations(row: &Value, case: &Value, native: &Value) -> Result<Check> {
-    shape(row, &["left","right","op"], &["unit"])?;
+fn compare_observations(row: &Value, case: &Value, native: &Value, version:u8,
+                        charge: &mut impl FnMut(u64) -> Result<()>) -> Result<Check> {
+    shape(row, &["left","right","op"], if version>=6 {&["unit","type"]} else {&["unit"]})?;
     let op = row["op"].as_str().filter(|op| matches!(*op,"eq"|"ne"|"lt"|"le"|"gt"|"ge"))
         .ok_or("E_TYPE: relational written comparator")?;
     let unit = row.get("unit").map(|v| v.as_str().filter(|s| !s.trim().is_empty() && s.len() <= 64)
         .ok_or("E_TYPE: relational written common unit")).transpose()?;
-    let observed = |address: &Value| -> Result<Option<i64>> {
+    let kind=match row.get("type") {
+        None=>"integer",
+        Some(value)=>value.as_str().filter(|s|matches!(*s,"integer"|"boolean"|"string")).ok_or("E_TYPE: relational observation kind")?,
+    };
+    if kind!="integer" && (unit.is_some() || !matches!(op,"eq"|"ne")) {
+        return Err("E_TYPE: categorical relation needs exact equality or inequality without unit".into());
+    }
+    let observed = |address: &Value| -> Result<Option<&Value>> {
         shape(address, &["from","path"], &[])?;
         let root = match address["from"].as_str() {
             Some("case") => case, Some("native") => native,
@@ -88,14 +96,21 @@ fn compare_observations(row: &Value, case: &Value, native: &Value) -> Result<Che
             None => root.pointer(path),
             Some(unit) => root.pointer(path).filter(|v| v["unit"].as_str() == Some(unit)).and_then(|v| v.get("value")),
         };
-        Ok(value.and_then(Value::as_i64))
+        Ok(value.filter(|v|match kind {
+            "integer"=>v.as_i64().is_some(), "boolean"=>v.is_boolean(),
+            "string"=>v.is_string(), _=>false,
+        }))
     };
     let (Some(left), Some(right)) = (observed(&row["left"])?, observed(&row["right"])?) else {
         return Ok(Check::Unknown);
     };
+    if kind=="string" {
+        charge((left.as_str().unwrap_or("").len() as u64).saturating_add(right.as_str().unwrap_or("").len() as u64))?;
+    }
     let pass = match op {
-        "eq" => left == right, "ne" => left != right, "lt" => left < right, "le" => left <= right,
-        "gt" => left > right, "ge" => left >= right, _ => unreachable!(),
+        "eq" => left == right, "ne" => left != right,
+        "lt" => left.as_i64() < right.as_i64(), "le" => left.as_i64() <= right.as_i64(),
+        "gt" => left.as_i64() > right.as_i64(), "ge" => left.as_i64() >= right.as_i64(), _ => unreachable!(),
     };
     Ok(if pass { Check::Pass } else { Check::Fail })
 }
@@ -183,7 +198,7 @@ fn condition(row: &Value, case: &Value, native: &Value, version: u8, depth: u8,
     if version >= 2 {
         if let Some(fields) = row.as_object().filter(|fields| fields.len() == 1) {
             if version >= 5 {
-                if let Some(row) = fields.get("compare") { return compare_observations(row, case, native); }
+                if let Some(row) = fields.get("compare") { return compare_observations(row, case, native, version, charge); }
             }
             if version >= 4 {
                 if let Some(row) = fields.get("procedure") { return procedure(row, case, native, charge); }
@@ -226,6 +241,7 @@ pub(super) fn evaluate(policy: &Value, case: &Value, native: &Value,
         Some("asterion.written-method-rules/3") => 3,
         Some("asterion.written-method-rules/4") => 4,
         Some("asterion.written-method-rules/5") => 5,
+        Some("asterion.written-method-rules/6") => 6,
         _ => return Err("E_TYPE: authored rule schema".into()),
     };
     let source = policy["source"].as_str().filter(|s| !s.trim().is_empty())
@@ -295,6 +311,25 @@ mod tests {
         assert!(run(json!(["sand",13,"finish"]))? == Check::Unknown);
         assert!(run(Value::Null)? == Check::Unknown);
         assert!(condition(&rule,&Value::Null,&Value::Null,3,0,&mut |_|Ok(())).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn typed_reference_comparison_keeps_unknown_and_uses_actual_source() -> Result<()> {
+        let rule=json!({"compare":{"left":{"from":"native","path":"/material"},
+            "right":{"from":"case","path":"/material"},"op":"eq","type":"string"}});
+        let case=json!({"material":"material.wood"});
+        let run=|native:&Value,vers|condition(&rule,&case,native,vers,0,&mut |_|Ok(()));
+        assert!(run(&json!({"material":"material.wood"}),6)?==Check::Pass);
+        assert!(run(&json!({"material":"material.amber"}),6)?==Check::Fail);
+        assert!(run(&json!({"material":true}),6)?==Check::Unknown);
+        assert!(run(&json!({}),6)?==Check::Unknown);
+        assert!(run(&json!({"material":"material.wood"}),5).is_err());
+        let mut boolean=rule;
+        boolean["compare"]["type"]=json!("boolean");
+        assert!(condition(&boolean,&json!({"material":false}),&json!({"material":false}),6,0,&mut |_|Ok(()))?==Check::Pass);
+        boolean["compare"]["op"]=json!("lt");
+        assert!(condition(&boolean,&case,&Value::Null,6,0,&mut |_|Ok(())).is_err());
         Ok(())
     }
 

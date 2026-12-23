@@ -4516,6 +4516,15 @@ class KnowledgeProvider:
                 validation_roles.append("writtenEvaluation")
             assembly.program("methodology.validate", compile_methodology_validation(method), ordinary_contract("methodology", "validate", ["native", "context"],
                 validation_roles))
+        if "writtenPolicy" in method:
+            # Other signed construction engines can invoke the same pure
+            # authored evaluator with their actual produced observations
+            # and bound reference context, without having to impersonate
+            # this Methodology's own constructor or invariant algebra.
+            from .knowledge_written_methodology import compile_written_evaluation
+            assembly.program("methodology.evaluate-written", Program(compile_written_evaluation(method["writtenPolicy"])),
+                ordinary_contract("methodology", "evaluate-written", ["native", "context"],
+                    ["schema", "constraintsSatisfied", "trace"]), dependencies=[profile_id])
         if not assembly.has_operation("methodology.integration"):
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
                 ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
@@ -4572,6 +4581,28 @@ class KnowledgeProvider:
             assembly.object("methodology/rule/" + identity, "methodology:production", {**rule, **cooperation,
                 "mechanism": specialist, "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
                 binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
+        if "writtenPolicy" in method:
+            # The actual authored policy belongs to Purpose & rules rather
+            # than remaining hidden in the machine profile. Project its
+            # exact source and anchored clauses into the same signed file.
+            # Editing a source clause requires a new compiled revision, not
+            # a display-only modification disconnected from the evaluator.
+            policy = method["writtenPolicy"]
+            raw = policy["source"].encode("utf-8")
+            source_sha = sha256(raw).hexdigest()
+            evidence_roots = [row["root"] for row in evidence if row.get("role") == "written-methodology"]
+            assembly.object("methodology/written-source", "methodology:written-source",
+                {"title": "Authored Methodology", "text": policy["source"], "sourceSha256": source_sha,
+                 "schema": policy["schema"], "ruleCount": len(policy["rules"]),
+                 "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
+                role="methodology.rules", evidence=evidence_roots)
+            for rule in policy["rules"]:
+                span = rule["span"]
+                quote = raw[span["startByte"]:span["endByte"]].decode("utf-8")
+                assembly.object("methodology/written-rule/" + rule["id"], "methodology:written-rule",
+                    {"title": quote, "text": quote, "rule": rule, "sourceSha256": source_sha,
+                     "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
+                    role="methodology.rules", evidence=evidence_roots)
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"],
             "calibrationChecks": control_calibration_rules(method["controls"]),
             "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {"Apply controls": "methodology.controls"}},

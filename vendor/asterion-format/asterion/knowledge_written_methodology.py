@@ -16,6 +16,7 @@ _COMPOSED_SCHEMA = "asterion.written-method-rules/2"
 _RATIO_SCHEMA = "asterion.written-method-rules/3"
 _PROCEDURE_SCHEMA = "asterion.written-method-rules/4"
 _RELATIONAL_SCHEMA = "asterion.written-method-rules/5"
+_TYPED_RELATIONAL_SCHEMA = "asterion.written-method-rules/6"
 _MAX_BOOLEAN_DEPTH = 16
 _I64_MIN, _I64_MAX = -(1 << 63), (1 << 63) - 1
 _ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -221,7 +222,7 @@ def guarded_leaf_orders(method, entries):
     """
     from .knowledge_providers import pointer_segment
     policy = method.get("writtenPolicy", {})
-    if policy.get("schema") not in (_PROCEDURE_SCHEMA, _RELATIONAL_SCHEMA):
+    if policy.get("schema") not in (_PROCEDURE_SCHEMA, _RELATIONAL_SCHEMA, _TYPED_RELATIONAL_SCHEMA):
         return {}
     paths = {"/writtenProcedures/" + pointer_segment(leaf): leaf for leaf in entries}
     result = {}
@@ -318,18 +319,24 @@ def _dimension(address, unit, case=None):
                                    G(V("dimension"), "/value", C(None)), C(None)))
 
 
-def _compare(rule, case=None):
-    """Compare two signed integer observations in their common unit."""
-    _exact(rule, {"left", "right", "op"}, {"unit"})
+def _compare(rule, case=None, version=5):
+    """Compare two exact observations, in the same measured or categorical domain."""
+    _exact(rule, {"left", "right", "op"}, {"unit", "type"} if version >= 6 else {"unit"})
     op = rule["op"]
     if not isinstance(op, str) or op not in _COMPARATORS:
         fail("invalid_written_rule", "A relational written rule needs a comparator")
     unit = rule.get("unit")
     if "unit" in rule and (not isinstance(unit, str) or not unit.strip() or len(_utf8(unit)) > 64):
         fail("invalid_written_rule", "A relational written rule needs a valid common unit")
+    kind = rule.get("type", "integer")
+    if kind not in ("integer", "boolean", "string") or (kind != "integer" and (op not in ("eq", "ne") or "unit" in rule)):
+        fail("invalid_written_rule", "Categorical relations require exact equality or inequality without measurement units")
     def admitted(name):
         value = V(name)
-        return T(_typed(value, "integer"), Both(Q("ge", value, C(_I64_MIN)), Q("le", value, C(_I64_MAX))), C(False))
+        typed = _typed(value, kind)
+        if kind != "integer":
+            return typed
+        return T(typed, Both(Q("ge", value, C(_I64_MIN)), Q("le", value, C(_I64_MAX))), C(False))
     return L([("compareLeft", _dimension(rule["left"], unit, case)),
               ("compareRight", _dimension(rule["right"], unit, case))],
              T(Both(admitted("compareLeft"), admitted("compareRight")),
@@ -407,7 +414,7 @@ def _condition(rule, version, depth=0, *, case=None):
     if version >= 2 and isinstance(rule, dict) and len(rule) == 1:
         key, value = next(iter(rule.items()))
         if key == "compare" and version >= 5:
-            return _compare(value, case)
+            return _compare(value, case, version)
         if key == "ratio" and version >= 3:
             return _ratio(value, case)
         if key == "procedure" and version >= 4:
@@ -431,7 +438,7 @@ def compile_written_evaluation(policy):
     _exact(policy, {"schema", "source", "rules"})
     source = _utf8(policy["source"])
     rules = policy["rules"]
-    schemas = (_SCHEMA, _COMPOSED_SCHEMA, _RATIO_SCHEMA, _PROCEDURE_SCHEMA, _RELATIONAL_SCHEMA)
+    schemas = (_SCHEMA, _COMPOSED_SCHEMA, _RATIO_SCHEMA, _PROCEDURE_SCHEMA, _RELATIONAL_SCHEMA, _TYPED_RELATIONAL_SCHEMA)
     if policy["schema"] not in schemas or not policy["source"].strip() or not isinstance(rules, list) or not 1 <= len(rules) <= 4096:
         fail("invalid_written_methodology", "Expected a written Methodology and an admitted rule collection")
     version = schemas.index(policy["schema"]) + 1

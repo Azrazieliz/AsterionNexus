@@ -169,6 +169,36 @@ class WrittenMethodologyLowering(unittest.TestCase):
         self.assertEqual(policy["schema"], "asterion.written-method-rules/4")
         compile_written_evaluation(policy)
 
+    def test_written_reference_fidelity_compares_actual_categorical_observations(self):
+        text = "Result material must match reference material. Result symmetry should match reference symmetry."
+        options = {"amber": "material.amber", "wood": "material.wood"}
+        bindings = [
+            {"name": "result material", "from": "native", "path": "/material", "type": "string", "values": options},
+            {"name": "reference material", "from": "case", "path": "/material", "type": "string", "values": options},
+            {"name": "result symmetry", "from": "native", "path": "/symmetry", "type": "boolean"},
+            {"name": "reference symmetry", "from": "case", "path": "/symmetry", "type": "boolean"},
+        ]
+        raw = text.encode("utf-8")
+        method = {"writtenObservationBindings": bindings}
+        bind_written_source(method,[{"role":"written-methodology","text":text,"mime":"text/plain",
+            "bytes":len(raw),"sha256":sha256(raw).hexdigest()}])
+        policy = method["writtenPolicy"]
+        self.assertEqual(policy["schema"], "asterion.written-method-rules/6")
+        self.assertEqual(policy["rules"][0]["condition"]["compare"], {
+            "left":{"from":"native","path":"/material"}, "right":{"from":"case","path":"/material"},
+            "op":"eq","type":"string"})
+        self.assertEqual(policy["rules"][1]["kind"], "preference")
+        self.assertEqual(policy["rules"][1]["condition"]["compare"]["type"], "boolean")
+        program = compile_written_evaluation(policy)
+        self.assertIn("compareRight", str(program))
+        with self.assertRaises(OwnedFault):
+            compile_written_evaluation({**policy, "schema":"asterion.written-method-rules/5"})
+        bindings[1]["values"] = {"unrelated": "different.domain"}
+        with self.assertRaises(OwnedFault):
+            bind_written_source({"writtenObservationBindings":bindings},
+                [{"role":"written-methodology","text":text,"mime":"text/plain",
+                  "bytes":len(raw),"sha256":sha256(raw).hexdigest()}])
+
     def test_split_unicode_span_is_not_authored_evidence(self):
         policy = model()["writtenPolicy"]
         policy["rules"][0]["span"]["startByte"] = 11

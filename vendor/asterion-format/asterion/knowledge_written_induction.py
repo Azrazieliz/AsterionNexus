@@ -20,7 +20,8 @@ _CMP = {
     "less than": "lt", "below": "lt", "<": "lt",
     "is not": "ne", "must not be": "ne", "should not be": "ne", "shall not be": "ne", "!=": "ne", "≠": "ne",
     "equal to": "eq", "equals": "eq", "must equal": "eq", "shall equal": "eq", "should equal": "eq",
-    "the same as": "eq", "same as": "eq", "exactly": "eq", "must be": "eq", "should be": "eq", "shall be": "eq",
+    "the same as": "eq", "same as": "eq", "must match": "eq", "should match": "eq", "matches": "eq", "match": "eq",
+    "must not match": "ne", "should not match": "ne", "must differ from": "ne", "should differ from": "ne", "differs from": "ne", "different from": "ne", "exactly": "eq", "must be": "eq", "should be": "eq", "shall be": "eq",
     "is": "eq", "=": "eq",
 }
 _OP = re.compile(r"\s*(>=|<=|!=|[≥≤≠<>=])\s*|\s+(" + "|".join(
@@ -155,13 +156,24 @@ def _atom(text, symbols):
         typ, unit = symbol["type"], symbol.get("unit")
         if typ == "sequence":
             continue
+        clean = lambda term: _key(_PREFIX.sub("", term.strip(), count=1))
+        address = lambda observed: {"from": observed["from"], "path": observed["path"]}
+        # Actual recorded properties can refer to each other. In particular,
+        # a Methodology can express fidelity to a reference's observed
+        # material, colour or other categorical property without copying its
+        # value into the rule. Quoted values remain literals.
+        other = symbols.get(clean(raw))
+        if other is not None and typ in ("boolean", "string"):
+            if other["type"] != typ or op not in ("eq", "ne"):
+                raise ValueError("Both compared observations need the same categorical type and an equality comparator.")
+            if typ == "string" and (symbol.get("values") or other.get("values")):
+                if set((symbol.get("values") or {}).values()) != set((other.get("values") or {}).values()):
+                    raise ValueError("Compared categorical observations need the same recorded value vocabulary.")
+            return {"compare": {"left": address(symbol), "right": address(other), "op": op, "type": typ}}
         if typ == "integer":
-            clean = lambda term: _key(_PREFIX.sub("", term.strip(), count=1))
-            address = lambda observed: {"from": observed["from"], "path": observed["path"]}
             # An observed property is an operand, not a hardcoded threshold.
             # Unlike a physical proportion, direct ordering is meaningful
             # over zero and signed offsets as well as positive dimensions.
-            other = symbols.get(clean(raw))
             if other is not None:
                 if other["type"] != "integer" or other.get("unit") != unit:
                     raise ValueError("Both compared observations need the same measured unit.")
@@ -368,7 +380,7 @@ def induce_written_rules(source, bindings, *, budget=None):
                          unresolved=unresolved)
     def format_version(expr):
         if "compare" in expr:
-            return 5
+            return 6 if "type" in expr["compare"] else 5
         if "procedure" in expr:
             return 4
         if "ratio" in expr:
