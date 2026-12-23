@@ -167,16 +167,7 @@ internal object NexusPhoneUploadActions {
     fun destination(a:Activity,browser:String,path:String,expected:Long?,done:(NexusPhoneUpload.Folder)->Unit){
         task(a,"Upload to TeraBox","Checking the selected account and folder…",
             "The destination could not be verified. Check this account or refresh the folder.",{stop,_->
-            val context=a.applicationContext
-            if(!com.azrael.pixivdumpsync.NduSettings.hasAccount(context,browser)){
-                val shown=NexusCloudAccess(context,true).read()
-                if(shown.reusableSingleBrowser()&&shown.accounts.single().scope==browser){
-                    check(!stop())
-                    NexusCloudPublication.reuseSingleBrowserForUpload(context,shown,stop)
-                    check(!stop())
-                }
-            }
-            NexusPhoneUpload.folder(context,browser,path,expected)
+            NexusPhoneUpload.approvedFolder(a.applicationContext,browser,path,expected,stop)
         },success=done)
     }
 

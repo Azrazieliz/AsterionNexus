@@ -51,7 +51,7 @@ internal object NexusEpisodePublication {
      * replaces a different remote original. */
     fun prepare(c:Context,item:NexusRegistry.Item,explicitRetry:Boolean,stop:()->Boolean):NduCloudQueue.NexusPublication{
         val prior=checkNotNull(read(c,item)){"No saved assembly destination"}
-        val folder=NexusPhoneUpload.folder(c,prior.browser,prior.parent,prior.folderId)
+        val folder=NexusPhoneUpload.approvedFolder(c,prior.browser,prior.parent,prior.folderId,stop)
         check(prior.upload==null||prior.upload==folder.upload){"Saved TeraBox upload account changed"}
         check(prior.policy==0L||prior.policy==folder.policy||explicitRetry){"Reconnect and retry this saved upload once"}
         write(c,item,prior.copy(folderId=folder.id,upload=folder.upload,policy=folder.policy))

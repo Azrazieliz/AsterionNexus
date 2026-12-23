@@ -194,7 +194,9 @@ internal class NexusBookAssemblyWorker(context:Context,params:WorkerParameters):
                     }.distinct()
                     val parent=parents.singleOrNull()
                     if(parent!=null&&parent.second.isNotBlank()){
-                        val folder=NexusPhoneUpload.folder(context,parent.first,parent.second)
+                        val folder=NexusPhoneUpload.approvedFolder(context,parent.first,parent.second){
+                            isStopped||Thread.currentThread().isInterrupted
+                        }
                         val edition=NexusPhoneUpload.edition(context,NexusLibraryProvider.uriForItem(context,output))
                         NexusPhoneUpload.prepare(context,folder,edition,{isStopped}){_,_->}.state
                     }else "Choose TeraBox destination"
