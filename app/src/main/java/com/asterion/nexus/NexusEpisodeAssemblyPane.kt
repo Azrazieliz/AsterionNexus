@@ -376,7 +376,8 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
         WorkInfo.State.FAILED -> "Assembly needs attention"
         WorkInfo.State.CANCELLED -> "Assembly stopped"
         WorkInfo.State.RUNNING -> assemblyStageLabel(stage, episode, total)
-        else -> if (stage=="source_retry") assemblyStageLabel(stage,episode,total) else "Assembly queued"
+        else -> if (stage in setOf("source_retry","source_cooldown")) assemblyStageLabel(stage,episode,total)
+            else "Assembly queued"
     }
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -387,6 +388,12 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                     total == selection.count && stage !in setOf("saving", "verifying", "transcoding")) episode else 0)
             }
             if (!job.state.isFinished) {
+                val retryAt = data.getLong("retry_at",0L)
+                if(stage=="source_cooldown"&&retryAt>System.currentTimeMillis()){
+                    val after=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                        java.text.DateFormat.SHORT).format(java.util.Date(retryAt))
+                    Text("The saved episode order will retry after "+after,style=MaterialTheme.typography.bodySmall)
+                }
                 if (stage == "assembling" && total > 0) {
                     LinearProgressIndicator(progress = { ((episode - 1f) / total).coerceIn(0f,1f) },
                         modifier = Modifier.fillMaxWidth())
@@ -506,6 +513,7 @@ internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): Strin
     "checking_bytes" -> "Verifying episode $episode of $total"
     "staging_bytes" -> "Reading cloud episode $episode of $total"
     "source_retry" -> "Connection interrupted while reading episode $episode of $total; waiting to retry"
+    "source_cooldown" -> "Waiting for TeraBox’s cooldown"
     "decoded_scene_scan" -> "Comparing decoded episode scenes ($episode/$total)"
     "decoded_scene_verify" -> "Verifying matching audio and frames ($episode/$total)"
     "edge_scan" -> "Checking opening and ending of episode $episode of $total"

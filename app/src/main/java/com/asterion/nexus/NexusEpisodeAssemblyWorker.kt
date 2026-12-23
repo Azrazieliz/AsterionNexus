@@ -143,6 +143,16 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 "publication" to publication.take(500)))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.openlocal.office.core.FgProviderRateGate.RateLimitedException) {
+            // The provider did not reject any episode or return source bytes.
+            // Keep the original order; the durable TeraBox gate still blocks
+            // all repeated requests before its absolute Retry-After deadline.
+            if(!isStopped&&pin!=null&&requestPin(tags)==pin&&e.retryAtMs>0L){
+                setProgress(workDataOf("stage" to "source_cooldown","retry_at" to e.retryAtMs))
+                return Result.retry()
+            }
+            return Result.failure(workDataOf("problem" to
+                "TeraBox asked us to wait. Reopen this selection after the provider cooldown.","order" to pin))
         } catch (e: EpisodeTransportInterrupted) {
             return interruptedSource(e.episode,e.total)
         } catch (e: NexusVideoInputs.CloudReadInterrupted) {
