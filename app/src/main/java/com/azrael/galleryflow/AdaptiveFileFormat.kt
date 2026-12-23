@@ -19,6 +19,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
     FBX("fbx","application/vnd.autodesk.fbx","ASSETS","assets"),
     OBJ("obj","model/obj","ASSETS","assets"),
     STL("stl","model/stl","ASSETS","assets"),
+    UNITY_PACKAGE("unitypackage","application/vnd.unity","ASSETS","assets"),
     MP3("mp3","audio/mpeg","AUDIO","audio"),
     FLAC("flac","audio/flac","AUDIO","audio"),
     WAV("wav","audio/wav","AUDIO","audio"),
@@ -55,6 +56,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
         OBJ->textPrefix(bytes).lineSequence().any{it.trimStart().matches(Regex("""v\s+[-+0-9.eE]+\s+[-+0-9.eE]+\s+[-+0-9.eE]+(?:\s+.*)?"""))}
         STL->textPrefix(bytes).startsWith("solid ",true)||
             bytes.size>=84&&littleInt(bytes,80) in 1L..100_000_000L
+        UNITY_PACKAGE->UnityPackageOriginal.matchesPrefix(bytes)
         MP3->ascii(bytes,0,"ID3")||bytes.size>=4&&first(bytes,255)&&
             (bytes[1].toInt() and 0xe0)==0xe0&&(bytes[1].toInt() and 0x06)!=0
         FLAC->ascii(bytes,0,"fLaC")
@@ -119,6 +121,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
             FBX->verifyBinaryFbx(file,bytes)
             OBJ->verifyObj(file)
             STL->verifyStl(file,bytes)
+            UNITY_PACKAGE->UnityPackageOriginal.verify(file)
             MP3,FLAC,WAV,OGG,OPUS,M4A->{
                 if(this==WAV)check(littleInt(bytes,4)+8==file.length()){"WAV declared length mismatch"}
                 val info=android.media.MediaMetadataRetriever()
@@ -285,6 +288,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
             val mime=raw.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
             return entries.firstOrNull{it.mime==mime}?:when(mime){
                 "application/x-cbz"->CBZ
+                "application/x-unitypackage"->UNITY_PACKAGE
                 "audio/x-wav","audio/wave"->WAV
                 "audio/x-flac"->FLAC
                 "audio/x-m4a","audio/m4a"->M4A
@@ -311,7 +315,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
             val selected=declared.singleOrNull()?:entries.filter{
                 // Ambiguous containers and generic JSON/text have no
                 // unambiguous magic. Require a publisher declaration.
-                it !in setOf(EPUB,CBZ,APK,GLTF,OBJ,STL,M4A,OGG)&&it.matchesPrefix(prefix)
+                it !in setOf(EPUB,CBZ,APK,GLTF,OBJ,STL,UNITY_PACKAGE,M4A,OGG)&&it.matchesPrefix(prefix)
             }.singleOrNull()?:if(declared.isEmpty()&&OGG.matchesPrefix(prefix))OGG else return null
             if(mime.startsWith("text/")&&!(mime in setOf("text/plain","text/x-wavefront-obj")&&
                     selected in setOf(OBJ,STL,GLTF)))return null

@@ -93,9 +93,10 @@ internal object OriginalFileReceipt {
         }
         if(head.size<8)return failed("Empty or truncated original",total)
         val ok=when(ext){
-            "zip","cbz","epub","apk","unitypackage" ->
+            "zip","cbz","epub","apk" ->
                 (first(head,0x50,0x4b,0x03,0x04) ||
                     first(head,0x50,0x4b,0x05,0x06)) && zipFooter(tail)
+            "unitypackage" -> com.azrael.galleryflow.UnityPackageOriginal.matchesPrefix(head)
             "7z" -> first(head,0x37,0x7a,0xbc,0xaf,0x27,0x1c)
             "rar" -> first(head,0x52,0x61,0x72,0x21,0x1a,0x07)
             "png" -> first(head,0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)
@@ -227,7 +228,7 @@ internal object OriginalFileReceipt {
                 192L*1024 else 512L
             val header=readAt(0,minOf(probe,length).toInt())
             val ext=filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            val tail=if(ext in setOf("zip","cbz","epub","apk","unitypackage")){
+            val tail=if(ext in setOf("zip","cbz","epub","apk")){
                 val count=minOf(length,65557L).toInt()
                 readAt(length-count,count)
             }else ByteArray(0)
