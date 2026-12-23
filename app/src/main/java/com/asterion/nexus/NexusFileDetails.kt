@@ -793,17 +793,27 @@ object NexusFileDetails {
                                     source.remoteId==remote.fsId && source.bytes==remote.bytes &&
                                     remote.md5.isNotBlank() && source.checksum.equals(remote.md5,true))
                             }
-                            if(source.sha256==null)null else id to source
+                            id to source
                         }
                         if(!active() || (identity!=null && target!==identity))return@launch
-                        if(result==null&&exact&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+                        // A comparison can obtain the missing technical fingerprint
+                        // itself. It is not a request for manual semantic analysis.
+                        // Full original reads must not use the short metadata timeout.
+                        val verified=if(result!=null&&result.second.sha256==null&&
+                            (!exact||uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)){
+                            kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
+                                StandaloneRuntime.nexusPrepareComparisonFingerprint(result.first,result.second)
+                            }?.let{result.first to it}
+                        }else result?.takeIf{it.second.sha256!=null}
+                        if(!active() || (identity!=null && target!==identity))return@launch
+                        if(verified==null&&exact&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
                             NexusCloudDuplicateCandidates.show(activity,uri,title?:"Artwork",type)
-                        }else if(result==null){
-                            AlertDialog.Builder(activity).setTitle("Recognition pending")
+                        }else if(verified==null){
+                            AlertDialog.Builder(activity).setTitle("Original comparison pending")
                                 .setMessage("Automation has not retained a verified fingerprint for this original yet.")
                                 .setPositiveButton("Close",null).show()
-                        }else if(exact)showNexusExactComparison(activity,result.first,result.second)
-                        else showNexusVisualComparison(activity,result.first,result.second)
+                        }else if(exact)showNexusExactComparison(activity,verified.first,verified.second)
+                        else showNexusVisualComparison(activity,verified.first,verified.second)
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){
                         if(active()){

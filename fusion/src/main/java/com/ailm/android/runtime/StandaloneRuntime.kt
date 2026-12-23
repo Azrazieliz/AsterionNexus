@@ -3357,6 +3357,39 @@ object StandaloneRuntime {
         return IndependentFingerprintSlice(completed,true)
     }
 
+    /** Similar/copy lookup only needs the original fingerprint. If the
+     * independent catalogue pass has not reached this particular file, read
+     * its exact bound bytes using the same serialized preflight. This never
+     * invokes Analysis, estimates a rating, or moves an original. */
+    fun nexusPrepareComparisonFingerprint(imageId:Int,expected:NexusRatingSource):NexusRatingSource?{
+        ensureInitialized()
+        if(expected.sha256!=null)return nexusRatingSource(imageId)?.takeIf{expected.matchesRevision(it)}
+        autonomousImageGate.lockInterruptibly()
+        var staged:File?=null
+        try{
+            if(Thread.currentThread().isInterrupted)return null
+            val selected=nexusRatingSource(imageId)?.takeIf{expected.matchesRevision(it)}?:return null
+            if(selected.sha256!=null)return selected
+            val record=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()?:return null
+            if(nexusArtworkCatalogStore().hasSourceConflict(imageId)||record.uri!=selected.uri||
+                record.sizeBytes!=selected.bytes)return null
+            if(AutomationSourcePolicy.isCloud(record.uri)&&!nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(
+                    imageId,selected.uri,selected.account?:return null,selected.path?:return null,
+                    selected.remoteId?:return null,selected.bytes?:return null,selected.checksum?:return null))return null
+            val source=if(requiresAiStaging(record.uri))stageAiImageSource(imageId,record.uri,record.filename,
+                record.sizeBytes?:0L,exactReview=true)else null
+            staged=source?.file
+            if(source!=null&&staged==null)return null
+            automationImagePreflight(imageId,selected,staged,source?.sha256,null){publish->
+                if(Thread.currentThread().isInterrupted)null else publish()
+            }
+            return nexusRatingSource(imageId)?.takeIf{selected.matchesRevision(it)&&it.sha256!=null}
+        }finally{
+            staged?.delete()
+            autonomousImageGate.unlock()
+        }
+    }
+
     private sealed interface AutomationImagePreflight {
         data class Ready(val original: NexusRatingSource) : AutomationImagePreflight
         data class Terminal(val outcome: Map<String, Any>) : AutomationImagePreflight
