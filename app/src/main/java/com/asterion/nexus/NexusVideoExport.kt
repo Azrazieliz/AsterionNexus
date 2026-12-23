@@ -396,6 +396,7 @@ object NexusVideoExport {
             check(item.sha256==exact.sha256()&&item.length==exact.bytes()&&(existing!=null||verified(item))){"Registered video differs from the verified output"}
             stopped(cancel)
             clips.map{it.sha}.distinct().forEach{registry.linkDerivative(item.sha256,it,if(inputs.size>1)"assembled_from" else "derived_from","timeline-export")}
+            if(inputs.size>1)NexusEpisodeMembership.record(context,item,title,originals.map{inputs.getValue(it).item})
             journal("INDEXED")
             registry.job(identity,"INDEXED",item.length,null)
             preserveComplete=false

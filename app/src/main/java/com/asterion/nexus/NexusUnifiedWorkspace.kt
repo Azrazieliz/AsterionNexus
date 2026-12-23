@@ -331,7 +331,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         if(ready || translationError || translations.isNotEmpty()){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text("Offline translation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
+            Text("Translation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
             if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
             TextButton(onClick={NexusTranslationBrowser.show(activity)}){Text("All jobs")}
         }

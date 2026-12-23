@@ -582,7 +582,7 @@ internal object NexusComicReviewDialog{
                     clear()
                     files.close()
                     panel.addView(label(it.message?:"Review evidence unavailable"))
-                    if(it is NoEdition)action("Offline translation"){
+                    if(it is NoEdition)action("Translation"){
                         dialog.dismiss()
                         NexusTranslationPanel(activity,selectedUri).show()
                     }

@@ -49,59 +49,20 @@ object NexusFileDetails {
             button.layoutParams=design.lp(context,4,4)
         }
     }
-    /** Preserve every existing action/listener. Put operations most relevant
-     * to this selected media first; other commands expand in the same sheet. */
+    /** Contextual actions are ordinary owner operations, not the catalogue
+     * worker's tool inventory. Keep underlying services available to Core. */
     private fun groupActions(body:LinearLayout,type:String,embedded:Boolean=false){
-        val activity=body.context
         val actions=(0 until body.childCount).mapNotNull{body.getChildAt(it) as? android.widget.Button}
-        if(actions.isEmpty())return
         actions.forEach{body.removeView(it)}
-        val primary=when{
-            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork","Find exact copies","Find native visual matches")
-            type.startsWith("video/")->setOf("Edit cloud video / transcode","Edit video / transcode")
-            NexusBookIndex.supported(type)->setOf("Offline translation","Offline translation & book tools")
-            else->setOf("Extract archive")
+        val allowed=buildList{
+            if(type.startsWith("image/"))addAll(listOf("Artwork metadata","Find similar artwork","Find exact copies"))
+            if(NexusBookIndex.supported(type))addAll(listOf("Translation & book tools","Translation","Series lore & terminology"))
+            if(type=="application/pdf")add("Edit PDF copy")
+            addAll(listOf("Extract archive","Move or rename","Organize selected file","Delete selected original","About deleting this file"))
+            // Explicit uploads of derived/local originals remain available.
+            add("Upload to TeraBox")
         }
-        val remaining=actions.toMutableList()
-        fun promote(labels:Set<String>){
-            remaining.filter{it.text.toString() in labels}.forEach{button->body.addView(button);remaining.remove(button)}
-        }
-        promote(setOf("Organize selected file","Move or rename","Add to collection","Upload to TeraBox"))
-        promote(setOf("Local storage and cloud copy"))
-        promote(primary)
-        fun group(label:String,labels:Set<String>){
-            val children=remaining.filter{it.text.toString() in labels}
-            if(children.isEmpty())return
-            remaining.removeAll(children)
-            val panel=LinearLayout(activity).apply{
-                orientation=LinearLayout.VERTICAL
-                visibility=android.view.View.GONE
-            }
-            val header=android.widget.Button(activity).apply{
-                text=label+"  +"
-                isAllCaps=false
-                gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
-                textSize=14f
-                minHeight=design.px(activity,48)
-                setPadding(design.px(activity,14),0,design.px(activity,14),0)
-                background=design.touch(activity,design.surface,12,design.border)
-                setTextColor(design.primary)
-                setOnClickListener{
-                    val expanded=panel.visibility==android.view.View.VISIBLE
-                    panel.visibility=if(expanded)android.view.View.GONE else android.view.View.VISIBLE
-                    text=label+if(expanded)"  +" else "  −"
-                }
-            }
-            children.forEach{panel.addView(it)}
-            body.addView(header,design.lp(activity,4,4))
-            body.addView(panel,design.lp(activity))
-        }
-        group("Organize",setOf("Delete selected original","About deleting this file","Confirm cosplay identity","Confirm model identity"))
-        group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
-        group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
-        group(if(embedded)"Related" else "Related files and integrations",setOf(NexusCardMarker.ACTION,"Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
-        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Verify or recover original","Restore native preview"))
-        if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
+        for(label in allowed)actions.filter{it.text.toString()==label}.forEach{body.addView(it)}
     }
 
     /** Local eligibility is independent of whether a destination account
@@ -370,7 +331,9 @@ object NexusFileDetails {
             setPadding(pad,pad,pad,pad)
         }
         val info=design.text(activity,type,12f,design.secondary)
-        val status=design.text(activity,"Reading file metadata…",15f,design.white,true)
+        val status=design.text(activity,"Reading rating…",22f,design.white,true).apply{
+            setPadding(0,design.px(activity,8),0,design.px(activity,4))
+        }
         val suggestionText=if(type.startsWith("image/")&&(panel==null||ratingOnly))
             design.text(activity,"Checking the suggested rating…",14f,design.secondary).apply{
                 setPadding(0,design.px(activity,4),0,design.px(activity,4))
@@ -392,14 +355,21 @@ object NexusFileDetails {
             suggestionText?.let{ratingContent.addView(it,design.lp(activity))}
             ratingContent.addView(slider)
         }
-        val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
+        val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER}
         val decrease=android.widget.Button(activity).apply{text="−1";isAllCaps=false;isEnabled=false
             contentDescription="Decrease personal rating by one"}
         val increase=android.widget.Button(activity).apply{text="+1";isAllCaps=false;isEnabled=false
             contentDescription="Increase personal rating by one"}
-        precisionRow.addView(decrease,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
-        precisionRow.addView(increase,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
-        if(panel==null||ratingOnly)ratingContent.addView(precisionRow)
+        precisionRow.addView(decrease,LinearLayout.LayoutParams(design.px(activity,54),design.px(activity,42)))
+        precisionRow.addView(increase,LinearLayout.LayoutParams(design.px(activity,54),design.px(activity,42)))
+        if(panel==null||ratingOnly){
+            val precision=design.text(activity,"Fine adjustment",12f,design.secondary).apply{
+                gravity=android.view.Gravity.CENTER
+                layoutParams=LinearLayout.LayoutParams(0,design.px(activity,42),1f)
+            }
+            precisionRow.addView(precision,1)
+            ratingContent.addView(precisionRow)
+        }
         fun ratingControls(enabled:Boolean){
             slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled
         }
@@ -530,7 +500,7 @@ object NexusFileDetails {
         }
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&NexusBookIndex.supported(type)){
             body.addView(android.widget.Button(activity).apply{
-                text="Offline translation & book tools"
+                text="Translation & book tools"
                 setOnClickListener{
                     NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
                         if(visible()){
@@ -546,7 +516,7 @@ object NexusFileDetails {
         }
         if(NexusArchiveOperation.available(activity,uri)&&NexusBookIndex.supported(type)){
             body.addView(android.widget.Button(activity).apply{
-                text="Offline translation"
+                text="Translation"
                 setOnClickListener{NexusTranslationPanel(activity,uri).show()}
             })
             body.addView(android.widget.Button(activity).apply{
@@ -558,7 +528,7 @@ object NexusFileDetails {
                         val selection=runCatching{
                             val item=NexusLibraryProvider.selectedOriginal(activity,uri)
                             check(!NexusLibraryProvider.retainedPin(activity,uri)){
-                                "Open Offline translation and choose the registered original before editing terminology."
+                                "Open Translation and choose the registered original before editing terminology."
                             }
                             val bound=NexusTranslationQueue(activity).cursorState(sha)?.location?:0L
                             check(bound==0L || bound==item.locationId){"Open the original used for this translation."}
@@ -634,7 +604,7 @@ object NexusFileDetails {
                                 worker.execute{
                                     val next=runCatching{
                                         check(!NexusLibraryProvider.retainedPin(activity,uri)){
-                                            "Open Offline translation and choose the registered original to index this book."
+                                            "Open Translation and choose the registered original to index this book."
                                         }
                                         val current=NexusLibraryProvider.selectedOriginal(activity,uri)
                                         check(current.locationId==original?.locationId){"Reopen the selected original."}
@@ -823,14 +793,9 @@ object NexusFileDetails {
                         }
                         if(!active() || (identity!=null && target!==identity))return@launch
                         if(result==null){
-                            AlertDialog.Builder(activity).setTitle("Analyse this artwork first")
-                                .setMessage("This location has no saved fingerprint. Analyse the selected original, then reopen its details to compare it.")
-                                .setPositiveButton("Analyse artwork"){_,_->
-                                    if(visible()&&!activity.isFinishing&&!activity.isDestroyed){
-                                        closeSheet()
-                                        NexusArtworkAnalysis.show(activity,uri,type,title?:"Artwork")
-                                    }
-                                }.setNegativeButton("Cancel",null).show()
+                            AlertDialog.Builder(activity).setTitle("Recognition pending")
+                                .setMessage("Automation has not retained a verified fingerprint for this original yet.")
+                                .setPositiveButton("Close",null).show()
                         }else if(exact)showNexusExactComparison(activity,result.first,result.second)
                         else showNexusVisualComparison(activity,result.first,result.second)
                     }catch(cancelled:CancellationException){throw cancelled}

@@ -16,7 +16,7 @@ import kotlin.math.*
 /** Native-resolution lettering for confidently enclosed speech regions.
  * Restore ink from the surrounding fill and retain ambiguous areas for review. */
 internal object NexusComicEdition {
-    fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||NexusRarBook.supported(mime)
+    fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz","application/zip","application/x-zip-compressed")||NexusRarBook.supported(mime)
     private const val MAX_COMPONENT=240_000
     private data class Line(val id:Int,val text:String,val confidence:Double,val box:Rect)
     private data class Bubble(val box:Rect,val color:Int)

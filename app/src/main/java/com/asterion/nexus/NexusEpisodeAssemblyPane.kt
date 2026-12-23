@@ -324,10 +324,12 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         }
         if (!busy) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(enabled = NexusEpisodeOrder.validTitle(title.trim()) && chosen.size >= 2 && selectionReady,
+                val automaticPlan=if(selectionReady&&chosen.size>=2)NexusEpisodeOrder.plan(chosen.map{selected.getValue(it).displayName}) else null
+                val outputTitle=title.trim().ifBlank{automaticPlan?.outputTitle.orEmpty()}
+                Button(enabled = NexusEpisodeOrder.validTitle(outputTitle) && chosen.size >= 2 && selectionReady,
                     onClick = {
-                        val requestedTitle = title.trim()
-                        val requestedOrder = chosen.toList()
+                        val requestedTitle = outputTitle
+                        val requestedOrder = if(automaticPlan?.recognized==true&&beforeNumbers.isEmpty())automaticPlan.indices.map{chosen[it]} else chosen.toList()
                         val requestedLocations=requestedOrder.map{selected.getValue(it).locationId}
                         enqueue { NexusAssemblyRequest(requestedTitle,requestedOrder,locations=requestedLocations) }
                     }) { Text("Assemble MP4") }

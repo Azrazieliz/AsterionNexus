@@ -158,7 +158,7 @@ public final class NexusBookIndex {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(mime)||comic(mime)||NexusRarBook.supported(mime);
     }
     private static boolean comic(String mime){
-        return "application/vnd.comicbook+zip".equalsIgnoreCase(mime)||"application/x-cbz".equalsIgnoreCase(mime);
+        return "application/vnd.comicbook+zip".equalsIgnoreCase(mime)||"application/x-cbz".equalsIgnoreCase(mime)||"application/zip".equalsIgnoreCase(mime)||"application/x-zip-compressed".equalsIgnoreCase(mime);
     }
     private boolean seedExisting(){
         android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_seed_v4",0);

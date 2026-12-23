@@ -54,6 +54,23 @@ object NexusVideoCloudEdit{
                 .setPositiveButton("Close",null).show()
             return
         }
+        // A selected completed assembly has no number in its filename. Use
+        // its retained membership to merge new numbers in the right place.
+        val existing=selection.filter{it.sourceKind in setOf("nexus-assembly","nexus-video-edit")}
+        if(existing.size==1){
+            val output=existing.single()
+            val extension=runCatching{NexusEpisodeMembership.extension(a,output,selection.filter{it!=output})}.getOrNull()
+            if(extension!=null){
+                AlertDialog.Builder(a).setTitle(extension.title)
+                    .setMessage("Extend the saved assembly to "+extension.count+" episodes in number order. The existing output and originals are retained.")
+                    .setNegativeButton("Refuse",null)
+                    .setPositiveButton("Approve"){_,_->
+                        NexusVideoEditActivity.openSelection(a,extension.ids,extension.title,extension.locations,
+                            automatic=true,autoExport=true)
+                    }.show()
+                return
+            }
+        }
         chooseOrder(a,selection.map{it.displayName}){indices,title,export->
             NexusVideoEditActivity.openSelection(a,indices.map{selection[it].sha256},title,
                 indices.map{selection[it].locationId},automatic=true,autoExport=export)
@@ -68,8 +85,8 @@ object NexusVideoCloudEdit{
         }
         val selection=names.indices.toList()
         val plan=NexusEpisodeOrder.plan(names)
-        val title=plan.outputTitle?:"Assembled episodes"
-        var ordered=selection
+        val title=plan.outputTitle.orEmpty()
+        var ordered=if(plan.recognized)plan.indices else selection
         val inset=(16*a.resources.displayMetrics.density).toInt()
         val content=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;setPadding(inset,inset/2,inset,inset)}
         val scroll=ScrollView(a).apply{addView(content)}
@@ -79,10 +96,12 @@ object NexusVideoCloudEdit{
             setPadding(0,inset/3,0,inset/3)
             content.addView(this)
         }
-        val heading=label("Selected order · "+selection.size+" episodes",true)
+        val heading=label((if(plan.recognized)"Episode number order" else "Selected order")+" · "+selection.size+" episodes",true)
+        val name=android.widget.EditText(a).apply{setSingleLine();hint="Series name";setText(title)}
+        content.addView(name)
         for(note in plan.notes)label(note)
         label(NexusEpisodeOrder.mp4Policy)
-        val toggle=Button(a).apply{text="Use episode numbers";isAllCaps=false}
+        val toggle=Button(a).apply{text="Restore selected order";isAllCaps=false}
         if(plan.changesOrder)content.addView(toggle)
         val lines=label("")
         fun refresh(){
@@ -97,10 +116,19 @@ object NexusVideoCloudEdit{
             refresh()
         }
         refresh()
-        AlertDialog.Builder(a).setTitle(title).setView(scroll)
-            .setNegativeButton("Cancel",null)
-            .setPositiveButton("Edit timeline"){_,_->commit(ordered,title,false)}
-            .setNeutralButton("Assemble now"){_,_->commit(ordered,title,true)}
-            .show()
+        val dialog=AlertDialog.Builder(a).setTitle("Assemble episodes").setView(scroll)
+            .setNegativeButton("Cancel",null).setPositiveButton("Assemble",null)
+            .setNeutralButton("Edit order",null).create()
+        dialog.setOnShowListener{
+            fun submit(export:Boolean){
+                val chosen=name.text.toString().trim()
+                if(!NexusEpisodeOrder.validTitle(chosen)){name.error="Enter the shared series name";return}
+                dialog.dismiss()
+                commit(ordered,chosen,export)
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{submit(true)}
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{submit(false)}
+        }
+        dialog.show()
     }
 }

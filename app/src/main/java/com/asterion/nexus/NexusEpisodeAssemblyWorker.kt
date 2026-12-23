@@ -114,13 +114,15 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     // both automatic scene review and manual trim decisions.
                     if(NexusTimelineDrafts.saved(app,ids).isNotEmpty())
                         throw NexusEpisodeFallback.ProfileReviewRequired("Review the saved timeline before exporting.")
-                    NexusEpisodeFallback.assemble(app,title,ids,ids.zip(locations).toMap(),::progress,{encodedJournal=it}){percent->
+                    val output=NexusEpisodeFallback.assemble(app,title,ids,ids.zip(locations).toMap(),::progress,{encodedJournal=it}){percent->
                         val now=SystemClock.elapsedRealtime()
                         if(percent==0||percent==100||now-lastUpdate>=750L){
                             lastUpdate=now
                             setProgressAsync(workDataOf("stage" to "transcoding","percent" to percent.coerceIn(0,100)))
                         }
                     }
+                    NexusEpisodeMembership.record(app,output,title,sources)
+                    output
                 } finally {
                     NexusVideoInputs.end(app)
                 }
@@ -130,9 +132,24 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
             }
             val publication = runInterruptible(Dispatchers.IO) {
                 runCatching {
-                    NexusCloudPublication.enqueueIfConnected(app, result)
-                    NexusCloudPublication.status(app, result)
-                }.getOrDefault("Output saved. TeraBox publication status is unavailable.")
+                    // For a cloud assembly the selected originals already establish
+                    // the owning folder. Use the same exact edition upload path as
+                    // the reviewed picker instead of the generic video category.
+                    val registry=NexusRegistry(app)
+                    val originals=ids.zip(locations).map{(sha,location)->registry.findLocation(location,sha)}
+                    val cloud=originals.mapNotNull{it?.let(registry::exactVerifiedCloudLocation)}
+                    val parent=cloud.map{it.account to it.path.substringBeforeLast('/',"")}.distinct().singleOrNull()
+                    if(cloud.size==ids.size&&parent!=null&&parent.second.isNotBlank()){
+                        val folder=NexusPhoneUpload.folder(app,parent.first,parent.second)
+                        val edition=NexusPhoneUpload.edition(app,NexusLibraryProvider.uriForItem(app,result))
+                        val transfer=NexusPhoneUpload.prepare(app,folder,edition,{isStopped}){_,_->}
+                        if(transfer.state=="VERIFIED"&&transfer.receiptValid)"Saved and verified in TeraBox · "+result.displayName
+                        else "Assembly saved · TeraBox transfer "+transfer.state.lowercase()
+                    }else{
+                        NexusCloudPublication.enqueueIfConnected(app, result)
+                        NexusCloudPublication.status(app, result)
+                    }
+                }.getOrElse{"Output saved. Upload to TeraBox still pending: "+(it.message?:"destination unavailable")}
             }
             val binding=pin?.let{NexusAssemblyAdmission.joinBinding(it,ids,locations,result.sha256,journal,encodedJournal!=null)}
             val issued=NexusEpisodeOutput.binding(id,pin,binding,result.sha256,result.locationId,journal,encodedJournal!=null)

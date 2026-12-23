@@ -373,20 +373,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             scrub.setThumbTintList(android.content.res.ColorStateList.valueOf(0xff7ec2cc));
             timeline.addView(elapsed,new LinearLayout.LayoutParams((int)(54*dp),-2));
             timeline.addView(scrub,new LinearLayout.LayoutParams(0,-2,1f));
-            Button tracks=new Button(activity);
-            tracks.setText("Tracks");
-            tracks.setAllCaps(false);
-            tracks.setTextSize(12);
-            tracks.setTextColor(-1);
-            tracks.setPadding(0,0,0,0);
-            tracks.setBackgroundColor(0x00000000);
-            tracks.setContentDescription("Select audio and subtitle tracks");
-            timeline.addView(tracks,new LinearLayout.LayoutParams((int)(56*dp),(int)(48*dp)));
             playbackTracks=new FgPlaybackTracks(activity,player,original,deviceTracks);
-            tracks.setOnClickListener(v->{
-                lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                playbackTracks.open();
-            });
             timeline.addView(duration,new LinearLayout.LayoutParams((int)(54*dp),-2));
             footer.addView(timeline,new LinearLayout.LayoutParams(-1,(int)(48*dp)));
             // One 42dp playback-type symbol at the far right of the timeline.

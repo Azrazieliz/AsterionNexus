@@ -74,7 +74,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             return handled
         }
     }.apply{addView(body)}
-    private val dialog=AlertDialog.Builder(activity).setTitle("Offline translation")
+    private val dialog=AlertDialog.Builder(activity).setTitle("Translation")
         .setView(scroll).setNegativeButton("Close",null).create()
     private var shown:Display?=null
     private var selected:Target?=null
@@ -147,7 +147,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 // A passive read started before DOWN is not permission to
                 // remove the button the owner is still pressing.
                 if(!turns.mayRender(turn)){later();return@post}
-                if(owner)dialog.setTitle("Offline translation")
+                if(owner)dialog.setTitle("Translation")
                 done(result)
                 later()
             }

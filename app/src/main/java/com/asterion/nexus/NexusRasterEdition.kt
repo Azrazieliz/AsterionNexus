@@ -20,7 +20,7 @@ internal object NexusRasterEdition{
     private const val MAX_PAGES=3000
     private const val MAX_PAGE_BYTES=128*1024*1024
     private const val MAX_TOTAL=900L*1024*1024
-    fun supports(mime:String)=mime=="application/pdf"||mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||NexusRarBook.supported(mime)
+    fun supports(mime:String)=mime=="application/pdf"||mime in setOf("application/vnd.comicbook+zip","application/x-cbz","application/zip","application/x-zip-compressed")||NexusRarBook.supported(mime)
     private fun esc(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
     private fun atomic(file:File,bytes:ByteArray){
         val f=AtomicFile(file);val out=f.startWrite()
@@ -72,6 +72,7 @@ internal object NexusRasterEdition{
             }
         }
         val comic=BookArchive(context,uri,false)
+        if(comic.imageCount()<=0){comic.close();error("This archive contains no readable comic pages.")}
         return object:Pages{
             override val count=comic.imageCount()
             override fun page(i:Int):Bitmap{

@@ -12,14 +12,16 @@ internal object NexusEpisodeOrder {
         val outputTitle get()=title?.trim()?.takeIf{validTitle(it)}
     }
     fun validTitle(value:String)=value.length in 1..150&&value.none{it=='/'||it=='\\'||it.isISOControl()}
-    private data class Episode(val title:String,val season:Int?,val number:Int)
+    data class Episode(val title:String,val season:Int?,val number:Int)
     private val extension=Regex("(?i)\\.(?:mp4|mkv|avi|webm|mov|m4v|ts|wmv|flv)$")
     private val seasonEpisode=Regex("(?i)^(.+?)[ ._\\-]+s(\\d{1,3})[ ._\\-]*e(\\d{1,4})(?:$|[ ._\\-]+.*)")
     private val compactSeason=Regex("(?i)^(.+?)[ ._\\-]+(\\d{1,2})x(\\d{1,4})(?:$|[ ._\\-]+.*)")
     private val explicit=Regex("(?i)^(.+?)[ ._\\-]+(?:episode|ep|e)[ ._\\-]*(\\d{1,4})(?:$|[ ._\\-]+.*)")
     private val numbered=Regex("^(.+?)[ ._\\-]*第\\s*(\\d{1,4})\\s*[話话集回](?:$|[ ._\\-]+.*)")
     private val terminal=Regex("(?i)^(.+?)[ ._\\-]+(\\d{1,3})(?:v[1-9]\\d?)?$")
-    private val bracketEpisode=Regex("(?i)^(.+?)[ ._\\-]*\\[(\\d{1,2})(?:v[1-9]\\d?)?]$")
+    private val bracketEpisode=Regex("(?i)^(.+?)[ ._\\-]*[\\[(](\\d{1,4})(?:v[1-9]\\d?)?[\\])]$")
+    private val prefixed=Regex("(?i)^(\\d{1,4})[ ._\\-]+(.+)$")
+    private val bareSuffix=Regex("^(.+?[^\\d])([0-9]{1,3})$")
     // Drop technical suffixes only. Unknown tags may be story titles,
     // specials, ranges or alternate cuts; never discard those to force a match.
     private val trailer=Regex("""(?:\[([^\[\]]{1,120})]|\(([^()]{1,120})\))$""")
@@ -37,7 +39,7 @@ internal object NexusEpisodeOrder {
     }
     private val special=Regex("(?i)(?:^|[^\\p{L}\\p{N}])(?:ova|oad|special|bonus|recap|trailer|preview|ncop|nced|sp)(?=$|[^\\p{L}])|番外編|特別編|総集編")
     private val complex=Regex("""(?i)(?:\be|ep[ ._\-]*|s\d+[ ._\-]*e|episode[ ._\-]*|\b\d{1,2}x|[ ._\-])\d{1,4}(?:[.]\d{1,2}(?!\d)|(?:\s*[-+&~–]\s*e?|[ _]*e)\d{1,4}(?![\dpix]))""")
-    private fun title(value:String)=value.replace('_',' ').trim(' ','-','.','_')
+    private fun title(value:String)=value.trim(' ','-','.','_')
     private fun normalized(value:String)=value.lowercase(Locale.ROOT).replace(Regex("[ ._\\-]+")," ").trim()
     private fun parse(stem:String):Episode?{
         for(format in listOf(seasonEpisode,compactSeason))format.matchEntire(stem)?.let{
@@ -46,8 +48,11 @@ internal object NexusEpisodeOrder {
         for(format in listOf(explicit,numbered,terminal,bracketEpisode))format.matchEntire(stem)?.let{
             return Episode(title(it.groupValues[1]),null,it.groupValues[2].toInt())
         }
+        prefixed.matchEntire(stem)?.let{return Episode(title(it.groupValues[2]),null,it.groupValues[1].toInt())}
+        bareSuffix.matchEntire(stem)?.let{return Episode(title(it.groupValues[1]),null,it.groupValues[2].toInt())}
         return null
     }
+    fun episode(name:String):Episode?=parse(stem(name))
     fun plan(names:List<String>):Plan{
         val original=names.indices.toList()
         if(names.size<2)return Plan(original,null,false)

@@ -754,7 +754,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         // The large-text recovery path needs the index even before the
         // first page is available. Device intake always requires confirmation.
         if((ready||renderFailed)&&NexusBookIndex.supported(getIntent().getType()))
-            menu.getMenu().add("Offline translation").setOnMenuItemClickListener(item->{
+            menu.getMenu().add("Translation").setOnMenuItemClickListener(item->{
                 NexusReaderBooks.open(this,source,heading.getText().toString(),getIntent().getType(),
                     deviceRevision,cloudRevision,revisionGate,work);
                 return true;
