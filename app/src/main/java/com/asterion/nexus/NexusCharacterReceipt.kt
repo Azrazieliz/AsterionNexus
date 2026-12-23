@@ -16,10 +16,22 @@ internal object NexusCharacterReceipt {
     private fun text(row:JSONObject,key:String)= (row.opt(key) as? String)?.trim()?.takeIf{it.isNotEmpty()}
     fun identity(row:JSONObject)=text(row,"canonicalIdentity")
     fun series(row:JSONObject)=text(row,"seriesCode")
+    fun seriesTitle(row:JSONObject)=row.optJSONObject("canonicalSeries")?.let{reference->
+        text(reference,"name")?.takeIf{reference.optString("code")==series(row)}
+    }
+    fun seriesLabel(row:JSONObject):String? {
+        val code=series(row);val title=seriesTitle(row)
+        return if(title!=null&&code!=null)"$title · $code" else title?:code
+    }
     fun name(row:JSONObject)=text(row,"title")?:identity(row)?:"Character"
+    private fun aliasLabel(value:Any?):String?=when(value){
+        is String->value.trim().takeIf(String::isNotEmpty)
+        is JSONObject->text(value,"text")
+        else->null
+    }
     fun aliases(row:JSONObject):List<String>{
         val values=row.optJSONArray("canonicalAliases")?:return emptyList()
-        return (0 until values.length()).mapNotNull{(values.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty)}.distinct()
+        return (0 until values.length()).mapNotNull{aliasLabel(values.opt(it))}.distinct()
     }
     fun aliasPreview(row:JSONObject):String?{
         val aliases=aliases(row)
@@ -35,7 +47,7 @@ internal object NexusCharacterReceipt {
             row.opt("knowledgeStatus")=="independently_admitted")Status.ADMITTED else Status.UNKNOWN
     }
     fun missingCount(row:JSONObject):Int?=row.optJSONArray("missingObligations")?.length()
-    fun terms(row:JSONObject):String = (listOfNotNull(name(row),identity(row),series(row),text(row,"namespace"),
+    fun terms(row:JSONObject):String = (listOfNotNull(name(row),identity(row),series(row),seriesTitle(row),text(row,"namespace"),
         text(row,"revision"),text(row,"sha256"))+aliases(row)).joinToString(" ").lowercase(Locale.ROOT)
     fun matches(row:JSONObject,query:String):Boolean {
         val terms=terms(row)
@@ -69,9 +81,16 @@ internal object NexusCharacterReceipt {
         // become part of this historical revision's search index.
         val association=receipt.optJSONObject("canonicalAssociation")
         val aliases=receipt.optJSONArray("canonicalAliases")
+        if(!row.has("canonicalSeries")){
+            val series=receipt.optJSONObject("canonicalSeries")
+            if(series!=null&&series.optString("code")==row.optString("seriesCode")&&
+                listOf("code","name","object","entryDigest","taxonomyRevision").all{text(series,it)!=null}){
+                result.put("canonicalSeries",JSONObject(series.toString()))
+            }
+        }
         if(!row.has("canonicalAssociation")&&!row.has("canonicalAliases")&&association!=null&&aliases!=null&&
             listOf("taxonomyNamespace","taxonomyRevision","entryObject","entryRevision","sourceDigest").all{text(association,it)!=null}&&
-            (0 until aliases.length()).all{aliases.opt(it) is String}){
+            (0 until aliases.length()).all{aliasLabel(aliases.opt(it))!=null}){
             val enriched=JSONObject(result.toString()).put("canonicalAssociation",JSONObject(association.toString()))
                 .put("canonicalAliases",JSONArray(aliases.toString()))
             // The original file and native view always retain the complete

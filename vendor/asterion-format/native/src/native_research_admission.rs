@@ -867,6 +867,9 @@ impl NativeSession{
             return Ok(());
         }
         let series=entry_id(&s["admission"]["series"])?;
+        let reviewed_series=&s["admission"]["series"];
+        let series_reference=json!({"code":series,"name":reviewed_series["canonicalName"],
+            "object":reviewed_series["object"],"entryDigest":reviewed_series["entryDigest"],"taxonomyRevision":current});
         for decision in array(&body,"decisions",4096)?{
             b.branch()?;
             if decision["decision"]!="include"{continue;}
@@ -913,6 +916,7 @@ impl NativeSession{
                 "entry":{"canonicalName":candidate["name"],"aliases":candidate["aliases"],"locale":body["objective"]["locale"],"scope":series,
                     "series_code":series,"character":null,"associationStatus":"unassociated","attributes":{},"relationships":links,
                     "status":"owner-approved-identity","researchProvenance":{"submission":submission,"candidate":key,"identityConfidence":candidate["identityConfidence"],
+                        "seriesReference":series_reference,
                         "classification":candidate["classification"],"continuity":candidate["continuity"],"affiliations":candidate["affiliations"],"portraitReview":visual,
                         "transformations":candidate["transformations"],"identityFacts":candidate["identityFacts"],"unresolved":candidate["unresolved"],
                         "unboundIdentityEvidence":candidate["unboundIdentityEvidence"]}},

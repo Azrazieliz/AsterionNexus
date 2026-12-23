@@ -587,6 +587,12 @@ impl NativeSession{
             construction_facts(&current["payload"])?!=construction_facts(&item["source"])?{
             return Err("E_STALE: this retained collection result no longer matches the current canonical association".into());
         }
+        // The exact series title is retained from the actual reviewed series
+        // record, not from a guessed Character title or a mutable lookup.
+        // Legacy records may contain only the code.
+        let historical_series=&current["payload"]["researchProvenance"]["seriesReference"];
+        let series_reference=if historical_series["code"].is_string()&&historical_series["code"]==current["payload"]["series_code"]&&
+            historical_series["name"].is_string(){historical_series.clone()}else{Value::Null};
         drop(taxonomy);drop(_memory);
         let mut trust=self.trust.as_ref().clone();let owner=NamespaceId::from_str(operative::field(&target,"namespace")?)?;
         let key=decode_hex::<32>(operative::field(&target,"publicKey")?)?;if trust.revoked.contains(&key){return Err("E_REVOKED: selected independent Character owner".into());}
@@ -606,7 +612,7 @@ impl NativeSession{
         }
         let mut response=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"identity":identity,
             "targetFile":actual,"publishedView":view,"canonicalName":current["payload"]["canonicalName"],"seriesCode":current["payload"]["series_code"],
-            "canonicalAliases":current["payload"]["aliases"],"canonicalAssociation":{"taxonomyNamespace":result["taxonomyNamespace"],
+            "canonicalAliases":current["payload"]["aliases"],"canonicalSeries":series_reference,"canonicalAssociation":{"taxonomyNamespace":result["taxonomyNamespace"],
                 "taxonomyRevision":result["taxonomyRevision"],"entryObject":result["entry"],"entryRevision":result["entryRevision"],
                 "sourceDigest":result["sourceDigest"]},
             "candidateSha256":result["candidateSha256"],"candidateBytes":result["candidateBytes"],"obligationsComplete":result["obligationsComplete"],

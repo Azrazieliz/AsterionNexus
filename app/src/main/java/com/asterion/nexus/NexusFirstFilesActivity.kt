@@ -389,7 +389,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         }){
                             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 Text(NexusCharacterReceipt.name(row),style=MaterialTheme.typography.titleMedium)
-                                NexusCharacterReceipt.series(row)?.let{Text("Series $it",style=MaterialTheme.typography.bodySmall)}
+                                NexusCharacterReceipt.seriesLabel(row)?.let{Text("Series $it",style=MaterialTheme.typography.bodySmall)}
                                 NexusCharacterReceipt.identity(row)?.let{Text("Identity $it",style=MaterialTheme.typography.bodySmall)}
                                 NexusCharacterReceipt.aliasPreview(row)?.let{Text(it,maxLines=2,style=MaterialTheme.typography.bodySmall)}
                                 Text(NexusCharacterReceipt.status(row).description)

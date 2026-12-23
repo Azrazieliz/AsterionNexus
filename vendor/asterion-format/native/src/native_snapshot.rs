@@ -596,6 +596,10 @@ impl NativeSession {
                     let copied=p.copy(&facts["researchProvenance"]["identityFacts"])?;
                     p.reserve(ENTRY)?;identity.insert("attributedIdentityFacts".into(),copied);
                 }
+                let series=&facts["researchProvenance"]["seriesReference"];
+                if series["code"].is_string()&&series["code"]==facts["series_code"]&&series["name"].is_string(){
+                    let copied=p.copy(series)?;p.reserve(ENTRY)?;identity.insert("seriesReference".into(),copied);
+                }
                 p.reserve(ENTRY)?;p.snapshot["data"]["collectionIdentity"]=Value::Object(identity);
             }
             let mut features = serde_json::Map::new();
