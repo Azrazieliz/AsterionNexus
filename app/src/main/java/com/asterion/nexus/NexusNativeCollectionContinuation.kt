@@ -114,9 +114,14 @@ internal object NexusNativeCollectionContinuation {
         var retained=if(resumed)ordinal(prior?.opt("retainedCharacterFiles"))?:0L else 0L
         require(retained>=0&&retained<=(after?:-1L)+1L&&retained<=scope.count&&
             (after?.let{it in 0L until scope.count.toLong()}?:true))
+        // The ordinary one-Character job should reopen its exact result,
+        // not force the owner to find it again in the complete library.
+        // Persist only the immutable file address after successful retention.
+        var singleFile=if(resumed&&scope.count==1)prior?.optJSONObject("retainedCharacterFile")?.let(NexusCorpusProtocol::copy) else null
         result.put("publishedKnowledgeRetained",false)
         fun checkpoint():JSONObject{
             result.put("retentionSweepRevision",revision).put("retentionIdentityPin",identities).put("retainedCharacterFiles",retained)
+            if(singleFile==null)result.remove("retainedCharacterFile")else result.put("retainedCharacterFile",singleFile)
             if(after==null)result.remove("retainedAfter")else result.put("retainedAfter",after)
             return result
         }
@@ -134,6 +139,15 @@ internal object NexusNativeCollectionContinuation {
                         val exact=invoke(scope.request("inspectEntry").put("identity",identity)).also(scope::check)
                         require(exact.getString("identity")==identity&&exact.getBoolean("independentlyAdmitted"))
                         retain(exact);retained++
+                        if(scope.count==1){
+                            val target=exact.getJSONObject("targetFile")
+                            val namespace=target.getString("namespace");val revision=target.getString("revision")
+                            val sha=exact.getString("candidateSha256")
+                            require(NexusCorpusProtocol.uuid.matches(namespace)&&NexusCorpusProtocol.sha.matches(revision)&&
+                                NexusCorpusProtocol.sha.matches(sha)&&target.getString("verifiedCharacterIdentity")==identity)
+                            singleFile=JSONObject().put("namespace",namespace).put("revision",revision)
+                                .put("sha256",sha).put("identity",identity)
+                        }
                     }
                     "retired"->Unit // An actual retired identity has no current associated file to import.
                     else->error("The native final roster changed before Knowledge retention")

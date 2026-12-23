@@ -726,8 +726,25 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         Text(if(result.optBoolean("approvedSubsetComplete"))"Approved subset independently verified"
                                             else "Approved subset not yet independently verified")
                                         if(result.optBoolean("approvedSubsetComplete")){
-                                            if(result.optBoolean("publishedKnowledgeRetained"))
+                                            if(result.optBoolean("publishedKnowledgeRetained")){
                                                 Text(result.optLong("retainedCharacterFiles").toString()+" saved Character files are available in File Creator and Knowledge selection.")
+                                                val exact=result.optJSONObject("retainedCharacterFile")
+                                                if(exact!=null&&result.optLong("retainedCharacterFiles")==1L)Button(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                                    run{signal->
+                                                        val opening=withContext(Dispatchers.IO){
+                                                            signal.throwIfCanceled()
+                                                            val row=NexusKnowledgeFiles.resolve(applicationContext,exact.getString("namespace"),exact.getString("sha256"))
+                                                            require(row.getString("profile")=="K01"&&row.getString("revision")==exact.getString("revision")&&
+                                                                NexusCharacterReceipt.identity(row)==exact.getString("identity"))
+                                                            NexusKnowledgeFiles.opening(applicationContext,row)
+                                                        }
+                                                        signal.throwIfCanceled();startActivity(opening)
+                                                    }
+                                                }){Text("Open saved Character")}
+                                                else TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
+                                                    startActivity(NexusExecutableResultsActivity.characterHistory(this@NexusNativeAcquisitionActivity))
+                                                }){Text("Open Character library")}
+                                            }
                                             else if(state=="boundary")TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={
                                                 changeJob{NexusNativeAcquisitionJobs.retainCompletedCollection(applicationContext,id)}
                                             }){Text("Retain saved Characters in File Creator")}

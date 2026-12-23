@@ -992,7 +992,7 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                 if(receipt.optBoolean("approvedSubsetComplete")&&prior!=null&&prior.has("retentionSweepRevision")&&
                     prior.optString("retentionSweepRevision")==receipt.optString("sweepRevision")&&
                     prior.optString("retentionIdentityPin")==receipt.optString("approvedResearchIdentities")&&!receipt.has("retentionSweepRevision")){
-                    for(field in listOf("retentionSweepRevision","retentionIdentityPin","retainedAfter","retainedCharacterFiles","publishedKnowledgeRetained"))
+                    for(field in listOf("retentionSweepRevision","retentionIdentityPin","retainedAfter","retainedCharacterFiles","retainedCharacterFile","publishedKnowledgeRetained"))
                         if(prior.has(field))receipt.put(field,prior.get(field))
                 }
                 val saved=NexusNativeAcquisitionJobs.update(c,id,generation,"running",receipt)
