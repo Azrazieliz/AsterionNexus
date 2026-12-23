@@ -369,7 +369,7 @@ final class NativeResearchPane implements AutoCloseable {
                     action("Undecided",()->select(candidate,"undecided",null));
                 }
                 action("Inspect source assertions and conflicts",()->new AlertDialog.Builder(context()).setTitle("Retained evidence")
-                    .setMessage(String.valueOf(candidate.opt("evidence"))+"\nUnresolved: "+candidate.opt("unresolved")).setPositiveButton("Close",null).show());
+                    .setMessage(String.valueOf(candidate.opt("evidence"))+"\nUnresolved: "+candidate.opt("unresolved")+"\nUnbound identity claims (not applied): "+candidate.opt("unboundIdentityEvidence")).setPositiveButton("Close",null).show());
                 action("Previous Character",()->{candidateIndex=(candidateIndex+candidates.length()-1)%candidates.length();portraitIndex=0;render();});
                 action("Next Character",()->{candidateIndex=(candidateIndex+1)%candidates.length();portraitIndex=0;render();});
                 action("Jump to roster page",()->chooseRosterPage(candidates,candidateIndex/8));

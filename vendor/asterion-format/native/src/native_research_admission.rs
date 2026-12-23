@@ -914,7 +914,8 @@ impl NativeSession{
                     "series_code":series,"character":null,"associationStatus":"unassociated","attributes":{},"relationships":links,
                     "status":"owner-approved-identity","researchProvenance":{"submission":submission,"candidate":key,"identityConfidence":candidate["identityConfidence"],
                         "classification":candidate["classification"],"continuity":candidate["continuity"],"affiliations":candidate["affiliations"],"portraitReview":visual,
-                        "transformations":candidate["transformations"],"unresolved":candidate["unresolved"]}},
+                        "transformations":candidate["transformations"],"unresolved":candidate["unresolved"],
+                        "unboundIdentityEvidence":candidate["unboundIdentityEvidence"]}},
                 "intent":format!("Owner-approved research submission {submission}: {key}"),"contextId":submission,"evidence":pins,
                 "allowAmbiguousAliases":choice["distinctFromMatches"]==true||(authority.is_null()&&choice["distinctRoster"].is_string())});
             if authority.is_null(){self.check_reviewed_allocation(c,s,&taxonomy,&action,choice,b)?;}

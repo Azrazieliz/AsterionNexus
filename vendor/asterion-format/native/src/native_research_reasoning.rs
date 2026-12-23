@@ -492,7 +492,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         let mut portrait_attributions=Vec::new();let mut portrait_conflicts=Vec::new();
         let mut evidence=members.iter().map(|e|graph_evidence(e)).collect::<Vec<_>>();
         let mut source_pins=members.iter().map(|e|e.source.to_owned()).collect::<BTreeSet<_>>();
-        let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();
+        let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();let mut unbound_claims=Vec::new();
         for m in &members{
             if let Some(id)=identity(m.right){
                 pinned_ids.insert(id);
@@ -523,6 +523,16 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 continue;
             }
             if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity"){continue;}
+            // Names discover candidate relations, but do not establish which
+            // person owns them. Preserve unmatched claims for further study
+            // instead of silently turning another character's alias, series
+            // membership or transformation into this Character's metadata.
+            if !members.iter().any(|m|same_attributed_identity(m,e)){
+                let mut row=graph_evidence(e);
+                row["identityBinding"]=json!("unresolved-name-only");
+                unbound_claims.push(row);
+                continue;
+            }
             if e.contested{conflicts.push(graph_evidence(e));continue;}
             {let value=e.right_label;match e.role{
                 "alias"=>{aliases.insert(value.to_owned());},"affiliation"=>{affiliations.insert(value.to_owned());},"continuity"=>{continuities.insert(value.to_owned());},
@@ -565,7 +575,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
             "identityAlternatives":pinned_ids,"visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
             "portraitAttributions":portrait_attributions,"portraitAttributionConflicts":portrait_conflicts,
-            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
+            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"unboundIdentityEvidence":unbound_claims,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
             "decision":"undecided","ownerAuthorized":false});
         candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else if possible_exclusion{json!({"suggestion":"undecided","reason":"possible-prior-owner-exclusion-review-required","ownerAuthorized":false})}else{preference(&candidate,preferences)};
         candidates.push(candidate);
@@ -730,6 +740,25 @@ mod future_research_exact_shared_portrait{
         assert!(requested_member(&member,&[&other_work],"knight alias",&mut b).unwrap().is_none());
         assert!(requested_member(&Edge{contested:true,..member.clone()},&[&alias],"knight alias",&mut b).unwrap().is_none());
         assert!(requested_member(&Edge{role:"title",..member},&[&alias],"knight alias",&mut b).unwrap().is_none());
+    }
+    #[test]fn relation_binding_never_confuses_unpinned_names_across_sources(){
+        let source_member=json!({"kind":"local-source-mention","anchor":{"literal":"Hero","startScalar":10,"endScalar":14}});
+        let other_mention=json!({"kind":"local-source-mention","anchor":{"literal":"Hero","startScalar":40,"endScalar":44}});
+        let series=json!({"kind":"exact-literal","value":"Series A"});
+        let alias=json!({"kind":"exact-literal","value":"Other Hero"});
+        let claim=json!({});
+        let member=Edge{role:"roster",left:&series,right:&source_member,left_label:"Series A",right_label:"Hero",claim:&claim,source:"work A",contested:false};
+        let relation=Edge{role:"alias",left:&source_member,right:&alias,left_label:"Hero",right_label:"Other Hero",claim:&claim,source:"work A",contested:false};
+        assert!(same_attributed_identity(&member,&relation));
+        let unrelated=Edge{left:&other_mention,..relation.clone()};
+        assert!(same(member.right,unrelated.left));
+        assert!(!same_attributed_identity(&member,&unrelated));
+        assert!(!same_attributed_identity(&member,&Edge{source:"work B",..relation.clone()}));
+        let pin=json!({"kind":"pinned-correspondence","namespace":"CH","id":"hero-a"});
+        let other_pin=json!({"kind":"pinned-correspondence","namespace":"CH","id":"hero-b"});
+        let pinned=Edge{right:&pin,..member.clone()};
+        assert!(same_attributed_identity(&pinned,&Edge{left:&pin,source:"work B",..relation.clone()}));
+        assert!(!same_attributed_identity(&pinned,&Edge{left:&other_pin,..relation}));
     }
     #[test]fn subject_alias_pairs_require_whole_attributed_labels_and_one_identity(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
