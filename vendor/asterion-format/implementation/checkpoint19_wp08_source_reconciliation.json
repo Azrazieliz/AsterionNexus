@@ -1,0 +1,292 @@
+{
+  "schema": "asterion.checkpoint19.wp08.source-reconciliation/1",
+  "workPackage": "WP08",
+  "controllingSpecification": {
+    "path": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+    "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8"
+  },
+  "branch": "implementation/wp08-native-completion",
+  "recoveredCheckpoint": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+  "sourceCheckpoint": "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b",
+  "sourceComplete": true,
+  "disposition": "assigned WP08 interface and acceptance-design source closure against inspected producer contracts; unexecuted and not product-qualified",
+  "readOnlyDependencies": {
+    "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+    "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
+    "wp04InspectedProducerContracts": "57647c291cbab30ed3379f1f11f4f2edd3446a7e",
+    "wp07InspectedResearchContract": "bfb8683b9499e5d8c202a886bbaf69c3f27f83b4"
+  },
+  "preservedHistoricalImplementation": "WP08-01 through WP08-27 in checkpoint19_wp08_continuation.md; no replacement or loss of preceding commits",
+  "sourceDelta": {
+    "baseline": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+    "head": "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b",
+    "commits": 47,
+    "files": 25,
+    "additions": 5213,
+    "deletions": 35,
+    "includesEarlierReconciliation": true
+  },
+  "implemented": [
+    {
+      "id": "WP08-28",
+      "scope": "E09 native research and roster review",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "4432329f5e173684baead1889ec4db278abd6593",
+        "41974f8fa83d85a83b87f6bee2463078e5ad5a1b",
+        "049f940a776cccc15cd953683cdb83703400d1a4",
+        "6a5548f8981f1585ec179ecb0ad187b2fc4b75c9"
+      ],
+      "limits": "Opening-host research authority and actual WP07 dispatcher/production enrollment required. No canonical identity authority minted by interface."
+    },
+    {
+      "id": "WP08-29",
+      "scope": "E04 retained direct animation exact frame-window and pixel-region correction",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "147233882c8aa4b4d98d8d091b74409c39be44a8",
+        "154efc2a12a99a88a2e21232a92f2139221783db",
+        "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5"
+      ],
+      "limits": "Actual short, motion-unbound signed-unit native animation only; preservation delegated to enrolled producer. Earlier protection and requested playback retained."
+    },
+    {
+      "id": "WP08-30",
+      "scope": "E03 retained native surface component/face-region correction",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "c39650c41fc3b7ab97b99fab97cdba7f6b53418a",
+        "71dc1ae84b760239442fc2295cb349a98b8ae77f",
+        "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5"
+      ],
+      "limits": "Actual verified retained surface and actual compatible fitter and reference views; no general arbitrary geometry preservation claim."
+    },
+    {
+      "id": "WP08-31",
+      "scope": "E08 durable reinspection with retained previous result, exact original and Knowledge pins",
+      "state": "source-implemented-reinspection-not-protected-edit",
+      "commits": [
+        "5799599dbea70e82a401d7064bc4a383139ecc9f"
+      ],
+      "limits": "Reinspection is not protected hypothesis/attribute/mask correction."
+    },
+    {
+      "id": "WP08-32",
+      "scope": "D29/G17 actual all-sixteen-profile fixed layout and contextual witness allocation",
+      "state": "partial-independent-trial-source",
+      "commits": [
+        "655feac7b350df021c71aa0093dff2dc76d04495",
+        "8cbc030b9c4170ad6f0ff5bbb055bda3add6e1a5"
+      ],
+      "limits": "All sixteen profile allocations, K07 machine-only, actual frame capture, distinct K01 equipment/plates/voice and K03 version/system selection and actual-device owner-review descriptor. Not complete D29/G17 coverage or empirical proof."
+    },
+    {
+      "id": "WP08-33",
+      "scope": "E04 retained spatial correction, exact mechanical interval and actual ordinary/recoverable producer selection",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "fbbb90c7099ca5ed414613b3c2f076151602ce4f",
+        "d4d3cacc0539187615a4bd1b192b957a7db13985",
+        "9768f2d49332f2093deb851e012d65670fd686f5",
+        "e9bfbc1e8c9651c47b46f778f22a3e0690877544",
+        "6ecb39eb5c1f568442b35b6fa5da28089480a658"
+      ],
+      "limits": "Original signed scope and retained task provenance are checked; actual WP04 durable spatial producer and resource grant must be enrolled. APNG and admitted MOV presentation. No new solver."
+    },
+    {
+      "id": "WP08-34",
+      "scope": "E04 short planar Motion-bound appearance/kinematic correction and actual solved-point inspection in Android/browser",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "30f7b45451012ee4460451ecc660571dcfe148aa",
+        "79ddaf5f4926cf0a92cd63999d7b9de4a3f05fb6",
+        "3831f7ecbc2c047a3bb0b413081b0dbbeee1892f"
+      ],
+      "limits": "Actual retained artwork/source/Motion authority and bounded point targets; producer checks protected samples, paths and derivatives. Long-window planar correction is not supplied by this producer."
+    },
+    {
+      "id": "WP08-35",
+      "scope": "E08 protected actual retained interpretation selection and semantic comparison, Android/browser",
+      "state": "source-implemented-retained-alternative-comparison",
+      "commits": [
+        "3d7a9dfe5f43d4343d0c41a68433187e15287ef4",
+        "e761cb1ea687a954ee0d60ee77194c22189f278e",
+        "45dd55285a1f2aaa826ff1aaf682ed3f8675efe4"
+      ],
+      "limits": "Only an independently comparable actual retained alternative; protected evidence and unselected fields exact. No fabricated merge, canonical write or new protected inference. Changed paged partition evidence is not silently accepted."
+    },
+    {
+      "id": "WP08-36",
+      "scope": "D29 actual arithmetic, Character contextual conversational edit/reopen, independent conventional observation trial constructors",
+      "state": "implemented-unexecuted-trial-source",
+      "commits": [
+        "c8480f469a2f19be2755ba023b5bc66d619e6534",
+        "6ecb39eb5c1f568442b35b6fa5da28089480a658"
+      ],
+      "limits": "Requires actual fixture and sealed truth, exact native owner grant, actual outputs and independent decoder. Not device or empirical acceptance."
+    },
+    {
+      "id": "WP08-37",
+      "scope": "E03 whole-component material revision and local face refinement controls with actual retained scope and result comparison",
+      "state": "source-bound-to-inspected-producer-contract",
+      "commits": [
+        "5b2628ff5b326264aef216dd68fdf0a0c3cc9e08",
+        "e69622b945d1930486b1977ac6427875a7f0fc81",
+        "6ecb39eb5c1f568442b35b6fa5da28089480a658"
+      ],
+      "limits": "Only admitted whole-component material revisions and selected face refinement; producer and actual evidence must confirm unchanged protected components. Arbitrary topology replacement or face-local material splitting not claimed."
+    },
+    {
+      "id": "WP08-38",
+      "scope": "G17 profile role/action/effect witness compiler, D29/full-product plan bindings, independent host capabilities, future regression source",
+      "state": "implemented-unexecuted-allocation-infrastructure",
+      "commits": [
+        "4c501cb80a729758b22dbddd070682fa9a5b586b",
+        "1221f30472fa527a98ad971312c0bcb70c235ac3",
+        "70c5b0963861694e086d2d2dd274194f02927dee"
+      ],
+      "limits": "Requires the independently authored normative clause allocations, real signed semantic fixtures, exact instruments and actual native/device reviews. No automated canonical research admission; incomplete G17 allocation is rejected."
+    },
+    {
+      "id": "WP08-39",
+      "scope": "E04 long planar retained correction, exact signed latent/sample windows, actual physical actuator controls and protected cut-state verification, Android/browser durable lifecycle",
+      "state": "implemented-against-inspected-owned-producer",
+      "commits": [
+        "9826c72d72c8c5e6bd82effc77e1893cb68ebee3",
+        "e8970a9016557f846b84b1eb18046a036375e227",
+        "c8df29cd52d643130dadb243ad0c0b395092a4db"
+      ],
+      "limits": "Actual retained complete task and enrolled correction operation required. No substitute solver."
+    },
+    {
+      "id": "WP08-40",
+      "scope": "E03 exact face-local material assignment and interior-diagonal replacement, bounded native edge incidence, retained unaffected scope reconciliation and both clients",
+      "state": "implemented-against-inspected-owned-producer",
+      "commits": [
+        "182c1127416a7eef2134a190ae0e22123c4fe275",
+        "b3a9924376172d8d6809f77a07b3dfda6e86385b",
+        "6054b83ddf2f4976f9689a39364ba5a5af20a0a3"
+      ],
+      "limits": "Exact producer-admitted material and topology operations; no arbitrary mesh rewrite claim."
+    },
+    {
+      "id": "WP08-41",
+      "scope": "E08 durable selected hypothesis, attribute and region reinspection, actual retained evidence pages, exact original checkpoint, protected unrelated semantic fields, canonical candidate pins and verified/rejected candidate inspection",
+      "state": "implemented-against-inspected-owned-producer",
+      "commits": [
+        "bfab2ecc9ba2728bc0a7ff4087f22b0412592315",
+        "2ed87b80f4a55b4391600876a3784fe47419b885",
+        "2822af43f03b009ce9ccdafbab97dd8797e0d63c",
+        "2d761a523f103cc5f25623bd8e16c0ea403fc5a2"
+      ],
+      "limits": "Scoped semantic correction accepts only actual reinspection candidates establishing selected change and preserved evidence. Original raw pixels, masks and acquired evidence remain protected; not an arbitrary mask-painting operation."
+    },
+    {
+      "id": "WP08-42",
+      "scope": "E09 independently reopened actual complete physical created package, host-selected destination capability, signed revision/profile/namespace/closure checks, source inventory and independently bound review/recovery views",
+      "state": "implemented-unexecuted",
+      "commits": [
+        "2e59a51360f85d982f42afebbb5f6ef7c512320c",
+        "76292363d4f4f86aed8e3e960c4daa077486054c",
+        "c8df29cd52d643130dadb243ad0c0b395092a4db"
+      ],
+      "limits": "Physical created-file capture requires actual published registered output and exact independently authorized destination. No minted canonical or research authority."
+    },
+    {
+      "id": "WP08-43",
+      "scope": "D29/G17 profile-specific role/action/effect/layout/target-device/roundtrip/owner-review clause registry, actual semantic observations, card membership and role multiplicity, method and correction-mode checks, exact D29 behaviors and equations, future regression source",
+      "state": "implemented-unexecuted-allocation-infrastructure",
+      "commits": [
+        "ead622454a1cf0380d772e5ac911dda959e85318",
+        "c8df29cd52d643130dadb243ad0c0b395092a4db",
+        "913b5761a56e297551d4faf1dbeda8be2a9374d6"
+      ],
+      "limits": "Source-side registry and fail-closed binder; actual populated signed fixtures, independent truth/evaluator ownership and signed actual-device review required."
+    },
+    {
+      "id": "WP08-44",
+      "scope": "Actual full-product G17 enforcement, independently frozen signed owner-review policy and target scope, distinct registered media artifact observations for the worked D29 independent PNG comparison",
+      "state": "implemented-unexecuted",
+      "commits": [
+        "f5a055580b698d186174467c656ea28d37de1bcf",
+        "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b"
+      ],
+      "limits": "The release plan rejects missing profile-specific Annex coverage; device review consumes real independently allocated policy, signed native presentation and judgment; target fields must match the signed actual device observation. Distinct registered output roles cannot alias a single resource. No empirical approval, device attestation, native execution or successful decode is claimed by this source."
+    }
+  ],
+  "openSourceObligations": [],
+  "qualificationPending": [
+    "Compilation and runtime qualification in authorized phase",
+    "Actual signed-source runtime invocation, Android/browser device interaction on target phone",
+    "Independent conventional decode/playback/edit/roundtrip observations and actual physical package output verification",
+    "Real populated signed fixtures, actual independently enrolled instruments, signed native-device and owner UX reviews",
+    "Complete D29/G17 empirical qualification against actual populated derivatives",
+    "Actual independently frozen owner-review policies, signed device-scope presentation and judgment, and independently decoded distinct registered media outputs must be supplied and exercised in the authorized qualification phase."
+  ],
+  "regressionSource": [
+    "tests/test_wp08_interface_trials.py",
+    "native/src/native_animation_interface.rs",
+    "native/src/native_surface_interface.rs",
+    "native/src/native_spatial_animation_interface.rs",
+    "asterion/owned/wp08_g17_allocation.py"
+  ],
+  "execution": {
+    "build": false,
+    "compilation": false,
+    "tests": false,
+    "training": false,
+    "inference": false,
+    "acquisition": false,
+    "productExecution": false,
+    "benchmarks": false,
+    "deviceOperation": false,
+    "migration": false,
+    "installation": false,
+    "deployment": false,
+    "canonicalAllocation": false,
+    "merge": false
+  },
+  "otherAgentBranchesModified": false,
+  "continuationDelta": {
+    "baseline": "37ec6820e8c3019cd1314824a93f2ff10ba59c36",
+    "head": "17c8ed066c105a2dadb5eb6604abd4cf6d168f9b",
+    "commits": 17,
+    "files": 22,
+    "additions": 1822,
+    "deletions": 212,
+    "includesEarlierReconciliation": true
+  },
+  "sourceClosureScope": {
+    "basis": "Controlling Checkpoint 19, Annex A sections 2–7, D29, G17; preserved interface implementation and actual inspected producer contracts",
+    "qualificationClaim": false,
+    "meaning": "All identified assigned WP08 interface, observation and allocation source obligations have implementation paths against the inspected actual producer contracts. Final review also closes the full-product G17 allocation bypass, missing frozen review truth binding, target matching and aliased media output observation. Source closure is not proof of compilation, runtime behavior, full native population, device quality or empirical acceptance."
+  },
+  "resolvedPriorSourceObligations": [
+    {
+      "id": "WP08-E04-LONG-PLANAR",
+      "disposition": "WP08 implementation path added; actual producer enrollment and runtime qualification remain required; see WP08-39–43"
+    },
+    {
+      "id": "WP08-E08-PROTECTED-REINFERENCE",
+      "disposition": "WP08 implementation path added; actual producer enrollment and runtime qualification remain required; see WP08-39–43"
+    },
+    {
+      "id": "WP08-E03-EXTENDED-TOPOLOGY",
+      "disposition": "WP08 implementation path added; actual producer enrollment and runtime qualification remain required; see WP08-39–43"
+    },
+    {
+      "id": "WP08-G17-RECONCILIATION",
+      "disposition": "WP08 implementation path added; actual producer enrollment and runtime qualification remain required; see WP08-39–43"
+    },
+    {
+      "id": "WP08-CONTRACT-RECONCILIATION",
+      "disposition": "WP08 implementation path added; actual producer enrollment and runtime qualification remain required; see WP08-39–43"
+    }
+  ],
+  "contractBoundaries": [
+    "Actual native production actions and accepted source/task/resource rights must be present in opened signed derivatives. Interface never mints rights or supplies a replacement producer.",
+    "Long planar and physical correction requires actual enrolled mechanism and replayable predecessor. Face/material/diagonal correction is bounded by the owned operation.",
+    "Identification reinspection preserves original acquired pixels/masks and unrelated semantic evidence; only actual independently compared selected semantic changes are admitted. No guarantee that every instruction yields an admissible new candidate.",
+    "Physical E09 output and signed reviewer/evaluator enrollment, real semantic fixtures and target-device presentation remain necessary for G17/D29 qualification."
+  ]
+}

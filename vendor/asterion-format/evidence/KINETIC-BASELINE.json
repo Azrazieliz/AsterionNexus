@@ -1,0 +1,63 @@
+{
+  "scope": "Exact fetched core at 19f7586c and fixture functions executed in V8; browser not verified",
+  "results": [
+    {
+      "name": "All 21 ticks execute with typed checked state",
+      "passed": true
+    },
+    {
+      "name": "Opening grows then closes",
+      "passed": true
+    },
+    {
+      "name": "Exact polygon area matches declared area",
+      "passed": true
+    },
+    {
+      "name": "Sector polygons tile outer annulus by exact shoelace area",
+      "passed": true
+    },
+    {
+      "name": "Phase symmetry is exact",
+      "passed": true
+    },
+    {
+      "name": "Invalid tick rejected",
+      "passed": true
+    },
+    {
+      "name": "All four actual packages are required",
+      "passed": true
+    },
+    {
+      "name": "Package source hashes remain fixed",
+      "passed": true
+    },
+    {
+      "name": "Reordered inputs yield identical full receipts",
+      "passed": true
+    },
+    {
+      "name": "Machine query exposes representation and operations",
+      "passed": true
+    }
+  ],
+  "hashes": {
+    "Aperture.asterion": "c1cf50ea024a82229af8bfe7fe0ee71d5fc010439759aea72fe1c5767d8d8b46",
+    "Mechanism.astk": "f5f3f5544068ac6319b1710e3f27d8d767220de50cbf670af3458496874606a5",
+    "Motion.astk": "6da51da4834411070251ad451cc17f187763c43b77df06ed5e86091bfd4b4c3b",
+    "Palette.asta": "00894dc8475cebd535b47af43fc85433cd729ac11aca9b40d8885dd271e18838"
+  },
+  "first": {
+    "radius": 20,
+    "area": 1120
+  },
+  "middle": {
+    "radius": 60,
+    "area": 10560
+  },
+  "last": {
+    "radius": 20,
+    "area": 1120
+  }
+}

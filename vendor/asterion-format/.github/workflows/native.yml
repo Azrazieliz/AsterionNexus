@@ -1,0 +1,136 @@
+name: Native runtime
+on:
+  push:
+    branches: [implementation/checkpoint19-wp09-integration]
+  workflow_dispatch:
+    inputs:
+      full_product_execution_authorized:
+        description: 'Owner authorized execution after complete source reconciliation'
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  nexus-partner-regression:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[nexus-partner-verify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: ${{ runner.os }}-nexus-partner-native-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-nexus-partner-native-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Execute only the synthetic native Library read-port regression fixtures
+        run: cargo test --locked --manifest-path native/Cargo.toml --lib future_library_port_fixtures -- --nocapture
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: ${{ runner.os }}-nexus-partner-native-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+  desktop:
+    if: inputs.full_product_execution_authorized == true
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      RUST_BACKTRACE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        # Build Linux distributions against the supported 24.04 userspace.
+        # ubuntu-latest can advance its GLIBC requirement beyond reader hosts.
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path native/Cargo.toml --features desktop
+        env:
+          ASTERION_PRESENTATION_EVIDENCE: ${{ github.workspace }}/build/presentation
+      - run: cargo build --locked --manifest-path native/Cargo.toml --features desktop
+      - name: Qualify unchanged independently authored textures and materials
+        if: runner.os == 'Linux'
+        env:
+          ASTERION_PRESENTATION_EVIDENCE: ${{ github.workspace }}/build/presentation
+          ASTERION_GLTF_REFERENCE: ${{ github.workspace }}/build/reference-assets/Lantern.glb
+        run: |
+          python3 native/qa/fetch_asset_reference.py build/reference-assets/Lantern.glb
+          cargo test --locked --manifest-path native/Cargo.toml --features desktop --test scene_assets optional_independent_glb_preserves_real_materials_topology_and_provenance
+      - name: Install Linux window qualification dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xdotool imagemagick
+      - name: Qualify native window motion
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash native/qa/window.sh build/native-window
+      - name: Qualify native authoring and file actions
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash native/qa/prompt-window.sh build/native-window
+      - name: Qualify C and Java host integration
+        if: runner.os == 'Linux'
+        run: |
+          cc -I native/include native/qa/header.c -L native/target/debug -lasterion_store -o build/c-host
+          LD_LIBRARY_PATH=native/target/debug build/c-host '{"path":"samples/packages/FieldNotes.asterion"}'
+          mkdir -p build/java
+          javac -d build/java native/android/src/org/asterion/runtime/NativePackage.java native/qa/JniSmoke.java
+          java -Djava.library.path=native/target/debug -cp build/java JniSmoke samples/packages/Acoustics.astk
+      - run: cargo build --locked --release --manifest-path native/Cargo.toml --features desktop
+      - name: Record and enforce native platform baseline
+        run: python native/qa/platform-receipt.py --directory native/target/release --output build/runtime-platform.json --max-glibc 2.39
+      - name: Compile the reusable native standard library
+        shell: bash
+        run: |
+          mkdir -p build/stdlib
+          native/target/release/asterion-store compile native/stdlib/Core.ast build/stdlib/Core.astk
+          native/target/release/asterion-store inspect build/stdlib/Core.astk
+      - name: Preserve native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-evidence-${{ runner.os }}
+          if-no-files-found: warn
+          path: |
+            build/native-window/
+            build/presentation/
+            build/runtime-platform.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ runner.os }}
+          path: |
+            native/target/release/asterion-store
+            native/target/release/asterion-studio
+            native/target/release/*.exe
+            native/target/release/*.dll
+            native/target/release/*.so
+            native/include/asterion.h
+            build/stdlib/Core.astk
+            build/runtime-platform.json
+            build/native-window/*.png
+            build/presentation/*
+  android-sdk:
+    if: inputs.full_product_execution_authorized == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724" "platforms;android-35"
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724" bash native/android/build.sh "$PWD/build/android"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asterion-runtime-android
+          path: build/android/asterion-runtime.aar

@@ -1,0 +1,58 @@
+[package]
+name = "asterion-store"
+version = "0.2.0"
+edition = "2021"
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "limits"] }
+sha2 = "0.10"
+zstd = "0.13"
+unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
+fs2 = "0.4"
+cpu-time = "1"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+serde = { version = "1", features = ["derive"] }
+ed25519-dalek = { version = "=2.2.0", features = ["rand_core"] }
+chacha20poly1305 = "=0.10.1"
+getrandom = "=0.3.4"
+rustybuzz = "=0.20.1"
+unicode-linebreak = "=0.1.5"
+libm = "=0.2.16"
+num-bigint = "0.4"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+flate2 = "1"
+tempfile = "3"
+wasmi = "0.46"
+pest = "2.8"
+pest_derive = "2.8"
+tiny-skia = "0.11"
+fontdue = "0.9"
+vp8-decoder = "=0.1.3"
+hound = "3.5"
+symphonia = { version = "=0.5.5", default-features = false, features = ["flac", "mp3", "pcm", "wav", "ogg", "vorbis", "isomp4", "aac"] }
+flacenc = { version = "=0.5.1", default-features = false }
+jni = { version = "0.21", default-features = false }
+sdl2 = { version = "0.38", features = ["bundled", "static-link"], optional = true }
+minifb = { version = "0.28", default-features = false, features = ["x11"], optional = true }
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_specular", "KHR_lights_punctual"] }
+image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
+# Direct verified-range access to the exact backend already selected by image's JPEG feature.
+zune-core = { version = "=0.5.4", default-features = false }
+zune-jpeg = { version = "=0.5.15", default-features = false }
+# Existing locked conventional image color-management dependency.
+moxcms = { version = "=0.7.11", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "=0.2.191"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+phone-qualification-fixtures = []
+desktop = ["dep:minifb","dep:sdl2"]
+
+[[bin]]
+name = "asterion-studio"
+path = "src/bin/studio.rs"
+required-features = ["desktop"]

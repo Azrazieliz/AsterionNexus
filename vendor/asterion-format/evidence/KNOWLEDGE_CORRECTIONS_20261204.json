@@ -1,0 +1,41 @@
+{
+  "status": "passed",
+  "sourceHeadAtReport": "6e45dfb6f8b334119be8c7adcd7f31c59ee9e6a1",
+  "command": "cargo test --locked --manifest-path native/Cargo.toml --features desktop",
+  "testsPassed": 91,
+  "testsFailed": 0,
+  "targets": 39,
+  "logSha256": "b68eddb9caa0c7d794ae278067054c5bd2a6a3ceb8a434b8a44d429d894d7870",
+  "scope": "Full native desktop suite. Independent GLB is a separately enabled gate; ordinary optional-asset test returns without it.",
+  "changedSourceSha256": {
+    "native/src/executor.rs": "105f51864d8fcf3c12697036ed84e219687eb46a33fdf49e58bf280347396f65",
+    "native/src/knowledge.rs": "4312343382c789ba25b1400e060e22ad5a941b7034ff478daa2bc771a5393398",
+    "native/src/knowledge_budget.rs": "bf5a0109b680be12bc45b67960550be7173c45d84bca98569e312f9fa7605c88",
+    "native/src/lib.rs": "7d8add3057502355ef72bcece324e4f9ebc4dd08d47f598ecfab4a1de4951223",
+    "native/src/receipt_codec.rs": "91372f6d8794e1ea62277d01fdfe96a0844dc224edfd5b315e64cd94851fd1c9",
+    "native/tests/knowledge_budgets.rs": "653400b9958138343c482207d2ad66e767eb69fde8b4dc669167d385d36915ed",
+    "native/tests/knowledge_replay_grants.rs": "b098df2d92783111f007b773fe5fe0a4221287744991bc90d5f6cb47a36db897",
+    "native/tests/operational_knowledge.rs": "4e8cd8a8d95ec57e387db7391be5764f2f7ba692fdf9322b5dd1706948e06947"
+  },
+  "verificationDate": "2026-12-04",
+  "sourcePinExplanation": "Suite ran against the recorded base commit plus the following exact source overlays; the coherent implementation commit is created after successful verification.",
+  "runtime": {
+    "path": "native/target/debug/asterion-store",
+    "sha256": "60a1167b9adf648d89102f1331ac66ce21dc9590a53b343dfb3f6b3038b8cc2b"
+  },
+  "correctedDefects": [
+    "Finite hybrid numerical receipts previously failed canonical storage and replay",
+    "Independent core checks previously restarted their full step allowance",
+    "Repeated knowledge inputs and binary descriptions amplified allocations before host-byte rejection",
+    "Numerical receipt sidecars amplified before encoded-byte rejection and omitted cancellation checks",
+    "Stored replay budgets could enlarge the current host grant"
+  ],
+  "regressions": {
+    "legacyCoreReceipts": "unchanged; existing differential evidence and operational tests preserved",
+    "floatIdentity": "exact IEEE-754 bits including signed zero; nulls and authored codec-like objects remain unambiguous",
+    "allocation": "actual Rust global allocator high-water checks; canonical content budgets are not total process RSS limits",
+    "replayGrant": "legitimate and forged/rehashed receipts require every limit to fit the current host grant",
+    "atomicity": "failed operations publish no result and preserve source heads",
+    "frozenSourcePackages": "separate read-only compatibility report verifies all16 native files, both saved assessments and unchanged file hashes"
+  }
+}

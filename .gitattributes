@@ -4,3 +4,6 @@ fusion/src/main/assets/nexus_reference_knowledge/** -text
 
 # All nine executable intakes and the APK verifier pin these exact graph bytes.
 app/src/main/assets/asterion/*-graphs-v1.json -text
+
+# Files is now tracked in Nexus; preserve native artifact source bytes.
+vendor/asterion-format/** -text

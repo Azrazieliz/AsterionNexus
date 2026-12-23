@@ -1,0 +1,307 @@
+"""Owned native raw-source preparation used by initial corpus acquisition.
+
+These are real programs over existing codec/tokenizer/native-query exports.
+They retain original source pins, exact selections and padding validity. No
+generated observation or missing label becomes an independent target.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from fractions import Fraction
+import math
+from .contracts import OwnedFault
+from .resolver_native import const, var, record, get, at, bind, call, compare, branch, map_, array, merge, require, native_role
+from .production_native import length, integer, native_invocation, resource_functions, scoped_request
+from .construction_native import and_, range_
+from .observation_native import window_functions, product
+from .image_window_native import image_window_functions
+from .audio_window_native import audio_window_functions
+from .video_window_native import video_window_functions
+
+
+def preparation_contract(name):
+    return {"id": name + "/1", "version": 1, "owner_revision": "self",
+        "inputs": {name: native_role("asterion:acquisition-source-" + name, "native:record")
+                   for name in ("resource", "selection", "revision")},
+        "outputs": {name: native_role("asterion:actual-acquisition-" + name, "native:record")
+                    for name in ("fields", "source", "sourceRevision", "canonicalWrite", "empiricalTruthNotInvented")},
+        "effects": [], "preconditions": [], "postconditions": [], "numeric_policy": "strict-reference-v1",
+        "fidelity": {}, "reference_checks": ["actual-original-source", "exact-selection", "explicit-padding-validity"],
+        "applicability": "authorized-native-acquisition-source"}
+
+
+def tokenizer_from_context(context, *, maximum_tokens):
+    if context.get("origin") != "asterion-developed" or not context.get("tokenizer") or type(maximum_tokens) is not int or maximum_tokens <= 1:
+        raise OwnedFault("unavailable_preparation", "Native acquisition text needs its actual owned tokenizer and extent")
+    return {"version": 1, "origin": "asterion-developed", "numerical_policy": "strict-reference-v1",
+        "encode_only": True, "token_capacity": maximum_tokens,
+        "context_encode": {"input": "text", "textOnly": True}, "tokenizer": deepcopy(context["tokenizer"])}
+
+
+_SPATIAL_FIELDS=("positions","normals","texcoords","topology","faceArea","positionValid","normalValid","texcoordValid","faceValid")
+
+
+def spatial_patch_policy(value):
+    required={"maximumVertices","maximumFaces","maximumNodes"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values()) or
+            not 3<=value["maximumVertices"]<=2**24):
+        raise OwnedFault("invalid_geometry_preparation","Geometry curriculum needs signed vertex, face and scene grants; retained indices must be exactly representable")
+    return deepcopy(value)
+
+
+def spatial_patch_preparation(operation,source,*,node,primitive,first_face,face_count,frame,field_prefix="geometry"):
+    """Build an actual corpus preparation, not authored values for its tensors."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or any(type(n) is not int or n<0 for n in (node,primitive,first_face,face_count)) or not face_count
+            or frame not in ("original-accessor","original-active-world-metres")):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual signed original GLB source and finite face window")
+    return {"operation":operation,"source":source,"selection":{"geometryPatch":{
+            "schema":"asterion.original-spatial-patch/1","node":node,"primitive":primitive,
+            "firstFace":first_face,"faceCount":face_count,"frame":frame}},
+        "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
+
+
+_MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
+_PHASE_FIELDS=("phaseSeconds","phaseClockValid","phaseValues","phaseValueValid","phaseIncomingRates","phaseIncomingValid",
+               "phaseOutgoingRates","phaseOutgoingValid")
+
+
+def spatial_motion_policy(value):
+    required={"maximumChannels","maximumKeys","maximumWidth","maximumNodes"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values())):
+        raise OwnedFault("invalid_geometry_preparation","Original animation curriculum needs signed channel, key, width and scene grants")
+    return deepcopy(value)
+
+
+def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="motion",sample_times=None):
+    """Choose recorded node/property windows; no caller-supplied key values."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or type(clip) is not int or clip<0 or not isinstance(windows,list) or not windows):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual original GLB clip and its exact recorded key windows")
+    seen=set()
+    for window in windows:
+        if (not isinstance(window,dict) or set(window)!={"node","path","firstKey","keyCount"}
+                or any(type(window[k]) is not int or window[k]<0 for k in ("node","firstKey","keyCount"))
+                or window["keyCount"]<=0 or window["path"] not in ("translation","rotation","scale","weights")
+                or (window["node"],window["path"]) in seen):
+            raise OwnedFault("invalid_geometry_preparation","Each actual animated target needs one independently identified original source window")
+        seen.add((window["node"],window["path"]))
+    if sample_times is not None:
+        if not isinstance(sample_times,list) or not sample_times:
+            raise OwnedFault("invalid_geometry_preparation","Original-curve samples need a nonempty exact rational clock")
+        previous=None
+        for q in sample_times:
+            if (not isinstance(q,dict) or set(q)!={"numerator","denominator"}
+                    or any(type(v) is not int for v in q.values()) or not 0<=q["numerator"]<2**63
+                    or not 0<q["denominator"]<2**64):
+                raise OwnedFault("invalid_geometry_preparation","Actual derived motion samples need exact nonnegative rational time")
+            time=Fraction(q["numerator"],q["denominator"])
+            if (time.numerator,time.denominator)!=(q["numerator"],q["denominator"]) or previous is not None and previous>=time:
+                raise OwnedFault("invalid_geometry_preparation","Derived source-curve times must be reduced and strictly increasing")
+            previous=time
+    return {"operation":operation,"source":source,"selection":{"originalAnimation":{
+            "schema":"asterion.original-spatial-key-windows/1","clip":clip,"windows":deepcopy(windows),
+            **({"sampleTimes":deepcopy(sample_times)} if sample_times is not None else {})}},
+        "fields":{field_prefix+"."+name:"/"+name for name in (*_MOTION_FIELDS,*(_PHASE_FIELDS if sample_times is not None else ()))}}
+
+
+def protected_image_acquisition(operation, source, *, window, source_sha256, protected_runs,
+                                output, field_prefix="visualProtection", weight=1.0):
+    """Bind the existing original preparation to the native protected L1 recipe.
+
+    Runs are independently designated in oriented original pixel coordinates,
+    not reconstructed from a candidate, and their source/window are immutable.
+    The recipe caller must select an actual owned RGB/RGBA output edge.
+    """
+    if (not all(isinstance(v, str) and v for v in (operation, source, output, field_prefix))
+            or not operation.startswith("acquire/prepare/observe/image/")
+            or type(window) is not int or not 0 <= window < 2**64
+            or not isinstance(source_sha256, str) or len(source_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in source_sha256)
+            or not isinstance(protected_runs, list) or not 1 <= len(protected_runs) <= 4096
+            or type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0):
+        raise OwnedFault("invalid_image_preparation", "A protected-image recipe requires its actual source, window, mask and output")
+    previous = None
+    for run in protected_runs:
+        if (not isinstance(run, list) or len(run) != 3 or any(type(v) is not int or not 0 <= v < 2**64 for v in run)
+                or not run[2] or run[1] + run[2] >= 2**64
+                or previous is not None and (run[0], run[1]) < previous):
+            raise OwnedFault("invalid_image_preparation", "Protected original pixel runs must be sorted and disjoint")
+        previous = run[0], run[1] + run[2]
+    original, mask = field_prefix + ".original", field_prefix + ".protected"
+    pointer = lambda name: "/" + name.replace("~", "~0").replace("/", "~1")
+    return ({"operation":operation,"source":source,
+             "selection":{"window":window,"imageProtection":{"schema":"asterion.original-image-protection/1",
+                 "sourceSha256":source_sha256,"window":window,"runs":deepcopy(protected_runs)}},
+             "fields":{original:"/media",mask:"/protected"}},
+            {"kind":"l1","output":output,"target":pointer(original),"validity":pointer(mask),
+             "validityTopology":"image-protection-nchw","weight":weight})
+
+
+def learned_enlargement_preparations(operation, low_source, high_source, *, window,
+                                     low_sha256, high_sha256, target_canvas, field_prefix="enlargement"):
+    """Prepare distinct low and target originals on one declared target grid.
+
+    No target samples are used to synthesize or select the conditioning image.
+    The owned acquisition recipe selects actual codec/flow edges for the fields.
+    The declaration is not evidence that the underlying originals are registered.
+    """
+    exact_digest = lambda value: isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+    if (not all(isinstance(v,str) and v for v in (operation,low_source,high_source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/image/") or low_source==high_source
+            or not exact_digest(low_sha256) or not exact_digest(high_sha256) or low_sha256==high_sha256
+            or type(window) is not int or not 0<=window<2**64
+            or not isinstance(target_canvas,(list,tuple)) or len(target_canvas)!=2
+            or any(type(v) is not int or not 0<v<2**32 for v in target_canvas)):
+        raise OwnedFault("invalid_image_preparation", "Enlargement needs distinct original source/target pins and one exact oriented target window")
+    def prepare(source, sha, counterpart, role, fields):
+        return {"operation":operation,"source":source,"selection":{"window":window,
+            "reconstructionPair":{"schema":"asterion.original-image-reconstruction-pair/1",
+                "sourceSha256":sha,"counterpartSha256":counterpart,"role":role,"targetCanvas":list(target_canvas)}},
+            "fields":fields}
+    return [prepare(low_source,low_sha256,high_sha256,"conditioning-original",{field_prefix+".source":"/media"}),
+            prepare(high_source,high_sha256,low_sha256,"target-original",
+                {field_prefix+".target":"/media",field_prefix+".targetValid":"/valid"})]
+
+
+def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
+    modality = plan["modality"]
+    text_original = modality == "text" and plan.get("verified_original_text_mime") is True
+    inputs = {"op": "input", "path": ""}
+    handle, selection = get(inputs, "/resource"), get(inputs, "/selection")
+    functions = resource_functions(with_preflight=True)
+    info={"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),id=get(handle,"/object"))}
+    prefix = [("original_info",info),
+        ("read",call("read_bounded_preflight_original",handle,const(plan["maximum_source_bytes"]),var("original_info"))),
+        ("decoded", get(native_invocation(namespace, operations[plan["entries"]["decode"]], record(bytes=get(var("read"), "/bytes"),
+            **({"track": get(selection, "/track", None)} if modality in ("audio", "video") else {}),
+            **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}),
+            **({"sourceMime": get(var("read"), "/metadata/mime")} if text_original else {}))), "/result"))]
+    if modality == "image":
+        functions.update(image_window_functions(plan))
+        # Do not call read_resource or materialize the full decoded raster.
+        prefix = [("read", call("image.describe", handle)), ("decoded", var("read"))]
+    elif modality == "audio":
+        functions.update(audio_window_functions(plan))
+        prefix = [("read", call("audio.describe", handle, get(selection, "/track", None))), ("decoded", var("read"))]
+    elif modality == "video":
+        functions.update(video_window_functions(plan))
+        prefix = [("read", call("video.describe", handle, get(selection, "/track", None), get(selection, "/schedule", None))), ("decoded", var("read"))]
+    source = record(resource=handle, sha256=get(var("read"), "/metadata/sha256"), bytes=get(var("read"), "/metadata/size"),
+        mime=get(var("read"), "/metadata/mime"), modality=const(modality), selection=selection,
+        interpretation=const("actual-decoded-source"), claimsCanonicalTruth=const(False))
+    if modality in ("image", "audio", "video"):
+        extent = plan["source_extent"]
+        functions.update(window_functions(extent))
+        field = {"image": "pixels", "audio": "audio", "video": "frames"}[modality]
+        ordinary = call(modality + ".window", handle, var("decoded"), var("ordinal"))
+        prefix.append(("source", get(var("decoded"), "/" + field)))
+        count = call("observation.window-count", var("source"))
+        reconstruction = get(selection, "/reconstructionPair", None)
+        paired = compare("ne", reconstruction, const(None))
+        if modality == "image":
+            prefix.append(("pairAdmission", require(branch(paired,
+                compare("eq",get(selection,"/imageProtection",None),const(None)),const(True)),const(True),
+                "candidate-independent-original-protection-cannot-share-a-scaled-pair-window")))
+            count = branch(paired, call("image.reconstructionCount", var("decoded"), reconstruction), count)
+            ordinary = branch(paired, call("image.reconstructionWindow", handle, var("decoded"), var("ordinal"), reconstruction), ordinary)
+        prefix.extend([("count", count), ("ordinal", get(selection, "/window", 0)),
+            ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
+                ordinary, "actual-acquisition-window"))])
+        inside = []
+        for axis, size in enumerate(extent):
+            coordinate = integer("rem", integer("div", var("index"), product([const(n) for n in extent[axis + 1:]])), const(size))
+            inside.append(compare("lt", coordinate, at(get(var("window"), "/selection/validExtent"), const(axis))))
+        validity = record(shape=const([1, *extent]), dtype=const("f32"), values=map_(range_(product([const(n) for n in extent])), "index", branch(and_(*inside), const(1.0), const(0.0))))
+        fields = record(media=get(var("window"), "/tensor"), valid=validity)
+        if modality == "image":
+            protection = get(selection, "/imageProtection", None)
+            authenticated = var("window")
+            mask = {"op": "image.protectedMask", "selection": protection,
+                "sourceSha256": get(authenticated, "/sourceSha256"), "window": var("ordinal"),
+                "start": get(authenticated, "/selection/start"), "validExtent": get(authenticated, "/selection/validExtent"),
+                "viewExtent": get(authenticated, "/selection/viewExtent")}
+            fields = branch(compare("eq", protection, const(None)), fields, merge(fields, record(protected=mask)))
+        if modality == "audio":
+            fields = merge(fields, record(sampleLengths=record(shape=const([1]), dtype=const("int64"), values=array(at(get(var("window"), "/selection/validExtent"), const(1)))),
+                sampleRate=record(shape=const([1]), dtype=const("int64"), values=array(get(var("decoded"), "/sampleRate")))))
+        if modality in ("image", "audio", "video"):
+            source = merge(source, record(decodedSourceSha256=get(var("window"), "/sourceSha256"),
+                nativeMetadata=get(var("window"), "/native")))
+        clock = (get(var("window"), "/clock") if modality == "video" else
+            record(positions=get(var("decoded"), "/positions", None), durations=get(var("decoded"), "/durations", None),
+                sampleRate=get(var("decoded"), "/sampleRate", None)))
+        source = merge(source, record(window=get(var("window"), "/selection"), windows=var("count"),
+            paddingIsObserved=const(False), clock=clock))
+        if modality == "image":
+            source = branch(paired,merge(source,record(reconstructionPair=reconstruction)),source)
+    elif modality == "text":
+        if tokenizer_operation is None or token_capacity is None or tokenizer is None:
+            raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")
+        decoded_sha = get(var("decoded"), "/sourceSha256")
+        if text_original:
+            prefix.append(("exact_text_original", require(compare("eq", decoded_sha, get(var("read"), "/resourcePin/sha256")),
+                const(True), "decoded-document-projection-must-bind-the-exact-signed-original")))
+        prefix.extend([
+            ("text", get(var("decoded"), "/text")), ("start", get(selection, "/start", 0)), ("end", get(selection, "/end", None)),
+            ("end", branch(compare("eq", var("end"), const(None)), length(var("text")), var("end"))),
+            ("selected", require(and_(compare("ge", var("start"), const(0)), compare("gt", var("end"), var("start")), compare("le", var("end"), length(var("text")))),
+                {"op": "text.slice", "value": var("text"), "start": var("start"), "end": var("end")}, "actual-literal-acquisition-selection")),
+            ("encoded", get(native_invocation(namespace, tokenizer_operation, record(text=var("selected"))), "/result"))])
+        tokens = get(var("encoded"), "/tokens/values")
+        count = get(var("encoded"), "/tokenCount")
+        fields = record(tokens=record(shape=const([1, token_capacity - 1]), dtype=const("int64"),
+                values=map_(range_(const(token_capacity - 1)), "index", at(tokens, var("index")))),
+            targets=record(shape=const([1, token_capacity - 1]), dtype=const("int64"), values=map_(range_(const(token_capacity - 1)), "index",
+                branch(compare("lt", integer("add", var("index"), const(1)), count), at(tokens, integer("add", var("index"), const(1))), const(-100)))))
+        source = merge(source, record(start=var("start"), end=var("end"), units=const("Unicode scalar positions"),
+            tokens=count, tokenizer=const(tokenizer), literalDigest={"op": "digest", "domain": "native-acquisition-literal", "value": var("selected")},
+            **({"decodedSourceSha256": decoded_sha, "documentCoverage": get(var("decoded"), "/native/documentCoverage", None)} if text_original else {})))
+    elif modality == "geometry":
+        # Exact decoded geometry remains native: point/face/rig fields can be
+        # selected directly or projected by an owned fitted construction graph.
+        patch=get(selection,"/geometryPatch",None)
+        motion=get(selection,"/originalAnimation",None)
+        has_patch=compare("ne",patch,const(None))
+        has_motion=compare("ne",motion,const(None))
+        prefix.extend([
+            ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
+                const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
+            ("scope",require(compare("eq",and_(has_patch,has_motion),const(False)),const(True),
+                "each original geometry operation must have one exact tensor profile at a time")),
+        ])
+        for found,selection_,key,validation,operator,name in (
+                (has_patch,patch,"geometry_patch",spatial_patch_policy,"geometry.prepare-acquisition-patch","patch"),
+                (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion")):
+            if plan.get(key) is not None:
+                prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
+                    "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
+            else:
+                prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
+                    "requested observation requires the actual signed bounded "+name+" preparation")))
+                prefix.append((name,const(None)))
+        chosen=branch(has_patch,var("patch"),var("motion"))
+        prefix.append(("compactSpatial",chosen))
+        compact=compare("ne",var("compactSpatial"),const(None))
+        fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))
+        source=merge(source,record(spatialObservation=branch(compact,get(var("compactSpatial"),"/source"),const(None))))
+    else:
+        raise OwnedFault("unavailable_preparation", "Actual native source modality has no preparation mechanism")
+    body = bind(prefix, record(fields=fields, source=source, sourceRevision=get(inputs, "/revision"),
+        canonicalWrite=const(False), empiricalTruthNotInvented=const(True)))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
+
+
+def native_record_program():
+    """Select an actual signed native record, retaining its original authority."""
+    inputs = {"op": "input", "path": ""}
+    handle = get(inputs, "/resource")
+    body = bind([("read", {"op": "native.query", "request": scoped_request(handle, operation=const("get"), id=get(handle, "/object"))}),
+        ("record", require(compare("eq", length(get(var("read"), "/records")), const(1)), at(get(var("read"), "/records"), const(0)), "actual-native-training-observation"))],
+        record(fields=record(native=var("record")), source=record(resource=handle, interpretation=const("retained-native-record"), claimsCanonicalTruth=const(False)),
+            sourceRevision=get(inputs, "/revision"), canonicalWrite=const(False), empiricalTruthNotInvented=const(True)))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {}, "body": body}

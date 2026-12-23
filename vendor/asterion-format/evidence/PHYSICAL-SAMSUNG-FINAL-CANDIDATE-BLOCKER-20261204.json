@@ -1,0 +1,219 @@
+{
+  "schema": "asterion/physical-candidate-blocker/1",
+  "date": "2026-12-04",
+  "status": "latest-physical-qualification-blocked",
+  "summary": "The exact latest ARM64 candidate is built, independently inspected and hash-verified on the paired phone. Its valid APK signing certificate differs from the earlier qualified candidate. No matching earlier signing key was explicitly retained in the authorized workflow/artifact path. Latest-candidate installation and physical execution are not claimed.",
+  "finalCandidate": {
+    "astraCommit": "fc6d952584d2776985d7118da264d9a4f029c733",
+    "runtimeCommit": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+    "workflowRun": 47376088313,
+    "artifactId": 15860948134,
+    "archiveBytes": 23621994,
+    "archiveSha256": "ab5d836cce0323b2e6af3e7304e5ee2d329e7efe243ed805f89e8e37d84306ed",
+    "apkBytes": 61671581,
+    "apkSha256": "c711f4e4f1a6f1be5bbd32a003c88c67a143c5c0d86bdf72c14e92266accf1be",
+    "applicationId": "com.asterion.art.reconstruction",
+    "versionCode": 13,
+    "versionName": "0.3.0-dev",
+    "abi": "arm64-v8a",
+    "launchableActivity": "com.asterion.art.studio.StudioActivity",
+    "certificateSha256": "113ad7ea8d9210cc61b3012b5c89dcf51b88e5b27282b268e3a498847e0d001e"
+  },
+  "earlierCandidate": {
+    "astraCommit": "30c5b35269b97b922eeb9b84a4784fcd17567ebb",
+    "runtimeCommit": "e78547c3fae109b0f55f43095d6f28b1b6d9e6b3",
+    "apkSha256": "599afd4c9641edb859920061d864f5589c5d611f2b68bd59c9c1e0a2fec4a8d0",
+    "certificateSha256": "a863fae84418ef688dbb74cdf1030517176bd0fa71281b1ea1adc93b90315e85",
+    "physicalReceipt": "PHYSICAL-SAMSUNG-LANTERN-E78547-20261204.json"
+  },
+  "independentSignatureVerification": {
+    "tool": "Android SDK build-tools 36.1.0 apksigner",
+    "earlierExitCode": 0,
+    "finalExitCode": 0,
+    "earlierV2Verified": true,
+    "finalV2Verified": true,
+    "certificateIdentitiesEqual": false,
+    "independentSigningBlockParserAgrees": true,
+    "meaning": "Both exact APKs are cryptographically valid; this does not establish signer continuity for updating an existing installation.",
+    "earlierV3Verified": false,
+    "finalV3Verified": false
+  },
+  "phoneTransfer": {
+    "verified": true,
+    "transferId": "7d548709255049eeb286e4f99680cc6c",
+    "name": "Astra-qualification-fc6d952.apk",
+    "location": "Downloads/Asterion Control/Astra-qualification-fc6d952.apk",
+    "uri": "content://media/external/downloads/1000211379",
+    "bytes": 61671581,
+    "sha256": "c711f4e4f1a6f1be5bbd32a003c88c67a143c5c0d86bdf72c14e92266accf1be"
+  },
+  "keyRetentionCheck": {
+    "scope": "Exact earlier source workflow and build configuration, complete artifact inventory for run 47370358465, and already-staged earlier QA artifact directory only.",
+    "earlierBuildConfigBlob": "4ed148c7413867318cbe06947b78da5efe191f16",
+    "earlierWorkflowBlob": "ec4eb931af8c3fbb39ec83e7a4f251f96367b315",
+    "debugConfiguration": "Default debug signing with .reconstruction application ID suffix. Only release uses the optional ownerRelease configuration.",
+    "workflowArtifacts": [
+      "astra-arm64-test-candidate",
+      "astra-emulator-apk",
+      "studio-emulator-evidence"
+    ],
+    "retainedArtifactFiles": [
+      "astra-arm64-debug.apk",
+      "astra-arm64.zip",
+      "astra-commit.txt",
+      "runtime-commit.txt",
+      "SHA256SUMS"
+    ],
+    "earlierArchiveEntries": [
+      "SHA256SUMS",
+      "astra-commit.txt",
+      "runtime-commit.txt",
+      "astra-arm64-debug.apk"
+    ],
+    "explicitRetainedMatchingKey": false,
+    "scopeBoundary": "No credential store, unrelated directory, production signing configuration value, or secret was searched or read."
+  },
+  "actualPhoneObservation": {
+    "selectedExactFinalApkInMyFiles": true,
+    "installConfirmationIssued": false,
+    "initialTransitionForeground": "",
+    "initialTransitionNodes": 0,
+    "settledForegroundPackage": "com.asterion.art.reconstruction",
+    "settledScreen": "Asterion Astra application home",
+    "androidRejectionObserved": false,
+    "latestInstallationVerified": false,
+    "installedIdentities": [
+      {
+        "package": "com.asterion.art",
+        "label": "Asterion Art"
+      },
+      {
+        "package": "com.asterion.art.reconstruction",
+        "label": "Asterion Astra"
+      }
+    ],
+    "installedCertificateDirectlyMeasured": false,
+    "interpretation": "The observed existing app home is not evidence that the final candidate was installed. No Android installer rejection message was observed, so no such message or status code is invented."
+  },
+  "preservation": {
+    "existingAppUninstalled": false,
+    "existingAppDataCleared": false,
+    "applicationIdChanged": false,
+    "anotherQAAppCreated": false,
+    "productionSigningChanged": false,
+    "signingKeysCopied": false,
+    "capturePermissionBypassed": false,
+    "phonePixelsCaptured": false
+  },
+  "references": [
+    {
+      "kind": "artifact-download-verification",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-astra-artifact-mx97exj1.json",
+      "blobSha": "7e0a12a96ba319102cbbaae665d4e766c87ba6ec"
+    },
+    {
+      "kind": "manifest-inspection",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-manifest-collect-mx97k2wi.json",
+      "blobSha": "22934b4301301c32de17d504180e0b35c3ee1eeb"
+    },
+    {
+      "kind": "phone-transfer",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-astra-transfer-mx97gp2w.json",
+      "blobSha": "d76e6202a70a136bd9820c79bba2e5f4273f15e7"
+    },
+    {
+      "kind": "signer-comparison",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-apk-signer-comparison-status-mx97ldag.json",
+      "blobSha": "791fab77630fcc7d98cb4fd2932212d9bee592c9"
+    },
+    {
+      "kind": "official-apksigner-verification",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-apksigner-verify-status-mx97mrr6.json",
+      "blobSha": "53e27c8d0042e04d2a7cc1cf7a37c0695b48bf9e"
+    },
+    {
+      "kind": "scoped-earlier-artifact-inventory",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-earlier-artifact-inventory-mx97ocyw.json",
+      "blobSha": "1f07ff6d8bf9859787eb4220645e2098e8f79e25"
+    },
+    {
+      "kind": "exact-apk-selection",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-installer-open-mx97mqnp.json",
+      "blobSha": "9186bc0e7f23bca46f8888d756b9630fc334f44c"
+    },
+    {
+      "kind": "settled-ui",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-installer-current-mx97nhez.json",
+      "blobSha": "db8a8ea583e1397c98c4517b19182d184e28dfe3"
+    },
+    {
+      "kind": "installed-identities",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-installed-identity-mx97oq32.json",
+      "blobSha": "dd80e8178645ce3325326ce7121206af1175135e"
+    },
+    {
+      "kind": "restored-lantern-for-review",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-restore-observed-lantern-mx97pcbq.json",
+      "blobSha": "e3e57aede59edef88849a66d5367dbeb73222a55"
+    },
+    {
+      "kind": "final-device-availability",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-physical-status-mx97q7c9.json",
+      "blobSha": "0455b6cb97e599662cc20756ba45a8dbea6b0fa5"
+    }
+  ],
+  "qualificationBoundary": "The earlier e78547 actual-device Lantern result and the final fc6d952/f246248 build/emulator results are independent qualification records. Neither upgrades this blocked latest physical-device gate to a pass.",
+  "restoredForReview": {
+    "status": "passed",
+    "foregroundPackage": "com.asterion.art.reconstruction",
+    "document": "LanternWorkspace.asterion",
+    "defaultProjectedParts": {
+      "Select LanternPole_Lantern": [
+        648,
+        821,
+        714,
+        956
+      ],
+      "Select LanternPole_Chain": [
+        681,
+        790,
+        687,
+        825
+      ],
+      "Select Original authored surface": [
+        356,
+        678,
+        741,
+        1315
+      ]
+    },
+    "latestCandidateInstallationVerified": false,
+    "captureUsed": false
+  },
+  "finalAvailability": {
+    "paired": true,
+    "reachable": true,
+    "device": "SM-S948B",
+    "android": "17",
+    "captureFlag": true,
+    "captureFlagChangedSinceEarlierReceipt": true,
+    "permissionActionIssuedByQualification": false,
+    "screenPixels": [
+      1080,
+      2340
+    ],
+    "pixelObservationPerformedForThisReceipt": false,
+    "scope": "A fresh status reports capture active. No permission action was issued by this qualification, and this flag alone is not a recorded consent flow or a screenshot."
+  }
+}

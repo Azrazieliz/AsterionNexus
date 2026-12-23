@@ -1,0 +1,162 @@
+{
+  "scope": "Exact createRuntime and conformance functions executed in ECMAScript V8 before publication; Node CLI and GitHub CI not yet verified by this receipt",
+  "tests": [
+    {
+      "name": "SHA-256 empty",
+      "passed": true
+    },
+    {
+      "name": "SHA-256 abc",
+      "passed": true
+    },
+    {
+      "name": "SHA-256 multi-block",
+      "passed": true
+    },
+    {
+      "name": "Canonical Unicode and key order",
+      "passed": true
+    },
+    {
+      "name": "Byte-identical canonical packages",
+      "passed": true
+    },
+    {
+      "name": "Binary resource round trip",
+      "passed": true
+    },
+    {
+      "name": "Package source buffer is isolated",
+      "passed": true
+    },
+    {
+      "name": "Object output is isolated",
+      "passed": true
+    },
+    {
+      "name": "Truncated header rejected",
+      "passed": true
+    },
+    {
+      "name": "Corrupted payload rejected",
+      "passed": true
+    },
+    {
+      "name": "Trailing bytes rejected",
+      "passed": true
+    },
+    {
+      "name": "Duplicate object rejected",
+      "passed": true
+    },
+    {
+      "name": "Exact pinned cross-file composition",
+      "passed": true
+    },
+    {
+      "name": "Composition order independent",
+      "passed": true
+    },
+    {
+      "name": "Missing dependency rejected",
+      "passed": true
+    },
+    {
+      "name": "Mismatched dependency rejected",
+      "passed": true
+    },
+    {
+      "name": "Duplicate package rejected",
+      "passed": true
+    },
+    {
+      "name": "Precondition violation rejected",
+      "passed": true
+    },
+    {
+      "name": "Postcondition violation rejected",
+      "passed": true
+    },
+    {
+      "name": "Input type mismatch rejected",
+      "passed": true
+    },
+    {
+      "name": "Output type mismatch rejected",
+      "passed": true
+    },
+    {
+      "name": "Overflow rejected",
+      "passed": true
+    },
+    {
+      "name": "Unresolved gap blocks dependent execution",
+      "passed": true
+    },
+    {
+      "name": "Unused gap does not block unrelated execution",
+      "passed": true
+    },
+    {
+      "name": "Unknown capability fails closed",
+      "passed": true
+    },
+    {
+      "name": "Scope violation rejected",
+      "passed": true
+    },
+    {
+      "name": "Typed relationship mismatch",
+      "passed": true
+    },
+    {
+      "name": "Seeded random deterministic",
+      "passed": true
+    },
+    {
+      "name": "Step budget enforced",
+      "passed": true
+    },
+    {
+      "name": "Unknown private type round trip",
+      "passed": true
+    },
+    {
+      "name": "Float rejected",
+      "passed": true
+    },
+    {
+      "name": "Source package unchanged by execution",
+      "passed": true
+    }
+  ],
+  "demo": {
+    "entrypoint": "Executor/scale",
+    "seed": 0,
+    "inputs": {
+      "x": 7
+    },
+    "result": 21,
+    "dependencies": [
+      {
+        "id": "Concept",
+        "hash": "027aa24285fd1e697c386d89affe7e4d87950105980259ecf6822d5e04193623"
+      },
+      {
+        "id": "Executor",
+        "hash": "81167b4bb0775c39a3826b847fcf3aa95a843d890c15b7895d12aae271d2d2c8"
+      }
+    ],
+    "steps": 10,
+    "trace": [
+      {
+        "event": "enter",
+        "target": "Executor/scale"
+      },
+      {
+        "event": "exit",
+        "target": "Executor/scale"
+      }
+    ]
+  }
+}

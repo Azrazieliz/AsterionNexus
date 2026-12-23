@@ -1,0 +1,129 @@
+{
+  "schema": "asterion/physical-pixel-observation/1",
+  "date": "2026-12-04",
+  "status": "actual-textured-native-view-observed",
+  "scope": "A later physical pixel observation supplements the earlier e78547 Lantern interaction/reopen receipt. It does not qualify installation or execution of the final f246248 candidate.",
+  "earlierPhysicalReceipt": "PHYSICAL-SAMSUNG-LANTERN-E78547-20261204.json",
+  "finalCandidateBlocker": "PHYSICAL-SAMSUNG-FINAL-CANDIDATE-BLOCKER-20261204.json",
+  "device": {
+    "model": "SM-S948B",
+    "android": "17",
+    "screenPixels": [
+      1080,
+      2340
+    ],
+    "framePixels": [
+      900,
+      1950
+    ],
+    "foregroundPackage": "com.asterion.art.reconstruction"
+  },
+  "observedCandidate": {
+    "astraCommit": "30c5b35269b97b922eeb9b84a4784fcd17567ebb",
+    "runtimeCommit": "e78547c3fae109b0f55f43095d6f28b1b6d9e6b3",
+    "apkSha256": "599afd4c9641edb859920061d864f5589c5d611f2b68bd59c9c1e0a2fec4a8d0",
+    "identityBasis": "Earlier exact transferred candidate and observed installation/interaction receipt; installed package certificate was not independently extracted from Android.",
+    "latestCandidateInstallationVerified": false
+  },
+  "source": {
+    "fileName": "LanternWorkspace.asterion",
+    "byteLength": 9424896,
+    "sha256": "a28c218f59c7d58317c59f3a8844f5f28d75ac686d88767ca7766b15bbed3926",
+    "intelligenceRevision": "a57877222e79250fc6899127ef47636bd83fb57910d33f2ce052edac73ada8ec",
+    "knowledgeRevision": "b4c154709c70acea85e970a139d8d698bcdc4cd498b400e7bf0541a7a729a0ae",
+    "assetRevision": "3e65c552056b9106e1a95f5d22da77ac3f05ad1e67f4637f6ad2fbb826412e50"
+  },
+  "captureAvailability": {
+    "earlierFlag": false,
+    "laterFlag": true,
+    "laterFramePixels": [
+      900,
+      1950
+    ],
+    "laterFramesEncoded": 511,
+    "permissionActionIssuedByQualification": false,
+    "permissionBypassed": false,
+    "meaning": "Availability changed during the session. The earlier capture=false evidence remains unchanged. Successful later native frame retrieval establishes availability for these frames without claiming who changed the Android grant."
+  },
+  "failedHistoryRead": {
+    "route": "/observation/frame",
+    "httpStatus": 503,
+    "error": "No recorded frame available",
+    "classification": "Recorded observation history did not have a frame. This was not a failure of the separately verified live screen route."
+  },
+  "guardedLiveFrame": {
+    "route": "/screen",
+    "capturedAtUtc": "2026-12-04T16:47:36.178200Z",
+    "fileName": "Lantern-Samsung-observed-e785.jpg",
+    "byteLength": 55367,
+    "sha256": "83f0fc94dc63de2cd81488586a2f7e4d4f4ef98839bc5548674f03421757b048",
+    "format": "JPEG",
+    "pixels": [
+      900,
+      1950
+    ],
+    "foregroundBefore": "com.asterion.art.reconstruction",
+    "foregroundAfter": "com.asterion.art.reconstruction",
+    "lanternMeshLabelObservedBeforeAfter": true
+  },
+  "reviewedFrame": {
+    "operation": "phone_screen",
+    "fileName": "Lantern-Samsung-observed-e785.jpg",
+    "byteLength": 55401,
+    "sha256": "e75f8afc681a26666c6f71969cc72d0cca2f98cbcdbdfe71fd5d8807b229e4a6",
+    "format": "JPEG",
+    "pixels": [
+      900,
+      1950
+    ],
+    "deviceClockDisplayed": "17:48",
+    "imageBytesUnmodified": true,
+    "relationship": "This later frame was retrieved through the existing private Control bridge and decoded locally. It is not claimed to be byte-identical to the earlier guarded frame.",
+    "assistantVisualInspections": 3
+  },
+  "visualObservations": [
+    "The actual native document reader displays the textured lantern asset inside its authored viewport.",
+    "Wood grain and weathered coloration on the post/crossbeam, dark metal brackets and chain, stone base and bright yellow lantern surface are visible.",
+    "The asset is visible without an obvious blank placeholder, gross clipping or collapsed geometry in this frame.",
+    "Open/Inspect/Edit copy/Template controls, Rotate left/Rotate right controls and the Source and meaning panel are readable."
+  ],
+  "limits": [
+    "One physical pixel observation of one retained authored asset does not establish production rendering quality or the original target artistic sophistication.",
+    "The visible bright lantern surface alone does not establish physically based scene illumination, global illumination or lighting fidelity.",
+    "This does not qualify character, art-style, theme or concept semantic fidelity or owner artistic acceptance.",
+    "The capture is the existing device stream at 900 by 1950 pixels, not a lossless framebuffer comparison or calibrated color evaluation.",
+    "The final fc6d952/f246248 candidate remains blocked for physical qualification by signer continuity; this image does not change that result."
+  ],
+  "references": [
+    {
+      "kind": "earlier-no-capture-status",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-phone-current-status-mx96zbb1.json",
+      "blobSha": "fbd419f198dd57bdf40318a0505821b39c95e463"
+    },
+    {
+      "kind": "later-capture-availability",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-final-physical-status-mx97q7c9.json",
+      "blobSha": "0455b6cb97e599662cc20756ba45a8dbea6b0fa5"
+    },
+    {
+      "kind": "recorded-history-failure",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-physical-lantern-frame-status-mx97u9mm.json",
+      "blobSha": "6572dc7f985eef83e9eee4073b90cdc027855653"
+    },
+    {
+      "kind": "guarded-live-frame",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-physical-live-frame-status-mx97wb2x.json",
+      "blobSha": "723d0eeffcba27c4868556b86d0e9211c7690036"
+    },
+    {
+      "kind": "actual-reviewed-frame",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-physical-lantern-screen-export-mx97whp4.json",
+      "blobSha": "d31fdebc0cb03ad06fc2c7010aa5abf3420133d3"
+    }
+  ]
+}

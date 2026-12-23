@@ -1,0 +1,224 @@
+{
+  "schema": "asterion/physical-native-qualification/1",
+  "date": "2026-12-04",
+  "scope": "Actual isolated Astra ARM64 application, shared native SDK, original retained textured Lantern package, paired physical Samsung; no visual acceptance claim.",
+  "status": "passed-with-explicit-nonpixel-scope",
+  "device": {
+    "model": "SM-S948B",
+    "android": "17",
+    "screenPixels": [
+      1080,
+      2340
+    ],
+    "controlVersion": "0.9.40",
+    "controlVersionCode": 940,
+    "paired": true,
+    "accessible": true,
+    "ownerAccessibilityGrant": true,
+    "remoteAuthorized": true,
+    "captureActive": false,
+    "captureFrames": [
+      0,
+      0
+    ]
+  },
+  "installedCandidate": {
+    "applicationId": "com.asterion.art.reconstruction",
+    "astraCommit": "30c5b35269b97b922eeb9b84a4784fcd17567ebb",
+    "runtimeCommit": "e78547c3fae109b0f55f43095d6f28b1b6d9e6b3",
+    "workflowRun": 47370358465,
+    "artifactId": 15859785452,
+    "archiveSha256": "5133705b6a952fe814b007866716caf322b41e48a4a617c0fbe76d980336c34a",
+    "apkSha256": "599afd4c9641edb859920061d864f5589c5d611f2b68bd59c9c1e0a2fec4a8d0",
+    "apkBytes": 61638813,
+    "versionCode": 13,
+    "versionName": "0.3.0-dev",
+    "abi": "arm64-v8a",
+    "productionAppId": "com.asterion.art",
+    "productionAppReplaced": false,
+    "installationEvidence": "Android package installer reported App updated, both application IDs remained present, isolated app subsequently reached the native SDK reader."
+  },
+  "source": {
+    "fileName": "LanternWorkspace.asterion",
+    "byteLength": 9424896,
+    "sha256": "a28c218f59c7d58317c59f3a8844f5f28d75ac686d88767ca7766b15bbed3926",
+    "transferVerified": true,
+    "transferId": "86b639342e664ea7a6bfe1e1eeb41b7c",
+    "phoneLocation": "Downloads/Asterion Control/LanternWorkspace.asterion",
+    "uri": "content://media/external/downloads/1000211378",
+    "openMechanism": "Native Open Asterion package \u2192 Android Storage Access Framework \u2192 exact transferred file."
+  },
+  "observedNativeView": {
+    "foregroundPackage": "com.asterion.art.reconstruction",
+    "title": "Operational surface study",
+    "assetLabel": "3D asset; select a visible surface to inspect its authored meaning",
+    "viewport": [
+      49,
+      506,
+      1031,
+      1504
+    ],
+    "initialProjectedParts": {
+      "Select LanternPole_Lantern": [
+        648,
+        821,
+        714,
+        956
+      ],
+      "Select LanternPole_Chain": [
+        681,
+        790,
+        687,
+        825
+      ],
+      "Select Original authored surface": [
+        356,
+        678,
+        741,
+        1315
+      ]
+    },
+    "afterOneRotateRight": {
+      "Select LanternPole_Lantern": [
+        629,
+        823,
+        706,
+        963
+      ],
+      "Select LanternPole_Chain": [
+        667,
+        792,
+        675,
+        827
+      ],
+      "Select Original authored surface": [
+        381,
+        678,
+        728,
+        1306
+      ]
+    },
+    "cameraGeometryChanged": true,
+    "qualifies": "Actual native asset decoding, mesh selection labels and projected geometry response to the camera action. Accessibility bounds are derived from depth-visible rendered parts; pixel quality was not observed."
+  },
+  "inspectedRevisions": {
+    "intelligence": "a57877222e79250fc6899127ef47636bd83fb57910d33f2ce052edac73ada8ec",
+    "knowledge": "b4c154709c70acea85e970a139d8d698bcdc4cd498b400e7bf0541a7a729a0ae",
+    "asset": "3e65c552056b9106e1a95f5d22da77ac3f05ad1e67f4637f6ad2fbb826412e50",
+    "method": "Read actual top-level native inspector, open Meaning knowledge package, open nested Geometry asset package, compare each displayed full revision with the original retained file."
+  },
+  "preservedFailedObservations": [
+    {
+      "kind": "premature-orbit-observation",
+      "path": "results/asterion-qualification-20261204-lantern-physical-orbit-mx976bll.json",
+      "blobSha": "14adafceebce2451c925c976292a1dc4ad7685d4",
+      "result": "At one second, projected geometry had not changed; same single camera action was later observed as changed without another camera input."
+    },
+    {
+      "kind": "reopen-parts-timeout",
+      "path": "results/asterion-qualification-20261204-lantern-reopen-mx97b1rx.json",
+      "blobSha": "a93771f90eb6cbd3db184cb459b1044fd57bc255",
+      "result": "A coordinate tap was issued on the exact filename during SAF transition; projected nodes were absent. Subsequent read-only observation showed the system file picker still active and the exact file visible. One fresh semantic click on that observed settled file then passed exact original-pose and revision checks. This was an uncompleted initial selection, not evidence of a package or renderer failure."
+    }
+  ],
+  "checks": {
+    "verifiedSourceTransfer": true,
+    "nativeReaderReached": true,
+    "texturedPackageOpened": true,
+    "actualCameraGeometryChanged": true,
+    "allNestedRevisionPinsVerified": true,
+    "reopenPoseAndRevisionVerified": true,
+    "sourceWasEdited": false,
+    "physicalPixelsCaptured": false,
+    "artisticOwnerAcceptance": false
+  },
+  "references": [
+    {
+      "kind": "device-status",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-phone-current-status-mx96zbb1.json",
+      "blobSha": "fbd419f198dd57bdf40318a0505821b39c95e463"
+    },
+    {
+      "kind": "installer",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-installer-current-status-mx96ouyj.json",
+      "blobSha": "2b254fbf282daac8f339755b8a7f545d6ec3b2dd"
+    },
+    {
+      "kind": "native-reader",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-native-reader-visible-mx96rke9.json",
+      "blobSha": "8e26d4cfbbc95873373fb2612f3ffc3118960bb4"
+    },
+    {
+      "kind": "phone-transfer",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-lantern-to-phone-mx96xq9z.json",
+      "blobSha": "1994590c054e9f7abfa8e9a594f51ecf21a23b09"
+    },
+    {
+      "kind": "initial-open",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-lantern-folder-mx974qks.json",
+      "blobSha": "e8e92eb24cde66cafc28001f916eb607860746bd"
+    },
+    {
+      "kind": "orbit-settled",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-orbit-settled-status-mx97886h.json",
+      "blobSha": "432baf9ca9bd075062a1617625f36f637a1b1da0"
+    },
+    {
+      "kind": "nested-package-revisions",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-lantern-package-pins-mx979qwg.json",
+      "blobSha": "f10d396fb94315d6b3642c6f40bcf2962ef0b1e7"
+    },
+    {
+      "kind": "reopen-settled-picker-observation",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-reopen-observation-status-mx97f10k.json",
+      "blobSha": "5f3cfe61dc7102de229f96d4a2205568d0d07577"
+    },
+    {
+      "kind": "reopen-original-pose-and-revision",
+      "repository": "Azrazieliz/Asterion-Control-Bridge",
+      "path": "results/asterion-qualification-20261204-settled-reopen-status-mx97hbh5.json",
+      "blobSha": "91c2649cf674c1d9b8e67f3ab9dd7cfa449920d0"
+    }
+  ],
+  "limitations": [
+    "No MediaProjection capture grant was active. No screenshot was captured, no capture authorization bypass attempted, and physical texture/lighting/pixel quality is not qualified.",
+    "Exact source SHA256 was verified during transfer and exact nested revisions were observed in the native reader. A post-interaction whole-file byte hash on the phone has not been measured.",
+    "This receipt binds the earlier e78547 runtime candidate. A later receipt must independently qualify the final f246248 candidate.",
+    "Technical import, navigation, geometry response and package integrity do not establish original artistic sophistication or owner acceptance."
+  ],
+  "reopen": {
+    "selectedSettledSAFFile": true,
+    "freshPoseRestored": true,
+    "rootRevisionUnchanged": "a57877222e79250fc6899127ef47636bd83fb57910d33f2ce052edac73ada8ec",
+    "projectedParts": {
+      "Select LanternPole_Lantern": [
+        648,
+        821,
+        714,
+        956
+      ],
+      "Select LanternPole_Chain": [
+        681,
+        790,
+        687,
+        825
+      ],
+      "Select Original authored surface": [
+        356,
+        678,
+        741,
+        1315
+      ]
+    },
+    "leftInNativeReader": true,
+    "captureUsed": false
+  }
+}

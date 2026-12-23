@@ -1,0 +1,803 @@
+{
+  "contract": "asterion.nexus-corpus/1",
+  "status": "Optional external exchange and same-APK source-only consumer APIs implemented in source; actual owner archive, Nexus host integration and runtime interoperability remain unqualified.",
+  "transport": {
+    "endpoint": "Owner-configured content URI belonging to the explicitly pinned Nexus package and signing certificate. No authority name is assumed.",
+    "request": "ContentProviderClient.call(method, null, Bundle{protocol_version:1, request_json:UTF8_JSON, maximum_reply_bytes:integer})",
+    "reply": "Bundle{result_json:UTF8_JSON}",
+    "commonRequest": [
+      "contract",
+      "requestId"
+    ],
+    "commonReply": [
+      "contract",
+      "requestId",
+      "operation",
+      "ok"
+    ],
+    "errorReply": [
+      "code",
+      "reason"
+    ],
+    "maximumBinderReplyBytes": 524288,
+    "authorization": "Each provider call and descriptor opening authenticates Binder UID and installed certificate. Same-APK embedded read uses inherited Library permission and never delegates canonical effects. Optional external exchange alone uses separate scoped grants and optional external authority."
+  },
+  "methods": {
+    "asterion.corpus.v1.capabilities": {
+      "request": [],
+      "reply": [
+        "operations",
+        "canonicalAuthority",
+        "authorityEpoch",
+        "profile-specific capability fields"
+      ],
+      "externalProfileRequired": {
+        "canonicalMode": "single-authority",
+        "immutableSnapshots": true,
+        "idempotentCanonicalTransactions": true
+      }
+    },
+    "asterion.corpus.v1.begin": {
+      "request": [
+        "query",
+        "purposes"
+      ],
+      "reply": [
+        "snapshot"
+      ]
+    },
+    "asterion.corpus.v1.page": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "first",
+        "assets",
+        "next",
+        "complete"
+      ]
+    },
+    "asterion.corpus.v1.taxonomy": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "taxonomyRevision",
+        "first",
+        "entries",
+        "next",
+        "complete"
+      ],
+      "firstPageAlsoContains": [
+        "namespaces",
+        "families",
+        "recognitionOrder",
+        "taxonomySemantics"
+      ],
+      "scope": "Optional external canonical exchange only. The provider sends taxonomySemantics; disposable consumer cache retains that name, and the native snapshot header receives it as taxonomy. Embedded native K07 migration uses the separate legacy migration contract.",
+      "namespaceDefinition": {
+        "fields": [
+          "code",
+          "count",
+          "highWater",
+          "branchHighWater",
+          "definition"
+        ],
+        "definition": "Every entry supplies the authority-defined code, kind, minimumDigits, allocationDigits, maxDepth, names, relationships and authorityContract; established CH and tag conventions remain unchanged. SE declares code SE, kind series, minimumDigits 4, allocationDigits 4 and maxDepth 1 while retaining its established exact series/franchise parser, counters, authority-defined names and relationship rules. Relationship rules name actual allowed target kinds, minimum/maximum cardinality, acyclicity and optional allowRetired. Empty rules are valid when there are no explicit source relationships. Every tag definition's authorityContract.recognitionFamily equals its complete taxonomySemantics.families entry."
+      },
+      "taxonomySemantics": {
+        "schema": "asterion.canonical-taxonomy-semantics/1",
+        "families": "Complete map keyed by actual canonical family ID, including scope, dependencies, applicability and recognition semantics. The separate first-page families array contains each exact canonical family ID string once; its set must equal this map's keys.",
+        "terms": "Empty map; actual canonical terms arrive only through entry pages.",
+        "recognitionOrder": "Complete actual owner-approved Core sequence, checked by Asterion against family scopes and precedence.",
+        "payload": "Each entry payload retains exact authority fields, aliases, relationships, attributes, evidence, lifecycle and revisions. SE payload has series_code, canonical_name, franchise and verified; other namespaces have canonicalId and canonicalName. Existing native Character associations remain distinct from canonical attributes and are preserved from the pinned native revision; source-provided character handles never manufacture or replace an acquired operational association. SE explicit relationships use the same canonicalNamespace/canonicalId target contract and participate in target, cardinality, lifecycle, incoming-reference and cycle verification across all namespaces."
+      }
+    },
+    "asterion.corpus.v1.original": {
+      "request": [
+        "snapshot",
+        "assetId",
+        "assetRevision",
+        "originalSha256",
+        "purpose"
+      ],
+      "reply": [
+        "original"
+      ],
+      "original": [
+        "assetId",
+        "assetRevision",
+        "metadataRevision",
+        "originalSha256",
+        "originalBytes",
+        "mime",
+        "uri",
+        "purpose",
+        "expiresAtEpochMs"
+      ],
+      "bytes": "Exact immutable seekable descriptor or sequential original stream at zero offset, as provided by Nexus. No thumbnail/converted substitution. Native exact length and SHA-256 verification before evidence admission."
+    },
+    "asterion.corpus.v1.renew": {
+      "request": [
+        "snapshot"
+      ],
+      "reply": [
+        "snapshot"
+      ],
+      "invariant": "Only lease credentials and expiry change. Snapshot/query/canonical revisions, count, scope and purposes remain exact. If the historical snapshot cannot be renewed, return unavailable or revoked; never retarget latest."
+    },
+    "asterion.corpus.v1.changes": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "changes",
+        "next",
+        "complete"
+      ],
+      "scope": "Ordered revision-bound asset/metadata/rating/correction/taxonomy changes, tombstones and permission revocations. Existing pinned snapshots remain historical. New content requires an explicitly begun new snapshot."
+    },
+    "asterion.corpus.v1.canonical": {
+      "request": [
+        "mutation"
+      ],
+      "mutation": [
+        "idempotencyKey",
+        "canonicalAuthority",
+        "authorityEpoch",
+        "expectedRevision",
+        "ownerAuthorization",
+        "operations"
+      ],
+      "operation": [
+        "operation",
+        "arguments",
+        "allocateLocally=false"
+      ],
+      "acceptedOperations": [
+        "add-series",
+        "add-tag",
+        "add-character",
+        "correct-character-attribute",
+        "add-artist",
+        "associate-song",
+        "associate-character-knowledge",
+        "add-entity",
+        "update-entity",
+        "retire-entity"
+      ],
+      "reply": [
+        "idempotencyKey",
+        "mutationDigest",
+        "state"
+      ],
+      "committedOrUnchangedAlsoContains": [
+        "previousRevision",
+        "revision",
+        "receiptId",
+        "atomic=true",
+        "duplicateDetectionPerformed=true",
+        "relationshipsResolved=true",
+        "effects"
+      ],
+      "effect": [
+        "canonicalNamespace",
+        "canonicalId",
+        "entryRevision",
+        "state"
+      ],
+      "invariants": [
+        "Check the authority grant and expected revision before any effect.",
+        "Freeze the exact mutation digest under its idempotency key before allocation. The same key with changed effects is a conflict.",
+        "Resolve duplicate names, aliases, existing selected identities, relationships and owner corrections against one authoritative transaction.",
+        "Sequentially allocate IDs in authority-defined namespaces and atomically commit counters, records, aliases and relationships without collisions.",
+        "An authoritative conflict or materially ambiguous entity remains unresolved; never allocate a guessed ID to conceal it.",
+        "Character vocal knowledge keeps its CH identity; internal semantic UUIDs and file revision digests do not replace external canonical IDs.",
+        "No independently editable Asterion replica is created. Committed responses require snapshot synchronization before further current-source actions."
+      ]
+    },
+    "asterion.corpus.v1.mutationStatus": {
+      "request": [
+        "idempotencyKey",
+        "canonicalAuthority",
+        "authorityEpoch",
+        "mutationDigest"
+      ],
+      "reply": "The same state and receipt fields as canonical. Unknown yet valid keys return pending with the exact key/digest; repeated canonical execution remains idempotent."
+    },
+    "asterion.corpus.v1.release": {
+      "request": [
+        "snapshot"
+      ],
+      "reply": [
+        "snapshotId"
+      ],
+      "invariant": "Release only this caller's grant; original assets and canonical records are unaffected."
+    },
+    "asterion.corpus.v1.researchBegin": {
+      "scope": "Same-APK owner-authorized research only; not ordinary inherited Library read.",
+      "request": [
+        "query",
+        "purposes",
+        "authorizationId"
+      ],
+      "reply": [
+        "snapshot"
+      ],
+      "invariants": [
+        "Exact verified immutable query, retained owner authorization identity, current finite expiry, and independent construction receipt if authorized.",
+        "Source authorization revocation does not erase historical research. Renewal cannot alter authorization, query, purposes, or source population."
+      ]
+    },
+    "asterion.corpus.v1.researchCheck": {
+      "scope": "Same-APK existing research authorization only.",
+      "request": [
+        "snapshot",
+        "optional exact tuple: assetId, assetRevision, originalSha256, purpose"
+      ],
+      "reply": [
+        "live",
+        "snapshotId",
+        "revision",
+        "exact original tuple when requested"
+      ],
+      "invariant": "Recheck live authorization and pinned source metadata/evidence before using a retained research snapshot or an opened original descriptor. No new byte retrieval, hash, discovery, authority, or canonical effect."
+    }
+  },
+  "snapshot": [
+    "id",
+    "revision",
+    "taxonomyRevision",
+    "queryDigest",
+    "assetCount",
+    "canonicalAuthority",
+    "authorityEpoch",
+    "grant",
+    "purposes",
+    "expiresAtEpochMs"
+  ],
+  "asset": [
+    "assetId",
+    "assetRevision",
+    "metadataRevision",
+    "originalSha256",
+    "originalBytes",
+    "mime",
+    "metadata",
+    "canonicalAssociations",
+    "observations",
+    "ratings",
+    "corrections",
+    "sourceGroups"
+  ],
+  "optionalAssetExperience": {
+    "provenance": {
+      "type": "object",
+      "sourceWork": "When present, the exact nonempty original work identity used for independent fit/selection partitioning. It is not derived from the asset ID, a filename, or sourceGroups.",
+      "additionalFields": "Original provenance fields remain intact. Asterion appends its own acquisition lineage separately."
+    },
+    "groups": {
+      "type": "array",
+      "items": "Original machine-readable subject/work grouping strings, preserved without normalization, synthesis, or dropping groups."
+    },
+    "memoryRights": {
+      "type": "object",
+      "remember": "Actual Boolean authorization for retaining this source as experience.",
+      "learn": "Actual Boolean authorization for learning from this source's retained experience.",
+      "rightsReceipt": "The nonempty actual authorization receipt covering these grants; construction/original-read grants are not substituted for it."
+    },
+    "grantInvariants": [
+      "These fields are optional; absence does not confer any experience or learning permission.",
+      "When present, enumerate and original must return identical values pinned by the asset and metadata revisions.",
+      "Renewal changes only live grant fields and preserves these immutable original metadata values.",
+      "Asterion retains the exact fields through original capture, native preparation, source/work partitions and recovery.",
+      "Changed provenance, groups or memory rights require a new metadata revision and cannot silently rebind an acquisition checkpoint."
+    ]
+  },
+  "taxonomyEntry": [
+    "canonicalNamespace",
+    "canonicalId",
+    "revision",
+    "payload",
+    "aliases",
+    "relationships"
+  ],
+  "pageInvariants": [
+    "Stable total order and exact first ordinal",
+    "No duplicates or skipped ordinals",
+    "A null next cursor if and only if complete",
+    "A complete asset page ends at the exact snapshot count",
+    "Cursors bind the snapshot, query, authority and current grant",
+    "Empty intermediate pages cannot falsely complete or indefinitely stall enumeration"
+  ],
+  "canonicalDigest": "UTF-8 JSON with object keys sorted by Unicode UTF-16 code-unit order, arrays retained in order, compact separators and JSON number/string encoding as NexusCorpusClient.canonical. SHA-256 covers the complete mutation including ownerAuthorization. Opaque native canonical payloads are not normalized or renumbered.",
+  "requiredPartnerWork": [
+    "Adopt supported same-APK source-only host binding and bounded native intelligence job lifecycle in Nexus; do not delegate canonical writes",
+    "Supply original exact owner archive and authoritative subsequent corrections, with owner-approved complete population, semantics, historical ID exceptions and allocation evidence",
+    "Qualify actual source reads, streaming, provider death/revocation, restart, exact migration, native K07 recognition/effects and owner-reviewed replacement on Samsung SM-S948B; optional external exchange separately",
+    "For actual WP07 research and population, supply exact E09 opening, live research/construct source grants, independent score-free reviewer and calibration sinks, retained committed snapshots and idempotent external transaction receipts where that separately authorized external profile is used. Embedded migration and inherited read remain distinct."
+  ],
+  "sourceConsumers": [
+    "NexusCorpusClient.java",
+    "NexusCorpusStore.java",
+    "NexusCanonicalActions.java",
+    "native_input.rs",
+    "native_canonical_session.rs",
+    "native/android/src/org/asterion/runtime/NexusCanonicalMirror.java",
+    "native/src/canonical_external.rs",
+    "native/src/canonical_series_external.rs"
+  ],
+  "productExecuted": false,
+  "partnerEndpointsVerified": false,
+  "embeddedProfile": {
+    "requiredCapabilities": {
+      "embeddedHost": true,
+      "libraryRead": "inherited-full-library",
+      "requiresCollectionApproval": false,
+      "canonicalMode": "migration-source-only",
+      "idempotentCanonicalTransactions": false,
+      "canonicalOperations": []
+    },
+    "endpoint": "content://<same installed applicationId>.corpus; nonexported, same UID, installed signing certificate",
+    "requiredOperations": [
+      "collections",
+      "libraryChildren",
+      "libraryMetadata",
+      "libraryOriginal",
+      "begin",
+      "page",
+      "original",
+      "renew",
+      "changes",
+      "release",
+      "inventoryBegin",
+      "inventoryStatus",
+      "inventoryPage",
+      "inventoryMetadata",
+      "inventoryOriginal",
+      "inventoryVerify",
+      "inventoryResume",
+      "inventoryCancel",
+      "migration",
+      "libraryRetainedSearch"
+    ],
+    "forbiddenCanonicalOperations": [
+      "canonical",
+      "mutationStatus",
+      "taxonomy as canonical mirror"
+    ],
+    "readPurpose": "library_read",
+    "maximumReplyBytes": 262144,
+    "hostOpening": [
+      "NexusCorpusClient.embedded(Context)",
+      "NativePackage.openEmbedded(File,ownerOptionsJson,client)",
+      "DocumentPackage.openEmbedded(Context,Uri,ownerOptionsJson,client,maximumStagingBytes,CancellationSignal)",
+      "DocumentWorkspaceActivity.embeddedWorkspaceLibrary() and embeddedWorkspaceOwnerOptions(localFile,selectedUri,componentAllowed)"
+    ],
+    "neutralInspection": "DocumentPackage.open/openBounded uses no implicit compute or edit grant; a read-only URI cannot grant native mutation.",
+    "ownedRead": {
+      "operation": "native.query embeddedLibraryRead",
+      "fields": {
+        "collections": [
+          "operation"
+        ],
+        "children": [
+          "operation",
+          "collectionId",
+          "folderToken",
+          "cursor",
+          "limit"
+        ],
+        "metadata": [
+          "operation",
+          "assetToken",
+          "assetId",
+          "contentPin"
+        ],
+        "originalRange": [
+          "operation",
+          "assetToken",
+          "assetId",
+          "contentPin",
+          "offset",
+          "length"
+        ],
+        "originalStreamOpen": [
+          "operation",
+          "assetToken",
+          "assetId",
+          "contentPin",
+          "maximumBytes"
+        ],
+        "originalStreamNext": [
+          "operation",
+          "stream",
+          "assetId",
+          "contentPin",
+          "offset",
+          "length"
+        ],
+        "originalStreamClose": [
+          "operation",
+          "stream",
+          "assetId",
+          "contentPin"
+        ],
+        "retainedSearch": [
+          "operation",
+          "filter",
+          "queryDigest",
+          "cursor",
+          "limit"
+        ]
+      },
+      "ownerRatingProof": "Metadata preserves Nexus's actual effective owner score, including zero, with exact content/source and the canonical provider metadata digest. Missing content identity remains unresolved; an ordinary embedded read never hashes originals or substitutes saved-content ratings.",
+      "metadataPin": "assetId and contentPin are optional as a pair for browsing; an exact re-observation verifies both and the returned metadataRevision. Reading metadata does not implicitly hash the original.",
+      "metadataTransportBudget": "The native admitted metadata reply extent is forwarded to the existing Nexus Binder provider for collections, children and metadata. Provider page continuations are preserved.",
+      "maximumReadBlockBytes": 32768,
+      "reply": [
+        "operation",
+        "data",
+        "claimsCanonicalTruth=false",
+        "authorityWrite=false",
+        "observationDigest"
+      ],
+      "streamScope": "One opaque token and descriptor per package session; exact next offset and content pin, finite total extent, cancellation and close. A read does not itself verify the entire original or authorize learning.",
+      "retainedSearch": {
+        "filter": [
+          "name",
+          "mimePrefix",
+          "collection",
+          "minimumBytes",
+          "maximumBytes"
+        ],
+        "continuation": "Opaque authenticated exact retained source vector and filter; first call has no prior cursor or digest; continuation repeats the identical filter and queryDigest.",
+        "reply": [
+          "queryDigest",
+          "filter",
+          "sourceCount",
+          "completeSourceCount",
+          "populationComplete",
+          "entries",
+          "next",
+          "complete",
+          "consistency",
+          "semanticRelevanceComputed=false"
+        ],
+        "entries": [
+          "collectionId",
+          "assetId",
+          "assetToken",
+          "contentPin",
+          "mime",
+          "displayName",
+          "originalBytes"
+        ],
+        "limits": "1..100 entries, bounded by admitted metadata extent; no original reads, hashes, catalogue preparation, mutation or semantic relevance assertion."
+      }
+    },
+    "acquisition": {
+      "prepare": "NexusAcquisition.prepareEmbeddedSelection",
+      "retainedKeys": [
+        "inventoryKey",
+        "snapshotRequestId"
+      ],
+      "stages": [
+        "inventory-discovery-blocked",
+        "inventory-verification",
+        "inventory-blocked",
+        "verified-snapshot-pending",
+        "selection-admission",
+        "selection-admitted"
+      ],
+      "discovery": "A provider FAILED tail retains previously witnessed rows and reports inventory-discovery-blocked with discoveryFailure.errorCode and resumeAvailable. Only transient UNAVAILABLE and RESOURCE mark the existing inventory as eligible for explicit NexusCorpusClient.inventoryResume. Resume keeps the same inventory and cursor. The runtime never completes a partial failed selection or resumes it implicitly.",
+      "verification": "The bounded activation shares the same call allowance between first attempts and existing polls. Persisted ordinal rotation resumes after interruption. A full provider verification queue defers first attempts without dropping them or preventing polls. inventory-blocked is terminal for automatic verification of the exact selection: enumeration is complete, no active items remain, and failed or unavailable items are still selected. Failed originals may be retried explicitly with NexusCorpusStore.retryObserved; ordinary Library reading remains independent. A changed selection needs new keys.",
+      "open": "NexusAcquisition.openPreparedEmbedded",
+      "openByExactBinding": "NexusAcquisition.openObserved",
+      "exactCollectionBinding": "Embedded admission and reopening require the durably retained verifiedOnly collection query whose canonical digest is in the provider snapshot pin. Old metadata-only records must reissue the exact request. Binding cannot be inferred from coincident original IDs or a matching authority epoch. Ordinary Library access and the external selected-original exchange stay separate.",
+      "preparedOpening": "Host provides completed selection frontiers keyed by owner-declared corpus. The runtime compares the exact snapshot revision, selected count and digest to its durable admitted selection before native open. Opening does not start learning, acquire media or grant canonical effects.",
+      "bindingPerCorpus": [
+        "inventoryId",
+        "snapshotId"
+      ],
+      "nativeIndexOperations": [
+        "index-start",
+        "index-status",
+        "index-page",
+        "index-seal"
+      ],
+      "advance": "nativeAcquisition/advance; authenticated active job required before the bounded source-index-pending frontier or original capture",
+      "jobLifecycle": "nativeAcquisition/inspect exposes exact job, phase, sequence and active/paused/complete/cancelled/rejected status. Pause journals the existing phase and numerical checkpoint; use nativeAcquisition/resume before advancing or preparing originals again. If a call is in flight, interrupt it and retry pause when its journal lock is available. Neither pause nor resume runs acquisition. Cancel may retire an active or paused job but cannot erase a complete candidate.",
+      "selectionChain": {
+        "seed": "hex(SHA256(UTF8('ASTERION/observed-selection/1')))",
+        "step": "hex(SHA256(UTF8('ASTERION/observed-selection/1:'+previous+':'+assetRevision+':'+metadataRevision+':'+originalSha256+':'+assetId)))",
+        "order": "observed selected ordinal order; native independent verification before index seal"
+      },
+      "rights": "Separate explicit native owner acquisition/preparation/learning grant. Provider original-read purpose remains library_read. Discovery and metadata cannot manufacture canonical truth."
+    },
+    "registeredInventoryObservation": {
+      "scope": "registry-all source group, distinct from actual sourceKind donor label",
+      "historicalDigest": "Non-null originalSha256 is an exact registered location/content identity, not proof by this inventory; sourceRevision and assetRevision equal SHA-256 UTF-8 of assetId:sha256:extent:.",
+      "required": [
+        "collectionId",
+        "providerIdentity",
+        "sourceKind",
+        "sourceGroups",
+        "digestEvidence",
+        "verificationStatus",
+        "donorKindStatus"
+      ],
+      "freshVerification": "A registered observation starts unrequested; an exact inventory READY receipt must independently match the retained digest, source identity, actual donor and verified snapshot. Descriptor contentDigestVerified=false."
+    },
+    "assetProviderAuthority": {
+      "standaloneDefault": "<applicationId>.asterion.bridge",
+      "cohostedWithControl": "<applicationId>.asterion.asset",
+      "invariant": "Native provider resolves its own actual manifest declaration; producer, validation and URI grant use that same authority. The established Control endpoint is not repurposed."
+    },
+    "separateResearchAuthorization": {
+      "operation": "researchBegin",
+      "request": [
+        "query",
+        "purposes",
+        "authorizationId"
+      ],
+      "invariant": "Provider must independently verify a live persisted explicit owner grant. Ordinary begin still admits only library_read. Research snapshot preserves exact authorizationId, query digest, rights receipts and finite expiry, including separate construct_owned_file grant if approved. Native E09 opens with NativePackage.openEmbedded, no external canonical delegation."
+    }
+  },
+  "nativeLegacyMigration": {
+    "contract": "asterion.fusion-legacy-json/1",
+    "api": "nativeCanonicalMigrate (FusionArchiveMigration host adapter)",
+    "originalZipDirectory": "ArchivePin bounds the original single-disk ZIP/ZIP64 central-directory workspace on the same descriptor before ZipFile opens it. The host can admit index scratch independently of archive bytes; raw member streaming remains separate and no full extraction is required. openVerifiedArchive can retain the same checked descriptor and immutable extent inventory across bounded membership pages, with per-member stability checks before publication and fresh signed native head checks. Never reuse that admission after cancellation, process death or source change.",
+    "characterRoster": "Each legacy JSON member supplying CH roster rows has a signed characterRoster descriptor with a stable lineage, exact owner source revision SHA-256, and identity-only scope. A bare CH ID cannot join distinct workbook lineages. Keep unreconciled alternative histories as separate evidence, not canonical rows.",
+    "sourcePinRequired": [
+      "contract",
+      "id",
+      "revision",
+      "taxonomyRevision",
+      "canonicalAuthority",
+      "authorityEpoch",
+      "archiveSha256",
+      "headerDigest",
+      "projectionChain",
+      "completeEnumeration",
+      "entryCount"
+    ],
+    "headerRequired": [
+      "namespaces",
+      "taxonomy",
+      "recognitionOrder",
+      "legacyMembers",
+      "authorityEvidence"
+    ],
+    "originalMember": {
+      "required": [
+        "sha256",
+        "bytes",
+        "role",
+        "precedence",
+        "populations"
+      ],
+      "container": "original-zip (default)",
+      "populations": {
+        "required": [
+          "pointer",
+          "kind",
+          "idField",
+          "count"
+        ],
+        "kind": [
+          "array",
+          "object"
+        ]
+      },
+      "authorityValues": "Optional exact source JSON pointer/value map; every declared value independently parsed and compared."
+    },
+    "correctionMember": {
+      "container": "correction-file",
+      "role": [
+        "owner-correction",
+        "legacy-retained",
+        "supporting-evidence"
+      ],
+      "note": "Supporting evidence has no canonical populations; explicit raw authorityValues can provide exact counter, definition or recognition evidence."
+    },
+    "authorityEvidence": {
+      "target": "Header RFC 6901 pointer",
+      "binding": [
+        "member",
+        "pointer",
+        "transform (optional)"
+      ],
+      "requiredTargets": [
+        "/taxonomy/families",
+        "/recognitionOrder",
+        "/namespaces/<index>/definition",
+        "/namespaces/<index>/highWater",
+        "/namespaces/<index>/branchHighWater"
+      ],
+      "transform": [
+        "exact",
+        "next-ordinal",
+        "next-canonical-id"
+      ]
+    },
+    "projectionEntry": [
+      "canonicalNamespace",
+      "canonicalId",
+      "revision",
+      "payload",
+      "aliases",
+      "relationships",
+      "legacyOrigins"
+    ],
+    "legacyOrigin": [
+      "member",
+      "pointer",
+      "record"
+    ],
+    "pinDigests": {
+      "nativeDomainDigest": "operative::digest: SHA256('ASTERION/request/v1\\0' || LE64(domain UTF8 length) || domain UTF8 || LE64(canonical JSON length) || native NFC canonical JSON)",
+      "headerDomain": "canonical-snapshot-header/v1",
+      "pageHash": "SHA256 of exact UTF-8 pageJson",
+      "projectionChainDomain": "fusion-json-canonical-projection-chain/v1",
+      "chainInput": {
+        "prior": "null for first page; previous chain digest subsequently",
+        "first": "exact ordinal",
+        "pageSha256": "exact page hash"
+      }
+    },
+    "openingHost": "taskRuntime.canonicalMigration",
+    "openingRequired": [
+      "migrationGrant=true",
+      "namespace",
+      "source",
+      "baseline",
+      "edit=true",
+      "actual owner signing capability"
+    ],
+    "operations": {
+      "status": [],
+      "begin": [
+        "expected",
+        "source",
+        "header"
+      ],
+      "retain-member": [
+        "expected",
+        "source",
+        "member",
+        "memberFd or memberJson"
+      ],
+      "page": [
+        "expected",
+        "source",
+        "ordinal",
+        "pageJson",
+        "sha256"
+      ],
+      "verify": [
+        "expected",
+        "source",
+        "pageSize"
+      ],
+      "verify-installed-review": ["expected","source"],
+      "activate": [
+        "expected",
+        "source",
+        "freezeReceipt"
+      ],
+      "abort": [
+        "expected",
+        "source"
+      ],
+      "rollback": [
+        "expected",
+        "source"
+      ],
+      "reactivate": [
+        "expected",
+        "source",
+        "recoveryReceipt",
+        "reconciliationReceipt"
+      ],
+      "pause-native": [
+        "expected",
+        "source",
+        "recoveryReceipt"
+      ],
+      "resume-native": [
+        "expected",
+        "source",
+        "recoveryReceipt",
+        "reconciliationReceipt"
+      ]
+    },
+    "installedReview": {
+      "signatureDomain": "k07-independent-source-reconciliation/1",
+      "signature": "Ed25519 over ASCII operative::digest(signatureDomain, body). Use a separately pinned reviewer namespace and non-editor key. The current reviewEpoch must meet its opening trust floor.",
+      "envelope": ["body", "proof.publicKey", "proof.signature"],
+      "body": ["schema=asterion.k07-installed-review/1", "issuer", "reviewEpoch", "namespace", "baseline", "readyRevision", "source", "installedEvidence", "resolutionLedgerSha256", "decision=accept-exact-population", "unresolved=0", "reviewedDiscrepancies", "preserved"],
+      "preserved": ["identifiers","aliases","relationships","provenance","taxonomy-semantics","canonical-counters","owner-ratings","owner-decisions","recoverable-originals"],
+      "installedEvidence": ["schema=nexus-k07-source-binding/1", "archiveReceiptSha256", "identityComparisonSha256", "installedReceiptSha256", "installedContentSha256", "installedComparisonSha256", "writerScopeSha256", "archiveMemberCount", "rawPopulation", "installedRowCount", "completeInstalledScope=true", "completeArchiveScope=true", "installedSources", "discrepancies"],
+      "installedSources": ["Fusion","ImportedKnowledge","NexusRegistry","NexusSourceEvidence"],
+      "preflight": "verify-installed-review is non-mutating and returns requiredFreezeReceipt. Only after durable writer exclusion and fresh installed evidence comparison may the trusted host assert legacyWriterFrozen. Activation re-verifies the same review and stores it in the signed native head."
+    },
+    "activationHostRequired": [
+      "reviewAuthority",
+      "installedEvidence",
+      "installedReview",
+      "activationGrant=true",
+      "legacyWriterFrozen=true",
+      "freezeReceipt",
+      "baseline"
+    ],
+    "rollbackHostRequired": [
+      "rollbackGrant=true",
+      "legacyWriterFrozen=true",
+      "activationRevision",
+      "freezeReceipt"
+    ],
+    "recoveryHostRequired": [
+      "recoveryGrant=true",
+      "legacyWriterFrozen=true",
+      "recoveryRevision",
+      "freezeReceipt",
+      "recoveryReceipt",
+      "resumeGrant=true and reconciliationReceipt for resume/reactivate"
+    ],
+    "recovery": "Immediate exact signed rollback only. Reactivate from its retained signed activation. Later decisions require pause/resume of the same view, not historical destructive replacement. All actual reconciliation inputs require owner approval.",
+    "retainedEvidence": "Original ZIP remains untouched; exact JSON raw chunks, member and projection roots, independently enumerated row bindings, exact semantics/counters and signed historical views remain retained. No inferred missing fields. A migration is not qualified merely by staging."
+  },
+  "wp09Integration": {
+    "sourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+    "partnerDependencyRecord": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+    "finalSourceComplete": false,
+    "requiredTrustedHostAcceleration": {
+      "openingGrant": "NativeAcceleration.configureInferenceScratch(Context,JSONObject,long,long)",
+      "nativeOption": "inferenceScratch",
+      "authority": "Trusted compute-enabled opening host only; never supplied by package or operation input.",
+      "backend": "Direct QNN/HTP eligible explicit matrix adjoints, cooperative/ordinary Vulkan and CPU; independent qualification required",
+      "manifest": [
+        "libcdsprpc.so required=false",
+        "libadsprpc.so required=false"
+      ],
+      "phoneNativeBuild": "native/android/build.sh phone profile; use licensed local QAIRT archive and exact signer; no execution authorized"
+    },
+    "wp07SourceReconciliation": {
+      "state": "specialist-source-handoff-semantically-integrated-unqualified",
+      "wp07Head": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
+      "mergeCommit": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+      "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+      "paths": 61,
+      "nonoverlapping": 47,
+      "exactNonoverlapping": 45,
+      "additionalReconciledNewPaths": 2,
+      "overlapPaths": 14,
+      "missingPaths": 0,
+      "record": "implementation/checkpoint19_wp09_wp07_reconciliation.json",
+      "moduleRegistrationsChecked": 91,
+      "moduleFilesChecked": 12,
+      "missingModuleFiles": 0,
+      "duplicateModuleDeclarations": 0,
+      "manifestUnchanged": true,
+      "lockUnchanged": true,
+      "sourceCompleteGlobal": false,
+      "runtimeVerified": false
+    },
+    "specializedResearchOpening": {
+      "authority": "Explicit owner-provided external research or separate score-free reviewer grant; ordinary embedded full read-only Library route unchanged, not injected into those specialized sessions.",
+      "research": "NexusResearch.WorkspaceGrant with exact native E09 file, signed provider and actual research/optional separate construction rights; original transport authenticated to exact bytes, scope and receipt.",
+      "reviewer": "PortraitReferenceWorkspace.WorkspaceGrant with distinct signer and score-free original/mask authority; separate calibration grant and separate prediction and review sinks.",
+      "externalCanonicalRecovery": "Retain terminal receipt and exact committed canonical revision/entry/effect. If provider cannot grant exact retained snapshot, block reconciliation without replay or overwrite. This external single-authority exchange is not an embedded Nexus canonical writer."
+    }
+  }
+}

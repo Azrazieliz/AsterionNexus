@@ -1,0 +1,4 @@
+asterion 2;
+package Evaluator intelligence;
+export fn predict(candidate:int,sample:int) -> int = candidate * sample;
+export fn dataset(index:int) -> int = (index % 37) * 3;

@@ -1,0 +1,262 @@
+//! Private digital E04 lowering over authenticated acquisition journals.
+//! Independent release, G06, and any physical K06 qualification are elsewhere.
+use super::super::parse;
+use super::finish::{contract, symbolically_bind};
+use super::*;
+
+#[path = "bootstrap_animation_evidence.rs"]
+mod evidence;
+#[path = "bootstrap_animation_graphs.rs"]
+mod graphs;
+
+pub(super) fn observations(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<()> {
+    evidence::read(request, work, b)?;
+    Ok(())
+}
+
+fn bound(v: &Value) -> Result<u64> {
+    v.as_u64()
+        .filter(|n| (1..=1 << 20).contains(n))
+        .ok_or_else(|| "E_MODEL: bounded E04 resource".into())
+}
+
+fn add_heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) -> Result<Value> {
+    let profile = &arch["source"]["animationProfile"];
+    let label = nonempty(profile, "id")?;
+    let steps = bound(&profile["steps"])?;
+    let maximum = bound(&profile["maximum_steps"])?;
+    if steps > maximum
+        || label.len() > 128
+        || !label
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'.' | b'-' | b'_'))
+    {
+        return Err("E_MODEL: invalid E04 resource profile".into());
+    }
+    let mut refs = json!({});
+    let heads = graphs::recover(arch, b)?;
+    for (key, head) in heads {
+        let name = format!("owned/{label}/{key}");
+        let graph = em.fill(arch, head)?;
+        let ports = |k: &str| -> Result<Vec<&str>> {
+            Ok(object(&graph, k)?.keys().map(String::as_str).collect())
+        };
+        let (program, kernel, boundary) = match key {
+            "context" => {
+                let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex});
+                p["encoder"] = graph;
+                (
+                    p,
+                    "sequence.encode",
+                    contract("e04", &name, &["text"], &["context", "mask", "tokenCount"]),
+                )
+            }
+            "flow" | "flow-source" => {
+                let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],
+                    "velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"}});
+                let boundary = contract("e04", &name, &ports("inputs")?, &["state"]);
+                p["field"] = graph;
+                (p, "tensor.flow", boundary)
+            }
+            _ => {
+                let boundary = contract("e04", &name, &ports("inputs")?, &ports("outputs")?);
+                (graph, "tensor.program", boundary)
+            }
+        };
+        refs[key] = json!(em.mechanism(&name, program, kernel, boundary, true, b)?);
+    }
+    if em.primary.len() != 11 {
+        return Err("E_MODEL: E04 has an unbound learned head".into());
+    }
+    let name = format!("owned/{label}/export");
+    let encode = json!({"schema":"asterion.codec/1","format":"apng","layout":"NCTHW","sampleDomain":"signed-unit",
+        "plays":1,"input":"media"});
+    refs["export"] = json!(em.mechanism(
+        &name,
+        encode,
+        "media.encode",
+        contract(
+            "e04",
+            &name,
+            &["media", "durations"],
+            &["bytes", "mime", "sha256", "format", "metadata"]
+        ),
+        false,
+        b
+    )?);
+    Ok(refs)
+}
+
+fn production(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    namespace: &str,
+    mut refs: Value,
+    templates: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<String> {
+    let source = &arch["source"];
+    let profile = &source["animationProfile"];
+    let count = bound(&profile["context_capacity"])?;
+    let nodes = bound(&profile["construction"]["nodes"])?;
+    let width = bound(&source["ownedArchitecture"]["context_width"])?;
+    refs["owner"] = json!(namespace);
+    for (i, key) in ["frames", "height", "width"].iter().enumerate() {
+        refs[*key] = profile["extent"][i].clone();
+    }
+    refs["latent"] = arch["programs"]["temporal-flow"]["inputs"]["state"]["shape"].clone();
+    refs["contextShape"] = json!([1, count + nodes, width]);
+    refs["contextPad"] = json!(nodes * width);
+    refs["maskShape"] = json!([1, 1, 1, count + nodes]);
+    refs["maskPad"] = json!(nodes);
+    let mut controller = templates["animation"].take();
+    symbolically_bind(&mut controller, &refs)?;
+    crate::knowledge_media::bind(&mut controller,&mut templates["productionContract"],
+        super::finish::contract("e04","produce/animation",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "clip","animation.transfer")?;
+    let id = em.mechanism(
+        "produce/animation",
+        controller,
+        "native.program",
+        templates["productionContract"].take(),
+        true,
+        b,
+    )?;
+    em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
+    let roots = em.exports["produce/animation"]["closureRoots"]
+        .as_array_mut()
+        .ok_or("E_INTERNAL: E04 dependencies")?;
+    for key in ["context", "flow", "decode", "export"] {
+        roots.push(json!({"table":"mechanisms","id":refs[key]}));
+    }
+    let production=em.object("production","owned:production-interface",json!({
+        "title":"Animation","actions":{"produce":{"operation":"produce/animation","mode":"creative"}},
+        "actionLabels":{"produce":"Create an animation clip"},"inputSlots":[],
+        "parameterControls":[{"id":"instruction","label":"Motion brief","type":"text"},
+            {"id":"frameRate","label":"Frames per second","type":"integer","minimum":1,"maximum":65535}],
+        "nativeStateRetained":true,"contextCapacity":count,"extent":profile["extent"],
+        "mechanism":id}),b)?;
+    em.object("catalog","owned:request-catalog",json!({
+        "namespace":namespace,"records":{"objects":[{"id":production,"label":"Animation"}],
+            "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
+        "max_query_depth":1,"max_patch_changes":1,"query_pointers":["","/payload"],
+        "traversal_roles":[],"editable_fields":{},"protected":{},"permitted_effects":[],
+        "retention":"preserve","canonical_maintenance":false,"creative_operations":{
+            "produce/animation":{"input_schema":{"type":"object","properties":{
+                "instruction":{"type":"string","minLength":1,"maxLength":count-2},
+                "frameRate":{"type":"integer","minimum":1,"maximum":65535}},
+                "required":["instruction","frameRate"],"additionalProperties":false},"referents":[production]}}}),b)
+}
+
+fn retain(
+    em: &mut Emitter<'_>,
+    observed: Vec<evidence::Observation>,
+    refs: &Value,
+    b: &mut Budget<'_>,
+) -> Result<(Vec<String>, BTreeSet<String>)> {
+    let mut roots = BTreeSet::new();
+    let mut examples = Vec::new();
+    let mut ids = Vec::new();
+    for (i, study) in observed.iter().enumerate() {
+        for (role, mime, raw) in [
+            ("Digital animation", "image/apng", &study.clip),
+            ("Original annotations", "application/json", &study.notes),
+        ] {
+            let sha = hash(raw);
+            let chunk = em.chunk(raw, b)?;
+            roots.insert(nonempty(&chunk, "chunk")?.to_owned());
+            let name = format!("artifact/{i}/{role}");
+            let resource = em.object(
+                &format!("{name}/resource"),
+                "native:resource",
+                json!({"mime":mime,"size":raw.len(),"sha256":sha,"chunks":[chunk]}),
+                b,
+            )?;
+            let artifact=em.object(&name,"native:representation",json!({
+                "title":role,"mime":mime,"resource":resource,"bytes":raw.len(),"sha256":sha,"evidence":[sha]}),b)?;
+            ids.push(sha);
+            examples.push(json!({"object":artifact,"label":role}));
+        }
+    }
+    let mut studies = Vec::new();
+    // Construction material only. In particular a spatial planner's examples
+    // are not contact, camera, tracking or temporal accuracy measurements.
+    for (role, heads) in [
+        ("movement", &["context", "flow", "decode"][..]),
+        ("continuity", &["flow-source", "source-encode"][..]),
+        ("contact", &["native-construction", "spatial-motion"][..]),
+        (
+            "camera",
+            &["spatial-scene", "artwork-source", "artwork-correspondence"][..],
+        ),
+        ("correction", &["edit-localization"][..]),
+    ] {
+        let mechanisms = heads
+            .iter()
+            .map(|k| nonempty(refs, k))
+            .collect::<Result<Vec<_>>>()?;
+        studies.push(em.object(
+            &format!("study/{role}"),
+            "owned:mechanism-study",
+            json!({
+            "title":role,"competencies":[role],"mechanism":mechanisms,"evidence":ids,
+            "status":"construction-evidence","demonstrations":examples}),
+            b,
+        )?);
+    }
+    Ok((studies, roots))
+}
+
+pub(super) fn compile(
+    target: Acquired<'_>,
+    resolver: Acquired<'_>,
+    scope_sha256: &str,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    if maximum == 0 || target.registry["profile"] != "E04" || target.request["profile"] != "E04" {
+        return Err("E_PERMISSION: authorized E04 target required".into());
+    }
+    let arch = &target.request["proposal"]["architecture"];
+    let source = &arch["source"];
+    let assets = &source["ownedAssets"];
+    let observed = evidence::read(target.request, target.work, b)?;
+    let (lex, token_pin) = tokenizer(
+        assets,
+        bound(&source["ownedArchitecture"]["vocabulary"])?,
+        b,
+    )?;
+    let mut em = new_emitter(namespace.parse()?, target.registry, maximum, sink, b)?;
+    let mut templates = parse(include_bytes!("bootstrap_animation.json"), b)?;
+    for key in [
+        "sequence.encode",
+        "media.encode",
+        "tensor.flow",
+        "profileContract",
+    ] {
+        em.templates[key] = templates[key].take();
+    }
+    em.acquired(target.request, target.proof, target.work, None, b)?;
+    let refs = add_heads(&mut em, arch, &lex, b)?;
+    let catalog = production(&mut em, arch, namespace, refs.clone(), &mut templates, b)?;
+    let (studies, roots) = retain(&mut em, observed, &refs, b)?;
+    finish::paired(
+        em,
+        resolver,
+        scope_sha256,
+        epoch,
+        &catalog,
+        &token_pin,
+        studies,
+        roots,
+        &assets["initialAnimation"]["declaredBoundaries"],
+        b,
+        c,
+    )
+}

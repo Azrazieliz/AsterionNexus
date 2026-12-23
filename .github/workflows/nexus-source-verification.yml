@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = "$(git rev-parse HEAD:vendor/asterion-format)"
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
           if [[ ! -s "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
           fi

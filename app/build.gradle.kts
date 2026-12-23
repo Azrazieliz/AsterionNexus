@@ -222,7 +222,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
         workingDir(root.asFile)
         commandLine("git", "rev-parse", "HEAD:vendor/asterion-format")
     }.standardOutput.asText.map { it.trim() })
-    // The pinned revision and actual installed accelerator/toolchain
+    // The committed Files subtree and actual installed accelerator/toolchain
     // selections are part of the artifact identity.
     inputs.property("selectedNativeRuntimeHost", nativeRuntimeHost)
     inputs.property("selectedNativeRuntimeProfile", nativeRuntimeProfile)
@@ -256,7 +256,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     if (preparedNativeRuntime != null) {
         inputs.files(listOf("asterion-runtime.aar", "asterion-runtime.aar.sha256",
             "native-build-receipt.json", "nexus-runtime-source.json").map { preparedNativeRuntime.resolve(it) })
-        // Recheck the installed platform and pinned submodule even when a
+        // Recheck the installed platform and committed Files subtree even when a
         // previous identical AAR has already been copied into app/build.
         outputs.upToDateWhen { false }
         environment("ASTERION_PREPARED_RUNTIME_PROFILE", preparedRuntimeProfile)

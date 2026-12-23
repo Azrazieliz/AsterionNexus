@@ -1,0 +1,120 @@
+{
+  "schema": "asterion.wp09.wp07-source-reconciliation/1",
+  "scope": "WP07 finite specialist source handoff; not full Checkpoint 19 closure",
+  "sourceAnchor": "1c7bf7e7625b6a2b86e577dd8b7ab1769043548a",
+  "wp07Head": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
+  "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+  "previousWp09": "17146d593441712b0e28fba51314e9866bb01a23",
+  "changedIncomingPaths": 61,
+  "exactNonoverlapping": 45,
+  "independentlyReconciledNewPaths": [
+    "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+    "native/src/native_research.rs"
+  ],
+  "overlaps": [
+    {
+      "path": "asterion/knowledge_providers.py",
+      "status": "reconciled",
+      "sha": "a158b5aac8d242edce5e5b030b9fdde8fc1d2045"
+    },
+    {
+      "path": "asterion/owned/executable_providers.py",
+      "status": "reconciled",
+      "sha": "a916ff47dca7a3c4563b405e01d0d77c17cac5af"
+    },
+    {
+      "path": "implementation/checkpoint19_wp08_continuation.md",
+      "status": "reconciled",
+      "sha": "d244f59ddd6ffcdec285db32cafbcb02a6f13ff8"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+      "status": "reconciled",
+      "sha": "3974fa82ffbdfafc5180a8f3fce7833975ed9426"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/NativePackage.java",
+      "status": "reconciled",
+      "sha": "aa3db1a4b998ddd7e4a88da4785a67848b98c143"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+      "status": "reconciled",
+      "sha": "14ecf6fb7394b49b0c34412f98ebef8865633339"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/PackageView.java",
+      "status": "reconciled",
+      "sha": "7eae6ed97b0d3d5c02ace298789ad7d4d5fd1d52"
+    },
+    {
+      "path": "native/src/native_collection.rs",
+      "status": "reconciled",
+      "sha": "5a8a37e14951c7a008ab8ed09e2f6875f12300d8"
+    },
+    {
+      "path": "native/src/native_collection_runner.rs",
+      "status": "reconciled",
+      "sha": "490c4ceb8850ae2e585c8b704b9e04769f1be4a1"
+    },
+    {
+      "path": "native/src/native_construct.rs",
+      "status": "reconciled",
+      "sha": "e95564f42c7ba70947469492620668ed8392b5f9"
+    },
+    {
+      "path": "native/src/native_learning_cycle.rs",
+      "status": "reconciled",
+      "sha": "8849a4fc2eb3d2a6fdcb076607a520fb4a79ba0a"
+    },
+    {
+      "path": "native/src/native_program.rs",
+      "status": "reconciled",
+      "sha": "9d7b9389892e88c4ace6ef407a1af4babdcede91"
+    },
+    {
+      "path": "native/src/native_session.rs",
+      "status": "reconciled",
+      "sha": "68109ba3932ea7937a29cab13b599c128c1b2b82"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+      "status": "reconciled",
+      "sha": "c2e41b0242babfce43b30d3651234644b7505320"
+    }
+  ],
+  "pathsMissing": [],
+  "manifestUnchanged": true,
+  "lockUnchanged": true,
+  "wp07HandoffClaim": "assigned-local-source-closed-unqualified; ASRC-012 remains open",
+  "commits": [
+    [
+      "760c8a59c5cd830a25823f1f0e3192096aac61c6",
+      "47 nonoverlapping paths"
+    ],
+    [
+      "006281b0965cccf6366442fe24872bb075ee5c3a",
+      "13 overlapping source/continuation files; preserve WP03, WP08 and acceleration work"
+    ],
+    [
+      "9f0f6e858a9253b6c0f72c49e1b0ae0197a759c2",
+      "Unified contextual research UI with exact WP07 host/native protocol, owner review and memory lifetime; enforce optional caller receiver pin"
+    ],
+    [
+      "1c7bf7e7625b6a2b86e577dd8b7ab1769043548a",
+      "Separate specialized opening selection, reverse Library binding guard, complete retained original reads, independent score-free preview/mask/tile process reservations"
+    ]
+  ],
+  "pendingSpecialist": "86c8522f644fef306bbc2da912628bf7c4fda49a",
+  "staticOnly": true,
+  "build": false,
+  "tests": false,
+  "execution": false,
+  "remaining": [
+    "WP04 specialist source is already integrated at 94957bb; trace and fix remaining combined K01/E09 geometry, material, anatomy and Motion cooperation in WP09.",
+    "Exact owner resources and independently authored reviewer/producer assets; actual seed-free successor enrollment",
+    "Actual Nexus research transport, retained exact committed snapshots and authority grants; separate producer/reviewer and calibration sinks",
+    "Final source audit and complete D01-D29/G01-G17 qualification recipes; compile/device qualification deferred"
+  ],
+  "integratedWP04": "94957bb53f19b34fa2ac50697e3940c51ebf835c"
+}

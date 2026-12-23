@@ -1,0 +1,372 @@
+//! Private stored E06 acquisition: replay signed originals, not caller-
+//! provided PCM, masks, CTC clocks, or teacher-forcing tensors. Both the
+//! original and paired annotation live in the existing immutable sample;
+//! no path, device, model, key or network capability is introduced here.
+use super::{check_fields, exact, json, operative, parse, Budget, Result, Value};
+use crate::native_session::audio_resource;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+fn recording(request: &Value) -> bool {
+    request["profile"] == "E06"
+        && request["proposal"]["architecture"]["source"]["purpose"] == "initial-owned-acquisition"
+}
+
+fn retained(request: &Value) -> bool {
+    request["proposal"]["architecture"]["source"]["ownedAssets"]
+        .get("initialVoice")
+        .is_some()
+}
+
+fn measured(corpus: &str) -> bool {
+    matches!(
+        corpus,
+        "acoustic-alignment" | "speech-transcription" | "waveform-codec"
+    )
+}
+
+fn integer(value: &Value, max: usize) -> Result<usize> {
+    let n = usize::try_from(
+        value
+            .as_u64()
+            .ok_or("E_EVIDENCE: exact voice clock or identity")?,
+    )?;
+    if n > max {
+        return Err("E_LIMIT: actual voice observation outside selected capacity".into());
+    }
+    Ok(n)
+}
+
+fn extent(value: &Value) -> Result<usize> {
+    let n = integer(value, 1 << 20)?;
+    if n == 0 {
+        return Err("E_MODEL: positive observed voice extent".into());
+    }
+    Ok(n)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn phone_ids(assets: &Value, vocabulary: usize, b: &mut Budget<'_>) -> Result<BTreeSet<usize>> {
+    let rows = assets["phone_inventory"]
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= vocabulary)
+        .ok_or("E_MODEL: required phonetic inventory")?;
+    if rows.len() as u64 * 256 > b.limits.memory_bytes / 8 {
+        return Err("E_RESOURCE_EXHAUSTED: phonetic inventory index".into());
+    }
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        b.charge(32, 0)?;
+        let phone = integer(&row["id"], vocabulary - 1)?;
+        let features = &row["features"];
+        if phone == 0
+            || !ids.insert(phone)
+            || operative::field(row, "language")?.trim().is_empty()
+            || operative::field(row, "symbol")?.trim().is_empty()
+            || !(features.as_object().is_some_and(|m| !m.is_empty())
+                || features.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            return Err("E_MODEL: distinct nonblank articulated phonemes required".into());
+        }
+    }
+    Ok(ids)
+}
+
+// Same event and literal support checks as owned/speech.validate_transcription.
+// Only the independently permitted annotation contributes labels. Neither
+// the transcript nor its event descriptors enter acoustic attention.
+fn transcript(
+    observed: &Value,
+    frames: usize,
+    tokens: usize,
+    b: &mut Budget<'_>,
+) -> Result<Vec<u8>> {
+    exact(observed, &["text", "language", "uncertainty", "events"])?;
+    if operative::field(observed, "language")?.trim().is_empty() {
+        return Err("E_EVIDENCE: language observation".into());
+    }
+    let uncertainty = |v: &Value| -> Result<()> {
+        if v.as_f64().is_none_or(|x| !(0.0..=1.0).contains(&x)) {
+            return Err("E_EVIDENCE: voice observation uncertainty".into());
+        }
+        Ok(())
+    };
+    uncertainty(&observed["uncertainty"])?;
+    let text = operative::field(observed, "text")?;
+    let count = text.chars().count();
+    let mut support = vec![false; count];
+    let mut previous = 0;
+    for event in observed["events"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or("E_EVIDENCE: measured speech events")?
+    {
+        exact(
+            event,
+            &[
+                "kind",
+                "startSample",
+                "endSample",
+                "startCharacter",
+                "endCharacter",
+                "uncertainty",
+            ],
+        )?;
+        uncertainty(&event["uncertainty"])?;
+        let start = integer(&event["startSample"], frames)?;
+        let end = integer(&event["endSample"], frames)?;
+        let first = integer(&event["startCharacter"], count)?;
+        let last = integer(&event["endCharacter"], count)?;
+        if start >= end || previous > start || first > last {
+            return Err("E_EVIDENCE: unordered or empty voice clock".into());
+        }
+        previous = start;
+        b.charge(16 + (last - first) as u64, 0)?;
+        match operative::field(event, "kind")? {
+            "speech" | "singing" if first < last => support[first..last].fill(true),
+            "music" | "noise" | "silence" | "unknown" if first == last => (),
+            _ => return Err("E_EVIDENCE: event differs from vocal text support".into()),
+        }
+    }
+    if text
+        .chars()
+        .zip(support)
+        .any(|(c, seen)| !c.is_whitespace() && !seen)
+    {
+        return Err("E_EVIDENCE: unobserved speech characters".into());
+    }
+    let raw = serde_json::to_vec(observed)?;
+    if raw.len() >= tokens {
+        return Err("E_LIMIT: complete Voice transcript and EOS must fit".into());
+    }
+    Ok(raw)
+}
+
+fn observe(request: &Value, corpus: &str, sample: &Value, b: &mut Budget<'_>) -> Result<Value> {
+    exact(sample, &["stage", "evidence", "voice"])?;
+    let source = &request["proposal"]["architecture"]["source"];
+    let topology = &source["ownedArchitecture"];
+    let profile = &source["voiceProfile"];
+    let assets = &source["ownedAssets"];
+    let codec = corpus == "waveform-codec";
+    let obs = &sample["voice"];
+    if codec {
+        exact(obs, &["waveHex"])?;
+    } else {
+        exact(obs, &["waveHex", "annotationUtf8"])?;
+    }
+    let maximum = extent(&profile["maximum_source_bytes"])?;
+    let channels = extent(&topology["input_channels"])?;
+    let frames = extent(&profile["extent"][0])?;
+    let levels = topology["codec_widths"]
+        .as_array()
+        .filter(|a| (1..=16).contains(&a.len()))
+        .ok_or("E_MODEL: acoustic feature strides")?
+        .len();
+    let feature_count = |n: usize| (0..levels).fold(n, |t, _| t.div_ceil(4));
+    let phones = extent(&profile["phone_capacity"])?;
+    let tokens = extent(&profile["token_capacity"])?;
+    let vocabulary = extent(&topology["vocabulary"])?;
+    let elements = channels
+        .checked_mul(frames)
+        .ok_or("E_LIMIT: waveform topology")?;
+    let signed = extent(&request["proposal"]["acquisition"]["maximum_sample_bytes"])?;
+    let needed = elements as u64
+        + match corpus {
+            "speech-transcription" => 2 * tokens as u64 + feature_count(frames) as u64,
+            "acoustic-alignment" => phones as u64 + 2,
+            _ => 0,
+        };
+    if needed * 4 > signed as u64 || vocabulary < 264 || profile["extent"] != json!([frames]) {
+        return Err("E_LIMIT: measured Voice row exceeds the signed numerical grant".into());
+    }
+    let wave = operative::field(obs, "waveHex")?;
+    if wave.is_empty()
+        || wave.len() % 2 != 0
+        || wave.len() / 2 > maximum
+        || !wave
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    {
+        return Err("E_INTEGRITY: bounded original WAVE bytes".into());
+    }
+    b.charge(wave.len() as u64 * 4 + needed * 4, 0)?;
+    let held = needed * 96 + wave.len() as u64 + (2 << 20);
+    let remaining = b
+        .limits
+        .memory_bytes
+        .checked_sub(held)
+        .ok_or("E_RESOURCE_EXHAUSTED: voice observation projection")?;
+    let raw = (0..wave.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&wave[i..i + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let pin = digest(&raw);
+    let evidence = &sample["evidence"];
+    if evidence[0] != pin
+        || evidence
+            .as_array()
+            .is_none_or(|a| a.len() != if codec { 1 } else { 2 })
+    {
+        return Err("E_INTEGRITY: recording differs from enrolled Voice source".into());
+    }
+    let q = json!({"mode":"window", "origin":[0,0], "conditioningExtent":[channels,frames], "track":0,
+        "maximumSourceBytes":maximum, "maximumFrames":frames, "maximumChannels":channels,
+        "maximumPacketFrames":4096});
+    let info = json!({"size":raw.len(), "sha256":pin, "mime":"audio/wav"});
+    let mut decoded = b.with_memory_cap(remaining, |b| {
+        audio_resource::condition(&q, &info, b, |a, z, b| {
+            b.charge(z - a, z - a)?;
+            Ok(raw
+                .get(usize::try_from(a)?..usize::try_from(z)?)
+                .ok_or("E_INTEGRITY: retained waveform interval")?
+                .to_vec())
+        })
+    })?;
+    let actual = extent(&decoded["native"]["sourceShape"][2])?;
+    if actual > frames
+        || (codec && actual != frames)
+        || decoded["native"]["sourceShape"] != json!([1, channels, actual])
+        || decoded["sampleRate"] != topology["sample_rate"]
+        || decoded["native"]["conditioning"]["validExtent"] != json!([channels, actual])
+    {
+        return Err("E_EVIDENCE: original Voice channel or sample clock differs".into());
+    }
+    let mut fields = json!({});
+    fields["media"] = decoded["audio"].take();
+    fields["media"]["dtype"] = json!("f32le");
+    if codec {
+        return Ok(fields);
+    }
+    let paired = operative::field(obs, "annotationUtf8")?;
+    if paired.is_empty() || paired.len() > 65536 || evidence[1] != digest(paired.as_bytes()) {
+        return Err("E_INTEGRITY: paired Voice annotation differs from enrollment".into());
+    }
+    let data = b.with_memory_cap(remaining, |b| parse(paired.as_bytes(), b))?;
+    if data["waveSha256"] != pin || data["schema"] != "asterion.voice-observation/1" {
+        return Err("E_EVIDENCE: annotation refers to another original".into());
+    }
+    let valid = feature_count(actual);
+    if corpus == "acoustic-alignment" {
+        exact(&data, &["schema", "waveSha256", "phones"])?;
+        let labels = data["phones"]
+            .as_array()
+            .filter(|v| !v.is_empty() && v.len() <= phones)
+            .ok_or("E_EVIDENCE: observed Voice phoneme count")?;
+        let ids = phone_ids(assets, vocabulary, b)?;
+        let mut packed = vec![0; phones + 2];
+        packed[0] = valid;
+        packed[1] = labels.len();
+        let mut required = labels.len();
+        for (i, label) in labels.iter().enumerate() {
+            b.charge(32, 0)?;
+            let id = integer(label, vocabulary - 1)?;
+            if !ids.contains(&id) {
+                return Err("E_EVIDENCE: noninventory or blank Voice phoneme".into());
+            }
+            if i > 0 && id == packed[i + 1] {
+                required += 1;
+            }
+            packed[i + 2] = id;
+        }
+        if required > valid {
+            return Err(
+                "E_EVIDENCE: phoneme sequence cannot fit the observed CTC frame clock".into(),
+            );
+        }
+        fields["ctcLabels"] = json!({"dtype":"int32","shape":[1,phones+2],"values":packed});
+    } else {
+        exact(&data, &["schema", "waveSha256", "transcription"])?;
+        if assets["tokenizer"] != json!({"merges":[]}) {
+            return Err(
+                "E_MODEL: this Voice intake requires the selected literal byte tokenizer".into(),
+            );
+        }
+        let target = transcript(&data["transcription"], actual, tokens, b)?;
+        let mut input = vec![0; tokens];
+        let mut targets = vec![-100; tokens];
+        input[0] = 1;
+        for (i, byte) in target.iter().enumerate() {
+            input[i + 1] = 8 + i32::from(*byte);
+            targets[i] = input[i + 1];
+        }
+        targets[target.len()] = 2;
+        let mut mask = vec![0; feature_count(frames)];
+        mask[..valid].fill(1);
+        fields["tokens"] = json!({"dtype":"int32","shape":[1,tokens],"values":input});
+        fields["targets"] = json!({"dtype":"int32","shape":[1,tokens],"values":targets});
+        fields["speech_mask"] = json!({"dtype":"f32le","shape":[1,1,1,mask.len()],"values":mask});
+    }
+    Ok(fields)
+}
+
+pub(super) fn project(
+    request: &Value,
+    corpus: &str,
+    sample: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    if !recording(request) {
+        return Ok(());
+    }
+    if !measured(corpus) {
+        // Preserve unbound component studies as such. Once a retained
+        // first-edition source is selected, check the literal supervision
+        // before any optimizer step, not just during final lowering.
+        if retained(request) {
+            b.with_memory_cap(b.limits.memory_bytes, |b| {
+                super::voice_labels::verify(request, corpus, sample, b)?;
+                Ok(())
+            })?;
+        }
+        return Ok(());
+    }
+    let fields = observe(request, corpus, sample, b)?;
+    let held = crate::native_program::value_bytes(&fields, b.limits.memory_bytes, 0)?;
+    b.limits.memory_bytes = b
+        .limits
+        .memory_bytes
+        .checked_sub(held)
+        .ok_or("E_RESOURCE_EXHAUSTED: retained Voice observation")?;
+    sample
+        .as_object_mut()
+        .ok_or("E_TYPE: Voice sample")?
+        .remove("voice");
+    sample["fields"] = fields;
+    Ok(())
+}
+
+// Reproduce the same observation on every read-only reopen. A hash-valid
+// numeric page from another study is not proof of measured acoustic support.
+pub(super) fn verify(request: &Value, row: &Value, raw: &[u8], b: &mut Budget<'_>) -> Result<()> {
+    if !recording(request) {
+        return Ok(());
+    }
+    let stage = operative::field(row, "stage")?;
+    let index = stage
+        .strip_prefix("stage-")
+        .ok_or("E_TYPE: Voice stage")?
+        .parse::<usize>()?;
+    let schedule = &request["proposal"]["acquisition"]["stages"];
+    let corpus = operative::field(&schedule[index], "corpus")?;
+    if !measured(corpus) && !retained(request) {
+        return Ok(());
+    }
+    let available = b
+        .limits
+        .memory_bytes
+        .checked_sub(raw.len() as u64)
+        .ok_or("E_RESOURCE_EXHAUSTED: retained Voice page")?;
+    b.with_memory_cap(available, |b| {
+        let mut sample = parse(raw, b)?;
+        if sample["stage"] != stage || sample["evidence"] != row["evidence"] {
+            return Err("E_INTEGRITY: reopened Voice page index".into());
+        }
+        project(request, corpus, &mut sample, b)?;
+        let maximum = extent(&request["proposal"]["acquisition"]["maximum_sample_bytes"])?;
+        check_fields(&sample, maximum as u64, b)
+    })
+}

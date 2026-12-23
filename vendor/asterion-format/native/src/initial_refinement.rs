@@ -1,0 +1,508 @@
+//! Authenticated cumulative acquisition of the same owned computational graph.
+//! The host supplies both signed journals and isolated storage capabilities.
+//! Inherited state is never accepted from a generated request or public URI.
+use super::*;
+use crate::native_session::{acquisition_storage::span_path,learning_cycle::Work};
+use std::{collections::BTreeMap,fs,io::{Read,Write}};
+
+pub(super) struct Parent<'a>{pub request:&'a [u8],pub progress:&'a [u8],pub grant:&'a Grant}
+
+pub(super) fn same_moment_dynamics(previous:&Value,next:&Value)->bool{
+    // Learning rate, regularization, epsilon and clipping may be refined
+    // within the newly admitted numerical policy. Adam's moments and bias
+    // correction retain their original beta dynamics and cumulative clocks.
+    previous["kind"]==next["kind"]&&[("beta1",0.9),("beta2",0.999)].iter().all(|(name,default)|
+        previous[*name].as_f64().unwrap_or(*default)==next[*name].as_f64().unwrap_or(*default))
+}
+
+// Only the two serving graphs may expand. Rebuild the exact allowed
+// successor from the admitted parent, including the cross-attention mask.
+// Training boundaries, parameter references and position origins stay fixed.
+fn writing_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,b:&mut Budget<'_>)->Result<Value>{
+    let windows=|g:&owned_graph::Checked|->Result<[u64;2]>{
+        let mut dims=[0;2];
+        for (i,key) in ["request-encoder","request-decoder"].into_iter().enumerate(){
+            dims[i]=g.graphs.get(key).ok_or("E_INCOMPLETE: Writing graph")?["inputs"]["tokens"]["shape"][1]
+                .as_u64().ok_or("E_SHAPE: request tokens")?;
+        }
+        Ok(dims)
+    };
+    let from=windows(old)?;let to=windows(new)?;
+    if from[0]<2944||from[1]<256||to[0]<from[0]||to[1]<from[1]||to==from||
+        to[0]>8192||to[1]>2048||to[0]%128!=0||to[1]%128!=0{
+        return Err("E_CAPACITY: incompatible Writing request extent".into())
+    }
+    for (i,key) in ["request-encoder","request-decoder"].into_iter().enumerate(){
+        let g=old.graphs.get_mut(key).ok_or("E_MODEL: Writing request head")?;
+        g["inputs"]["tokens"]["shape"][1]=json!(to[i]);
+        if i==1{
+            if g["inputs"]["native"]["shape"][1]!=from[0]||g["inputs"]["native_mask"]["shape"]!=json!([1,1,1,from[0]]){
+                return Err("E_SHAPE: inconsistent Writing memory".into())
+            }
+            g["inputs"]["native"]["shape"][1]=json!(to[0]);
+            g["inputs"]["native_mask"]["shape"][3]=json!(to[0]);
+        }
+        let mut positions=0;let mut attention=0;
+        for node in g["nodes"].as_array_mut().ok_or("E_MODEL: request program")?{
+            b.branch()?;
+            let dim=if i==1&&node["inputs"][0]=="native"{0}else{i};
+            let axis=if node["shape"].as_array().is_some_and(|s|s.len()==4){3}else{1};
+            if node["shape"][axis]!=from[dim]{return Err("E_SHAPE: unexpected Writing sequence layout".into())}
+            match operative::field(node,"op")?{
+                "position_grid"=>{
+                    if node["attrs"]["spatial"]!=json!([from[i]]){return Err("E_SHAPE: Writing positions".into())}
+                    node["attrs"]["spatial"][0]=json!(to[i]);positions+=1;
+                },
+                "attention"=>{
+                    let inputs=node["inputs"].as_array().ok_or("E_MODEL: attention inputs")?;
+                    if i==1&&node["attrs"]["causal"]==true{attention+=1}
+                    else if inputs.len()!=4{return Err("E_INCOMPATIBLE: unmasked Writing memory".into())}
+                },
+                "reshape"|"not_equal" if i==0=>{},
+                "rms_norm"|"linear"|"embedding"|"add"|"silu"|"mul"=>{},
+                _=>return Err("E_INCOMPATIBLE: unsupported Writing operator".into())
+            }
+            if node["attrs"].get("shape").is_some(){
+                if node["attrs"]["shape"]!=node["shape"]{return Err("E_SHAPE: unexpected reshape".into())}
+                node["attrs"]["shape"][axis]=json!(to[dim]);
+            }
+            node["shape"][axis]=json!(to[dim]);
+        }
+        if positions!=1||(i==1&&attention==0){return Err("E_INCOMPATIBLE: missing position or causal path".into())}
+    }
+    if old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: non-window Writing change".into())}
+    Ok(json!({"schema":"asterion.writing-window-growth/1","previous":from,"next":to,
+        "newLearnedParameters":0,"qualityEvaluated":false}))
+}
+
+// Derive the only permitted spatial successor from the admitted parent.
+// Spatial tokens, local attention windows, camera memory, RGB differences
+// and masking axes are dependent quantities. Feature widths, text paths,
+// grouping, all parameter descriptors and operator edges remain exact.
+fn spatial_growth(old:&mut owned_graph::Checked,before:&Value,after:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+    if before["extent"]==after["extent"]{return Ok(None)}
+    let extent=|p:&Value|->Result<[usize;2]>{
+        let [h,w]:[usize;2]=serde_json::from_value(p["extent"].clone())?;
+        if !(16..=128).contains(&h)||!(16..=128).contains(&w)||h%8!=0||w%8!=0||h*w>8192||
+            p["context_capacity"]!=48||p["construction"]["nodes"]!=16{
+            return Err("E_CAPACITY: unsupported visual lattice".into())
+        }
+        Ok([h,w])
+    };
+    let [h,w]=extent(before)?;let [nh,nw]=extent(after)?;
+    if nh<h||nw<w{return Err("E_INCOMPATIBLE: shrinking a learned axis".into())}
+    let (cells,next)=(h*w/4,nh*nw/4);
+    for (name,g) in &mut old.graphs{
+        let mut live=BTreeSet::<String>::new();
+        for port in ["media","image","source","state","reference_images"]{
+            let Some(input)=g["inputs"].get_mut(port)else{continue};
+            let d=if port=="state"{2}else{1};
+            let shape=input["shape"].as_array_mut().filter(|s|s.len()>=4).ok_or("E_SHAPE: image input")?;
+            let n=shape.len();
+            if shape[n-2]!=h/d||shape[n-1]!=w/d{return Err("E_SHAPE: acquired input does not match lattice".into())}
+            shape[n-2]=json!(nh/d);shape[n-1]=json!(nw/d);live.insert(port.to_owned());
+        }
+        if live.is_empty(){continue}
+        let views=if name=="radiometric-inverse"{3}else{1};
+        let camera=matches!(name.as_str(),"radiometric-inverse"|"radiometric-construction");
+        for node in g["nodes"].as_array_mut().ok_or("E_MODEL: image path")?{
+            b.branch()?;
+            let op=operative::field(node,"op")?;
+            let mask=op=="constant"&&node["shape"]==json!([cells/4,1,1,4]);
+            let grid=op=="position_grid"&&node["attrs"]["spatial"]==json!([h/2,w/2]);
+            let linked=node["inputs"].as_array().ok_or("E_MODEL: spatial graph inputs")?.iter().enumerate()
+                .any(|(i,id)|(i==0||matches!(op,"concat"|"add"|"mul"|"sub"))&&id.as_str().is_some_and(|s|live.contains(s)));
+            if op=="adaptive_avg_pool"||!(linked||grid||mask||(camera&&op=="expand")){continue}
+            let mut s:Vec<usize>=serde_json::from_value(node["shape"].clone())?;
+            if s.len()<3{return Err("E_MODEL: spatial path lost rank".into())}
+            let i=s.len()-1;
+            let (a,z)=(s[i-1],s[i]);
+            if mask{
+                if node["attrs"]["values"].as_array().is_none_or(|v|v.len()!=cells||v.iter().any(|x|*x!=1)){
+                    return Err("E_MODEL: learned or irregular spatial mask".into())
+                }
+                b.charge(next as u64*8,0)?;
+                s[0]=next/4;node["attrs"]["values"]=json!(vec![1;next]);
+            }else if i>=3&&a==h/2&&z==w/2{s[i-1]=nh/2;s[i]=nw/2;}
+            else if i>=3&&(h-1..=h).contains(&a)&&(w-1..=w).contains(&z){s[i-1]=nh+a-h;s[i]=nw+z-w;}
+            else if i==2&&s[0]==cells/4&&a==4{s[0]=next/4;}
+            else if i==2&&a==cells{s[1]=next;}
+            else if i==2&&z==cells{s[2]=next;}
+            else if camera&&i==2&&a==views*cells{s[1]=views*next;}
+            else if camera&&i==2&&a==64+views*cells{s[1]=64+views*next;}
+            else if camera&&i==3&&z==views*cells{s[3]=views*next;}
+            else if camera&&i==3&&z==64+views*cells{s[3]=64+views*next;}
+            else{return Err("E_MODEL: unknown spatial dependency".into())}
+            if grid{node["attrs"]["spatial"]=json!([nh/2,nw/2]);}
+            if node["attrs"].get("shape").is_some(){
+                if node["attrs"]["shape"]!=node["shape"]{return Err("E_MODEL: shape metadata differs".into())}
+                node["attrs"]["shape"]=json!(s);
+            }
+            node["shape"]=json!(s);
+            live.insert(operative::field(node,"id")?.to_owned());
+        }
+    }
+    Ok(Some(json!({"graph":"visual-lattice","oldGrid":[h,w],"newGrid":[nh,nw],
+        "oldLatentCells":cells,"newLatentCells":next,"qualityEvaluated":false})))
+}
+
+/// Visual growth extends a causal decoder's query
+/// axis. Absolute sinusoidal coordinates for existing positions do not
+/// depend on total length. Cross-attention memory and all weights stay fixed.
+fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,source:&Value,request:&Value,
+    b:&mut Budget<'_>)->Result<Value>{
+    let visual=matches!(request["profile"].as_str(),Some("E01"|"E02"));
+    let before=&source["proposal"]["architecture"]["source"];
+    let after=&request["proposal"]["architecture"]["source"];
+    if before.get("recognitionSupervision")!=after.get("recognitionSupervision"){
+        return Err("E_INCOMPATIBLE: recognition supervision cannot change underneath inherited learning state".into())
+    }
+    if (visual||request["profile"]=="E07")&&before["ownedAssets"]["tokenizer"]!=after["ownedAssets"]["tokenizer"]{
+        return Err("E_INCOMPATIBLE: an acquired token id cannot change its byte sequence".into())
+    }
+    if old.graphs==new.graphs{return Ok(Value::Null)}
+    if request["profile"]=="E07"{return writing_windows(old,new,b)}
+    if !visual{return Err("E_INCOMPATIBLE: unknown structural transition".into())}
+    let mut changes=Vec::new();
+    let spatial=spatial_growth(old,&before["imageProfile"],&after["imageProfile"],b)?;
+    let schema=if let Some(row)=spatial{
+        changes.push(row);"asterion.visual-grid-growth/1"
+    }else{"asterion.causal-window-growth/1"};
+    for(name,graph)in &mut old.graphs{
+        let next=new.graphs.get(name).ok_or("E_INCOMPATIBLE: missing graph")?;
+        if &*graph==next{continue}
+        let pointer=match name.as_str(){
+            "analytic-drawing"|"radiometric-construction"=>"/token_capacity",
+            "radiometric-inverse"=>"/inverse/tokenCapacity",
+            _=>return Err("E_INCOMPATIBLE: only visual proposal windows may evolve".into())
+        };
+        let from=graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: old decoder length")?;
+        let to=next["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: new decoder length")?;
+        if from<2||to<=from||to>512||to%32!=0||
+            before["imageProfile"].pointer(pointer).and_then(Value::as_u64)!=Some(from)||
+            after["imageProfile"].pointer(pointer).and_then(Value::as_u64)!=Some(to){
+            return Err("E_CAPACITY: unsupported visual window migration".into())
+        }
+        graph["inputs"]["tokens"]["shape"][1]=json!(to);
+        let mut dynamic=BTreeSet::<String>::new();
+        let mut positions=0;let mut causal=0;
+        for node in graph["nodes"].as_array_mut().ok_or("E_MODEL: visual decoder rows")?{
+            b.branch()?;
+            let inputs=node["inputs"].as_array().ok_or("E_MODEL: node inputs")?;
+            let changes_axis=|i:usize|inputs.get(i).and_then(Value::as_str).is_some_and(|s|s=="tokens"||dynamic.contains(s));
+            let op=operative::field(node,"op")?;
+            let position=op=="position_grid"&&!dynamic.is_empty()&&node["attrs"]["spatial"]==json!([from]);
+            if !position&&!(0..inputs.len()).any(|i|changes_axis(i)){continue}
+            match op{
+                "position_grid" if position=>{positions+=1;},
+                "embedding" if inputs[0]=="tokens"&&dynamic.is_empty()=>{},
+                "attention" if changes_axis(0)=>{
+                    if changes_axis(1)||changes_axis(2){
+                        if !changes_axis(1)||!changes_axis(2)||node["attrs"]["causal"]!=true{
+                            return Err("E_INCOMPATIBLE: non-causal query expansion".into())
+                        }
+                        causal+=1;
+                    }
+                },
+                "rms_norm"|"linear"|"add"|"silu"|"mul" if changes_axis(0)=>{},
+                _=>return Err("E_INCOMPATIBLE: unproved dependency on token extent".into())
+            }
+            if node["shape"].as_array().is_none_or(|s|s.len()!=3||s[0]!=1||s[1]!=from){
+                return Err("E_INCOMPATIBLE: token axis remapping".into())
+            }
+            if position{node["attrs"]["spatial"][0]=json!(to);node["attrs"]["shape"][1]=json!(to);}
+            node["shape"][1]=json!(to);
+            dynamic.insert(operative::field(node,"id")?.to_owned());
+        }
+        if positions!=1||causal==0||&*graph!=next||!dynamic.contains(operative::field(&graph["outputs"],"logits")?){
+            return Err("E_INCOMPATIBLE: successor changes more than causal positions".into())
+        }
+        changes.push(json!({"graph":name,"oldWindow":from,"newWindow":to}));
+    }
+    if changes.is_empty()||old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: unmatched successor graph".into())}
+    Ok(json!({"schema":schema,"changes":changes,"newLearnedParameters":0}))
+}
+
+// Before the first update the available signed parent slots determine
+// whether a paired moment restart is necessary. A continued Creator job
+// already has its own authenticated weight and moment spans. Its start
+// decision must not be remade from a parent's later storage inventory.
+fn select_restarts(profile:&Value,continued:Option<&Value>,parent:&serde_json::Map<String,Value>,
+    discover:impl FnOnce()->Result<BTreeSet<String>>)->Result<BTreeSet<String>>{
+    let Some(base)=continued.filter(|_|profile=="E09")else{return discover()};
+    let selected=base["parameters"].as_object().ok_or("E_INTEGRITY: signed Creator refinement base")?;
+    let mut restarted=BTreeSet::new();
+    for(name,start)in selected{
+        let Some(prior)=start.get("priorUpdates")else{continue};
+        let row=parent.get(name).ok_or("E_INTEGRITY: signed restart parameter not in the parent")?;
+        if prior.as_u64().is_none()||prior!=&row["step"]||start["step"]!=0||
+            start["acquisition"]["updates"]!=0||start["tensorSha256"]!=row["tensor"]["sha256"]{
+            return Err("E_INTEGRITY: signed Creator optimizer restart differs from its parent".into());
+        }
+        restarted.insert(name.clone());
+    }
+    Ok(restarted)
+}
+
+pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
+    key:Digest,target:&Work,continued:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let source=parse(parent.request,b)?;
+    // Both raw parent rows were authenticated by the existing JVM P-256
+    // boundary. Reading that history retains its own signed storage scope;
+    // a separately approved successor can have a different immutable cap.
+    // The host still supplies the isolated parent directory, never the row.
+    let inherited=Grant{root:parent.grant.root.clone(),verify:true,
+        maximum:source["authority"]["maximumStorageBytes"].as_u64()
+            .filter(|n|(4<<20..=9_007_199_254_740_991u64).contains(n))
+            .ok_or("E_PERMISSION: original signed refinement storage grant")?};
+    authorize(&source,Some(&inherited),b)?;
+    let mut proof=parse(parent.progress,b)?;
+    let saved=checkpoint(&mut proof,&source,&format!("{:x}",Sha256::digest(parent.request)),&key.to_string(),Some(&inherited))?;
+    proof["checkpoint"]=saved;
+    if source["profile"]!=request["profile"]||source["job"]==request["job"]||proof["complete"]!=true{
+        return Err("E_PERMISSION: distinct completed acquisition of the same intelligence required".into());
+    }
+    let mut prior=admit(&source,b)?;
+    let mut resident=value_bytes(&source,b.limits.memory_bytes,0)?.checked_add(value_bytes(&proof,b.limits.memory_bytes,0)?)
+        .ok_or("E_LIMIT: refinement verification workspace")?;
+    for value in prior.graphs.values().chain([&prior.program,&prior.parameters,&prior.recipe]){
+        resident=resident.checked_add(value_bytes(value,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: inherited graph workspace")?;
+    }
+    if resident>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: compatible parent verification workspace".into());}
+
+    // Reconstruct a neutral expansion independently from the authenticated
+    // predecessor. A declaration of preservation alone grants nothing.
+    let migration=if let Some(growth)=architecture_growth::transition(&source,request,b)?{growth}
+        else{compatible_windows(&mut prior,checked,&source,request,b)?};
+    let fresh=if migration["schema"]==architecture_growth::RECORD{
+        architecture_growth::check_record(&migration,request)?
+    }else{BTreeSet::new()};
+    let old_catalog=prior.parameters.as_object().ok_or("E_MODEL: inherited parameter catalog")?;
+    let new_catalog=checked.parameters.as_object().ok_or("E_MODEL: successor parameter catalog")?;
+    // Only the independently reconstructed factorization may remove a
+    // parameter. Preserve lineage for all evidence that trained the old map.
+    let retired=if migration["schema"]==architecture_growth::RECORD&&migration["plan"]["components"][0]["representation"]=="factor-linear/1"{
+        let key=operative::field(&migration["plan"]["components"][0],"retire")?;
+        if !old_catalog.contains_key(key)||new_catalog.contains_key(key)||checked.recipe.get("exclusiveParameters").is_some(){
+            return Err("E_INCOMPATIBLE: private projection retirement needs full acquisition".into())
+        }
+        Some(key.to_owned())
+    }else{None};
+    if old_catalog.len().checked_sub(usize::from(retired.is_some())).and_then(|n|n.checked_add(fresh.len()))!=Some(new_catalog.len())||
+        old_catalog.iter().any(|(name,desc)|retired.as_ref()!=Some(name)&&(new_catalog.get(name)!=Some(desc)||fresh.contains(name)))||
+        fresh.iter().any(|name|!new_catalog.contains_key(name))||
+        !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
+        return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
+    }
+    bootstrap_component_admission::admit(&source,&proof,b)?;
+    let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: inherited parameter bank")?;
+    let work=inherited.open(&source,b)?;
+    // Adam moments form a pair at a specific clock. Never pair a surviving
+    // old moment with a fresh one. Complete sibling parameters keep both.
+    let restart=select_restarts(&request["profile"],continued,rows,||{
+        let mut restart=BTreeSet::<String>::new();
+        for (parameter,row) in rows{for name in ["first","second"]{
+            for span in row[name]["nativeSpans"].as_array().filter(|s|!s.is_empty()).ok_or("E_INTEGRITY: original slot index")?{
+                b.charge(64,0)?;
+                match fs::symlink_metadata(span_path(&work.root,span)?){
+                    Ok(meta) if meta.file_type().is_file()=>{},
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{restart.insert(parameter.clone());},
+                    _=>return Err("E_INTEGRITY: invalid optimizer span".into()),
+                }
+            }
+        }}
+        Ok(restart)
+    })?;
+    let absent=!restart.is_empty();
+    if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
+        return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
+    }
+    let mut lineage=serde_json::Map::new();
+    for(name,row)in rows{
+        if retired.as_ref()==Some(name){continue}
+        b.branch()?;
+        let mut old=json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]});
+        if restart.contains(name){
+            old["priorUpdates"]=row["step"].clone();
+            old["step"]=json!(0);old["acquisition"]["updates"]=json!(0);
+        }
+        if checked.recipe.get("exclusiveParameters").is_some(){
+            old["firstSha256"]=row["first"]["sha256"].clone();
+            old["secondSha256"]=row["second"]["sha256"].clone();
+        }
+        lineage.insert(name.clone(),old);
+    }
+    if !fresh.is_empty(){
+        let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
+        for name in &fresh{
+            let hash=owned_training::initializer_digest(name,&checked.parameters[name],&checked.recipe["seed"],&mut numeric,b.cancellation())?;
+            lineage.insert(name.clone(),json!({"origin":"initialized-component/1","step":0,
+                "acquisition":{"updates":0,"evidence":[],"objectives":[]},"tensorSha256":hash}));
+        }
+        b.charge(numeric.work,0)?;
+    }
+    let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
+        "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
+    let mut prior_evidence=if retired.is_some()||proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
+    if let Some(name)=&retired{
+        prior_evidence.extend(lineage_roots(&proof["checkpoint"]["parameters"][name]["acquisition"]["evidence"])?);
+    }
+    if !prior_evidence.is_empty(){base["priorEvidence"]=json!(prior_evidence.into_iter().map(|d|d.to_string()).collect::<Vec<_>>());}
+    if !migration.is_null(){base["capacityMigration"]=migration;}
+    if absent{
+        base["optimizerRestart"]=json!(if restart.len()==rows.len(){"authenticated-weights-missing-moments/1"}else{"component-moment-restart/1"});
+    }
+    // Keep rebuilding the full signed lineage with the exact parent
+    // request/checkpoint, owner, topology and tensor/warm-slot hashes.
+    // The caller compares this to the enrolled child before opening it.
+    if continued.is_some(){return Ok((Value::Null,base));}
+    if absent{
+        crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;
+    }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
+    if let Some(name)=&retired{
+        proof["checkpoint"]["parameters"].as_object_mut().and_then(|p|p.remove(name))
+            .ok_or("E_INTEGRITY: retired projection missing from checkpoint")?;
+    }
+    let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: successor parameter bank")?;
+    let mut references=BTreeMap::new();
+    for (name,row) in rows{for slot in ["tensor","first","second"]{
+        if restart.contains(name)&&slot!="tensor"{continue}
+        for reference in row[slot]["nativeSpans"].as_array().ok_or("E_INTEGRITY: inherited native spans")?{
+            b.branch()?;let name=operative::field(reference,"sha256")?.to_owned();
+            if references.insert(name,reference).is_some_and(|old|old!=reference){return Err("E_INTEGRITY: inherited span alias".into());}
+        }
+    }}
+    let mut footprint=target.storage_footprint(b)?.bytes;
+    let mut block=[0u8;65536];
+    for reference in references.values(){
+        let destination=span_path(&target.root,reference)?;
+        let count=reference["bytes"].as_u64().ok_or("E_TYPE: inherited span extent")?;
+        if destination.exists(){
+            let info=fs::symlink_metadata(&destination)?;
+            if !info.file_type().is_file()||info.len()!=count{return Err("E_INTEGRITY: refinement destination span".into());}
+            continue;
+        }
+        footprint=footprint.checked_add(count).filter(|n|*n<=target.storage).ok_or("E_RESOURCE_EXHAUSTED: cumulative acquisition storage")?;
+        // Native spans are immutable and content addressed. A retained link
+        // survives retirement of the parent's name and avoids doubling disk
+        // writes for large tensors. Cross-volume storage uses bounded copying.
+        if fs::hard_link(span_path(&work.root,reference)?,&destination).is_ok(){b.charge(1,0)?;continue;}
+        let stage=target.root.join(format!("acquisition-stage-{}",operative::field(reference,"sha256")?));
+        if stage.exists(){
+            if !fs::symlink_metadata(&stage)?.file_type().is_file(){return Err("E_PERMISSION: refinement staging type".into());}
+            fs::remove_file(&stage)?;
+        }
+        let result=(||->Result<()>{
+            let mut input=fs::File::open(span_path(&work.root,reference)?)?;
+            let mut output=fs::OpenOptions::new().create_new(true).write(true).open(&stage)?;
+            let mut remaining=count;
+            while remaining>0{
+                let n=usize::try_from(remaining.min(block.len()as u64))?;
+                b.charge((n as u64)*2,n as u64)?;input.read_exact(&mut block[..n])?;output.write_all(&block[..n])?;remaining-=n as u64;
+            }
+            let mut extra=[0u8;1];if input.read(&mut extra)?!=0{return Err("E_INTEGRITY: inherited span changed extent".into());}
+            output.sync_all()?;fs::rename(&stage,&destination)?;Ok(())
+        })();
+        if result.is_err(){let _=fs::remove_file(&stage);}result?;
+    }
+    fs::File::open(&target.root)?.sync_all()?;
+    // Verify copied bytes as complete tensor and optimizer records, including
+    // finite values, nonnegative variance, full digests and exact extents.
+    crate::native_session::acquisition_storage::verify_component_slots(&target.root,&proof["checkpoint"],false,&restart,true,b)?;
+    if absent{
+        for (name,row) in proof["checkpoint"]["parameters"].as_object_mut().ok_or("E_TYPE: optimizer restart")?{
+            if !restart.contains(name){continue}
+            row["step"]=json!(0);row["acquisition"]["updates"]=json!(0);
+            row["first"]=Value::Null;row["second"]=Value::Null;
+        }
+    }
+    if !fresh.is_empty(){
+        // Populate the complete warm bank before evidence projection, which
+        // may itself execute the expanded graph. Existing spans stay exact.
+        let store=crate::native_session::acquisition_storage::Storage::open(&target.root,target.storage,Some(&proof["checkpoint"]),b)?;
+        store.admit_metadata(b.limits.memory_bytes/8)?;
+        let reads=b.nested_read_meter((b.limits.read_bytes-b.read_bytes)/2);
+        store.grant(reads.clone(),target.storage)?;
+        let mut numeric=Numeric::new(b.limits.memory_bytes/2,b.limits.work-b.work);
+        for name in &fresh{
+            let row=owned_training::initialize_record(name,&checked.parameters[name],&checked.recipe["seed"],&store,&mut numeric,b.cancellation())?;
+            if row["tensor"]["sha256"]!=base["parameters"][name]["tensorSha256"]{
+                return Err("E_INTEGRITY: named component initializer changed".into())
+            }
+            proof["checkpoint"]["parameters"][name]=row;
+        }
+        store.persist_seed(&proof["checkpoint"],&mut numeric,b.cancellation())?;
+        b.charge(numeric.work,0)?;
+        b.observed_precharged_reads(reads.used())?;
+    }
+    Ok((proof["checkpoint"].take(),base))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_refined0(
+    mut env:JNIEnv,_:JClass,request:JByteArray,previous:JByteArray,key:JByteArray,root:JByteArray,
+    maximum:jni::sys::jlong,parent_request:JByteArray,parent_progress:JByteArray,parent_root:JByteArray)->jbyteArray{
+    let run=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
+        let admission=host::begin_learning_admission()?;
+        let journal=JournalBudget::jni(&mut env,admission.memory_limit())?;
+        for(array,low,high)in [(&request,1,journal.request),(&previous,0,journal.progress),(&key,32,32),(&root,1,4096),
+            (&parent_request,1,journal.request),(&parent_progress,1,journal.progress),(&parent_root,1,4096)]{
+            let n=env.get_array_length(array)?;if n<low||n as usize>high{return Err("E_LIMIT: cumulative acquisition wire".into());}
+        }
+        let signer=Digest(env.convert_byte_array(&key)?.try_into().map_err(|_|"E_TYPE: enrolled key digest")?);
+        let target=Grant{root:String::from_utf8(env.convert_byte_array(&root)?)?.into(),maximum:u64::try_from(maximum)?,verify:false};
+        let inherited=Grant{root:String::from_utf8(env.convert_byte_array(&parent_root)?)?.into(),maximum:target.maximum,verify:true};
+        let parent_request=env.convert_byte_array(&parent_request)?;let parent_progress=env.convert_byte_array(&parent_progress)?;
+        let parent=Parent{request:&parent_request,progress:&parent_progress,grant:&inherited};
+        let bytes=advance(&env.convert_byte_array(&request)?,&env.convert_byte_array(&previous)?,signer,admission.memory_limit(),journal,
+            Some(&target),None,Some(&parent),&AtomicBool::new(false))?;
+        Ok(env.byte_array_from_slice(&bytes)?.into_raw())
+    }));
+    match run{Ok(Ok(reply))=>reply,failure=>{
+        let message=match failure{Ok(Err(e))=>e.to_string(),_=>"E_INTERNAL: cumulative acquisition error".to_owned()};
+        #[cfg(target_os="android")]crate::android::report_diagnostic(&mut env,&message);
+        #[cfg(not(target_os="android"))]{let _=env.throw_new("java/io/IOException",message);}
+        std::ptr::null_mut()
+    }}
+}
+
+#[cfg(test)]
+mod restart_tests{
+    use super::*;
+    fn parent()->serde_json::Map<String,Value>{
+        json!({"weight":{"step":17,"tensor":{"sha256":"a".repeat(64)}}})
+            .as_object().unwrap().clone()
+    }
+    fn reset()->Value{
+        json!({"parameters":{"weight":{"priorUpdates":17,"step":0,
+            "acquisition":{"updates":0},"tensorSha256":"a".repeat(64)}}})
+    }
+    #[test]
+    fn child_keeps_its_exact_restart_choice_after_parent_cleanup_or_restore()->Result<()>{
+        let old=parent();
+        let warm=json!({"parameters":{"weight":{"step":17,"acquisition":{"updates":17},"tensorSha256":"a".repeat(64)}}});
+        let creator=json!("E09");
+        let vanished=||Ok(BTreeSet::from(["weight".to_owned()]));
+        let restored=||Ok(BTreeSet::new());
+        assert_eq!(select_restarts(&creator,None,&old,vanished)?,BTreeSet::from(["weight".to_owned()]));
+        assert!(select_restarts(&creator,Some(&warm),&old,vanished)?.is_empty());
+        assert_eq!(select_restarts(&creator,Some(&reset()),&old,restored)?,BTreeSet::from(["weight".to_owned()]));
+        // Other profiles still take their existing selection path.
+        assert_eq!(select_restarts(&json!("E07"),Some(&warm),&old,vanished)?,BTreeSet::from(["weight".to_owned()]));
+        Ok(())
+    }
+    #[test]
+    fn restarts_cannot_change_parent_step_weight_or_starting_clock(){
+        let old=parent();
+        for(path,bad)in [("/parameters/weight/priorUpdates",json!(18)),
+            ("/parameters/weight/tensorSha256",json!("b".repeat(64))),
+            ("/parameters/weight/step",json!(1)),("/parameters/weight/acquisition/updates",json!(1))]{
+            let mut changed=reset();
+            *changed.pointer_mut(path).unwrap()=bad;
+            assert!(select_restarts(&json!("E09"),Some(&changed),&old,
+                ||panic!("continued Creator must not reread parent's optimizer inventory")).is_err());
+        }
+        assert!(select_restarts(&json!("E09"),Some(&reset()),&serde_json::Map::new(),
+            ||panic!("continued Creator must not use a substitute parent")).is_err());
+    }
+}

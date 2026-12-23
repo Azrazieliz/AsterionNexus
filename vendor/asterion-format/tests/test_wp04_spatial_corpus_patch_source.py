@@ -1,0 +1,31 @@
+"""Future signed corpus fixture: orientation and extent come from actual GLB."""
+import pytest
+
+from asterion.owned.contracts import OwnedFault
+from asterion.owned.preparation_native import source_program, spatial_patch_policy, spatial_patch_preparation
+
+
+def test_native_spatial_preparation_enrolls_actual_source_and_named_mask_fields():
+    limits={"maximumVertices":1024,"maximumFaces":256,"maximumNodes":64}
+    accepted=spatial_patch_policy(limits)
+    operation="acquire/prepare/observe/geometry/full"
+    plan={"modality":"geometry","maximum_source_bytes":1<<20,"entries":{"decode":"glb"},"geometry_patch":accepted}
+    program=source_program("owner",plan,{"glb":"owner:actual-glb"})
+    nodes=program["body"]["bindings"]
+    selected=spatial_patch_preparation(operation,"original-glb",node=2,primitive=0,first_face=3,
+        face_count=128,frame="original-accessor")
+    assert nodes[0]["name"]=="original_info"
+    assert nodes[1]["name"]=="bounded"
+    assert nodes[2]["name"]=="read"
+    assert selected["selection"]["geometryPatch"]["node"]==2
+    assert selected["fields"]["geometry.positionValid"]=="/positionValid"
+    assert selected["fields"]["geometry.topology"]=="/topology"
+    assert "tensors" not in selected
+
+
+def test_spatial_preparation_rejects_nonoriginal_frame_and_missing_bounded_capacity():
+    with pytest.raises(OwnedFault):
+        spatial_patch_policy({"maximumVertices":1,"maximumFaces":256,"maximumNodes":64})
+    with pytest.raises(OwnedFault):
+        spatial_patch_preparation("acquire/prepare/observe/geometry/full","source",node=0,primitive=0,
+            first_face=0,face_count=1,frame="canonical-character-facts")

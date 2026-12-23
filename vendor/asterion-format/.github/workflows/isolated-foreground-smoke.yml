@@ -1,0 +1,46 @@
+name: Isolated foreground Files smoke
+on:
+  push:
+    branches: [dot/wp09-native-foreground-proof-20261212]
+permissions:
+  contents: read
+jobs:
+  signed-neutral-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_INCREMENTAL: "false"
+      MALLOC_ARENA_MAX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up exact host test inputs
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          python -m pip install numpy==2.3.5 cryptography==50.0.0 pillow==13.0.0
+          curl --retry 3 --fail --silent --show-error --location \
+            https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/org.json.jar"
+          printf '%s  %s\n' '3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed' "$RUNNER_TEMP/org.json.jar" | sha256sum --check
+      - name: Link exact development JNI artifact
+        run: |
+          cargo +1.100.1 rustc --manifest-path native/Cargo.toml --locked --lib --crate-type cdylib -j 1 \
+            -- -C codegen-units=256 -C debuginfo=0
+          printf 'Source %s\n' "$(git rev-parse HEAD)"
+          sha256sum native/target/debug/libasterion_store.so
+          nm -D native/target/debug/libasterion_store.so | grep -F Java_org_asterion_runtime_InitialResolverBinding_creator0
+      - name: Exercise only disposable native Creator and Writing journals
+        run: |
+          library=native/target/debug/libasterion_store.so
+          python -B native/qa/initial_creator_genesis_smoke.py "$library" "$RUNNER_TEMP/org.json.jar"
+          python -B native/qa/initial_genesis_smoke.py "$library" "$RUNNER_TEMP/org.json.jar"
+          echo 'Neutral host source smoke only. No Android product build, release, owner credentials or acceptance.' >> "$GITHUB_STEP_SUMMARY"

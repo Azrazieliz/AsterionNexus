@@ -1,0 +1,197 @@
+#version 450
+// File-independent tensor algebra, not a model. Each invocation writes one
+// destination element; gradients reduce deterministically without atomics.
+layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer A { float a[]; };
+layout(set=0,binding=1,std430) readonly buffer B { float b[]; };
+layout(set=0,binding=2,std430) readonly buffer C { float c[]; };
+layout(set=0,binding=3,std430) readonly buffer D { float d[]; };
+layout(set=0,binding=4,std430) readonly buffer E { float e[]; };
+layout(set=0,binding=5,std430) readonly buffer F { float f[]; };
+layout(set=0,binding=6,std430) writeonly buffer Out { float z[]; };
+layout(set=0,binding=7,std430) readonly buffer Meta { uint p[128]; float s[16]; };
+layout(push_constant) uniform Tile { uint base; uint count; } tile;
+// p[0..31]: op,stage,argument,output count,input count, ranks[6], counts[6],
+// remaining operator parameters. p[32..111]: input shapes; p[112..127]: output.
+uint dim(uint tensor,uint axis) { return p[32+tensor*16+axis]; }
+uint elements(uint tensor,uint from) { uint n=1;for(uint j=from;j<p[5+tensor];++j)n*=dim(tensor,j);return n; }
+uint bindex(uint id,uint tensor) {
+    uint rank=p[5+tensor], outrank=p[18], offset=0, stride=1;
+    for(int ax=int(outrank)-1;ax>=0;--ax){uint q=id%p[112+ax];id/=p[112+ax];
+        int ia=ax-int(outrank-rank);if(ia>=0){uint n=dim(tensor,uint(ia));offset+=(n==1?0:q)*stride;stride*=n;}}
+    return offset;
+}
+float sigmoid(float x){return 1.0/(1.0+exp(-x));}
+float unary(uint op,float x,float y){
+    if(op==1)return x+y;if(op==2)return x-y;if(op==3)return x*y;if(op==4)return x/y;
+    if(op==5)return max(x,0);if(op==6)return sigmoid(x);if(op==7)return x*sigmoid(x);
+    if(op==8)return tanh(x);if(op==9)return exp(x);if(op==10)return log(x);if(op==11)return sqrt(x);
+    if(op==12)return sin(x);if(op==13)return cos(x);if(op==14)return x>20?x:log(1+exp(x));
+    return clamp(x,s[1],s[2]);
+}
+float derivative(uint op,uint arg,float x,float y){
+    if(op==1)return 1;if(op==2)return arg==0?1:-1;if(op==3)return arg==0?y:x;
+    if(op==4)return arg==0?1/y:-x/(y*y);if(arg!=0)return 0;
+    if(op==5)return x>0?1:0;if(op==6){float q=sigmoid(x);return q*(1-q);}
+    if(op==7){float q=sigmoid(x);return q*(1+x*(1-q));}if(op==8){float q=tanh(x);return 1-q*q;}
+    if(op==9)return exp(x);if(op==10)return 1/x;if(op==11)return .5/sqrt(x);
+    if(op==12)return cos(x);if(op==13)return -sin(x);if(op==14)return x>20?1:sigmoid(x);
+    return x>=s[1]&&x<=s[2]?1:0;
+}
+// Linear: rows, outputs, width in p[19..21]. Adjoint is input slot 4.
+float linear(uint id){uint rows=p[19], outc=p[20], k=p[21];float sum=0;
+    if(p[1]==0){uint row=id/outc, col=id%outc;sum=p[4]>2?c[col]:0;
+        for(uint j=0;j<k;++j)sum+=a[row*k+j]*b[col*k+j];}
+    else if(p[2]==0){uint row=id/k, col=id%k;for(uint j=0;j<outc;++j)sum+=e[row*outc+j]*b[j*k+col];}
+    else if(p[2]==1){uint col=id/k,j=id%k;for(uint row=0;row<rows;++row)sum+=e[row*outc+col]*a[row*k+j];}
+    else {for(uint row=0;row<rows;++row)sum+=e[row*outc+id];}return sum;
+}
+float matmul(uint id){uint batch=p[19], rows=p[20], k=p[21], cols=p[22];float sum=0;
+    if(p[1]==0){uint bb=id/(rows*cols),row=id/cols%rows,col=id%cols;
+        for(uint j=0;j<k;++j)sum+=a[(bb*rows+row)*k+j]*b[(bb*k+j)*cols+col];}
+    else if(p[2]==0){uint bb=id/(rows*k),row=id/k%rows,j=id%k;
+        for(uint col=0;col<cols;++col)sum+=e[(bb*rows+row)*cols+col]*b[(bb*k+j)*cols+col];}
+    else{uint bb=id/(k*cols),j=id/cols%k,col=id%cols;
+        for(uint row=0;row<rows;++row)sum+=e[(bb*rows+row)*cols+col]*a[(bb*rows+row)*k+j];}return sum;
+}
+// NCHW/D channels, one to three spatial axes. Unused axes have size one.
+uint xyz(uint i,uvec3 n,uint axis){if(axis==2)return i%n.z;if(axis==1)return i/n.z%n.y;return i/(n.y*n.z);}
+uint spatial_index(ivec3 q,uvec3 n){return (uint(q.x)*n.y+uint(q.y))*n.z+uint(q.z);}
+float convolution(uint id){
+    uint ic=p[20],oc=p[21];uvec3 ni=uvec3(p[22],p[23],p[24]),no=uvec3(p[25],p[26],p[27]);
+    uvec3 ks=uvec3(dim(1,2),dim(1,3),dim(1,4));uint dims=p[19];
+    if(dims==1)ks=uvec3(1,1,dim(1,2));if(dims==2)ks=uvec3(1,dim(1,2),dim(1,3));
+    uint ins=ni.x*ni.y*ni.z,outs=no.x*no.y*no.z,kn=ks.x*ks.y*ks.z;
+    ivec3 stride=ivec3(p[28],p[29],p[30]),pad=ivec3(s[8],s[9],s[10]);bool tr=p[0]==23;float sum=0;
+    if(p[1]==0){uint bb=id/(oc*outs),ch=id/outs%oc,oi=id%outs;ivec3 oq=ivec3(xyz(oi,no,0),xyz(oi,no,1),xyz(oi,no,2));sum=p[4]>2?c[ch]:0;
+        for(uint ci=0;ci<ic;++ci)for(uint ki=0;ki<kn;++ki){ivec3 kq=ivec3(xyz(ki,ks,0),xyz(ki,ks,1),xyz(ki,ks,2));ivec3 iq;
+            if(tr){ivec3 tmp=oq+pad-kq;if(any(lessThan(tmp,ivec3(0)))||any(notEqual(tmp%stride,ivec3(0))))continue;iq=tmp/stride;}
+            else iq=oq*stride+kq-pad;
+            if(any(lessThan(iq,ivec3(0)))||any(greaterThanEqual(iq,ivec3(ni))))continue;
+            uint wi=tr?(ci*oc+ch)*kn+ki:(ch*ic+ci)*kn+ki;sum+=a[(bb*ic+ci)*ins+spatial_index(iq,ni)]*b[wi];}}
+    else if(p[2]==0){uint bb=id/(ic*ins),ci=id/ins%ic,ii=id%ins;ivec3 iq=ivec3(xyz(ii,ni,0),xyz(ii,ni,1),xyz(ii,ni,2));
+        for(uint ch=0;ch<oc;++ch)for(uint ki=0;ki<kn;++ki){ivec3 kq=ivec3(xyz(ki,ks,0),xyz(ki,ks,1),xyz(ki,ks,2));ivec3 oq;
+            if(tr)oq=iq*stride+kq-pad;else{ivec3 tmp=iq+pad-kq;if(any(lessThan(tmp,ivec3(0)))||any(notEqual(tmp%stride,ivec3(0))))continue;oq=tmp/stride;}
+            if(any(lessThan(oq,ivec3(0)))||any(greaterThanEqual(oq,ivec3(no))))continue;
+            uint wi=tr?(ci*oc+ch)*kn+ki:(ch*ic+ci)*kn+ki;sum+=e[(bb*oc+ch)*outs+spatial_index(oq,no)]*b[wi];}}
+    else if(p[2]==1){uint ki=id%kn,ci=tr?id/(oc*kn):id/kn%ic,ch=tr?id/kn%oc:id/(ic*kn);ivec3 kq=ivec3(xyz(ki,ks,0),xyz(ki,ks,1),xyz(ki,ks,2));
+        for(uint bb=0;bb<dim(0,0);++bb)for(uint oi=0;oi<outs;++oi){ivec3 oq=ivec3(xyz(oi,no,0),xyz(oi,no,1),xyz(oi,no,2)),iq;
+            if(tr){ivec3 tmp=oq+pad-kq;if(any(lessThan(tmp,ivec3(0)))||any(notEqual(tmp%stride,ivec3(0))))continue;iq=tmp/stride;}
+            else iq=oq*stride+kq-pad;if(any(lessThan(iq,ivec3(0)))||any(greaterThanEqual(iq,ivec3(ni))))continue;
+            sum+=e[(bb*oc+ch)*outs+oi]*a[(bb*ic+ci)*ins+spatial_index(iq,ni)];}}
+    else for(uint bb=0;bb<dim(0,0);++bb)for(uint oi=0;oi<outs;++oi)sum+=e[(bb*oc+id)*outs+oi];return sum;
+}
+float rms(uint id){uint width=p[19];
+    if(p[30]==1){float inv=s[4],dot=s[5],x=a[id],w=b[id];
+        if(p[1]==0)return x*inv*w;if(p[2]==1)return e[id]*x*inv;return e[id]*w*inv-x*dot*inv*inv*inv;}
+    if(p[1]==1&&p[2]==1){float sum=0;for(uint row=0;row<p[12]/width;++row){float square=0;for(uint k=0;k<width;++k)square+=a[row*width+k]*a[row*width+k];sum+=e[row*width+id]*a[row*width+id]*inversesqrt(square/width+s[0]);}return sum;}
+    uint start=id/width*width, j=id%width;float square=0,dot=0;for(uint k=0;k<width;++k){square+=a[start+k]*a[start+k];if(p[1]==1)dot+=e[start+k]*b[k]*a[start+k];}
+    float inv=inversesqrt(square/width+s[0]);return p[1]==0?a[id]*inv*b[j]:e[id]*b[j]*inv-a[id]*dot/width*inv*inv*inv;
+}
+float group_norm(uint id){uint channels=p[19],groups=p[20],spatial=p[21],width=channels/groups*spatial;
+    if(p[30]==1){float normalized=(a[id]-s[4])*s[5];if(p[1]==0)return normalized*b[id]+c[id];
+        if(p[2]==1)return e[id]*normalized;if(p[2]==2)return e[id];return s[5]*(e[id]*b[id]-s[6]-normalized*s[7]);}
+    if(p[1]==1&&p[2]!=0){float sum=0;uint channel=id;
+        for(uint batch=0;batch<dim(0,0);++batch){uint group=channel/(channels/groups),start=(batch*groups+group)*width;float mean=0,variance=0;
+            for(uint k=0;k<width;++k)mean+=a[start+k];mean/=width;
+            for(uint k=0;k<width;++k){float delta=a[start+k]-mean;variance+=delta*delta;}float inv=inversesqrt(variance/width+s[0]);
+            for(uint k=0;k<spatial;++k){uint index=(batch*channels+channel)*spatial+k;sum+=e[index]*(p[2]==1?(a[index]-mean)*inv:1);}}return sum;}
+    uint start=id/width*width,channel=id/spatial%channels;float mean=0,variance=0;
+    for(uint k=0;k<width;++k)mean+=a[start+k];mean/=width;for(uint k=0;k<width;++k){float delta=a[start+k]-mean;variance+=delta*delta;}float inv=inversesqrt(variance/width+s[0]),normalized=(a[id]-mean)*inv;
+    if(p[1]==0)return normalized*b[channel]+c[channel];float sum=0,weighted=0;
+    for(uint k=0;k<width;++k){uint ch=(start+k)/spatial%channels;float grad=e[start+k]*b[ch];sum+=grad;weighted+=grad*(a[start+k]-mean)*inv;}
+    return inv*(e[id]*b[channel]-sum/width-normalized*weighted/width);
+}
+float softmax(uint id){uint inner=p[19],width=p[20],group=id/(inner*width),column=id%inner,start=group*inner*width+column;float maximum=-3.402823e38;
+    if(p[30]==1){float probability=exp(a[id]-s[4])/s[5];return p[1]==0?probability:probability*(e[id]-s[6]);}
+    for(uint k=0;k<width;++k)maximum=max(maximum,a[start+k*inner]);float sum=0;for(uint k=0;k<width;++k)sum+=exp(a[start+k*inner]-maximum);
+    float value=exp(a[id]-maximum)/sum;if(p[1]==0)return value;float dot=0;for(uint k=0;k<width;++k)dot+=e[start+k*inner]*exp(a[start+k*inner]-maximum)/sum;return value*(e[id]-dot);
+}
+// Fused attention never materializes the quadratic score matrix. It uses
+// online softmax reduction; adjoints recompute row statistics from owned
+// inputs and perform race-free reductions for each destination element.
+bool attended(uint batch,uint head,uint row,uint column){
+    if(p[24]!=0&&column>row)return false;if(p[4]<4)return true;
+    uint coordinates[4]=uint[4](batch,head,row,column),rank=p[8],index=0;
+    for(uint axis=0;axis<rank;++axis){uint size=dim(3,axis);index=index*size+(size==1?0:coordinates[4-rank+axis]);}
+    return d[index]!=0;
+}
+float score(uint batch,uint head,uint row,uint column){float value=0;uint queries=p[20],keys=p[21],width=p[22],part=p[23];
+    for(uint j=0;j<part;++j)value+=a[(batch*queries+row)*width+head*part+j]*b[(batch*keys+column)*width+head*part+j];return value*inversesqrt(float(part));
+}
+float probability_gradient(uint batch,uint head,uint row,uint column){float value=0;uint width=p[22],part=p[23];
+    for(uint j=0;j<part;++j)value+=e[(batch*p[20]+row)*width+head*part+j]*c[(batch*p[21]+column)*width+head*part+j];return value;
+}
+vec3 row_statistics(uint batch,uint head,uint row,bool need_gradient){float maximum=-3.402823e38,normalizer=0,weighted=0;
+    for(uint column=0;column<p[21];++column){if(!attended(batch,head,row,column))continue;float value=score(batch,head,row,column),next=max(maximum,value),old=exp(maximum-next),weight=exp(value-next);
+        normalizer=normalizer*old+weight;weighted=weighted*old+(need_gradient?weight*probability_gradient(batch,head,row,column):0);maximum=next;}
+    return vec3(maximum,normalizer,normalizer>0?weighted/normalizer:0);
+}
+float attention(uint id){uint queries=p[20],keys=p[21],width=p[22],part=p[23];float value=0;
+    // The host derived these globally normalized probability/score-gradient
+    // coefficients from the complete immutable attention reduction. d is a
+    // coefficient vector here, not a file-supplied mask or learned tensor.
+    if(p[30]==1){
+        if(p[1]==0){for(uint col=0;col<keys;++col)value+=d[col]*c[col*width+id];return value;}
+        if(p[2]==0){for(uint col=0;col<keys;++col)value+=d[col]*b[col*width+id];return value;}
+        if(p[2]==1)return d[id/width]*a[id%width];
+        if(p[2]==2)return d[id/width]*e[id%width];return 0;
+    }
+    if(p[1]==0){uint batch=id/(queries*width),row=id/width%queries,head=id%width/part,j=id%part;float maximum=-3.402823e38,normalizer=0;
+        for(uint column=0;column<keys;++column){if(!attended(batch,head,row,column))continue;float logit=score(batch,head,row,column),next=max(maximum,logit),old=exp(maximum-next),weight=exp(logit-next);
+            value=value*old+weight*c[(batch*keys+column)*width+head*part+j];normalizer=normalizer*old+weight;maximum=next;}return normalizer>0?value/normalizer:0;
+    }
+    if(p[2]==3)return 0; // A discrete evidence mask has no fabricated gradient.
+    if(p[2]==0){uint batch=id/(queries*width),row=id/width%queries,head=id%width/part,j=id%part;vec3 stats=row_statistics(batch,head,row,true);if(stats.y==0)return 0;
+        for(uint column=0;column<keys;++column){if(!attended(batch,head,row,column))continue;float probability=exp(score(batch,head,row,column)-stats.x)/stats.y;
+            value+=probability*(probability_gradient(batch,head,row,column)-stats.z)*b[(batch*keys+column)*width+head*part+j];}return value*inversesqrt(float(part));
+    }
+    uint batch=id/(keys*width),column=id/width%keys,head=id%width/part,j=id%part;
+    for(uint row=0;row<queries;++row){if(!attended(batch,head,row,column))continue;vec3 stats=row_statistics(batch,head,row,p[2]==1);if(stats.y==0)continue;float probability=exp(score(batch,head,row,column)-stats.x)/stats.y;
+        value+=p[2]==1?probability*(probability_gradient(batch,head,row,column)-stats.z)*a[(batch*queries+row)*width+head*part+j]*inversesqrt(float(part)):probability*e[(batch*queries+row)*width+head*part+j];}return value;
+}
+// A host-derived output window uses original interpolation coordinates and
+// only its authenticated source rectangle. The ordinary ABI is unchanged.
+float bilinear_window(uint id){
+    uint ih=dim(0,2),iw=dim(0,3),oh=p[19],ow=p[20];
+    uint gih=p[22],giw=p[23],goh=p[24],gow=p[25],iy0=p[26],ix0=p[27],oy0=p[28],ox0=p[29];
+    if(p[1]==0){
+        uint y=id/ow%oh,x=id%ow;
+        float fy=max((float(y+oy0)+.5)*float(gih)/float(goh)-.5,0),fx=max((float(x+ox0)+.5)*float(giw)/float(gow)-.5,0);
+        uint gy0=min(uint(floor(fy)),gih-1),gx0=min(uint(floor(fx)),giw-1),gy1=min(gy0+1,gih-1),gx1=min(gx0+1,giw-1);
+        if(gy0<iy0||gx0<ix0||gy1-iy0>=ih||gx1-ix0>=iw)return uintBitsToFloat(0x7fc00000);
+        uint y0=gy0-iy0,x0=gx0-ix0,y1=gy1-iy0,x1=gx1-ix0;float dy=fy-float(gy0),dx=fx-float(gx0);
+        return (a[y0*iw+x0]*(1-dx)+a[y0*iw+x1]*dx)*(1-dy)+(a[y1*iw+x0]*(1-dx)+a[y1*iw+x1]*dx)*dy;
+    }
+    uint iy=id/iw+iy0,ix=id%iw+ix0;float value=0;
+    for(uint y=0;y<oh;++y){float fy=max((float(y+oy0)+.5)*float(gih)/float(goh)-.5,0);
+        uint y0=min(uint(floor(fy)),gih-1),y1=min(y0+1,gih-1);if(iy!=y0&&iy!=y1)continue;float dy=fy-float(y0),wy=(iy==y0?1-dy:0)+(iy==y1?dy:0);
+        for(uint x=0;x<ow;++x){float fx=max((float(x+ox0)+.5)*float(giw)/float(gow)-.5,0);
+            uint x0=min(uint(floor(fx)),giw-1),x1=min(x0+1,giw-1);if(ix!=x0&&ix!=x1)continue;float dx=fx-float(x0),wx=(ix==x0?1-dx:0)+(ix==x1?dx:0);
+            value+=e[y*ow+x]*wy*wx;}}
+    return value;
+}
+
+float bilinear(uint id){if(p[21]==1)return bilinear_window(id);uint ih=dim(0,2),iw=dim(0,3),oh=p[19],ow=p[20];
+    if(p[1]==0){uint plane=id/(oh*ow),y=id/ow%oh,x=id%ow;float fy=max((float(y)+.5)*float(ih)/float(oh)-.5,0),fx=max((float(x)+.5)*float(iw)/float(ow)-.5,0);
+        uint y0=min(uint(floor(fy)),ih-1),x0=min(uint(floor(fx)),iw-1),y1=min(y0+1,ih-1),x1=min(x0+1,iw-1),start=plane*ih*iw;float dy=fy-float(y0),dx=fx-float(x0);
+        return (a[start+y0*iw+x0]*(1-dx)+a[start+y0*iw+x1]*dx)*(1-dy)+(a[start+y1*iw+x0]*(1-dx)+a[start+y1*iw+x1]*dx)*dy;
+    }
+    uint plane=id/(ih*iw),iy=id/iw%ih,ix=id%iw;float value=0;
+    for(uint y=0;y<oh;++y){float fy=max((float(y)+.5)*float(ih)/float(oh)-.5,0);uint y0=min(uint(floor(fy)),ih-1),y1=min(y0+1,ih-1);if(iy!=y0&&iy!=y1)continue;float dy=fy-float(y0),wy=(iy==y0?1-dy:0)+(iy==y1?dy:0);
+        for(uint x=0;x<ow;++x){float fx=max((float(x)+.5)*float(iw)/float(ow)-.5,0);uint x0=min(uint(floor(fx)),iw-1),x1=min(x0+1,iw-1);if(ix!=x0&&ix!=x1)continue;float dx=fx-float(x0),wx=(ix==x0?1-dx:0)+(ix==x1?dx:0);value+=e[(plane*oh+y)*ow+x]*wy*wx;}}
+    return value;
+}
+void main(){uint id=tile.base+gl_GlobalInvocationID.x;if(id>=p[3]||gl_GlobalInvocationID.x>=tile.count)return;
+    uint op=p[0];float value=0;
+    if(p[1]==2){float grad=b[id]*s[6], first=s[2]*c[id]+(1-s[2])*grad, second=s[3]*d[id]+(1-s[3])*grad*grad;
+        float master=a[id]*(1-s[0]*s[1])-s[0]*(first/s[7])/(sqrt(second/s[8])+s[4]);
+        if(p[2]==3){uint n=p[19];if(id>=n)return;z[id]=master;z[n+id]=first;z[2*n+id]=second;return;}
+        value=p[2]==1?first:(p[2]==2?second:master);}
+    else if(op<20){if(p[1]==0){uint xi=bindex(id,0);float y=p[4]>1?b[bindex(id,1)]:s[0];value=unary(op,a[xi],y);}
+        else{ // Broadcast gradients: only the input's exact preimages contribute.
+            uint total=p[31];for(uint j=0;j<total;++j){uint xi=bindex(j,0),yi=p[4]>1?bindex(j,1):0;if((p[2]==0?xi:yi)!=id)continue;
+                value+=e[j]*derivative(op,p[2],a[xi],p[4]>1?b[yi]:s[0]);}}}
+    else if(op==20)value=linear(id);else if(op==21)value=matmul(id);else if(op==22||op==23)value=convolution(id);
+    else if(op==24)value=rms(id);else if(op==25)value=group_norm(id);else if(op==26)value=softmax(id);else if(op==27)value=attention(id);else if(op==28)value=bilinear(id);z[id]=value;
+}

@@ -1,0 +1,330 @@
+//! Private Voice bootstrap. Only the authenticated dual journal dispatcher
+//! supplies Acquired. There is no signing, publication or identity authority.
+use super::super::parse;
+use super::finish::{contract, symbolically_bind};
+use super::*;
+#[path = "bootstrap_voice_graphs.rs"]
+mod graphs;
+#[path = "bootstrap_voice_observations.rs"]
+mod observation;
+
+// Curriculum, required study competency and its actual recovered mechanism.
+const ROLES: [(&str, &str, &[&str]); 9] = [
+    ("phonology", "articulation", &["context", "phonology"]),
+    ("singing-score", "singing", &["singing-score"]),
+    ("singing-alignment", "singing", &["singing-alignment"]),
+    (
+        "vocal-identity-construction",
+        "identity",
+        &["vocal-identity-construction"],
+    ),
+    (
+        "speech-transcription",
+        "correction",
+        &["speech-context", "speech-transcription"],
+    ),
+    (
+        "acoustic-alignment",
+        "articulation",
+        &["acoustic-alignment"],
+    ),
+    (
+        "performance",
+        "register",
+        &["performance", "singing-performance"],
+    ),
+    ("waveform-codec", "correction", &["source-encode", "decode"]),
+    (
+        "waveform-flow",
+        "prosody",
+        &["performance-context", "flow", "flow-source"],
+    ),
+];
+
+fn dimension(v: &Value) -> Result<u64> {
+    v.as_u64()
+        .filter(|x| (1..=1 << 20).contains(x))
+        .ok_or_else(|| "E_MODEL: bounded Voice resource profile".into())
+}
+
+pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
+    if request["proposal"]["architecture"]["source"]["ownedAssets"]
+        .get("initialVoice")
+        .is_none()
+    {
+        return Ok(false);
+    }
+    b.with_memory_cap(b.limits.memory_bytes, |b| {
+        observation::collect(request, work, b)?;
+        Ok(true)
+    })
+}
+
+fn frontend(assets: &Value, profile: &Value, tokenizer: &Value, graph: Value) -> Result<Value> {
+    let tokens = dimension(&profile["token_capacity"])?;
+    if tokens < 3 {
+        return Err("E_MODEL: short voice token profile".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut languages = BTreeSet::new();
+    for row in assets["phone_inventory"]
+        .as_array()
+        .ok_or("E_MODEL: actual phone inventory")?
+    {
+        ids.insert(dimension(&row["id"])?);
+        languages.insert(nonempty(row, "language")?);
+    }
+    let position =
+        json!({"type":"integer","minimum":0,"maximum":profile["context_capacity"],"maxDigits":20});
+    let schema = json!({"type":"object","properties":{
+        "language":{"enum":languages},"units":{"type":"array","minItems":1,"maxItems":profile["phone_capacity"],
+        "items":{"type":"object","additionalProperties":false,"required":["phone","start","end","stress","boundary"],
+         "properties":{"phone":{"enum":ids},"start":position,"end":position,
+         "stress":{"type":"number","minimum":0,"maximum":1,"maxDigits":12},
+         "boundary":{"enum":["none","syllable","word","phrase","sentence"]}}}}},
+         "required":["units","language"],"additionalProperties":false});
+    let mut policy = json!({"beam_width":4,"max_tokens":tokens,"max_grammar_states":32768,
+        "plausibility_log_margin":4.0,"max_interpretations":4});
+    policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
+    let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+        "tokenizer":tokenizer,"token_input":"tokens","logits_output":"logits","schema":schema,"policy":policy,
+        "context_inputs":{"native":"context_tensor","native_mask":"context_mask"}});
+    p["forward"] = graph;
+    Ok(p)
+}
+
+fn heads(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    tokenizer: &Value,
+    b: &mut Budget<'_>,
+) -> Result<Value> {
+    let src = &arch["source"];
+    let profile = &src["voiceProfile"];
+    let id = nonempty(profile, "id")?;
+    let steps = dimension(&profile["steps"])?;
+    let limit = dimension(&profile["maximum_steps"])?;
+    if steps > limit
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|k| k.is_ascii_alphanumeric() || matches!(k, b'.' | b'-' | b'_'))
+    {
+        return Err("E_MODEL: Voice acquired resource profile".into());
+    }
+    let mut refs = json!({});
+    for (key, g) in graphs::recover(arch, b)? {
+        let name = format!("owned/{id}/{key}");
+        let graph = em.fill(arch, g)?;
+        let ports = |v: &Value| -> Result<Vec<String>> {
+            Ok(object(v, "inputs")?.keys().cloned().collect())
+        };
+        let boundary = |inputs: &[&str], outputs: &[&str]| contract("e06", &name, inputs, outputs);
+        let (program, kernel, c) = match key {
+            "context" => {
+                let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "context_encode":{"input":"captured_context","token_input":"tokens","output":"context","textOnly":false},"tokenizer":tokenizer});
+                p["encoder"] = graph;
+                (
+                    p,
+                    "sequence.encode",
+                    boundary(&["captured_context"], &["context", "mask", "tokenCount"]),
+                )
+            }
+            "phonology" => {
+                let p = frontend(&src["ownedAssets"], profile, tokenizer, graph)?;
+                (
+                    p,
+                    "sequence.decode",
+                    boundary(
+                        &["context_tensor", "context_mask"],
+                        &["complete", "values", "decode_policy", "bounded_search"],
+                    ),
+                )
+            }
+            "flow" | "flow-source" => {
+                let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],
+                    "velocity":"velocity","output":"state","steps":steps,"maximumSteps":limit,"method":"heun"}});
+                let inputs = ports(&graph)?;
+                p["field"] = graph;
+                (
+                    p,
+                    "tensor.flow",
+                    boundary(
+                        &inputs.iter().map(String::as_str).collect::<Vec<_>>(),
+                        &["state"],
+                    ),
+                )
+            }
+            _ => {
+                let keys = |k: &str| -> Result<Vec<&str>> {
+                    Ok(object(&graph, k)?.keys().map(String::as_str).collect())
+                };
+                let c = boundary(&keys("inputs")?, &keys("outputs")?);
+                (graph, "tensor.program", c)
+            }
+        };
+        refs[key] = json!(em.mechanism(&name, program, kernel, c, true, b)?);
+    }
+    let wav = json!({"schema":"asterion.codec/1","format":"wav","layout":"NCT","sampleDomain":"signed-unit",
+        "sampleRate":src["ownedArchitecture"]["sample_rate"],"bitDepth":24,"input":"media"});
+    let name = format!("owned/{id}/wav");
+    refs["wav"] = json!(em.mechanism(
+        &name,
+        wav,
+        "media.encode",
+        contract(
+            "e06",
+            &name,
+            &["media"],
+            &["bytes", "mime", "sha256", "format"]
+        ),
+        false,
+        b
+    )?);
+    Ok(refs)
+}
+
+fn window(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    namespace: &str,
+    mut refs: Value,
+    templates: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<String> {
+    let src = &arch["source"];
+    let spec = &src["ownedArchitecture"];
+    let profile = &src["voiceProfile"];
+    let assets = &src["ownedAssets"];
+    let inventory = &assets["phone_inventory"];
+    let ids = inventory
+        .as_array()
+        .ok_or("E_MODEL: Voice inventory")?
+        .iter()
+        .map(|r| dimension(&r["id"]))
+        .collect::<Result<Vec<_>>>()?;
+    let cap = dimension(&profile["phone_capacity"])?;
+    let count = dimension(&profile["context_capacity"])?;
+    let rate = dimension(&spec["sample_rate"])?;
+    let samples = dimension(&profile["extent"][0])?;
+    if count < 60 || ids.is_empty() {
+        return Err("E_MODEL: complete Voice capture must fit in context".into());
+    }
+    refs["owner"] = json!(namespace);
+    refs["capacity"] = json!(cap);
+    refs["ids"] = json!(ids);
+    refs["inventory"] = inventory.clone();
+    refs["samples"] = json!(samples);
+    refs["channels"] = spec["input_channels"].clone();
+    refs["rate"] = json!(rate);
+    refs["hop"] = json!(dimension(&assets["acoustic_hop_samples"])?);
+    refs["latent"] = arch["programs"]["waveform-flow"]["inputs"]["state"]["shape"].clone();
+    let mut program = templates["window"].take();
+    symbolically_bind(&mut program, &refs)?;
+    crate::knowledge_media::bind(&mut program,&mut templates["productionContract"],
+        super::finish::contract("e06","produce/voice",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "audio","voice.envelope")?;
+    let bound=program["body"]["value"]["bindings"].as_array_mut().and_then(|a|a.iter_mut().find(|r|r["name"]=="audio"))
+        .ok_or("E_MODEL: acoustic output")?;
+    bound["value"]["rate"]=json!({"op":"const","value":refs["rate"]});
+    let mid = em.mechanism(
+        "produce/voice",
+        program,
+        "native.program",
+        templates["productionContract"].take(),
+        true,
+        b,
+    )?;
+    em.records["mechanisms"][&mid]["payload"]["mode"] = json!("creative");
+    let closure = em.exports["produce/voice"]["closureRoots"]
+        .as_array_mut()
+        .ok_or("E_INTERNAL: Voice production dependencies")?;
+    for k in [
+        "context",
+        "phonology",
+        "performance",
+        "singing-performance",
+        "performance-context",
+        "flow",
+        "decode",
+        "wav",
+    ] {
+        closure.push(json!({"table":"mechanisms","id":refs[k]}));
+    }
+    let production=em.object("production","owned:production-interface",json!({
+        "title":"Voice","actions":{"produce":{"operation":"produce/voice","mode":"creative"}},
+        "actionLabels":{"produce":"Render a vocal phrase"},"inputSlots":[],
+        "parameterControls":[{"id":"instruction","label":"Words to voice","type":"text"}],
+        "defaults":{"phones":[],"notes":[]},"phoneInventory":inventory,"phoneCapacity":cap,
+        "nativeStateRetained":true,"sampleRate":rate,"maximumSamples":samples,"acousticHopSamples":refs["hop"],
+        "contextCapacity":count,"mechanism":mid,"canonicalIdentity":null,
+        "description":"Speak an utterance, or supply explicit phone corrections and one pitched note per segment. No speaker identity is asserted."}),b)?;
+    em.object("catalog","owned:request-catalog",json!({
+        "namespace":namespace,"records":{"objects":[{"id":production,"label":"Voice"}],
+            "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
+        "max_query_depth":1,"max_patch_changes":1,"query_pointers":["","/payload"],
+        "traversal_roles":[],"editable_fields":{},"protected":{},"permitted_effects":[],
+        "retention":"preserve","canonical_maintenance":false,"creative_operations":{
+            "produce/voice":{"input_schema":{"type":"object","properties":{
+                "instruction":{"type":"string","minLength":1,"maxLength":count-56},
+                "phones":{"type":"array","maxItems":cap,"items":{"enum":ids}},
+                "notes":{"type":"array","maxItems":cap,"items":{"type":"object",
+                    "properties":{"samples":{"type":"integer","minimum":1,"maximum":samples,"maxDigits":12},
+                    "frequency_hz":{"type":"number","minimum":1,"maximum":rate/2,"maxDigits":12}},
+                    "required":["samples","frequency_hz"],"additionalProperties":false}}},
+                "required":["instruction","phones","notes"],"additionalProperties":false},"referents":[production]}}}),b)
+}
+
+pub(super) fn compile(
+    target: Acquired<'_>,
+    resolver: Acquired<'_>,
+    scope_sha256: &str,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    if target.registry["profile"] != "E06"
+        || target.registry["productionSourceBound"] != true
+        || resolver.registry["profile"] != "E07"
+        || resolver.registry["productionSourceBound"] != true
+    {
+        return Err("E_PERMISSION: separate admitted Voice and Writing journals required".into());
+    }
+    let arch = &target.request["proposal"]["architecture"];
+    let assets = &arch["source"]["ownedAssets"];
+    let observed = observation::collect(target.request, target.work, b)?;
+    let vocabulary = dimension(&arch["source"]["ownedArchitecture"]["vocabulary"])?;
+    let (lex, token_pin) = tokenizer(assets, vocabulary, b)?;
+    let mut em = new_emitter(namespace.parse()?, target.registry, maximum, sink, b)?;
+    let mut templates = parse(include_bytes!("bootstrap_voice.json"), b)?;
+    for k in [
+        "sequence.encode",
+        "media.encode",
+        "tensor.flow",
+        "profileContract",
+    ] {
+        em.templates[k] = templates[k].take();
+    }
+    em.acquired(target.request, target.proof, target.work, None, b)?;
+    let refs = heads(&mut em, arch, &lex, b)?;
+    let (studies, roots) = observed.emit(&mut em, &refs, b)?;
+    let catalog = window(&mut em, arch, namespace, refs, &mut templates, b)?;
+    finish::paired(
+        em,
+        resolver,
+        scope_sha256,
+        epoch,
+        &catalog,
+        &token_pin,
+        studies,
+        roots,
+        &assets["initialVoice"]["declaredBoundaries"],
+        b,
+        c,
+    )
+}

@@ -1,0 +1,456 @@
+//! E04 learned sequence windows. The ordinary produce/animation operation
+//! and all existing revisions keep their old semantics. Use *only* the
+//! enrolled E04 context, still encoder, temporal fields and decoder; the
+//! host can sequence windows but cannot supply a graph or replace weights.
+use super::*;
+use sha2::{Digest as _, Sha256};
+#[path="native_animation_camera.rs"]mod camera;
+#[path="native_animation_writing.rs"]mod writing;
+#[path="native_animation_seam.rs"]mod seam;
+#[path="native_animation_transport.rs"]mod transport;
+
+fn positive(v:&Value)->Result<usize>{
+    Ok(usize::try_from(v.as_u64().filter(|n|*n>0).ok_or("E_SHAPE: positive Animation dimension")?)?)
+}
+fn product(axes:&[usize])->Result<usize>{
+    Ok(axes.iter().try_fold(1usize,|x,&y|x.checked_mul(y)).ok_or("E_LIMIT: Animation window extent")?)
+}
+/// The movie pass indexes already retained PNGs and audio; it does not
+/// allocate the renderer's full latent/frame workspace.
+fn movie_index_reserve(frames:usize, signed_limit:u64)->Result<u64>{
+    let bytes=product(&[frames,512])?.checked_add(65536).ok_or("E_LIMIT: animation sample metadata")?;
+    let bytes=u64::try_from(bytes)?;
+    if bytes>signed_limit{return Err("E_RESOURCE_EXHAUSTED: Animation movie sample index".into())}
+    Ok(bytes)
+}
+fn finite(v:&Value)->Result<f64>{
+    v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_NUMERIC: non-finite Animation sample".into())
+}
+fn encode(v:&[u8])->String{
+    let digits=b"0123456789abcdef";
+    let mut out=String::with_capacity(v.len()*2);
+    for &byte in v{out.push(digits[(byte>>4)as usize]as char);out.push(digits[(byte&15)as usize]as char);}
+    out
+}
+// Match at least one pair of actual previous and generated frames. Weight
+// velocity as well as color, trim the duplicate overlap, then decay the
+// measured boundary residual. Never extrapolate this across a camera cut.
+fn splice(clip:&mut [u8],prior:&[u8],stride:usize,b:&mut Budget<'_>)->Result<(usize,f64)>{
+    if stride==0||prior.len()!=2*stride||clip.len()%stride!=0||clip.len()/stride<4{
+        return Err("E_SHAPE: two actual preceding frames and a complete learned motion window required".into())
+    }
+    let frames=clip.len()/stride;
+    let mut best=(2usize,f64::INFINITY);
+    for start in 2..=frames/2{
+        b.charge(stride as u64*24,0)?;b.check()?;
+        let mut loss=0.;
+        for c in 0..stride{
+            let last=prior[stride+c]as f64;
+            let here=clip[(start-1)*stride+c]as f64;
+            let velocity=(last-prior[c]as f64)-(here-clip[(start-2)*stride+c]as f64);
+            loss+=(here-last).powi(2)+0.5*velocity.powi(2);
+        }
+        if loss<best.1{best=(start,loss)}
+    }
+    let start=best.0;
+    let stop=(frames-start).min((frames/3).max(2));
+    for n in 0..stop{
+        b.charge(stride as u64*24,0)?;b.check()?;
+        let t=(n+1)as f64/stop as f64;
+        let decay=(1.-t).powi(2)*(1.+2.*t);
+        for c in 0..stride{
+            let delta=prior[stride+c]as f64-clip[(start-1)*stride+c]as f64;
+            let i=(start+n)*stride+c;
+            clip[i]=(clip[i]as f64+decay*delta).round().clamp(0.,255.)as u8;
+        }
+    }
+    Ok((start,libm::sqrt(best.1/stride as f64)/255.))
+}
+
+// Two approved drawings can bracket a physical shot interval. Interpolate
+// encoded source features on the temporal axis of E04's actual learned
+// representation, not a series of independent cross-faded still images.
+struct KeyFrames{opening:Vec<u8>,closing:Option<Vec<u8>>,offset:usize,duration:usize}
+impl KeyFrames{
+    fn read(value:&Value,stride:usize,continued:bool,b:&mut Budget<'_>)->Result<Self>{
+        let duration=positive(&value["duration"])?;
+        let offset=usize::try_from(value["offset"].as_u64().ok_or("E_CLOCK: key offset")?)?;
+        if duration>u32::MAX as usize||offset>=duration||continued!=(offset!=0){
+            return Err("E_CLOCK: actual E04 key interval".into())
+        }
+        let picture=|name:&str|super::canvas::bytes(operative::field(value,name)?,stride);
+        b.charge(stride as u64*24,0)?;
+        let opening=picture("from")?;
+        let closing=value.get("to").map(|_|picture("to")).transpose()?;
+        if duration==1&&closing.as_ref().is_some_and(|v|v!=&opening){
+            return Err("E_CLOCK: different keyframes cannot occupy one instant".into())
+        }
+        Ok(Self{opening,closing,offset,duration})
+    }
+    fn guide(&self,projected:&mut Value,target:&Value,frames:usize,axes:&[Value],n:usize,b:&mut Budget<'_>)->Result<()>{
+        let time=positive(&axes[2])?;
+        let plane=product(&[positive(&axes[3])?,positive(&axes[4])?])?;
+        b.charge(n as u64*40,0)?;
+        for i in 0..n{
+            let t=(i/plane)%time;
+            let position=if time==1{0.5}else{t as f64/(time-1)as f64};
+            let u=((self.offset as f64+position*(frames-1)as f64)/(self.duration-1).max(1)as f64).min(1.);
+            let weight=u*u*(3.-2.*u);
+            let first=finite(&projected["values"][i])?;
+            let last=finite(&target["values"][i])?;
+            projected["values"][i]=json!((first+(last-first)*weight)as f32);
+        }
+        Ok(())
+    }
+    // Preserve the actual endpoint bytes after decoding. Distribute only
+    // the endpoint error over the current learned interval, with zero
+    // endpoint slope and no change to the preceding window or other cuts.
+    fn constrain(&self,clip:&mut [u8],stride:usize,b:&mut Budget<'_>)->Result<()>{
+        let used=(clip.len()/stride).min(self.duration-self.offset);
+        if used==0{return Err("E_CLOCK: no covered E04 key interval".into())}
+        let opening=(self.offset==0).then_some(self.opening.as_slice());
+        let closing=self.closing.as_deref().filter(|_|self.offset+used==self.duration);
+        if opening.is_none()&&closing.is_none(){return Ok(())}
+        b.charge(stride as u64*used as u64*32,0)?;
+        let first=clip[..stride].to_vec();
+        let last=clip[(used-1)*stride..used*stride].to_vec();
+        for (frame,row) in clip.chunks_exact_mut(stride).take(used).enumerate(){
+            b.check()?;
+            let t=frame as f64/(used-1).max(1)as f64;
+            let v=if used==1&&closing.is_some(){1.}else{t*t*(3.-2.*t)};
+            for (i,pixel) in row.iter_mut().enumerate(){
+                let a=opening.map_or(0.,|p|p[i]as f64-first[i]as f64);
+                let z=closing.map_or(0.,|p|p[i]as f64-last[i]as f64);
+                *pixel=(*pixel as f64+(1.-v)*a+v*z).round().clamp(0.,255.)as u8;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NativeSession{
+    // Packaging is driven by actual frame sizes from the retained APNG.
+    // The host streams PNG samples then PCM and checks both byte streams;
+    // only the existing Files codec constructs the QuickTime track tables.
+    fn animation_movie(&self,q:&Value,w:usize,h:usize,mut result:Value,b:&mut Budget<'_>)->Result<Value>{
+        use crate::owned_codec::{movie_header,movie_table_with_mix,MovieMix};
+        let lengths=q["pngBytes"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual PNG extents")?;
+        let fps=positive(&q["fps"])?;
+        let rate=positive(&q["rate"])?;
+        if fps>65535||rate>65535{return Err("E_CLOCK: unsupported video or audio scale".into())}
+        let n=lengths.len();
+        let memory=movie_index_reserve(n,b.limits.memory_bytes)?;
+        let _owned=self.reserve_external(memory)?;
+        result["workspaceBytes"]=json!(memory);
+        let duration=u64::from(u32::try_from(n)?);
+        let samples=u32::try_from((duration*rate as u64).div_ceil(fps as u64))?;
+        let mut header=movie_header()?;
+        let mut position=u64::try_from(header.len()+16)?;
+        let mut offsets=Vec::new();offsets.try_reserve_exact(n)?;
+        let mut sizes=Vec::new();sizes.try_reserve_exact(n)?;
+        for length in lengths{
+            b.charge(128,0)?;b.check()?;
+            let size=u32::try_from(positive(length)?)?;
+            if size<57{return Err("E_SHAPE: PNG sample too short".into())}
+            offsets.push(position);sizes.push(size);
+            position=position.checked_add(u64::from(size)).ok_or("E_LIMIT: movie offset")?;
+        }
+        let audio=MovieMix{offset:position,frames:samples,rate:rate as u32};
+        let end=position.checked_add(u64::from(samples)*4).ok_or("E_LIMIT: movie PCM")?;
+        let mdat=end-header.len()as u64;
+        header.extend_from_slice(&1u32.to_be_bytes());header.extend_from_slice(b"mdat");header.extend_from_slice(&mdat.to_be_bytes());
+        let trailer=movie_table_with_mix(w,h,fps as u64,&vec![1;n],duration,&offsets,&sizes,Some(audio))?;
+        let bytes=end.checked_add(trailer.len()as u64).ok_or("E_LIMIT: movie extent")?;
+        result["format"]=json!("quicktime-png-sowt/1");result["fps"]=json!(fps);result["rate"]=json!(rate);
+        result["header"]=json!(encode(&header));result["trailer"]=json!(encode(&trailer));
+        result["audioOffset"]=json!(position);result["audioFrames"]=json!(samples);result["bytes"]=json!(bytes);
+        b.output(&result)?;Ok(result)
+    }
+
+    fn animation_head(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
+        let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed E04 operation")?.object.to_string();
+        let m=self.source.record("mechanisms",&id,b)?.ok_or("E_INCOMPLETE: actual E04 mechanism")?;
+        if m["payload"]["acquisitionState"]!="trained_candidate"{return Err("E_UNAVAILABLE: need an acquired Animation head".into())}
+        let pid=operative::field(&m["payload"],"program")?;
+        let mut program=self.source.record("objects",pid,b)?.ok_or("E_INCOMPLETE: actual E04 graph")?;
+        Ok(program["payload"].take())
+    }
+
+    pub(super) fn animation_sequence(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if q.get("transport").is_some()&&(q["mode"]!="generate"||q["keys"].get("to").is_none()){
+            return Err("E_TYPE: E04 patch transport requires two key drawings".into())
+        }
+        let m=&self.source.reader.manifest().manifest;
+        if !self.compute||self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||
+            q["expected"]!=self.source.revision()||!m.dependencies.is_empty()||m.profile!=Some(Profile::Executable(4)){
+            return Err("E_PERMISSION: current signed self-contained E04 required".into())
+        }
+        let profile=m.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed E04 profile")?.object.to_string();
+        let root=self.source.record("objects",&profile,b)?.ok_or("E_INCOMPLETE: E04 profile")?;
+        let production=root["payload"]["content"]["executable.production"][0].as_str()
+            .ok_or("E_INCOMPLETE: signed Animation workspace")?;
+        let workspace=self.source.record("objects",production,b)?.ok_or("E_INCOMPLETE: signed Animation workspace")?;
+        let form=&workspace["payload"];
+        let extent=&form["extent"];
+        if form["actions"]["produce"]["operation"]!="produce/animation"||extent.as_array().is_none_or(|v|v.len()!=3){
+            return Err("E_INCOMPATIBLE: Animation window contract unavailable on this edition".into())
+        }
+        let (frames,h,w)=(positive(&extent[0])?,positive(&extent[1])?,positive(&extent[2])?);
+        let capacity=positive(&form["contextCapacity"])?;
+        let mut choices=m.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
+        let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
+        if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
+        let op=|name:&str|format!("owned/{label}/{name}");
+        let shape=|key:&str,b:&mut Budget<'_>|->Result<Value>{
+            let mut graph=self.animation_head(&op(key),b)?;
+            Ok(graph["field"]["inputs"].take())
+        };
+        let inputs=shape("flow-source",b)?;
+        let latent=&inputs["state"]["shape"];
+        let ordinary=shape("flow",b)?;
+        let axes=latent.as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_SHAPE: E04 temporal latent")?;
+        let latents=product(&axes.iter().map(positive).collect::<Result<Vec<_>>>()?)?;
+        let slots=positive(&inputs["native"]["shape"][1])?;
+        let width=positive(&inputs["native"]["shape"][2])?;
+        if frames<4||capacity<3||capacity>slots||ordinary["state"]["shape"]!=*latent||inputs["source"]["shape"]!=*latent||
+            [ &ordinary,&inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
+                entry["native_mask"]["shape"]!=json!([1,1,1,slots]))||
+            self.animation_head(&op("source-encode"),b)?["inputs"]["media"]["shape"]!=json!([1,4,h,w])||
+            self.animation_head(&op("decode"),b)?["inputs"]["latent"]["shape"]!=*latent||
+            self.animation_head(&op("context"),b)?["encoder"]["inputs"]["tokens"]["shape"]!=json!([1,capacity]){
+            return Err("E_SHAPE: acquired Animation heads do not match the signed workspace".into())
+        }
+        if matches!(q["mode"].as_str(),Some("pivot-header"|"pivot-page")){
+            let memory=self.available_memory()?.min(b.limits.memory_bytes)/3;
+            let _export=self.reserve_external(memory)?;
+            let result=json!({"schema":"asterion.e04-pivot-clip/1","revision":self.source.revision(),
+                "namespace":self.source.namespace(),"qualityAccepted":false});
+            return camera::surface::pivots::clip::emit(q,result,memory,b,&cancel)
+        }
+        if q["mode"]=="repeat-blend"{
+            let len=seam::bytes(q,w,h)?;
+            let memory=product(&[len,24])?.checked_add(65536).ok_or("E_LIMIT: E04 repeat memory")?;
+            let _held=self.reserve_external(u64::try_from(memory)?)?;
+            let result=json!({"schema":"asterion.e04-repeat-blend/1","revision":self.source.revision(),
+                "namespace":self.source.namespace(),"qualityAccepted":false});
+            return seam::page(q,len,result,b)
+        }
+        let stride=product(&[w,h,4])?;
+        let samples=product(&[stride,frames])?;
+        let slots_bytes=product(&[slots,width,192])?;
+        let reserve=product(&[samples,192])?.checked_add(product(&[latents,256])?)
+            .and_then(|n|n.checked_add(slots_bytes)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Animation scratch")? as u64;
+        let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
+            "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
+        // Authority, revision and the trained workspace were checked above.
+        // Do not hold generation scratch while saving completed samples.
+        if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
+        if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
+        let _held=self.reserve_external(reserve)?;
+        if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
+        let (_trajectory,reserve)=if (q["mode"]=="project"||q["mode"]=="surface")&&
+            (q.get("cameraKeys").is_some()||q.get("focus").is_some()){
+            let extra=camera::motion::reserve(q)?;
+            let combined=reserve.checked_add(extra).filter(|&n|n<=b.limits.memory_bytes)
+                .ok_or("E_RESOURCE_EXHAUSTED: E04 optical trajectory")?;
+            (Some(self.reserve_external(extra)?),combined)
+        }else{(None,reserve)};
+        if q["mode"]=="surface"{
+            let page=camera::surface::reserve(q)?;
+            if reserve.checked_add(page).is_none_or(|n|n>b.limits.memory_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: E03 surface page".into())
+            }
+            let _page=self.reserve_external(page)?;
+            return camera::window(q,w,h,frames,result,b)
+        }
+        if q["mode"]=="project"{
+            let _stage=if q.get("layers").is_some(){
+                let extra=camera::staging::reserve(q,stride)?;
+                if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){
+                    return Err("E_RESOURCE_EXHAUSTED: E04 staged artwork and motion keys".into())
+                }
+                Some(self.reserve_external(extra)?)
+            }else{None};
+            return camera::window(q,w,h,frames,result,b)
+        }
+        if q["mode"]!="generate"&&q["mode"]!="localize"{return Err("E_TYPE: E04 sequence window operation".into())}
+        let prompt=operative::field(q,"instruction")?;
+        if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}
+        let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
+            let mut reply=self.invoke_metered(&json!({"operation":op(key),"inputs":inputs}),b,cancel.clone())?;
+            if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
+                return Err("E_STALE: Animation producer changed".into())
+            }
+            self.check_output_retention(&reply["dependencies"],"export",&cancel)?;
+            Ok(reply["result"].take())
+        };
+        let mut text=if let Some(document)=q.get("writing"){
+            let graph=self.animation_head(&op("native-construction"),b)?;
+            let shape=&graph["inputs"]["labels"]["shape"];
+            let nodes=positive(&shape[1])?;let tokens=positive(&shape[2])?;
+            if shape!=&json!([1,nodes,tokens])||nodes!=slots-capacity||
+                graph["inputs"]["fields"]["shape"]!=json!([1,nodes,16])||
+                graph["inputs"]["adjacency"]["shape"]!=json!([1,nodes,nodes])||
+                graph["inputs"]["valid"]["shape"]!=json!([1,nodes])||
+                q["mode"]=="generate"&&(document["offset"].as_u64()==Some(0))==q.get("previous").is_some(){
+                return Err("E_SHAPE: typed E04 scene and clock".into())
+            }
+            let extra=writing::workspace(nodes,tokens,capacity,width)?;
+            if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: E04 writing attention".into())
+            }
+            let _script=self.reserve_external(extra)?;
+            let (context,receipt)=writing::context(document,prompt,frames,capacity,width,nodes,tokens,&call,b)?;
+            result["writing"]=receipt;
+            context
+        }else{
+            let mut text=call("context",json!({"text":prompt}),b)?;
+            let count=positive(&text["context"]["shape"][1])?;
+            if count>capacity||text["context"]["shape"]!=json!([1,count,width])||text["mask"]["shape"]!=json!([1,1,1,count]){
+                return Err("E_SHAPE: actual Animation prompt".into())
+            }
+            for (port,n,shape) in [("context",width,json!([1,slots,width])),("mask",1,json!([1,1,1,slots]))]{
+                let v=text[port]["values"].as_array_mut().filter(|v|v.len()==count*n).ok_or("E_SHAPE: acquired Animation context")?;
+                v.resize(slots*n,json!(0));text[port]["shape"]=shape;
+            }
+            text
+        };
+        if q["mode"]=="localize"{
+            // The acquired BCE head estimates *editable* probability, not
+            // protected ownership. An estimate grants no permission to alter
+            // any pixel: the host intersects it with the owner's exact scope.
+            b.charge((stride as u64).saturating_mul(32),0)?;b.check()?;
+            let rgba=super::canvas::bytes(operative::field(q,"image")?,stride)?;
+            let raw=format!("{:x}",Sha256::digest(&rgba));
+            if raw!=operative::field(q,"imageSha256")?{
+                return Err("E_INTEGRITY: E04 localization frame mismatch".into())
+            }
+            let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+            let mut proposed=call("edit-localization",json!({"image":{"shape":[1,4,h,w],"values":values},
+                "native":text["context"].take(),"native_mask":text["mask"].take()}),b)?;
+            let prediction=proposed["outputs"]["probability"].take();
+            if prediction["shape"]!=json!([1,1,h,w]){return Err("E_SHAPE: E04 editable probability".into())}
+            let row=prediction["values"].as_array().filter(|v|v.len()==stride/4).ok_or("E_SHAPE: E04 mask grid")?;
+            let mut bytes=Vec::new();bytes.try_reserve_exact(row.len())?;
+            for (j,y) in row.iter().enumerate(){
+                if j%4096==0{b.check()?;}
+                let value=finite(y)?;
+                if !(0.0..=1.).contains(&value){return Err("E_NUMERIC: invalid E04 edit probability".into())}
+                bytes.push((value*255.).round()as u8);
+            }
+            result["imageSha256"]=json!(raw);
+            result["probability"]=json!(encode(&bytes));
+            result["maskSha256"]=json!(format!("{:x}",Sha256::digest(&bytes)));
+            b.output(&result)?;return Ok(result)
+        }
+        let mut key=Sha256::new();
+        key.update(b"asterion.e04-sequence/1");key.update(super::canvas::bytes(operative::field(q,"seed")?,32)?);
+        let mut noise=Vec::new();noise.try_reserve_exact(latents)?;
+        for i in 0..latents{b.charge(96,0)?;noise.push(super::canvas::gaussian(&key,i,0,0)as f32);}
+        let mut args=json!({"native":text["context"].take(),"native_mask":text["mask"].take(),
+            "state":{"shape":latent,"values":noise},"time":{"shape":[1],"values":[0]}});
+        drop(noise);
+        let prior=q.get("previous").map(|_|super::canvas::bytes(operative::field(q,"previous")?,stride*2)).transpose()?;
+        let anchor=q.get("anchor").map(|_|super::canvas::bytes(operative::field(q,"anchor")?,stride)).transpose()?;
+        let keys=q.get("keys").map(|row|KeyFrames::read(row,stride,prior.is_some(),b)).transpose()?;
+        let condition=|rgba:&[u8],b:&mut Budget<'_>|->Result<Value>{
+            b.charge(stride as u64*16,0)?;
+            let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+            let mut encoded=call("source-encode",json!({"media":{"shape":[1,4,h,w],"values":values}}),b)?;
+            let projected=encoded["outputs"]["latent"].take();
+            if projected["shape"]!=*latent||projected["values"].as_array().is_none_or(|v|v.len()!=latents){
+                return Err("E_SHAPE: actual Animation source latent".into())
+            }
+            Ok(projected)
+        };
+        let field=if let Some(source)=prior.as_deref().map(|p|&p[stride..]).or_else(||keys.as_ref().map(|k|k.opening.as_slice())).or(anchor.as_deref()){
+            let mut projected=condition(source,b)?;
+            // Reintroduce the stable appearance in feature space rather than
+            // replacing the current pose with a repeated copy of frame zero.
+            if let (Some(_),Some(identity))=(&prior,&anchor){
+                let recall=condition(identity,b)?;
+                let gain=q["recall"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: E04 appearance recall")?;
+                b.charge(latents as u64*16,0)?;
+                for i in 0..latents{
+                    let a=finite(&projected["values"][i])?;
+                    let z=finite(&recall["values"][i])?;
+                    projected["values"][i]=json!(((1.-gain)*a+gain*z)as f32);
+                }
+            }
+            if let Some(keys)=&keys{
+                if let Some(ref target)=keys.closing{
+                    let final_features=condition(target,b)?;
+                    if let Some(settings)=q.get("transport"){
+                        let extra=transport::workspace(axes,width,latents)?;
+                        if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){
+                            return Err("E_RESOURCE_EXHAUSTED: E04 drawing transport".into())
+                        }
+                        let _features=self.reserve_external(extra)?;
+                        result["transport"]=transport::guide(settings,keys,&mut projected,&final_features,
+                            source,target,[frames,h,w],axes,width,&call,b)?;
+                    }else{
+                        keys.guide(&mut projected,&final_features,frames,axes,latents,b)?;
+                    }
+                }
+            }
+            args["source"]=projected;"flow-source"
+        }else{"flow"};
+        let mut evolved=call(field,args,b)?;
+        let mut decoded=call("decode",json!({"latent":evolved["outputs"]["state"].take()}),b)?;
+        let clip=crate::knowledge_media::animation_plate(decoded["outputs"]["media"].take(),q,b)?;
+        if clip["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: E04 NCTHW decoder extent".into())}
+        let values=clip["values"].as_array().filter(|v|v.len()==samples).ok_or("E_SHAPE: E04 decoded samples")?;
+        let mut rgba=Vec::new();rgba.try_reserve_exact(samples)?;
+        for pixel in 0..samples/4{
+            b.charge(48,0)?;
+            for ch in 0..4{
+                rgba.push(((finite(&values[ch*(samples/4)+pixel])?.clamp(-1.,1.)+1.)*127.5).round()as u8);
+            }
+        }
+        drop(clip);
+        let (start,loss)=if let Some(ref previous)=prior{splice(&mut rgba,previous,stride,b)?}else{(0,0.)};
+        b.charge(samples as u64*12,0)?;b.check()?;
+        if let Some(clock)=q.get("motionClock"){
+            // Absolute cut time begins AFTER the seam. An unused decoder
+            // tail beyond a drawing key or cut cannot affect the observed
+            // motion. Clamp against the authored interval, not draft size.
+            let total=positive(&clock["frames"])?;
+            let at=usize::try_from(clock["offset"].as_u64().ok_or("E_CLOCK: Motion offset")?)?;
+            if clock.as_object().is_none_or(|v|v.len()!=3)||(at!=0)!=prior.is_some(){
+                return Err("E_CLOCK: mismatched E04 Motion continuation".into())
+            }
+            let left=total.checked_sub(at).filter(|&n|n>0).ok_or("E_CLOCK: E04 Motion after cut")?;
+            let mut visible=(frames-start).min(left);
+            if let Some(k)=&keys{
+                if k.offset>at||k.duration-k.offset>left{return Err("E_CLOCK: drawing outside E04 Motion".into())}
+                visible=visible.min(k.duration-k.offset);
+            }
+            crate::knowledge_media::retime_window(&mut rgba[start*stride..(start+visible)*stride],
+                w,h,&q["knowledge"],clock,b)?;
+            result["motionClock"]=clock.clone();
+        }
+        if let Some(keys)=&keys{
+            result["decodedBeforeKeysSha256"]=json!(format!("{:x}",Sha256::digest(&rgba[start*stride..])));
+            keys.constrain(&mut rgba[start*stride..],stride,b)?;
+            result["keyframeSpace"]=json!("unprojected-scene-plate/1");
+        }
+        let emitted=&rgba[start*stride..];
+        result["sourceConditioned"]=json!(field=="flow-source");
+        result["splice"]=json!(start);
+        result["boundaryResidual"]=if prior.is_some(){json!(loss)}else{Value::Null};
+        result["orderedRgba"]=json!(encode(emitted));
+        result["sha256"]=json!(format!("{:x}",Sha256::digest(emitted)));
+        b.output(&result)?;Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod movie_budget_tests {
+    use super::*;
+    #[test]
+    fn movie_index_does_not_require_memory_for_rendering_retained_frames(){
+        assert_eq!(movie_index_reserve(160,512*160+65536).unwrap(),147456);
+        assert!(movie_index_reserve(160,147455).is_err());
+        assert!(movie_index_reserve(usize::MAX,u64::MAX).is_err());
+    }
+}

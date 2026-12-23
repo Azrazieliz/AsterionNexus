@@ -1,0 +1,437 @@
+//! Original-raster tracking input for the v2 Motion study. The host holds the
+//! original and stages a complete, unscaled straight RGBA raster. This module
+//! reads only that held staged extent, verifies its digest and meters all
+//! physical reads, but never derives evidence from the 32-pixel preview.
+use super::*;
+use sha2::{Digest as HashDigest,Sha256};
+use std::{collections::VecDeque,fs::{File,Metadata},io::{Read,Seek,SeekFrom},path::{Path,PathBuf}};
+
+const READ_BLOCK:usize=4096;
+const CACHE_BLOCKS:usize=32;
+pub(super) const WORKSPACE:u64=(2*(CACHE_BLOCKS+1)*READ_BLOCK+128*1024)as u64;
+pub(super) const TRANSPORT:&str="asterion.motion-original-raster/2";
+
+fn hash(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+fn stamp(a:&Metadata,z:&Metadata)->Result<bool>{
+    if a.len()!=z.len()||a.modified()?!=z.modified()?{return Ok(false)}
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if a.dev()!=z.dev()||a.ino()!=z.ino()||a.ctime()!=z.ctime()||a.ctime_nsec()!=z.ctime_nsec()||
+            a.nlink()!=1||z.nlink()!=1{return Ok(false)}
+    }
+    Ok(true)
+}
+const PRIVATE_ROOT:&str="held-original-motion";
+// Reconstruct from the current preserved Creator parent, never a request
+// pathname. The two opaque names belong only to the same host's live lease.
+pub(super) fn scope(creator:&Path,witness:&Value)->Result<PathBuf>{
+    let exact_label=|key:&str,prefix:&str|->Result<&str>{
+        witness[key].as_str().filter(|name|name.strip_prefix(prefix).is_some_and(|tail|
+            tail.len()==36&&tail.bytes().enumerate().all(|(i,c)|
+                if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_digit()||matches!(c,b'a'..=b'f')})))
+            .ok_or_else(||"E_PATH: held Motion stage identity".into())
+    };
+    if !witness.as_object().is_some_and(|v|v.len()==2)||!creator.is_absolute()||creator.canonicalize()?.as_path()!=creator{
+        return Err("E_PATH: exact preserved Creator Motion scope".into());
+    }
+    let root=creator.parent().ok_or("E_PATH: preserved Creator parent")?.join(PRIVATE_ROOT);
+    let capsule_name=exact_label("capsule","private-stage-v2-")?;
+    let capsule=root.join(capsule_name);
+    let dir=capsule.join(exact_label("source","motion-source-")?);
+    let marker=root.join(format!("{capsule_name}.hold"));
+    if dir.canonicalize()?!=dir||!dir.is_dir()||!std::fs::symlink_metadata(&marker)?.file_type().is_file(){
+        return Err("E_PATH: canonical held Motion capsule required".into());
+    }
+    Ok(dir)
+}
+
+struct Block{first:u64,data:Vec<u8>}
+pub(super) struct Raster{
+    pub(super) extent:[i32;2],
+    file:File, before:Metadata, cache:VecDeque<Block>, bytes:u64,
+}
+impl Raster{
+    pub(super) fn open(descriptor:&Value,root:&str,ordinal:usize,dir:&Path,b:&mut Budget<'_>)->Result<(Self,Value)>{
+        b.check()?;
+        let keys=["sha256","rasterSha256","bytes","width","height","ordinal"];
+        if !descriptor.as_object().is_some_and(|o|o.len()==keys.len()&&keys.iter().all(|key|o.contains_key(*key)))||
+            descriptor["ordinal"].as_u64()!=Some(ordinal as u64)||descriptor["sha256"]!=root||!hash(root){
+            return Err("E_BINDING: exact Motion original order changed".into());
+        }
+        let raw_digest=descriptor["rasterSha256"].as_str().filter(|s|hash(s)).ok_or("E_TYPE: raw Motion digest")?;
+        let dim=|key:&str|descriptor[key].as_u64().filter(|n|(12..=1<<20).contains(n))
+            .map(|n|n as i32).ok_or("E_SHAPE: actual Motion raster extent");
+        let extent=[dim("width")?,dim("height")?];
+        let bytes=(extent[0]as u64)*(extent[1]as u64)*4;
+        if descriptor["bytes"].as_u64()!=Some(bytes)||
+            bytes>b.limits.read_bytes.saturating_sub(b.read_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: exact Motion raster extent/physical read allowance".into());
+        }
+        let path=dir.join(format!("frame-{ordinal}.rgba"));
+        if path.canonicalize()?!=path||!std::fs::symlink_metadata(&path)?.file_type().is_file(){
+            return Err("E_PATH: canonical private Motion raster required".into());
+        }
+        let mut options=std::fs::OpenOptions::new();options.read(true);
+        #[cfg(target_os="android")]
+        {use std::os::unix::fs::OpenOptionsExt;options.custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);}
+        let mut file=options.open(&path)?;
+        let before=file.metadata()?;
+        if !before.is_file()||before.len()!=bytes||!stamp(&before,&std::fs::symlink_metadata(&path)?)?{
+            return Err("E_STALE: held Motion raster changed".into());
+        }
+        let mut block=[0u8;32<<10];
+        let mut left=bytes;
+        let mut check=Sha256::new();
+        while left>0{
+            let n=left.min(block.len()as u64);
+            b.charge(n.saturating_mul(2),n)?;
+            file.read_exact(&mut block[..n as usize])?;
+            check.update(&block[..n as usize]);left-=n;
+        }
+        if !stamp(&before,&file.metadata()?)?||format!("{:x}",check.finalize())!=raw_digest{
+            return Err("E_INTEGRITY: original-resolution Motion raster SHA changed".into());
+        }
+        b.check()?;
+        Ok((Self{extent,file,before,cache:VecDeque::new(),bytes},json!({
+            "ordinal":ordinal,"sha256":root,"rasterSha256":raw_digest,"bytes":bytes,
+            "width":extent[0],"height":extent[1]})))
+    }
+
+    pub(super) fn unchanged(&self,b:&Budget<'_>)->Result<()> {
+        b.check()?;
+        if !stamp(&self.before,&self.file.metadata()?)?{return Err("E_STALE: raster changed while tracking".into());}
+        Ok(())
+    }
+
+    fn pixel(&mut self,point:[i32;2],b:&mut Budget<'_>)->Result<Option<[u8;4]>>{
+        let [x,y]=point;let [w,h]=self.extent;
+        if x<0||y<0||x>=w||y>=h{return Ok(None)}
+        let byte=4*((y as u64)*(w as u64)+x as u64);
+        let first=byte/(READ_BLOCK as u64)*(READ_BLOCK as u64);
+        let block=if let Some(index)=self.cache.iter().position(|v|v.first==first){
+            self.cache.remove(index).ok_or("E_INTEGRITY: held Motion sample cache")?
+        }else{
+            // The footprint owns at most CACHE_BLOCKS blocks and one in
+            // flight. Charge the real backing read, not only the four bytes.
+            let n=(self.bytes-first).min(READ_BLOCK as u64);
+            let mut data=if self.cache.len()>=CACHE_BLOCKS{
+                self.cache.pop_back().map(|old|old.data).unwrap_or_default()
+            }else{Vec::new()};
+            b.charge(n.saturating_add(32),n)?;
+            data.resize(n as usize,0);
+            self.file.seek(SeekFrom::Start(first))?;
+            self.file.read_exact(&mut data)?;
+            Block{first,data}
+        };
+        let offset=(byte-first)as usize;
+        let value=block.data[offset..offset+4].try_into()?;
+        if self.cache.len()>=CACHE_BLOCKS{self.cache.pop_back();}
+        self.cache.push_front(block);
+        Ok(Some(value))
+    }
+}
+
+fn patch(r:&mut Raster,centre:[i32;2],stride:i32,b:&mut Budget<'_>)->Result<Option<[[u8;4];25]>>{
+    if centre[0]<2*stride||centre[1]<2*stride||centre[0]+2*stride>=r.extent[0]||centre[1]+2*stride>=r.extent[1]{return Ok(None)}
+    let mut result=[[0;4];25];
+    for y in 0..5{for x in 0..5{
+        let Some(p)=r.pixel([centre[0]+(x as i32-2)*stride,centre[1]+(y as i32-2)*stride],b)?else{return Ok(None)};
+        if p[3]<128{return Ok(None)} // Invisible RGB is not a motion witness.
+        result[y*5+x]=p;
+    }}
+    let spread=result.iter().map(|p|(0..3).map(|k|p[k].abs_diff(result[12][k])as u32).sum::<u32>()).sum::<u32>();
+    Ok((spread>=100).then_some(result))
+}
+
+fn score(a:&[[u8;4];25],z:&[[u8;4];25])->u32{
+    a.iter().zip(z).map(|(a,z)|(0..4).map(|k|a[k].abs_diff(z[k])as u32).sum::<u32>()).sum()
+}
+
+fn best(a:&mut Raster,z:&mut Raster,point:[i32;2],b:&mut Budget<'_>)->Result<Option<([i32;2],u32)>>{
+    let [w,h]=a.extent;
+    // Resolution changes the lattice, not the retained screen coordinates.
+    // Coarse matches merely seed the search; the final calculation always
+    // uses consecutive original pixels and rejects nonunique alternatives.
+    let mut stride=((w.max(h)as u32).div_ceil(32)).next_power_of_two()as i32;
+    let mut seed=[0,0];
+    let mut first=true;
+    loop{
+        let patch_stride=(stride/2).max(1);
+        let source=patch(a,point,patch_stride,b)?;
+        let mut top=(u32::MAX,[0,0]);
+        let mut runner=u32::MAX;
+        if let Some(known)=source{
+            let radius=if first{8}else{4};
+            let centre=seed.map(|n|n/stride*stride);
+            for y in -radius..=radius{
+                b.check()?;
+                for x in -radius..=radius{
+                    b.charge(250,0)?;
+                    let shift=[centre[0]+x*stride,centre[1]+y*stride];
+                    if shift[0].abs()>w/4||shift[1].abs()>h/4{continue;}
+                    let Some(observed)=patch(z,[point[0]+shift[0],point[1]+shift[1]],patch_stride,b)?else{continue};
+                    let value=score(&known,&observed);
+                    if value<top.0{runner=top.0;top=(value,shift);}else{runner=runner.min(value);}
+                }
+            }
+        }
+        let unique=runner!=u32::MAX&&top.0<2400&&runner.saturating_sub(top.0)>=75;
+        if stride==1{return Ok(unique.then_some((top.1,runner-top.0)))}
+        if unique{seed=top.1;}
+        first=false;
+        stride/=2;
+    }
+}
+
+pub(super) fn reciprocal(a:&mut Raster,z:&mut Raster,point:[i32;2],b:&mut Budget<'_>)->Result<Option<([f64;2],f64)>>{
+    if a.extent!=z.extent{return Err("E_SHAPE: Motion frames must keep one original raster extent".into())}
+    let Some((forward,margin))=best(a,z,point,b)?else{return Ok(None)};
+    let target=[point[0]+forward[0],point[1]+forward[1]];
+    let Some((back,inverse_margin))=best(z,a,target,b)?else{return Ok(None)};
+    if (0..2).map(|i|(forward[i]+back[i]).abs()).sum::<i32>()>1{return Ok(None)}
+    Ok(Some((std::array::from_fn(|i|(forward[i]-back[i])as f64*0.5/a.extent[i]as f64),
+        margin.min(inverse_margin)as f64/100.)))
+}
+
+/// A pair of rasters is enough. An interval keeps its normalized results and
+/// a complete driver's current material location, not the backing frames.
+pub(super) fn observe(input:&[Value],descriptors:&[Value],dir:&Path,fps:u32,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
+    if input.len()<4||input.len()!=descriptors.len()||regions==0||!(1..=240).contains(&fps){
+        return Err("E_SHAPE: complete ordered original-resolution Motion roster".into());
+    }
+    let open=|i:usize,b:&mut Budget<'_>|{
+        let hash=input[i]["sha256"].as_str().ok_or("E_TYPE: exact Motion original digest")?;
+        if ["width","height"].iter().any(|axis|input[i][*axis]!=descriptors[i][*axis]){
+            return Err("E_BINDING: original Motion extent differs from its preview reference".into());
+        }
+        Raster::open(&descriptors[i],hash,i,dir,b)
+    };
+    let (mut previous,first)=open(0,b)?;
+    let extent=previous.extent;
+    let origin=|k:usize|[extent[0]*(2*(k%4)as i32+1)/8,extent[1]*(2*(k/4)as i32+1)/8];
+    let mut evidence=vec![first];
+    let mut alive=[true;16];
+    let mut position=[[0.;2];16];
+    let mut paths:[Vec<[f64;2]>;16]=std::array::from_fn(|_|vec![[0.;2]]);
+    let mut tracks=Vec::new();
+    let mut phase=vec![0.];
+    let mut speeds=Vec::new();
+    let mut uncertain=Vec::new();
+    let mut groups=Vec::new();
+    let mut total=0.;
+    let sizes=extent.map(f64::from);
+    for i in 1..input.len(){
+        let (mut current,descriptor)=open(i,b)?;
+        if current.extent!=extent{return Err("E_SHAPE: Motion frames changed original raster extent".into())}
+        let mut supported=0;
+        let mut used=0;
+        let mut energy=0.;
+        let mut vectors=vec![None;16];
+        let mut margins=vec![None;16];
+        for k in 0..16{
+            b.charge(128,0)?;
+            let centre=origin(k);
+            let measured=reciprocal(&mut previous,&mut current,centre,b)?;
+            supported+=usize::from(measured.is_some());
+            if regions&(1<<k)==0{continue;}
+            if let Some(([x,y],margin))=measured{
+                used+=1;energy+=x*x+y*y;vectors[k]=Some([x,y]);margins[k]=Some(margin);
+            }
+            if !alive[k]{continue}
+            let point=std::array::from_fn(|axis|centre[axis]+(position[k][axis]*sizes[axis]).round()as i32);
+            let path_step=if point==centre{measured}else{reciprocal(&mut previous,&mut current,point,b)?};
+            if let Some((movement,_))=path_step{
+                for axis in 0..2{position[k][axis]+=movement[axis];}
+                paths[k].push(position[k]);
+            }else{alive[k]=false;}
+        }
+        if supported<2||used==0{
+            return Err("E_INCONCLUSIVE: not enough reversible original-pixel Motion in an interval".into());
+        }
+        previous.unchanged(b)?;current.unchanged(b)?;
+        groups.push(motion_match::coordination_radius(&vectors,&margins,2./sizes[0].min(sizes[1]),b)?);
+        let speed=libm::sqrt(energy/used as f64);
+        total+=speed;phase.push(total);speeds.push(speed*fps as f64);
+        uncertain.push(regions.count_ones()as usize-used);tracks.push(vectors);
+        evidence.push(descriptor);
+        previous=current;
+    }
+    previous.unchanged(b)?;
+    if total<=0.{return Err("E_INCONCLUSIVE: no measurable movement in original frames".into());}
+    for v in &mut phase{*v/=total;}
+    let closed=evidence.first().zip(evidence.last()).is_some_and(|(first,last)|
+        first["sha256"]==last["sha256"]&&first["rasterSha256"]==last["rasterSha256"]);
+    let mut drivers=serde_json::Map::new();
+    let mut periodic=0usize;
+    for k in 0..16{
+        if !alive[k]||regions&(1<<k)==0||paths[k].len()!=input.len(){continue}
+        let name=format!("screen/{}/{}",k/4,k%4);
+        let driver=path_driver_extent(&name,origin(k),&paths[k],fps,closed,extent);
+        if driver["basis"]=="observed-periodic-hermite"{periodic+=1;}
+        drivers.insert(name,driver);
+    }
+    let complete=!drivers.is_empty()&&periodic==drivers.len();
+    let motion=Motion{kind:"Motion".into(),fps,tracks,phase,correspondence:Some(2),cycle:complete.then_some(true)};
+    motion.validate()?;
+    let events=events::describe(&motion,b)?;
+    b.check()?;
+    let report=json!({"motion":{"activity":events,"drivers":drivers,"regionMask":regions,"phase":motion.phase,
+        "rmsSpeed":speeds,"unresolvedTiles":uncertain,"coordination":groups,"clockHz":fps,
+        "frame":"normalised screen","scope":"regional clocks and complete screen paths, no inferred anatomical correspondences",
+        "cycle":{"sameSourceEndpoint":closed,"periodicDrivers":periodic,"allDriversPeriodic":complete,
+            "observedFrames":input.len(),"playedFrames":input.len()-usize::from(closed),
+            "seam":"matching controls and first derivatives required","physicalContact":"unknown"},
+        "correspondence":{"schema":TRANSPORT,"sourceExtent":extent,"finalSample":"consecutive original pixels",
+            "roundTripTolerancePixels":1,"previewUsedAsEvidence":false,"rasters":evidence}},
+        "independentQuality":"unevaluated"});
+    Ok((motion,report))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::operative::Limits;
+    use std::sync::atomic::{AtomicBool,Ordering};
+
+    // Each 4×4 block keeps exactly the same channel sums, while its original
+    // texel moves between columns. A real 32×32 area projection cannot see it.
+    fn fine(dx:i32,dy:i32)->Vec<u8>{
+        let mut bytes=Vec::new();
+        for y in 0..128i32{for x in 0..128i32{
+            let i=(x/4+y/4*32)as u32;
+            let v=i.wrapping_mul(0x9e3779b9).rotate_left(17);
+            let [r,g,b,_]=(v^(v>>13)).wrapping_mul(0x7feb352d).to_le_bytes();
+            // Each moving dot is on the block's first row or column,
+            // outside the centred bilinear sample as well as preserving
+            // the four-by-four box sum.
+            let dot=x%4==dx&&y%4==dy;
+            let pixel=if dot{[r,g,b,255]}else{[32,32,32,255]};
+            bytes.extend_from_slice(&pixel);
+        }}
+        bytes
+    }
+    fn preview(raw:&[u8])->Vec<u8>{
+        let mut out=Vec::new();
+        for y in 0..32{for x in 0..32{
+            for c in 0..4{
+                let mut sum=0u32;
+                for v in 0..4{for u in 0..4{sum+=u32::from(raw[4*((4*y+v)*128+4*x+u)+c]);}}
+                out.push((sum/16)as u8);
+            }
+        }}
+        out
+    }
+    fn bilinear_preview(raw:&[u8])->Vec<u8>{
+        let mut out=Vec::new();
+        for y in 0..32{for x in 0..32{for c in 0..4{
+            let sum=(1..=2).flat_map(|j|(1..=2).map(move |i|raw[((y*4+j)*128+x*4+i)*4+c]as u16)).sum::<u16>();
+            out.push((sum/4)as u8);
+        }}}
+        out
+    }
+    fn roster(dir:&Path,frames:&[Vec<u8>])->Result<(Vec<Value>,Vec<Value>)>{
+        std::fs::create_dir_all(dir)?;
+        let mut previews=Vec::new();
+        let mut sources=Vec::new();
+        for (i,pixels) in frames.iter().enumerate(){
+            let file=dir.join(format!("frame-{i}.rgba"));
+            std::fs::write(&file,pixels)?;
+            let original=crate::owned_codec::png(pixels,128,128)?;
+            let digest=format!("{:x}",Sha256::digest(original));
+            let raster=format!("{:x}",Sha256::digest(pixels));
+            previews.push(json!({"sha256":digest,"width":128,"height":128}));
+            sources.push(json!({"ordinal":i,"sha256":digest,
+                "rasterSha256":raster,"bytes":pixels.len(),"width":128,"height":128}));
+        }
+        Ok((previews,sources))
+    }
+
+    fn held(root:&Path,source:&str)->Result<PathBuf>{
+        let receiver=root.join("receiver.asterion");
+        std::fs::write(&receiver,b"fixture held E09 locator; authority checks are outside this algorithm scope")?;
+        let capsule="private-stage-v2-00000000-0000-4000-8000-000000000001";
+        let base=root.join(PRIVATE_ROOT);
+        let stage=base.join(capsule).join(source);
+        std::fs::create_dir_all(&stage)?;
+        std::fs::write(base.join(format!("{capsule}.hold")),b"")?;
+        let exact=json!({"capsule":capsule,"source":source});
+        assert!(scope(&receiver,&json!({"capsule":"../elsewhere","source":source})).is_err());
+        assert!(scope(&receiver,&json!({"capsule":capsule,"source":source,"path":stage})).is_err());
+        scope(&receiver,&exact)
+    }
+
+    #[test]fn reproduces_fine_motion_hidden_in_identical_32_pixel_projection()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let root=dir.path().canonicalize()?;
+        let horizontal=[0,1,2,1,0].map(|i|fine(i,0));
+        let vertical=[0,1,2,1,0].map(|i|fine(0,i));
+        let legacy=horizontal.iter().map(|pixels|preview(pixels)).collect::<Vec<_>>();
+        let identical=vertical.iter().map(|pixels|preview(pixels)).collect::<Vec<_>>();
+        assert_eq!(legacy,identical);
+        assert!(legacy.iter().all(|v|v==&legacy[0]));
+        let actual_preview=bilinear_preview(&horizontal[0]);
+        assert!(horizontal.iter().chain(&vertical).all(|p|bilinear_preview(p)==actual_preview));
+        let cancel=AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:800_000_000,read_bytes:512<<20,..Limits::default()},&cancel);
+        let actual_views=vec![actual_preview;horizontal.len()];
+        assert!(super::super::observe(&legacy,24,true,0x0660,&mut budget()).is_err());
+        assert!(super::super::observe(&actual_views,24,true,0x0660,&mut budget()).is_err());
+        for (frames,axis,stage) in [
+            (horizontal,0,"motion-source-00000000-0000-4000-8000-000000000001"),
+            (vertical,1,"motion-source-00000000-0000-4000-8000-000000000002"),
+        ]{
+            let stage=held(&root,stage)?;
+            let (roots,refs)=roster(&stage,&frames)?;
+            let (law,report)=observe(&roots,&refs,&stage,24,0x0660,&mut budget())?;
+            assert_eq!(law.correspondence,Some(2));
+            assert_eq!(report["motion"]["correspondence"]["sourceExtent"],json!([128,128]));
+            assert_eq!(report["motion"]["correspondence"]["previewUsedAsEvidence"],false);
+            assert_eq!(report["motion"]["cycle"]["playedFrames"],4);
+            let tracked=law.tracks[0].iter().flatten().collect::<Vec<_>>();
+            assert!(tracked.len()>=2,"{report}");
+            for step in tracked{
+                assert_eq!(step[axis],1./128.);
+                assert_eq!(step[1-axis],0.);
+            }
+            assert!(law.tracks[0][0].is_none());
+            let evidence=report["motion"]["correspondence"]["rasters"].as_array().unwrap();
+            assert!(evidence.iter().zip(&refs).all(|(v,reference)|v.get("path").is_none()&&
+                v["sha256"]==reference["sha256"]&&v["rasterSha256"]==reference["rasterSha256"]&&v["sha256"]!=v["rasterSha256"]));
+            let row=json!({"profile":"K06","namespace":"fixture","revision":"exact","strength":1.,"model":law});
+            let (fps,positions)=super::super::scene_motion(&[&row],&mut budget())?;
+            assert_eq!(fps,24);assert_eq!(positions.len(),5);
+            assert_eq!(positions[1][axis+1],1./128.);assert_eq!(positions[1][2-axis],0.);
+            let mut older=row.clone();older["namespace"]=json!("legacy");older["model"]["correspondence"]=json!(1);
+            assert!(super::super::scene_motion(&[&row,&older],&mut budget()).err().unwrap().to_string().contains("evidence versions"));
+        }
+        Ok(())
+    }
+
+    #[test]fn static_control_changed_raster_and_cancel_never_deliver_evidence()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let root=dir.path().canonicalize()?;
+        let fixed=(0..4).map(|_|fine(0,0)).collect::<Vec<_>>();
+        let stage=held(&root,"motion-source-00000000-0000-4000-8000-000000000003")?;
+        let (mut roots,mut refs)=roster(&stage,&fixed)?;
+        let cancel=AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:800_000_000,read_bytes:512<<20,..Limits::default()},&cancel);
+        assert!(observe(&roots,&refs,&stage,24,0x0660,&mut budget()).err().unwrap().to_string().contains("no measurable movement"));
+        let mut bounded=Budget::new(Limits{work:800_000_000,read_bytes:80<<10,..Limits::default()},&cancel);
+        assert!(observe(&roots,&refs,&stage,24,0x0660,&mut bounded).err().unwrap().to_string().contains("RESOURCE_EXHAUSTED"));
+        assert!(bounded.read_bytes>=65536&&bounded.read_bytes<=80<<10);
+        roots[1]["width"]=json!(64);
+        assert!(observe(&roots,&refs,&stage,24,0x0660,&mut budget()).err().unwrap().to_string().contains("extent differs"));
+        roots[1]["width"]=json!(128);
+        let value=refs[1]["rasterSha256"].clone();
+        refs[1]["rasterSha256"]=json!("0".repeat(64));
+        assert!(observe(&roots,&refs,&stage,24,0x0660,&mut budget()).err().unwrap().to_string().contains("raster SHA changed"));
+        refs[1]["rasterSha256"]=value;
+        let (raster,_)=Raster::open(&refs[1],roots[1]["sha256"].as_str().unwrap(),1,&stage,&mut budget())?;
+        let mut source=std::fs::OpenOptions::new().append(true).open(stage.join("frame-1.rgba"))?;
+        std::io::Write::write_all(&mut source,&[0])?;
+        assert!(raster.unchanged(&budget()).err().unwrap().to_string().contains("changed while tracking"));
+        cancel.store(true,Ordering::Release);
+        assert!(observe(&roots,&refs,&stage,24,0x0660,&mut budget()).err().unwrap().to_string().contains("CANCELLED"));
+        Ok(())
+    }
+}

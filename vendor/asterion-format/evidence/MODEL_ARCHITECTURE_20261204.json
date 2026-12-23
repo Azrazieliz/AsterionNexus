@@ -1,0 +1,127 @@
+{
+  "passed": true,
+  "runtimeSha256": "ef62bf655c83c3a222decd2e040be66c663ea2ee5753a5ccb8eac35f7efa57be",
+  "sourceSha256": {
+    "native/src/model_graph.rs": "949484a2b2736d5e5236d97cb441213010a2bab6ec160b63d339f66bf03b46af",
+    "asterion/onnx_backend.py": "05fc8ff3157eb2d5eed59c97fe6cf1118b98307e95817912d2f6f3a91ca13b3f",
+    "asterion/torch_backend.py": "bdea423ee0113141769285c1170767e5e6d8e6ee625aa126f9d8f3994a7a83f9",
+    "native/qa/architecture_backend_interop.py": "b81f4d77bd55ba8df594a039d66f591c0c323298f9231b85e8f099cd70ddb3c6"
+  },
+  "tolerance": {
+    "relative": 4e-05,
+    "absolute": 3e-06
+  },
+  "versions": {
+    "torch": "2.9.1+cpu",
+    "onnx": "1.19.1",
+    "onnxruntime": "1.23.2",
+    "numpy": "2.2.6"
+  },
+  "transformer": {
+    "topology": "transformer",
+    "nodes": 26,
+    "parameterValues": 2357,
+    "cases": 3,
+    "maxAbsoluteError": {
+      "torch": 1.4901161193847656e-07,
+      "onnx": 2.384185791015625e-07,
+      "independent": 2.384185791015625e-07
+    },
+    "independentMatureReference": true,
+    "sourceUnchanged": true
+  },
+  "vision": {
+    "topology": "vision",
+    "nodes": 11,
+    "parameterValues": 312,
+    "cases": 3,
+    "maxAbsoluteError": {
+      "torch": 8.940696716308594e-07,
+      "onnx": 4.76837158203125e-07,
+      "independent": 8.940696716308594e-07
+    },
+    "independentMatureReference": true,
+    "sourceUnchanged": true
+  },
+  "training": {
+    "topology": "transformer",
+    "optimizer": "adam/v1",
+    "steps": 12,
+    "changedParameterTensors": 16,
+    "exactResumedParameterAndSlotTensors": 48,
+    "frozenConstantsUnchanged": true,
+    "nativeEvaluation": [
+      {
+        "backendEvidence": {
+          "algorithm": "adam/v1",
+          "backend": "pytorch/2.9.1+cpu",
+          "device": "cpu",
+          "experiment": "4627c411dcbf842dfd6820058ba76d8c00df1866a6ff07929895e3e76c7778b1",
+          "holdoutAfterMicros": 7593,
+          "holdoutBeforeMicros": 11557,
+          "seed": 51,
+          "trainAfterMicros": 3977,
+          "trainBeforeMicros": 13863
+        },
+        "dataset": "fc84daf3029559fe7ea36e7272a1c58d6209e75133c6a64e6a005ad4b65c960b",
+        "evaluator": "tensor-graph/reference-cpu-v1",
+        "experiment": "4627c411dcbf842dfd6820058ba76d8c00df1866a6ff07929895e3e76c7778b1",
+        "graphHash": "86b32e9052fda663032bc77cf3986fd1c9316ed5c311567d81b497ef7fe2bbaa",
+        "holdoutAfter": 7593,
+        "holdoutBefore": 11557,
+        "holdoutRows": 2,
+        "loss": "mean squared error, millionths",
+        "trainAfter": 3977,
+        "trainBefore": 13863,
+        "trainRows": 4
+      },
+      {
+        "backendEvidence": {
+          "algorithm": "adam/v1",
+          "backend": "pytorch/2.9.1+cpu",
+          "device": "cpu",
+          "experiment": "4627c411dcbf842dfd6820058ba76d8c00df1866a6ff07929895e3e76c7778b1",
+          "holdoutAfterMicros": 6068,
+          "holdoutBeforeMicros": 7593,
+          "seed": 51,
+          "trainAfterMicros": 1525,
+          "trainBeforeMicros": 3977
+        },
+        "dataset": "fc84daf3029559fe7ea36e7272a1c58d6209e75133c6a64e6a005ad4b65c960b",
+        "evaluator": "tensor-graph/reference-cpu-v1",
+        "experiment": "4627c411dcbf842dfd6820058ba76d8c00df1866a6ff07929895e3e76c7778b1",
+        "graphHash": "86b32e9052fda663032bc77cf3986fd1c9316ed5c311567d81b497ef7fe2bbaa",
+        "holdoutAfter": 6068,
+        "holdoutBefore": 7593,
+        "holdoutRows": 2,
+        "loss": "mean squared error, millionths",
+        "trainAfter": 1525,
+        "trainBefore": 3977,
+        "trainRows": 4
+      }
+    ],
+    "dataset": "fc84daf3029559fe7ea36e7272a1c58d6209e75133c6a64e6a005ad4b65c960b",
+    "teacher": {
+      "perturbedWeights": [
+        "qW",
+        "vW",
+        "projectW"
+      ],
+      "targetChangeMaxStdAcrossInputs": 0.0926593616604805
+    },
+    "reopenedCheckpointParity": {
+      "topology": "transformer",
+      "nodes": 26,
+      "parameterValues": 2357,
+      "cases": 1,
+      "maxAbsoluteError": {
+        "torch": 2.384185791015625e-07,
+        "onnx": 2.384185791015625e-07,
+        "independent": 2.384185791015625e-07
+      },
+      "independentMatureReference": true,
+      "sourceUnchanged": true
+    },
+    "limitation": "Generated teacher data verifies training plumbing; it is not evidence of artistic or pretrained model quality."
+  }
+}

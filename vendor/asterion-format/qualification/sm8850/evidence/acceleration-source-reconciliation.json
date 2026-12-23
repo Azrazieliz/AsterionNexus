@@ -1,0 +1,266 @@
+{
+  "schema": "asterion.static-acceleration-source-reconciliation/1",
+  "scope": "Remote source object inventory, exact commit and blob identifiers; identical blobs imply identical file bytes; no runtime qualification.",
+  "branches": [
+    {
+      "branch": "shared",
+      "ref": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "truncated": false,
+      "files": [
+        {
+          "path": "native/android/AndroidManifest.xml",
+          "sha": "babf4fd71312d97fa51b3687e3aad7a0ff69b6d5",
+          "size": 909
+        },
+        {
+          "path": "native/src/native_acceleration.rs",
+          "sha": "08405b15841b3e5f00d8ee8e2d8550debbf9e765",
+          "size": 56395
+        },
+        {
+          "path": "native/acceleration/qnn.cpp",
+          "sha": "6b0c982c16c5d539caf011a14babba320ec072f3",
+          "size": 22858
+        },
+        {
+          "path": "native/acceleration/driver.cpp",
+          "sha": "7638276da60da5d19719eecb9b049f8199d1cd90",
+          "size": 31213
+        },
+        {
+          "path": "native/acceleration/shaders/tensor.comp",
+          "sha": "1188999a07e5427ab4b65e17640e73ca23f28dc8",
+          "size": 13959
+        },
+        {
+          "path": "native/android/build.sh",
+          "sha": "f00ec5a650c854c403f5035ba3dcca0dbcfdcab9",
+          "size": 3551
+        },
+        {
+          "path": "native/src/owned_training.rs",
+          "sha": "ad4f542a3fee3cfd11c3e0ee672513e4c6c51e9c",
+          "size": 48621
+        },
+        {
+          "path": "native/src/native_acquisition_storage.rs",
+          "sha": "18e428b5dbdcb8bbdba594cd3ac5712aea85a14e",
+          "size": 19247
+        },
+        {
+          "path": "native/android/nexus-corpus-contract-v1.json",
+          "sha": "269fc4695739321665664cf13015f74125100ca2",
+          "size": 25775
+        }
+      ]
+    },
+    {
+      "branch": "wp03-05",
+      "ref": "369daf0224bceacf3691ca0736147f456a804e54",
+      "truncated": false,
+      "files": [
+        {
+          "path": "native/android/AndroidManifest.xml",
+          "sha": "babf4fd71312d97fa51b3687e3aad7a0ff69b6d5",
+          "size": 909
+        },
+        {
+          "path": "native/src/native_acceleration.rs",
+          "sha": "eb3fdd8e81d490fe348bebf0c9ab588e0747fc0e",
+          "size": 55180
+        },
+        {
+          "path": "native/acceleration/qnn.cpp",
+          "sha": "3982de275d9e4ecf85b542e951e6b4655ad6eb1c",
+          "size": 21363
+        },
+        {
+          "path": "native/acceleration/driver.cpp",
+          "sha": "2643589d265aaf0cda2a08925a664fc438549a3e",
+          "size": 27445
+        },
+        {
+          "path": "native/acceleration/shaders/tensor.comp",
+          "sha": "1188999a07e5427ab4b65e17640e73ca23f28dc8",
+          "size": 13959
+        },
+        {
+          "path": "native/android/build.sh",
+          "sha": "f00ec5a650c854c403f5035ba3dcca0dbcfdcab9",
+          "size": 3551
+        },
+        {
+          "path": "native/src/owned_training.rs",
+          "sha": "ad4f542a3fee3cfd11c3e0ee672513e4c6c51e9c",
+          "size": 48621
+        },
+        {
+          "path": "native/src/native_acquisition_storage.rs",
+          "sha": "18e428b5dbdcb8bbdba594cd3ac5712aea85a14e",
+          "size": 19247
+        },
+        {
+          "path": "native/android/nexus-corpus-contract-v1.json",
+          "sha": "269fc4695739321665664cf13015f74125100ca2",
+          "size": 25775
+        }
+      ]
+    },
+    {
+      "branch": "wp04",
+      "ref": "8adfaea31ac64e7354ed183e7dcec63c9dd2af96",
+      "truncated": false,
+      "files": [
+        {
+          "path": "native/android/AndroidManifest.xml",
+          "sha": "babf4fd71312d97fa51b3687e3aad7a0ff69b6d5",
+          "size": 909
+        },
+        {
+          "path": "native/src/native_acceleration.rs",
+          "sha": "08405b15841b3e5f00d8ee8e2d8550debbf9e765",
+          "size": 56395
+        },
+        {
+          "path": "native/acceleration/qnn.cpp",
+          "sha": "6b0c982c16c5d539caf011a14babba320ec072f3",
+          "size": 22858
+        },
+        {
+          "path": "native/acceleration/driver.cpp",
+          "sha": "7638276da60da5d19719eecb9b049f8199d1cd90",
+          "size": 31213
+        },
+        {
+          "path": "native/acceleration/shaders/tensor.comp",
+          "sha": "1188999a07e5427ab4b65e17640e73ca23f28dc8",
+          "size": 13959
+        },
+        {
+          "path": "native/android/build.sh",
+          "sha": "f00ec5a650c854c403f5035ba3dcca0dbcfdcab9",
+          "size": 3551
+        },
+        {
+          "path": "native/src/owned_training.rs",
+          "sha": "ad4f542a3fee3cfd11c3e0ee672513e4c6c51e9c",
+          "size": 48621
+        },
+        {
+          "path": "native/src/native_acquisition_storage.rs",
+          "sha": "18e428b5dbdcb8bbdba594cd3ac5712aea85a14e",
+          "size": 19247
+        },
+        {
+          "path": "native/android/nexus-corpus-contract-v1.json",
+          "sha": "269fc4695739321665664cf13015f74125100ca2",
+          "size": 25775
+        }
+      ]
+    },
+    {
+      "branch": "wp07",
+      "ref": "ace0328908abcbba40f016ed3664ac08e603c5d2",
+      "truncated": false,
+      "files": [
+        {
+          "path": "native/android/AndroidManifest.xml",
+          "sha": "babf4fd71312d97fa51b3687e3aad7a0ff69b6d5",
+          "size": 909
+        },
+        {
+          "path": "native/src/native_acceleration.rs",
+          "sha": "eb3fdd8e81d490fe348bebf0c9ab588e0747fc0e",
+          "size": 55180
+        },
+        {
+          "path": "native/acceleration/qnn.cpp",
+          "sha": "3982de275d9e4ecf85b542e951e6b4655ad6eb1c",
+          "size": 21363
+        },
+        {
+          "path": "native/acceleration/driver.cpp",
+          "sha": "2643589d265aaf0cda2a08925a664fc438549a3e",
+          "size": 27445
+        },
+        {
+          "path": "native/acceleration/shaders/tensor.comp",
+          "sha": "1188999a07e5427ab4b65e17640e73ca23f28dc8",
+          "size": 13959
+        },
+        {
+          "path": "native/android/build.sh",
+          "sha": "f00ec5a650c854c403f5035ba3dcca0dbcfdcab9",
+          "size": 3551
+        },
+        {
+          "path": "native/src/owned_training.rs",
+          "sha": "ad4f542a3fee3cfd11c3e0ee672513e4c6c51e9c",
+          "size": 48621
+        },
+        {
+          "path": "native/src/native_acquisition_storage.rs",
+          "sha": "18e428b5dbdcb8bbdba594cd3ac5712aea85a14e",
+          "size": 19247
+        },
+        {
+          "path": "native/android/nexus-corpus-contract-v1.json",
+          "sha": "269fc4695739321665664cf13015f74125100ca2",
+          "size": 25775
+        }
+      ]
+    },
+    {
+      "branch": "wp08",
+      "ref": "e69622b945d1930486b1977ac6427875a7f0fc81",
+      "truncated": false,
+      "files": [
+        {
+          "path": "native/android/AndroidManifest.xml",
+          "sha": "babf4fd71312d97fa51b3687e3aad7a0ff69b6d5",
+          "size": 909
+        },
+        {
+          "path": "native/src/native_acceleration.rs",
+          "sha": "eb3fdd8e81d490fe348bebf0c9ab588e0747fc0e",
+          "size": 55180
+        },
+        {
+          "path": "native/acceleration/qnn.cpp",
+          "sha": "3982de275d9e4ecf85b542e951e6b4655ad6eb1c",
+          "size": 21363
+        },
+        {
+          "path": "native/acceleration/driver.cpp",
+          "sha": "2643589d265aaf0cda2a08925a664fc438549a3e",
+          "size": 27445
+        },
+        {
+          "path": "native/acceleration/shaders/tensor.comp",
+          "sha": "1188999a07e5427ab4b65e17640e73ca23f28dc8",
+          "size": 13959
+        },
+        {
+          "path": "native/android/build.sh",
+          "sha": "f00ec5a650c854c403f5035ba3dcca0dbcfdcab9",
+          "size": 3551
+        },
+        {
+          "path": "native/src/owned_training.rs",
+          "sha": "ad4f542a3fee3cfd11c3e0ee672513e4c6c51e9c",
+          "size": 48621
+        },
+        {
+          "path": "native/src/native_acquisition_storage.rs",
+          "sha": "18e428b5dbdcb8bbdba594cd3ac5712aea85a14e",
+          "size": 19247
+        },
+        {
+          "path": "native/android/nexus-corpus-contract-v1.json",
+          "sha": "269fc4695739321665664cf13015f74125100ca2",
+          "size": 25775
+        }
+      ]
+    }
+  ]
+}

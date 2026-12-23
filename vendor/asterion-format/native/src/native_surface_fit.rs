@@ -1,0 +1,504 @@
+//! Bounded robust inverse geometry fit over caller-owned calibrated observations.
+//! Optimize editable vertex positions without changing face incidence, UVs,
+//! material assignments, skin indices/weights or canonical authority.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+type V3=[f64;3];
+type Mat3=[V3;3];
+type Camera=[[f64;4];3];
+#[path="native_surface_fit_coupled.rs"]mod coupled;
+#[derive(Clone,Copy)]
+struct Observation{vertex:usize,view:usize,image:[f64;2],sigma:[f64;2]}
+#[derive(Clone,Copy)]
+struct Face{vertices:[usize;3],normal:V3}
+struct Policy{iterations:usize,backtracking:usize,regularization:f64,prior:f64,huber:f64,depth:f64,area:f64,
+    step:f64,displacement:f64,gradient:f64,fit_rms:f64,held_rms:f64}
+fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite surface fit scalar".into())}
+fn positive(v:&Value)->Result<f64>{let x=scalar(v)?;if x<=0.{return Err("E_RANGE: positive surface fit parameter".into());}Ok(x)}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: surface fit integer")?)?)}
+fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: surface fit array".into())}
+fn fixed<const N:usize>(v:&Value)->Result<[f64;N]>{let row=rows(v)?;if row.len()!=N{return Err("E_TYPE: surface fit vector extent".into());}
+    let mut x=[0.;N];for(i,v)in row.iter().enumerate(){x[i]=scalar(v)?;}Ok(x)}
+fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
+fn sub(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]-b[i])}
+fn mul(a:V3,k:f64)->V3{a.map(|x|x*k)}
+fn dot(a:V3,b:V3)->f64{(0..3).map(|i|a[i]*b[i]).sum()}
+fn cross(a:V3,b:V3)->V3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn length(a:V3)->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn normal(p:&[V3],v:[usize;3])->V3{cross(sub(p[v[1]],p[v[0]]),sub(p[v[2]],p[v[0]]))}
+fn endpoint(v:&Value,offsets:&BTreeMap<String,(usize,usize)>)->Result<usize>{
+    let id=v["component"].as_str().ok_or("E_TYPE: surface component identity")?;
+    let (offset,n)=offsets.get(id).ok_or("E_SCOPE: unknown surface component")?;
+    let i=count(&v["vertex"])?;if i>=*n{return Err("E_RANGE: surface vertex index".into());}Ok(*offset+i)
+}
+fn project(p:V3,c:&Camera,minimum:f64)->Option<([f64;2],[V3;2])>{
+    let h:[f64;3]=std::array::from_fn(|i|c[i][3]+(0..3).map(|j|c[i][j]*p[j]).sum::<f64>());
+    if h.iter().any(|x|!x.is_finite())||h[2]<=minimum{return None;}
+    let image=[h[0]/h[2],h[1]/h[2]];
+    let jac:[V3;2]=std::array::from_fn(|i|std::array::from_fn(|j|(c[i][j]-image[i]*c[2][j])/h[2]));
+    if image.iter().chain(jac.iter().flatten()).any(|x|!x.is_finite()){None}else{Some((image,jac))}
+}
+fn evaluation(p:&[V3],original:&[V3],observations:&[Observation],cameras:&[Camera],edges:&[[usize;2]],policy:&Policy,
+    mut derivatives:Option<(&mut [V3],&mut [Mat3])>,budget:&mut Budget,cancel:&AtomicBool)->Result<Option<(f64,f64,f64)>>{
+    let mut energy=0.;let mut sum=0.;let mut max_residual=0f64;
+    for o in observations{
+        budget.charge(if derivatives.is_some(){192}else{96},cancel)?;let Some((image,jac))=project(p[o.vertex],&cameras[o.view],policy.depth)else{return Ok(None)};
+        let mut squared=0.;
+        for k in 0..2{
+            let r=(image[k]-o.image[k])/o.sigma[k];let a=r.abs();squared+=r*r;
+            let w=if a>policy.huber{policy.huber/a}else{1.};
+            energy+=if a>policy.huber{policy.huber*(a-0.5*policy.huber)}else{0.5*r*r};
+            if let Some((g,h))=derivatives.as_mut(){
+                let row=jac[k].map(|v|v/o.sigma[k]);
+                for j in 0..3{
+                    g[o.vertex][j]+=w*r*row[j];
+                    for l in j..3{
+                        let value=(w*row[j])*row[l];
+                        h[o.vertex][j][l]+=value;
+                        if j!=l{h[o.vertex][l][j]+=value;}
+                    }
+                }
+            }
+        }
+        sum+=squared;max_residual=max_residual.max(squared.sqrt());
+    }
+    for &[a,b] in edges{
+        budget.charge(40,cancel)?;
+        let r=sub(sub(p[a],p[b]),sub(original[a],original[b]));
+        energy+=0.5*policy.regularization*dot(r,r);
+        if let Some((g,_))=derivatives.as_mut(){for k in 0..3{
+            let x=policy.regularization*r[k];g[a][k]+=x;g[b][k]-=x;
+        }}
+    }
+    for i in 0..p.len(){
+        budget.charge(16,cancel)?;
+        let r=sub(p[i],original[i]);energy+=0.5*policy.prior*dot(r,r);
+        if let Some((g,h))=derivatives.as_mut(){for k in 0..3{g[i][k]+=policy.prior*r[k];h[i][k][k]+=policy.prior;}}
+    }
+    let rms=(sum/(2.*observations.len().max(1)as f64)).sqrt();
+    if !energy.is_finite()||!rms.is_finite()||!max_residual.is_finite(){return Ok(None);}
+    Ok(Some((energy,rms,max_residual)))
+}
+fn valid(p:&[V3],original:&[V3],faces:&[Face],policy:&Policy,budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+    for(i,v)in p.iter().enumerate(){
+        budget.charge(12,cancel)?;
+        if v.iter().any(|x|!x.is_finite())||length(sub(*v,original[i]))>policy.displacement{return Ok(false);}
+    }
+    for f in faces{
+        budget.charge(24,cancel)?;let n=normal(p,f.vertices);
+        if !length(n).is_finite()||length(n)<=policy.area||dot(n,f.normal)<=0.{return Ok(false);}
+    }
+    Ok(true)
+}
+#[derive(Clone,Copy,Default)]
+struct Support{gram:[[f64;3];3],fit:usize,heldout:usize,worst_fit:f64,worst_heldout:f64}
+fn local_support(p:&[V3],fit:&[Observation],heldout:&[Observation],cameras:&[Camera],depth:f64,rank:f64,
+    fit_limit:f64,held_limit:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    b.reserve(u64::try_from(p.len())?.checked_mul(1024).ok_or("E_LIMIT: actual per-vertex fit proof state")?)?;
+    let mut support=vec![Support::default();p.len()];
+    for (measured,independent) in [(fit,false),(heldout,true)]{
+        for o in measured{
+            b.charge(96,c)?;
+            let Some((image,jac))=project(p[o.vertex],&cameras[o.view],depth)else{continue;};
+            let row=&mut support[o.vertex];
+            let error=((image[0]-o.image[0])/o.sigma[0]).hypot((image[1]-o.image[1])/o.sigma[1]);
+            if independent{row.heldout+=1;row.worst_heldout=row.worst_heldout.max(error);continue;}
+            row.fit+=1;row.worst_fit=row.worst_fit.max(error);
+            for axis in 0..2{
+                // Numerical rank is about angular support, not how small a
+                // user made the nominal sigma. Normalize each observed row.
+                let n=length(jac[axis]);if !n.is_finite()||n<=0.{continue;}
+                let unit=mul(jac[axis],1./n);
+                for i in 0..3{for j in 0..3{row.gram[i][j]+=unit[i]*unit[j];}}
+            }
+        }
+    }
+    let mut rows_out=Vec::new();rows_out.try_reserve_exact(p.len())?;
+    for (vertex,row) in support.into_iter().enumerate(){
+        b.charge(64,c)?;
+        let trace=(0..3).map(|k|row.gram[k][k]).sum::<f64>();
+        let normalized=row.gram.map(|v|if trace>0.{mul(v,1./trace)}else{[0.;3]});
+        let rank_ratio=dot(normalized[0],cross(normalized[1],normalized[2])).max(0.);
+        let classification=if row.fit==0{"unobserved"}
+            else if row.fit<2||!rank_ratio.is_finite()||rank_ratio<rank{"rank-deficient"}
+            else if row.worst_fit>fit_limit{"fitting-point-disagrees"}
+            else if row.heldout==0{"fit-only"}
+            else if row.worst_heldout>held_limit{"heldout-point-disagrees"}
+            else{"heldout-point-supported"};
+        rows_out.push(json!({"vertex":vertex,"state":classification,
+            "fitViews":row.fit,"heldoutViews":row.heldout,"normalizedFitRankDeterminant":rank_ratio,
+            "worstFitSigma":(row.fit>0).then_some(row.worst_fit),
+            "worstHeldoutSigma":(row.heldout>0).then_some(row.worst_heldout)}));
+    }
+    Ok(rows_out)
+}
+
+fn camera_origin(camera:&Camera)->Option<V3>{
+    let rows: [V3;3]=camera.map(|r|[r[0],r[1],r[2]]);
+    let a=cross(rows[1],rows[2]);let z=cross(rows[2],rows[0]);let q=cross(rows[0],rows[1]);
+    let determinant=dot(rows[0],a);
+    if !determinant.is_finite()||determinant.abs()<=1.0e-12*rows.into_iter().map(length).product::<f64>(){return None;}
+    let center=mul(add(add(mul(a,-camera[0][3]),mul(z,-camera[1][3])),mul(q,-camera[2][3])),1./determinant);
+    center.iter().all(|n|n.is_finite()).then_some(center)
+}
+
+struct Bundle<'a>{sweeps:usize,views:Vec<usize>,locked:Vec<usize>,minimum_improvement:f64,maximum_drift:f64,
+    maximum_anchors:usize,policy:&'a Value}
+fn bundle<'a>(request:&'a Value,cameras:&[Camera],descriptors:&[Value],fit:&BTreeSet<usize>,held:&BTreeSet<usize>,b:&mut Budget,c:&AtomicBool)->Result<Option<Bundle<'a>>>{
+    let config=&request["bundleAdjustment"];
+    if config.is_null(){return Ok(None);}
+    if config["schema"]!="asterion.native-locked-gauge-bundle-fit/1"{return Err("E_TYPE: actual bounded camera-surface bundle policy".into());}
+    let sweeps=count(&config["maximumSweeps"])?;let max_anchors=count(&config["maximumAnchorsPerCamera"])?;
+    if sweeps==0||max_anchors<6{return Err("E_RANGE: actual projective bundle work grant".into());}
+    let gauge=positive(&config["minimumFixedCameraBaselineMetres"])?;
+    let min=positive(&config["minimumRobustImprovement"])?;let drift=positive(&config["maximumUpdatePixels"])?;
+    let mut locked=Vec::new();let mut views=Vec::new();
+    b.reserve(u64::try_from(cameras.len())?.checked_mul(96).ok_or("E_LIMIT: camera bundle partition map")?)?;
+    for (i,row) in descriptors.iter().enumerate(){
+        b.charge(1,c)?;
+        if fit.contains(&i)&&row["origin"]=="explicit-source-calibration"&&camera_origin(&cameras[i]).is_some(){locked.push(i);}
+        if fit.contains(&i)&&!held.contains(&i)&&row["origin"]!="explicit-source-calibration"&&row["model"]=="perspective"{views.push(i);}
+    }
+    if views.is_empty(){return Ok(None);}
+    let mut baseline=false;
+    for &i in &locked{for &j in &locked{
+        b.charge(48,c)?;
+        if j>i&&camera_origin(&cameras[i]).zip(camera_origin(&cameras[j])).is_some_and(|(a,z)|length(sub(a,z))>=gauge){
+            baseline=true;break;
+        }
+    }if baseline{break;}}
+    if !baseline{return Ok(None);}
+    Ok(Some(Bundle{sweeps,views,locked,minimum_improvement:min,maximum_drift:drift,
+         maximum_anchors:max_anchors,policy:&config["cameraPolicy"]}))
+}
+
+fn bundle_step(points:&[V3],original:&[V3],fit:&[Observation],cameras:&mut [Camera],seed_cameras:&[Camera],
+    edges:&[[usize;2]],policy:&Policy,mode:&Bundle<'_>,accepted:&mut BTreeSet<usize>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let mut changes=0usize;
+    for &view in &mode.views{
+        b.charge(1,c)?;
+        let mut count=0usize;
+        for row in fit{b.charge(1,c)?;if row.view==view{count+=1;}}
+        if count<6||count>mode.maximum_anchors{continue;}
+        let candidate=b.with_live_scope(|b|->Result<Option<Camera>>{
+            b.reserve(u64::try_from(count)?.checked_mul(1024).ok_or("E_LIMIT: actual fitting-only bundle anchors")?)?;
+            let anchors=Value::Array(fit.iter().filter(|row|row.view==view).map(|row|{
+                json!({"point":points[row.vertex],"image":row.image,"sigma":row.sigma})
+            }).collect());
+            let proposal=super::camera_fit::estimate(&anchors,"perspective",mode.policy,b,c)?;
+            if proposal["state"]!="estimated"{return Ok(None);}
+            let array=rows(&proposal["matrix"])?;
+            if array.len()!=3{return Err("E_NUMERIC: actual estimated camera matrix extent".into());}
+            let candidate=[fixed(&array[0])?,fixed(&array[1])?,fixed(&array[2])?];
+            if camera_origin(&candidate).is_none(){return Ok(None);}
+            for sample in fit.iter().filter(|row|row.view==view){
+                b.charge(96,c)?;
+                let position=points[sample.vertex];
+                let Some((a,_))=project(position,&seed_cameras[view],policy.depth)else{return Ok(None);};
+                let Some((z,_))=project(position,&candidate,policy.depth)else{return Ok(None);};
+                if (a[0]-z[0]).hypot(a[1]-z[1])>mode.maximum_drift{return Ok(None);}
+            }
+            Ok(Some(candidate))
+        })?;
+        let Some(candidate)=candidate else{continue};
+        let Some((before,_,_))=evaluation(points,original,fit,cameras,edges,policy,None,b,c)?else{continue;};
+        let previous=std::mem::replace(&mut cameras[view],candidate);
+        let after=evaluation(points,original,fit,cameras,edges,policy,None,b,c)?;
+        if after.is_some_and(|(cost,_,_)|before-cost>mode.minimum_improvement){
+            if accepted.insert(view){b.reserve(128)?;}
+            changes+=1;
+        }else{cameras[view]=previous;}
+    }
+    Ok(changes)
+}
+
+fn witness(reason:&str,fit:f64,held:f64,steps:usize)->Value{json!({"state":"unresolved","reason":reason,
+    "fitRmsSigma":fit,"heldoutRmsSigma":held,"acceptedIterations":steps,"canonicalWrite":false})}
+
+pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let policy=Policy{iterations:count(&request["iterations"])?,backtracking:count(&request["backtracking"])?,regularization:positive(&request["edgeWeight"])?,
+        prior:positive(&request["priorWeight"])?,huber:positive(&request["huberSigma"])?,depth:positive(&request["minimumDepth"])?,
+        area:positive(&request["minimumDoubleArea"])?,step:positive(&request["maximumStep"])?,displacement:positive(&request["maximumDisplacement"])?,
+        gradient:positive(&request["gradientTolerance"])?,fit_rms:positive(&request["maximumFitRmsSigma"])?,held_rms:positive(&request["maximumHeldoutRmsSigma"])?};
+    if policy.iterations==0||policy.backtracking==0{return Err("E_RANGE: nonzero iterative fit bounds".into());}
+    let components=rows(&asset["components"])?;let cam=rows(camera_values)?;let sources=rows(handles)?;
+    let observations=rows(&request["observations"])?;
+    if cam.len()!=sources.len()||cam.len()<3||components.is_empty()||observations.is_empty(){return Err("E_SCOPE: fit requires calibrated fitting and separate held-out source views".into());}
+    let n=components.iter().try_fold(0usize,|sum,c|->Result<usize>{sum.checked_add(rows(&c["vertices"])?.len()).ok_or_else(||"E_LIMIT: surface extent".into())})?;
+    let m=components.iter().try_fold(0usize,|sum,c|->Result<usize>{sum.checked_add(rows(&c["triangles"])?.len()).ok_or_else(||"E_LIMIT: face extent".into())})?;
+    let bytes=(n as u64).checked_mul(1024).and_then(|v|v.checked_add((m as u64).checked_mul(1024)?))
+        .and_then(|v|v.checked_add((observations.len()as u64).checked_mul(512)?))
+        .and_then(|v|v.checked_add((cam.len()as u64).checked_mul(1024)?))
+        .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: surface fit workspace")?;
+    let asset_bytes=crate::native_program::value_bytes(asset,budget.max_bytes,0)?;
+    budget.reserve(bytes.checked_add(asset_bytes.checked_mul(2).ok_or("E_LIMIT: retained editable asset")?).ok_or("E_LIMIT: fit output")?)?;
+    let mut cameras=Vec::new();let mut unique=BTreeSet::new();
+    for(i,c)in cam.iter().enumerate(){
+        budget.charge(32,cancel)?;
+        if c["source"]!=sources[i]["handle"]{return Err("E_SCOPE: camera source pin differs from decoded reference".into());}
+        // Deduplicate verified bytes, not aliases of one image. Distinct
+        // content is necessary but does not establish statistical independence.
+        let key=sources[i]["sha256"].as_str().filter(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_hexdigit()))
+            .ok_or("E_INTEGRITY: verified reference content digest")?;
+        if !unique.insert(key){return Err("E_SCOPE: repeated calibrated source content".into());}
+        let a=rows(&c["matrix"])?;if a.len()!=3{return Err("E_TYPE: calibrated camera 3x4".into());}
+        cameras.push([fixed(&a[0])?,fixed(&a[1])?,fixed(&a[2])?]);
+    }
+    let mut original=Vec::with_capacity(n);let mut faces=Vec::with_capacity(m);let mut offsets=BTreeMap::new();let mut edges=BTreeSet::new();
+    for c in components{
+        let id=c["id"].as_str().ok_or("E_TYPE: component identity")?;
+        let vertices=rows(&c["vertices"])?;let triangles=rows(&c["triangles"])?;
+        let offset=original.len();if vertices.len()<3||triangles.is_empty()||offsets.insert(id.to_owned(),(offset,vertices.len())).is_some(){
+            return Err("E_TOPOLOGY: unique nonempty editable component".into());}
+        for v in vertices{budget.charge(3,cancel)?;original.push(fixed(v)?);}
+        let mut incidence=BTreeSet::new();
+        for row in triangles{
+            budget.charge(40,cancel)?;let a=rows(row)?;if a.len()!=3{return Err("E_TOPOLOGY: triangle incidence".into());}
+            let mut ids=[count(&a[0])?,count(&a[1])?,count(&a[2])?];if ids.iter().any(|i|*i>=vertices.len()){return Err("E_RANGE: triangle index".into());}
+            for i in &mut ids{*i+=offset;}let mut key=ids;key.sort_unstable();
+            if key[0]==key[1]||key[1]==key[2]||!incidence.insert(key){return Err("E_TOPOLOGY: duplicate or degenerate triangle incidence".into());}
+            let nv=normal(&original,ids);
+            if !length(nv).is_finite()||length(nv)<=policy.area{return Err("E_TOPOLOGY: source face area".into());}
+            faces.push(Face{vertices:ids,normal:nv});
+            for i in 0..3{let mut edge=[ids[i],ids[(i+1)%3]];edge.sort_unstable();edges.insert(edge);}
+        }
+    }
+    let edges:Vec<_>=edges.into_iter().collect();let mut protected=vec![false;n];
+    for v in rows(&request["protected"])?{budget.charge(1,cancel)?;protected[endpoint(v,&offsets)?]=true;}
+    let mut groups=Vec::<Vec<usize>>::new();let mut used=BTreeSet::new();
+    for g in rows(&request["seams"])?{
+        let mut group=Vec::new();for v in rows(g)?{
+            budget.charge(1,cancel)?;let i=endpoint(v,&offsets)?;
+            if !used.insert(i){return Err("E_SCOPE: seam groups must be disjoint".into());}group.push(i);
+        }
+        if group.len()<2{return Err("E_SCOPE: seam requires at least two vertices".into());}
+        if group.iter().any(|&i|protected[i]){for &i in &group{protected[i]=true;}}
+        groups.push(group);
+    }
+    let mut fit=Vec::new();let mut heldout=Vec::new();let mut keys=BTreeSet::new();let mut fit_views=BTreeSet::new();let mut held_views=BTreeSet::new();
+    for row in observations{
+        budget.charge(16,cancel)?;
+        let vertex=endpoint(row,&offsets)?;let view=count(&row["view"])?;
+        if view>=cameras.len()||!keys.insert((vertex,view)){return Err("E_SCOPE: duplicate or unknown vertex-view correspondence".into());}
+        let sigma=fixed::<2>(&row["sigma"])?;if sigma.iter().any(|x|*x<=0.){return Err("E_RANGE: observation uncertainty".into());}
+        let o=Observation{vertex,view,image:fixed(&row["image"])?,sigma};
+        match row["partition"].as_str(){
+            Some("fit")=>{fit_views.insert(view);fit.push(o);},
+            Some("heldout")=>{held_views.insert(view);heldout.push(o);},
+            _=>return Err("E_SCOPE: explicit fit/heldout partition".into()),
+        }
+    }
+    if fit_views.len()<2||held_views.is_empty()||!fit_views.is_disjoint(&held_views){return Err("E_SCOPE: disjoint camera partitions with multiview fitting".into());}
+    let reduction=coupled::Reduction::new(&protected,&groups,budget,cancel)?;
+    let mut p=original.clone();let mut steps=0usize;let mut g=vec![[0.;3];n];let mut h=vec![[[0.;3];3];n];let mut delta=g.clone();
+    let mut normal_iterations=0usize;let mut normal_fallbacks=0usize;let mut normal_nonconverged=0usize;
+    let mut diagonal_blocks=0usize;let mut last_normal_residual=None;
+    let mode=bundle(request,&cameras,cam,&fit_views,&held_views,budget,cancel)?;
+    let seed_cameras=if mode.is_some(){cameras.clone()}else{Vec::new()};
+    let mut changed_cameras=BTreeSet::new();let mut bundle_changes=0usize;let mut bundle_sweeps=0usize;
+    let mut stop="iteration-limit";
+    for _ in 0..policy.iterations{
+        let mut changed=false;
+        if let Some(mode)=&mode{
+            if bundle_sweeps<mode.sweeps{
+                bundle_sweeps+=1;
+                let updates=bundle_step(&p,&original,&fit,&mut cameras,&seed_cameras,&edges,&policy,mode,
+                    &mut changed_cameras,budget,cancel)?;
+                bundle_changes=bundle_changes.checked_add(updates).ok_or("E_LIMIT: accepted camera update count")?;
+                changed=updates>0;
+            }
+        }
+        g.fill([0.;3]);h.fill([[0.;3];3]);
+        let Some((energy,_,_))=evaluation(&p,&original,&fit,&cameras,&edges,&policy,Some((&mut g,&mut h)),budget,cancel)? else{
+            return Err("E_GEOMETRY: starting fit cannot project actual observations".into());};
+        let normal=coupled::solve(&g,&h,&edges,&reduction,&policy,&mut delta,budget,cancel)?;
+        if normal.gradient<=policy.gradient{if changed{continue;}stop="gradient-tolerance";break;}
+        normal_iterations=normal_iterations.checked_add(normal.iterations).ok_or("E_LIMIT: actual normal solve iterations")?;
+        normal_fallbacks=normal_fallbacks.checked_add(if normal.fallback{1}else{0}).ok_or("E_LIMIT: surface fallback count")?;
+        normal_nonconverged=normal_nonconverged.checked_add(if normal.converged{0}else{1}).ok_or("E_LIMIT: unconverged surface normal solves")?;
+        diagonal_blocks=diagonal_blocks.checked_add(normal.diagonal_blocks).ok_or("E_LIMIT: surface preconditioner fallback count")?;
+        last_normal_residual=Some(normal.relative_residual);
+        let mut scale=1f64;
+        for v in &delta{budget.charge(3,cancel)?;let l=length(*v);if !l.is_finite(){return Err("E_NUMERIC: inverse fit direction".into());}
+            if l>policy.step{scale=scale.min(policy.step/l);}}
+        let mut advanced=false;
+        for _ in 0..policy.backtracking{
+            budget.charge((n as u64).saturating_mul(8),cancel)?;
+            let trial:Vec<_>=p.iter().zip(&delta).map(|(x,v)|add(*x,mul(*v,scale))).collect();
+            if valid(&trial,&original,&faces,&policy,budget,cancel)?{
+                if let Some((next,_,_))=evaluation(&trial,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?{
+                    if next<energy{p=trial;steps+=1;advanced=true;break;}
+                }
+            }
+            scale*=0.5;
+        }
+        if !advanced&&!changed{stop="constrained-stationary";break;}
+    }
+    let (_,fit_rms,fit_max)=evaluation(&p,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid final fit projection")?;
+    let (_,held_rms,held_max)=evaluation(&p,&original,&heldout,&cameras,&[],&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid held-out projection")?;
+    if fit_rms>policy.fit_rms||held_rms>policy.held_rms{return Ok(witness("independent reprojection tolerance not satisfied",fit_rms,held_rms,steps));}
+    let rank=request.get("minimumLocalRankDeterminant").map(positive).transpose()?.unwrap_or(1e-9);
+    if rank>1./27.{return Err("E_TYPE: normalized local projection rank bound exceeds its attainable range".into());}
+    let fit_vertex=request.get("maximumLocalFitErrorSigma").map(positive).transpose()?.unwrap_or(policy.fit_rms);
+    let held_vertex=request.get("maximumLocalHeldoutErrorSigma").map(positive).transpose()?.unwrap_or(policy.held_rms);
+    let vertex_support=local_support(&p,&fit,&heldout,&cameras,policy.depth,rank,fit_vertex,held_vertex,budget,cancel)?;
+    let mut component_support=Vec::new();
+    for component in components{
+        let id=component["id"].as_str().ok_or("E_TYPE: actual support component identity")?;
+        let (offset,count)=offsets[id];budget.charge(u64::try_from(count)?,cancel)?;
+        let actual=&vertex_support[offset..offset+count];
+        let supported=actual.iter().filter(|row|row["state"]=="heldout-point-supported").count();
+        let mut rows=Vec::new();rows.try_reserve_exact(count)?;
+        for (index,row) in actual.iter().enumerate(){let mut row=row.clone();row["vertex"]=json!(index);rows.push(row);}
+        component_support.push(json!({"component":id,"supportedVertices":supported,"vertexCount":count,
+            "unresolvedVertices":count-supported,"vertices":rows}));
+    }
+    let mut normals=vec![[0.;3];n];
+    for f in &faces{budget.charge(24,cancel)?;let nv=normal(&p,f.vertices);for i in f.vertices{normals[i]=add(normals[i],nv);}}
+    for v in &mut normals{budget.charge(6,cancel)?;let l=length(*v);if !l.is_finite()||l<=policy.area{return Err("E_TOPOLOGY: unresolved fitted vertex normal".into());}*v=mul(*v,1./l);}
+    let mut result=asset.clone();
+    for c in result["components"].as_array_mut().ok_or("E_TYPE: mutable components")?{
+        let (offset,n)=offsets[c["id"].as_str().ok_or("E_TYPE: component identity")?];
+        c["vertices"]=json!(&p[offset..offset+n]);c["normals"]=json!(&normals[offset..offset+n]);
+    }
+    let effective=if changed_cameras.is_empty(){Value::Null}else{
+        let source_size=crate::native_program::value_bytes(camera_values,budget.max_bytes.saturating_sub(budget.live_bytes),0)?;
+        budget.reserve(source_size.checked_add(u64::try_from(changed_cameras.len())?.checked_mul(4096)
+            .ok_or("E_LIMIT: retained refined camera receipts")?).ok_or("E_LIMIT: retained camera output and exact source rows")?)?;
+        Value::Array(cam.iter().enumerate().map(|(index,declared)|{
+            if !changed_cameras.contains(&index){return declared.clone();}
+            let mut updated=declared.clone();updated["matrix"]=json!(cameras[index]);updated["previousCalibratedProposalMatrix"]=declared["matrix"].clone();
+            updated["origin"]=json!("joint-geometry-camera-fit");updated["individualCameraHeldoutWasForInitialProposal"]=json!(true);
+            updated["calibrationEstablished"]=json!(false);updated
+        }).collect())
+    };
+    let bundle_replay=mode.as_ref().map(|scope|json!({"state":if bundle_changes==0{"retained-initial-fit-camera-proposals"}else{"bounded-alternating-camera-surface-fit"},
+        "sweeps":bundle_sweeps,"acceptedCameraUpdates":bundle_changes,"refinedViews":changed_cameras,
+        "fixedMetricGaugeViews":scope.locked,"heldoutCameraViews":held_views,"heldoutDatapointsUsedForRefinement":false,
+        "maximumSeedCameraDriftPixels":scope.maximum_drift,"globalOptimalityClaimed":false})).unwrap_or_else(||
+            json!({"state":"not-enrolled-or-insufficient-fixed-camera-gauge","heldoutDatapointsUsedForRefinement":false}));
+    Ok(json!({"state":"fitted","asset":result,"pointSupport":component_support,
+        "effectiveCameras":effective,"bundleAdjustment":bundle_replay,
+        "pointSupportScope":"calibrated fitting and heldout ray geometry; unobserved topology is not established","fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"fitMaximumSigma":fit_max,"heldoutMaximumSigma":held_max,
+        "acceptedIterations":steps,"termination":stop,"fitViews":fit_views,"heldoutViews":held_views,"fitObservations":fit.len(),"heldoutObservations":heldout.len(),
+        "coupledFit":{"method":"matrix-free robust Gauss-Newton on constrained displacement groups","actualNormalIterations":normal_iterations,
+            "nonconvergedNormalSolves":normal_nonconverged,"preconditionedGradientFallbacks":normal_fallbacks,
+            "diagonalPreconditionerBlocks":diagonal_blocks,"lastActualRelativeNormalResidual":last_normal_residual,
+            "heldoutUsedForFitting":false,"globalOptimalityClaimed":false},
+        "topologyChanged":false,"skinWeightsChanged":false,"canonicalWrite":false,"epistemic":"constrained-image-derived-candidate",
+        "visibilityEstablished":false,"globalOptimalityEstablished":false,"selfIntersectionEstablished":false}))
+}
+
+
+#[cfg(test)]
+mod local_geometric_support{
+    use super::*;
+    #[test]
+    fn one_good_average_cannot_hide_a_point_without_independent_ray_support(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let point=[1.,2.,3.];
+        let cameras=[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,0.,1.]],
+            [[1.,0.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
+            [[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]];
+        let witness=|vertex,view,image|Observation{vertex,view,image,sigma:[1.,1.]};
+        let fit=[witness(0,0,[1.,2.]),witness(0,1,[1.,3.]),
+            witness(1,0,[1.,2.]),witness(1,1,[1.,3.]),witness(2,0,[1.,2.])];
+        let held=[witness(0,2,[2.,3.]),witness(1,2,[12.,3.]),witness(2,2,[2.,3.])];
+        let output=local_support(&[point;4],&fit,&held,&cameras,0.01,1e-9,1.,1.,&mut b,&c).unwrap();
+        assert_eq!(output[0]["state"],"heldout-point-supported");
+        assert_eq!(output[1]["state"],"heldout-point-disagrees");
+        assert_eq!(output[2]["state"],"rank-deficient");
+        assert_eq!(output[3]["state"],"unobserved");
+    }
+}
+
+#[cfg(test)]
+mod future_joint_camera_fixture{
+    use super::*;
+    #[test]
+    fn actual_projective_update_uses_only_fit_points_and_keeps_fixed_geometry_gauge(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let source=[
+            [0.,0.,2.],[1.,0.,2.2],[0.,1.,2.4],[1.,1.,2.6],[0.2,0.1,3.8],[0.8,0.4,4.],
+            [0.2,0.7,4.2],[0.7,0.8,4.4],[0.4,0.2,5.],[0.6,0.5,5.2],[0.5,0.9,5.4],[0.9,0.2,5.5]
+        ];
+        let base=[[100.,0.,10.,0.],[0.,100.,8.,0.],[0.,0.,1.,0.]];
+        let correct=[[100.,0.,10.,-35.],[0.,100.,8.,0.],[0.,0.,1.,0.]];
+        let original=[[100.,0.,10.,-33.],[0.,100.,8.,0.],[0.,0.,1.,0.]];
+        let other=[[100.,0.,10.,18.],[0.,100.,8.,0.],[0.,0.,1.,0.]];
+        let truth=[base,correct,other,base];let mut actual=[base,original,other,base];
+        let descriptors=json!([{"origin":"explicit-source-calibration"},{"model":"perspective"},
+            {"origin":"explicit-source-calibration"},{"origin":"explicit-source-calibration"}]);
+        let config=json!({"bundleAdjustment":{"schema":"asterion.native-locked-gauge-bundle-fit/1","maximumSweeps":1,
+            "maximumAnchorsPerCamera":12,"minimumFixedCameraBaselineMetres":0.1,"minimumRobustImprovement":0.001,
+            "maximumUpdatePixels":10.0,"cameraPolicy":{"minimumFitAnchors":6,"minimumDepth":0.001,
+                "eigenSweeps":120,"eigenTolerance":1.0e-12,"rankTolerance":1.0e-10,"iterations":8,"huberSigma":2.0}}});
+        let mut fit=Vec::new();
+        for view in 0..3{for (vertex,point) in source.iter().copied().enumerate(){
+            fit.push(Observation{vertex,view,image:project(point,&truth[view],0.01).unwrap().0,sigma:[1.,1.]});
+        }}
+        let policy=Policy{iterations:1,backtracking:2,regularization:0.1,prior:0.1,huber:2.,depth:0.01,
+            area:1.0e-12,step:0.1,displacement:0.1,gradient:1.0e-6,fit_rms:1.,held_rms:1.};
+        let modes=bundle(&config,&actual,descriptors.as_array().unwrap(),&BTreeSet::from([0,1,2]),&BTreeSet::from([3]),&mut b,&c).unwrap().unwrap();
+        let initial=actual;
+        let mut changed=BTreeSet::new();
+        assert_eq!(bundle_step(&source,&source,&fit,&mut actual,&initial,&[],&policy,&modes,&mut changed,&mut b,&c).unwrap(),1);
+        assert_eq!(changed,BTreeSet::from([1]));
+        for fixed in [0,2,3]{assert_eq!(initial[fixed],actual[fixed]);}
+        for point in source{
+            let prior=project(point,&correct,0.01).unwrap().0;let revised=project(point,&actual[1],0.01).unwrap().0;
+            assert!((prior[0]-revised[0]).hypot(prior[1]-revised[1])<1.0e-5);
+        }
+    }
+}
+
+#[cfg(test)]
+mod coupled_fit_regression{
+    use super::*;
+    #[test]
+    fn actual_multiview_fit_uses_full_camera_jacobian_and_keeps_holdout_out_of_the_solve(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<27,1<<29);
+        let base=[[0.,0.,2.],[1.,0.,2.],[0.,1.,2.],[1.,1.,2.]];
+        let truth=[base[0],[1.08,-0.025,2.035],[0.02,1.055,1.97],[1.07,1.04,2.05]];
+        let cameras:[Camera;3]=[
+            [[1.,0.4,0.2,0.],[0.2,1.,-0.1,0.],[0.,0.,0.,1.]],
+            [[0.35,0.1,1.,0.],[0.8,-0.4,0.35,0.],[0.,0.,0.,1.]],
+            [[0.6,0.2,-0.3,0.],[0.1,0.7,0.5,0.],[0.,0.,0.,1.]]
+        ];
+        let camera_values=json!((0..3).map(|i|json!({"source":i,"matrix":cameras[i],"origin":"explicit-source-calibration"})).collect::<Vec<_>>());
+        let sources=json!((0..3).map(|i|json!({"handle":i,"sha256":format!("{:064x}",i+1)})).collect::<Vec<_>>());
+        let asset=json!({"components":[{"id":"body","vertices":base,"triangles":[[0,1,2],[2,1,3]],"uvs":[[0,0],[1,0],[0,1],[1,1]],"weights":[]}]});
+        let mut observations=Vec::new();
+        for (i,camera) in cameras.iter().enumerate(){for (j,&point) in truth.iter().enumerate(){
+            observations.push(json!({"component":"body","vertex":j,"view":i,"image":project(point,camera,0.01).unwrap().0,
+                "sigma":[0.01,0.01],"partition":if i<2{"fit"}else{"heldout"}}));
+        }}
+        let mut request=json!({"iterations":32,"backtracking":12,"edgeWeight":0.001,"priorWeight":0.001,"huberSigma":2.,
+            "minimumDepth":0.01,"minimumDoubleArea":1e-10,"maximumStep":0.1,"maximumDisplacement":0.5,"gradientTolerance":1e-8,
+            "maximumFitRmsSigma":0.2,"maximumHeldoutRmsSigma":0.2,"protected":[{"component":"body","vertex":0}],
+            "seams":[],"observations":observations});
+        let first=fit(&asset,&camera_values,&sources,&request,&mut budget,&cancel).unwrap();
+        assert_eq!(first["state"],"fitted");
+        let p=first["asset"]["components"][0]["vertices"].as_array().unwrap();
+        for (row,target) in p.iter().zip(truth){assert!(length(sub(fixed(row).unwrap(),target))<1e-4);}
+        assert_eq!(first["asset"]["components"][0]["vertices"][0],json!(base[0]));
+        assert_eq!(first["asset"]["components"][0]["uvs"],asset["components"][0]["uvs"]);
+        assert_eq!(first["coupledFit"]["heldoutUsedForFitting"],false);
+        assert!(first["coupledFit"]["actualNormalIterations"].as_u64().unwrap()>0);
+        for row in request["observations"].as_array_mut().unwrap().iter_mut().filter(|v|v["partition"]=="heldout"){
+            row["image"][0]=json!(row["image"][0].as_f64().unwrap()+0.0001);
+        }
+        let second=fit(&asset,&camera_values,&sources,&request,&mut Budget::new(1<<27,1<<29),&cancel).unwrap();
+        assert_eq!(second["state"],"fitted");
+        assert_eq!(second["asset"],first["asset"]);
+        for row in request["observations"].as_array_mut().unwrap().iter_mut().filter(|v|v["partition"]=="heldout"){
+            row["image"][0]=json!(row["image"][0].as_f64().unwrap()+10.);
+        }
+        let rejected=fit(&asset,&camera_values,&sources,&request,&mut Budget::new(1<<27,1<<29),&cancel).unwrap();
+        assert_eq!(rejected["state"],"unresolved");assert!(rejected["asset"].is_null());
+    }
+}

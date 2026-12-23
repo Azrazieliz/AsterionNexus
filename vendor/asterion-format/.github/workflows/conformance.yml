@@ -1,0 +1,98 @@
+name: Core conformance
+on:
+  workflow_dispatch:
+    inputs:
+      full_product_execution_authorized:
+        description: 'Owner authorized execution after complete source reconciliation'
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  test:
+    if: inputs.full_product_execution_authorized == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node reference/conformance.mjs
+      - run: node examples/demo.mjs
+      - run: node reference/cli.mjs verify examples/generated/Concept.astk
+      - run: node reference/cli.mjs run examples/generated/Executor.asterion Executor/scale '{"x":7}' examples/generated/Concept.astk
+      - run: node examples/kinetic-test.mjs
+
+  v2:
+    if: inputs.full_product_execution_authorized == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: cargo build --locked --manifest-path native/Cargo.toml
+      - run: python tests/cross_language.py
+        env:
+          PYTHONPATH: .
+      - run: python native/qa/differential.py
+        env:
+          PYTHONPATH: .
+      - run: python tests/large_file.py
+        if: runner.os == 'Linux'
+        env:
+          PYTHONPATH: .
+      - name: Test standard ONNX receiver
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install '.[onnx]'
+          python tests/onnx_interop.py
+          PYTHONPATH=. python native/qa/graph_backend_interop.py --onnx native/target/debug/asterion-store
+          PYTHONPATH=. python native/qa/external_onnx_qualification.py native/target/debug/asterion-store
+      - name: Exercise Studio in Chromium
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/browser.py build/visual-evidence
+
+  numerical-training:
+    if: inputs.full_product_execution_authorized == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.2.6 onnx==1.19.1 onnxruntime==1.23.2
+      - name: Install optional established CPU autograd engine
+        run: python -m pip install torch==2.9.1+cpu --index-url https://download.pytorch.org/whl/cpu
+      - run: cargo build --locked --manifest-path native/Cargo.toml
+      - name: Qualify native checkpoint and actual optimizer resume
+        run: python native/qa/graph_backend_interop.py --torch native/target/debug/asterion-store
+        env:
+          PYTHONPATH: .
+      - name: Qualify transformer and vision architectures across mature engines
+        run: |
+          mkdir -p build
+          python native/qa/architecture_backend_interop.py native/target/debug/asterion-store --report build/model-architectures.json
+        env:
+          PYTHONPATH: .
+      - name: Preserve architecture numerical evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-architecture-evidence
+          path: build/model-architectures.json
+          if-no-files-found: warn

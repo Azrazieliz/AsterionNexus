@@ -1,0 +1,133 @@
+{
+  "schema": "asterion/final-platform-qualification/v1",
+  "date": "2026-12-04",
+  "completeDirectiveSatisfied": false,
+  "ownerArtisticAcceptance": "not-established",
+  "distributedRuntimeCommit": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+  "conformanceHarnessCommit": "5fe93a168e641e8e32e0f83f42aaefc03bb1039d",
+  "astraCommit": "fc6d952584d2776985d7118da264d9a4f029c733",
+  "astraRuntimeGitlink": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+  "runtimeSourcesUnchangedThroughConformanceCommit": true,
+  "exactInterveningChanges": [
+    "evidence/ONNX_DIAGNOSTIC_COMPATIBILITY_20261204.json",
+    "native/qa/external_onnx_qualification.py"
+  ],
+  "workflows": [
+    {
+      "repository": "Azrazieliz/.asterion",
+      "head": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+      "runId": 47375797557,
+      "conclusion": "success",
+      "receiptFile": "native-47375797557-status.json",
+      "receiptSha256": "376528f0f17bfc5fe1ee3d89d398358621167a50d24f525b7fbb27f27477d7ad",
+      "jobs": [
+        {
+          "id": 145190426732,
+          "name": "desktop (windows-latest)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145190427387,
+          "name": "desktop (ubuntu-24.04)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145190427636,
+          "name": "android-sdk",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "repository": "Azrazieliz/.asterion",
+      "head": "5fe93a168e641e8e32e0f83f42aaefc03bb1039d",
+      "runId": 47377656032,
+      "conclusion": "success",
+      "receiptFile": "core-47377656032-status.json",
+      "receiptSha256": "3888c66f52cb663b37c0a2fb707cab491f9c63d53337a87dea263d70d3a60b85",
+      "jobs": [
+        {
+          "id": 145196909364,
+          "name": "test",
+          "conclusion": "success"
+        },
+        {
+          "id": 145196909833,
+          "name": "v2 (windows-latest)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145196909865,
+          "name": "v2 (ubuntu-latest)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145196909955,
+          "name": "numerical-training",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "repository": "Azrazieliz/.asterion",
+      "head": "5fe93a168e641e8e32e0f83f42aaefc03bb1039d",
+      "runId": 47377655985,
+      "conclusion": "success",
+      "receiptFile": "native-47377655985-status.json",
+      "receiptSha256": "281f8ef9c0712576346927613bc53d7799eba4cf6b37c8de94856a87fdba0225",
+      "jobs": [
+        {
+          "id": 145196908929,
+          "name": "desktop (windows-latest)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145196909187,
+          "name": "desktop (ubuntu-24.04)",
+          "conclusion": "success"
+        },
+        {
+          "id": 145196909350,
+          "name": "android-sdk",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "repository": "Azrazieliz/AsterionArt",
+      "head": "fc6d952584d2776985d7118da264d9a4f029c733",
+      "runId": 47376088313,
+      "conclusion": "success",
+      "receiptFile": "astra-47376088313-status.json",
+      "receiptSha256": "37f104ecf3cdb2b7f1da91843532f96ce4807e1d21e0613326321c18c965608c",
+      "jobs": [
+        {
+          "id": 145191438527,
+          "name": "build",
+          "conclusion": "success"
+        },
+        {
+          "id": 145196711933,
+          "name": "studio-emulator",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "actualUnmodifiedReleaseExecution": "UNMODIFIED_RELEASE_EXECUTION_20261204.json",
+  "physicalSamsung": {
+    "earlierObservedRuntime": "e78547c3fae109b0f55f43095d6f28b1b6d9e6b3",
+    "earlierInteractionReceipt": "PHYSICAL-SAMSUNG-LANTERN-E78547-20261204.json",
+    "actualPixelReceipt": "PHYSICAL-SAMSUNG-LANTERN-PIXELS-20261204.json",
+    "latestCandidateExecution": "not-qualified",
+    "latestCandidateBlocker": "PHYSICAL-SAMSUNG-FINAL-CANDIDATE-BLOCKER-20261204.json",
+    "installedCertificateDirectlyMeasured": false,
+    "installerRejectionObserved": false
+  },
+  "scopeBoundaries": [
+    "Astra emulator GLB gate uses a small synthetic transport fixture; it is not the independent Lantern material-fidelity test.",
+    "Independent unchanged Lantern is observed in Linux CI and the separately pinned earlier physical Samsung app.",
+    "Native builds, numerical parity and technical composition do not qualify complete character/style/theme/concept reconstruction, generalization, visual modification, artistic fusion or owner quality.",
+    "Current requirement matrix retains all unfinished engineering and external access limits."
+  ]
+}

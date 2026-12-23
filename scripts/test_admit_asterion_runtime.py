@@ -555,7 +555,25 @@ class NativeHandoffTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.parse_meta(b'{"qualificationFixtures":true,"qualificationFixtures":false}')
 
-    def test_source_admission_rejects_non_gitlink_and_local_repin(self):
+    def test_source_admission_rejects_dirty_or_different_vendored_tree(self):
+        pin = a.FILES_TREE.encode()
+        exact = b"040000 tree " + pin + b"\tvendor/asterion-format"
+        with mock.patch.multiple(a, FILES_COMMIT=a.FILES_TREE, FILES_TREE=a.FILES_TREE):
+            with mock.patch.dict(a.os.environ, {"ASTERION_EXPECTED_SOURCE_REVISION": a.FILES_TREE}):
+                with mock.patch.object(a, "git", side_effect=[pin, exact, b""]):
+                    self.assertEqual(a.pin(Path(".")), a.FILES_TREE)
+                for rows in ([b"0"*40], [pin, b"160000 commit " + pin],
+                             [pin, exact, b" M vendor/asterion-format/native/src/lib.rs"]):
+                    with mock.patch.object(a, "git", side_effect=rows), self.assertRaises(ValueError):
+                        a.pin(Path("."))
+
+    def test_historical_source_admission_rejects_non_gitlink_and_local_repin(self):
+        old = "879e395ecad4913d763a0c180c735c4b5676b1a1"
+        tree = "be60d6ca24a17cbcc79d7309b2c24e3198eddda7"
+        with mock.patch.multiple(a, FILES_COMMIT=old, FILES_TREE=tree):
+            self._check_historical_gitlink()
+
+    def _check_historical_gitlink(self):
         pin = a.FILES_COMMIT.encode()
         exact = b"160000 commit " + pin + b"\tvendor/asterion-format"
         staged = b"160000 " + pin + b" 0\tvendor/asterion-format"

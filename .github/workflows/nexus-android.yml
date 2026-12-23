@@ -42,9 +42,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for pin in vendor/astra vendor/asterion-format; do
-            test "$(git -C "$pin" rev-parse HEAD)" = "$(git rev-parse "HEAD:$pin")"
-          done
+          test "$(git -C vendor/astra rev-parse HEAD)" = "$(git rev-parse HEAD:vendor/astra)"
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
           for module in sound-core foundry-core; do
             test -s "vendor/astra/$module/build.gradle.kts" || test -s "vendor/astra/$module/build.gradle"
           done

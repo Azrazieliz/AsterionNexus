@@ -3,7 +3,7 @@
 This handoff describes source as of 13 December 2026. No compilation, training,
 qualification or device execution took place during this campaign. No capability
 in the following inventory has a new physical acceptance result. The authoritative
-Files revision is the `vendor/asterion-format` Git submodule. The runtime and
+Files source is tracked directly at `vendor/asterion-format` in Nexus. Its committed Git tree identifies the native runtime. The runtime and
 Creator admission pairs and the corpus specification must match its commit and tree.
 All calculation and learning paths described here run on Android under local grants.
 

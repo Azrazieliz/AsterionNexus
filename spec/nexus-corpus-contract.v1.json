@@ -8,8 +8,11 @@
     "latestInspected": "879e395ecad4913d763a0c180c735c4b5676b1a1",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "879e395ecad4913d763a0c180c735c4b5676b1a1",
-    "nexusPinnedRuntimeTree": "be60d6ca24a17cbcc79d7309b2c24e3198eddda7",
+    "nativeSourceLayout": "vendored-tree",
+    "nativeSourcePath": "vendor/asterion-format",
+    "nativeSourceIdentity": "git HEAD:vendor/asterion-format",
+    "importedFilesCommit": "879e395ecad4913d763a0c180c735c4b5676b1a1",
+    "importedFilesTree": "be60d6ca24a17cbcc79d7309b2c24e3198eddda7",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "previousNexusPinnedRuntime": "d4dd25d5107075861c5e0a4908bbede1ef500db3",
     "runtimeStatus": "Source implementation of retained phone-native learning, scoped matched observations for E01 through E09, signed improvement continuation and dependency-bound activation. Scope, resource and evidence limits remain explicit. Compilation and empirical qualification are not established."

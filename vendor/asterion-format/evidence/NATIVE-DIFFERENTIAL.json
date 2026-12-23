@@ -1,0 +1,31 @@
+{
+  "comparedModelOutputs": 8,
+  "comparedSkinnedPoses": 32,
+  "independentWasmGeometry": [
+    [
+      208,
+      352
+    ],
+    [
+      432,
+      754
+    ],
+    [
+      1104,
+      1954
+    ]
+  ],
+  "legacyMigration": {
+    "Aperture": "a354af904ac5577b9ad34ac4a675faaa76ff87dcb28122aa7b82faf03b037029",
+    "Mechanism": "be112927f451c6180609c135e02badb0edd1866a4117efa4b9db620b676f3100",
+    "MigratedAssets": "4ff5c8a310171a103653bb3d7bcaca93c6b8047f783acde8993453dff9d60f2d",
+    "Motion": "a69fecf7f63838a9aad7a54a5d33569ee95b41e6ff8ffe014815ec9c68e9638b",
+    "Palette": "7435493abb94ce9fbbea18263986c4eae19cf6b81fe1c2a59bbc1e9c7b088893"
+  },
+  "sourceCompilation": {
+    "archive.ast": "a03fade0c36a07ef0d03fd71091ef4dfcde6320946e53b643719eec44cc4b62b",
+    "cells.ast": "ac396ffd9271dbc918f6982ce519e48f98658134584b1ca28eb0209d662bbd5b",
+    "estimator.ast": "84f44f07c5856d62322784756f91dd10cba51104e293ded2d0a98d37ab8853dc",
+    "waves.ast": "439f5baa15759d9477e23cbd7a42917848f70a114739d20381b9428e85840fe9"
+  }
+}

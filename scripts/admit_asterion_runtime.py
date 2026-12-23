@@ -29,14 +29,31 @@ DSP = {"libQnnHtpV81Skel.so", "libQnnHtpV81.so", "libQnnSystem.so"}
 RUNTIME = {"libasterion_store.so", "libasterion_accel.so"}
 QAIRT_SHA = "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da"
 MAX_META = 1024 * 1024
-# Reviewed isolated Files source, not a floating branch, build or product acceptance result.
+# The original immutable commit remains historical provenance. A checked-out
+# monorepo derives its runtime identity from the committed Files subtree, not
+# a separately synchronized repo SHA or an unrelated Nexus application commit.
 FILES_COMMIT = "879e395ecad4913d763a0c180c735c4b5676b1a1"
 FILES_TREE = "be60d6ca24a17cbcc79d7309b2c24e3198eddda7"
 LOCK_SHA = "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7"
 MANIFEST_SHA = "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86"
+SOURCE_PATH = "vendor/asterion-format"
+_SOURCE_REPO = Path(__file__).resolve().parents[1]
+def _committed_source(*args):
+    return subprocess.check_output(["git", "-C", str(_SOURCE_REPO), *args], stderr=subprocess.DEVNULL)
+try:
+    _source_kind = _committed_source("cat-file", "-t", "HEAD:" + SOURCE_PATH).strip()
+except (OSError, subprocess.CalledProcessError):
+    _source_kind = b""
+if _source_kind == b"tree":
+    FILES_TREE = _committed_source("rev-parse", "HEAD:" + SOURCE_PATH).decode("ascii").strip()
+    FILES_COMMIT = FILES_TREE  # Compatibility field; the receipt declares its Git tree kind.
+    LOCK_SHA = hashlib.sha256(_committed_source("cat-file", "blob", "HEAD:" + SOURCE_PATH + "/native/Cargo.lock")).hexdigest()
+    MANIFEST_SHA = hashlib.sha256(_committed_source("cat-file", "blob", "HEAD:" + SOURCE_PATH + "/native/android/AndroidManifest.xml")).hexdigest()
 RECEIPT_ASSET = "assets/asterion/native-build-receipt.json"
 CHECKPOINT = {"commit": FILES_COMMIT, "gitTree": FILES_TREE,
               "scope": "exact working tree checked before build and before AAR assembly"}
+if FILES_COMMIT == FILES_TREE:
+    CHECKPOINT["identityKind"] = "git-tree"
 BRIDGE_CLASSES = {"DocumentPackage", "NativePackage", "PackageView", "NexusCorpusClient",
                   "NexusLibraryOriginal", "NexusLibraryPort", "NexusResearch", "NexusAcquisition",
                   "NexusAssetProvider", "NexusAssetJobService", "CollectionJobService",
@@ -77,6 +94,15 @@ def git(repo, *args):
 
 def pin(repo):
     value = git(repo, "rev-parse", "HEAD:vendor/asterion-format").decode("ascii")
+    if FILES_COMMIT == FILES_TREE:
+        require(value == FILES_TREE and git(repo, "ls-tree", "HEAD", "--", SOURCE_PATH) ==
+                ("040000 tree " + value + "\t" + SOURCE_PATH).encode("ascii"),
+                "Nexus must contain the exact committed Files source tree")
+        require(not git(repo, "status", "--porcelain=v1", "--untracked-files=all", "--", SOURCE_PATH),
+                "Files source has staged, unstaged or unexpected untracked changes; preserve local work")
+        require(os.environ.get("ASTERION_EXPECTED_SOURCE_REVISION") in (None, "", value),
+                "Explicit Files tree differs from Nexus")
+        return value
     require(value == FILES_COMMIT and git(repo, "ls-tree", "HEAD", "--", "vendor/asterion-format") ==
             ("160000 commit " + value + "\tvendor/asterion-format").encode("ascii"),
             "Nexus must commit the exact final Files gitlink")
@@ -88,7 +114,15 @@ def pin(repo):
     return value
 
 def source_lock(repo, revision, initialize=False):
-    native = repo / "vendor/asterion-format"
+    native = repo / SOURCE_PATH
+    if FILES_COMMIT == FILES_TREE:
+        require(revision == pin(repo) == FILES_TREE and not (native / ".git").exists() and
+                git(native, "rev-parse", "--show-prefix") == (SOURCE_PATH + "/").encode("ascii"),
+                "Files must be tracked directly in the clean Nexus checkout")
+        require(sha(native / "native/Cargo.lock") == LOCK_SHA and
+                sha(native / "native/android/AndroidManifest.xml") == MANIFEST_SHA,
+                "Files checkout bytes differ from the committed source")
+        return LOCK_SHA
     # Never reset or overwrite an existing developer checkout.
     exists = (native / ".git").exists()
     if exists:
@@ -181,7 +215,7 @@ RESOLVER_CREATOR_NATIVE = {
 
 
 def creator_required():
-    return CREATOR_PAIR is not None and (FILES_COMMIT, FILES_TREE) == CREATOR_PAIR
+    return FILES_COMMIT == FILES_TREE or (CREATOR_PAIR is not None and (FILES_COMMIT, FILES_TREE) == CREATOR_PAIR)
 
 
 # Keep this historical pair fixed when advancing FILES_COMMIT / FILES_TREE.

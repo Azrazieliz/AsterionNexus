@@ -1,0 +1,317 @@
+//! Optional E04 feature transport for multi-drawing work. Match the
+//! enrolled artwork-source embeddings of the actual latest emitted scene
+//! plate and the next drawing. Move correlated source-encode features in
+//! NCTHW *before* learned temporal flow, not pixels after projection.
+//! A destination without unambiguous support keeps the ordinary guide.
+//! No tracking state or private features are exported to another model.
+use super::*;
+
+const SCHEMA:&str="e04.reciprocal-latent/1";
+
+pub(super) fn workspace(axes:&[Value],width:usize,latents:usize)->Result<u64>{
+    let cells=product(&[positive(&axes[3])?,positive(&axes[4])?])?;
+    // Two descriptor pyramids, one JSON projection at a time, both search
+    // maps, per-plane geometry + one borrowed channel of scatter scratch.
+    let bytes=product(&[cells,width,192])?.checked_add(product(&[cells,448])?)
+        .and_then(|n|n.checked_add(latents.checked_mul(8)?))
+        .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: E04 drawing transport")?;
+    Ok(u64::try_from(bytes)?)
+}
+
+struct Grid { w:usize,h:usize,dim:usize,data:Vec<f32> }
+impl Grid {
+    fn read(value:&Value,w:usize,h:usize,dim:usize,b:&mut Budget<'_>)->Result<Self>{
+        let count=product(&[w,h,dim])?;
+        if value["shape"]!=json!([1,w*h,dim]){
+            return Err("E_SHAPE: E04 artwork projection differs from temporal grid".into())
+        }
+        let source=value["values"].as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: E04 artwork patches")?;
+        let mut data=Vec::new();data.try_reserve_exact(count)?;
+        for part in source.chunks(2048){
+            b.check()?;b.charge(part.len()as u64*24,0)?;
+            for item in part{
+                let v=finite(item)? as f32;
+                if !v.is_finite(){return Err("E_NUMERIC: E04 drawing embedding".into())}
+                data.push(v);
+            }
+        }
+        Ok(Self{w,h,dim,data})
+    }
+    fn pixel(&self,index:usize)->&[f32]{
+        &self.data[index*self.dim..(index+1)*self.dim]
+    }
+    fn reduce(&self,b:&mut Budget<'_>)->Result<Self>{
+        let (w,h)=(self.w.div_ceil(2),self.h.div_ceil(2));
+        let mut data=Vec::new();data.try_reserve_exact(product(&[w,h,self.dim])?)?;
+        for y in 0..h{
+            for x in 0..w{
+                b.check()?;b.charge((self.dim as u64).saturating_mul(64),0)?;
+                let xs=2*x..(2*x+2).min(self.w);
+                let ys=2*y..(2*y+2).min(self.h);
+                let count=(xs.len()*ys.len())as f64;
+                for c in 0..self.dim{
+                    let mut sum=0.;
+                    for j in ys.clone(){for i in xs.clone(){
+                        sum+=self.pixel(j*self.w+i)[c]as f64;
+                    }}
+                    data.push((sum/count)as f32);
+                }
+            }
+        }
+        Ok(Self{w,h,dim:self.dim,data})
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Match { other:usize,margin:f64 }
+
+fn distance(a:&[f32],z:&[f32])->f64{
+    let (mut change,mut energy)=(0.,0.);
+    for (&x,&y) in a.iter().zip(z){
+        let (u,v)=(f64::from(x),f64::from(y));
+        change+=(u-v)*(u-v);
+        energy+=u*u+v*v;
+    }
+    if energy==0.{0.}else{change/energy}
+}
+
+// The lifted displacement and the stationary alternative both compete.
+// Exact ties (e.g. repeated windows or flat sky) have zero margin; never
+// turn a traversal-order tie break into a moving subject.
+fn match_level(a:&Grid,z:&Grid,coarse:Option<&[Match]>,b:&mut Budget<'_>)->Result<Vec<Match>>{
+    let mut out=Vec::new();out.try_reserve_exact(a.w*a.h)?;
+    let (pw,ph)=(a.w.div_ceil(2),a.h.div_ceil(2));
+    for i in 0..a.w*a.h{
+        b.check()?;
+        let (x,y)=(i%a.w,i/a.w);
+        let (cx,cy,radius)=if let Some(map)=coarse{
+            let parent=map[y/2*pw+x/2];
+            if parent.margin>0.{
+                ((2*(parent.other%pw)+x%2).min(a.w-1),(2*(parent.other/pw)+y%2).min(a.h-1),2)
+            }else{(x,y,2)}
+        }else{(x,y,pw.max(ph)*2)};
+        let (mut best,mut next,mut at)=(f64::INFINITY,f64::INFINITY,i);
+        let mut score=|j:usize|{
+            let d=distance(a.pixel(i),z.pixel(j));
+            if d<best{next=best;best=d;at=j;}else if d<next{next=d;}
+        };
+        let xs=cx.saturating_sub(radius)..(cx+radius+1).min(a.w);
+        let ys=cy.saturating_sub(radius)..(cy+radius+1).min(a.h);
+        b.charge((a.dim as u64).saturating_mul(24).saturating_mul((1+xs.len()*ys.len())as u64).saturating_add(64),0)?;
+        score(i);
+        for row in ys{for col in xs.clone(){
+            let j=row*a.w+col;
+            if j!=i{score(j)}
+        }}
+        let margin=if next.is_finite()&&next>best&&next>0.{
+            (1.-best/next)*(1.-best).max(0.)
+        }else{0.};
+        out.push(Match{other:at,margin});
+    }
+    Ok(out)
+}
+
+fn correspond(a:&Grid,z:&Grid,b:&mut Budget<'_>)->Result<(Vec<Match>,Vec<Match>)>{
+    // Rectangular and odd grids shrink on each axis independently. At
+    // most log2(max(w,h)) levels; never allocate a patches² matrix.
+    let lower=if a.w.max(a.h)>5{Some(correspond(&a.reduce(b)?,&z.reduce(b)?,b)?)}else{None};
+    let f=match_level(a,z,lower.as_ref().map(|(f,_)|f.as_slice()),b)?;
+    let r=match_level(z,a,lower.as_ref().map(|(_,r)|r.as_slice()),b)?;
+    Ok((f,r))
+}
+
+#[derive(Default,Clone,Copy)]
+struct Vote { mass:f64, dx:f64, dy:f64, spread:f64, moving:f64 }
+impl Vote{
+    fn confidence(self)->f64{
+        if self.mass<=0.||self.moving<=0.{return 0.}
+        let variance=(self.spread/self.mass-(self.dx/self.mass).powi(2)-(self.dy/self.mass).powi(2)).max(0.);
+        self.moving.min(1.)/(1.+variance)
+    }
+}
+
+fn splat(i:usize,j:usize,w:usize,t:f64,weight:f64,mut visit:impl FnMut(usize,f64)){
+    // Keep an unchanged last column or row numerically exact; a rounded
+    // excess must never splat even a tiny contribution past the grid.
+    let mix=|a:usize,z:usize|(a as f64+t*(z as f64-a as f64)).clamp(a.min(z)as f64,a.max(z)as f64);
+    let (x,y)=(mix(i%w,j%w),mix(i/w,j/w));
+    let (x0,y0)=(x.floor()as usize,y.floor()as usize);
+    let (u,v)=(x-x.floor(),y-y.floor());
+    for (col,p) in [(x0,1.-u),(x0+1,u)]{for (row,q) in [(y0,1.-v),(y0+1,v)]{
+        let mass=p*q*weight;
+        if mass>0.{visit(row*w+col,mass);}
+    }}
+}
+
+fn phase(keys:&KeyFrames,frames:usize,plane:usize,time:usize)->f64{
+    // Each temporal latent represents a band, not just its first frame.
+    // Normalize remaining ease against the last real sample so long
+    // intervals don't accelerate toward the goal at each resumption.
+    let at=(keys.offset as f64+(plane as f64+0.5)*frames as f64/time as f64-0.5).max(0.);
+    let last=(keys.duration-1)as f64;
+    let remaining=|f:f64|{
+        let r=((last-f)/last).clamp(0.,1.);
+        r*r*(3.-2.*r)
+    };
+    (1.-remaining(at)/remaining(keys.offset.saturating_sub(1)as f64)).clamp(0.,1.)
+}
+
+fn visible(image:&[u8],w:usize,h:usize,gw:usize,gh:usize,b:&mut Budget<'_>)->Result<Vec<bool>>{
+    if image.len()!=product(&[w,h,4])?||gw>w||gh>h{return Err("E_SHAPE: E04 fitted drawing patches".into())}
+    let mut coverage=vec![false;gw*gh];
+    for (y,row) in image.chunks_exact(w*4).enumerate(){
+        b.check()?;b.charge((w as u64).saturating_mul(32),0)?;
+        for (x,p) in row.chunks_exact(4).enumerate(){
+            if p[3]!=0{
+                let gx=(x as u64*gw as u64/w as u64)as usize;
+                let gy=(y as u64*gh as u64/h as u64)as usize;
+                coverage[gy*gw+gx]=true;
+            }
+        }
+    }
+    Ok(coverage)
+}
+
+pub(super) fn guide(
+    settings:&Value,keys:&KeyFrames,projected:&mut Value,target:&Value,
+    latest:&[u8],goal:&[u8],frame:[usize;3],axes:&[Value],width:usize,
+    call:&impl Fn(&str,Value,&mut Budget<'_>)->Result<Value>,b:&mut Budget<'_>
+)->Result<Value>{
+    let strength=positive(&settings["strength"])?;
+    if settings["schema"]!=SCHEMA||settings.as_object().is_none_or(|o|o.len()!=2)||strength>100||keys.duration<2{
+        return Err("E_TYPE: E04 feature transport settings".into())
+    }
+    let [frames,h,w]=frame;
+    let (gw,gh)=(positive(&axes[4])?,positive(&axes[3])?);
+    let (channels,time)=(positive(&axes[1])?,positive(&axes[2])?);
+    let n=product(&[gw,gh])?;
+    let count=product(&[n,time,channels])?;
+    let mut report=json!({"schema":SCHEMA,"strength":strength,"grid":[gw,gh,time,channels],
+        "offset":keys.offset,"duration":keys.duration,"paired":0,"moving":0,"changed":0});
+    // Intervals containing only protected drawings need no prediction.
+    if keys.duration-keys.offset<=1||keys.duration==2{
+        keys.guide(projected,target,frames,axes,count,b)?;
+        return Ok(report)
+    }
+    let read=|img:&[u8],b:&mut Budget<'_>|->Result<Grid>{
+        b.check()?;b.charge((img.len()as u64).saturating_mul(24),0)?;
+        let values=(0..4).flat_map(|k|img.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+        let mut response=call("artwork-source",json!({"media":{"shape":[1,4,h,w],"values":values}}),b)?;
+        Grid::read(&response["outputs"]["context"].take(),gw,gh,width,b)
+    };
+    let av=visible(latest,w,h,gw,gh,b)?;
+    let zv=visible(goal,w,h,gw,gh,b)?;
+    let (mut forward,reverse)=correspond(&read(latest,b)?,&read(goal,b)?,b)?;
+    let (mut paired,mut moving)=(0usize,0usize);
+    for (i,pair) in forward.iter_mut().enumerate(){
+        let j=pair.other;
+        let other=reverse[j];
+        pair.margin=if av[i]&&zv[j]&&other.other==i{pair.margin.min(other.margin)}else{0.};
+        if pair.margin>0.{paired+=1;moving+=usize::from(i!=j);}
+    }
+    report["paired"]=json!(paired);report["moving"]=json!(moving);
+    let mut source=Vec::new();
+    if moving>0{
+        source.try_reserve_exact(count)?;
+        b.charge((count as u64).saturating_mul(16),0)?;
+        for i in 0..count{
+            if i%2048==0{b.check()?;}
+            source.push(finite(&projected["values"][i])?);
+        }
+    }
+    keys.guide(projected,target,frames,axes,count,b)?;
+    if moving==0{return Ok(report)}
+    let mut votes=vec![Vote::default();n];
+    let mut output=vec![0.;n];
+    let mut changed=0usize;
+    for k in 0..time{
+        let t=phase(keys,frames,k,time);
+        if t<=0.||t>=1.{continue}
+        b.charge((n as u64).saturating_mul(384),0)?;b.check()?;
+        votes.fill(Vote::default());
+        for (i,pair) in forward.iter().enumerate(){
+            if pair.margin<=0.{continue}
+            let j=pair.other;
+            let (dx,dy)=((j%gw)as f64-(i%gw)as f64,(j/gw)as f64-(i/gw)as f64);
+            splat(i,j,gw,t,pair.margin,|d,m|{
+                let v=&mut votes[d];
+                v.mass+=m;v.dx+=dx*m;v.dy+=dy*m;v.spread+=m*(dx*dx+dy*dy);
+                if i!=j{v.moving+=m;}
+            });
+        }
+        for c in 0..channels{
+            b.charge((n as u64).saturating_mul(256),0)?;b.check()?;
+            output.fill(0.);
+            let base=(c*time+k)*n;
+            for (i,pair) in forward.iter().enumerate(){
+                if pair.margin<=0.{continue}
+                let j=pair.other;
+                let value=(1.-t)*source[base+i]+t*finite(&target["values"][base+j])?;
+                splat(i,j,gw,t,pair.margin,|d,m|output[d]+=value*m);
+            }
+            for i in 0..n{
+                let gain=votes[i].confidence()*strength as f64/100.;
+                if gain<=0.{continue}
+                let previous=finite(&projected["values"][base+i])?;
+                let adjusted=((1.-gain)*previous+gain*output[i]/votes[i].mass)as f32;
+                if !adjusted.is_finite(){return Err("E_NUMERIC: E04 transported feature".into())}
+                if adjusted!=previous as f32{
+                    projected["values"][base+i]=json!(adjusted);
+                    changed+=1;
+                }
+            }
+        }
+    }
+    report["changed"]=json!(changed);
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn exact_matches_move_inside_the_temporal_tensor_but_ties_stay_at_the_plain_guide()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits::default(),&cancel);
+        let a=vec![0,0,0,255,255,255,255,255,0,0,0,255];
+        let z=vec![255,255,255,255,0,0,0,255,0,0,0,255];
+        let keys=KeyFrames{opening:a.clone(),closing:Some(z.clone()),duration:5,offset:0};
+        let shape=json!([1,1,1,1,3]);
+        let axes=shape.as_array().unwrap();
+        let initial=json!({"shape":shape,"values":[1,0,0]});
+        let target=json!({"shape":shape,"values":[0,1,0]});
+        let settings=json!({"schema":SCHEMA,"strength":100});
+        let mut ordinary=initial.clone();
+        keys.guide(&mut ordinary,&target,5,axes,3,&mut b)?;
+        for ambiguous in [true,false]{
+            let read=|name:&str,input:Value,_:&mut Budget<'_>|->Result<Value>{
+                assert_eq!(name,"artwork-source");
+                let v=if ambiguous{[1,1,1]}else if input["media"]["values"][0].as_f64().unwrap()<0.{[1,-1,0]}else{[0,1,0]};
+                Ok(json!({"outputs":{"context":{"shape":[1,3,1],"values":v}}}))
+            };
+            let mut projected=initial.clone();
+            let proof=guide(&settings,&keys,&mut projected,&target,&a,&z,[5,1,3],axes,1,&read,&mut b)?;
+            if ambiguous{
+                assert_eq!(proof["moving"],0);
+                assert_eq!(ordinary,projected);
+            }else{
+                assert_eq!(proof["moving"],1);
+                assert!(proof["changed"].as_u64().unwrap()>0);
+                assert_ne!(ordinary,projected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn border_splat_never_writes_to_the_next_row_or_past_the_image(){
+        for n in 1..96{
+            for k in 0..127{
+                let end=n*n-1;
+                splat(end,end,n,k as f64/126.,1.,|i,m|{assert_eq!(i,end);assert_eq!(m,1.);});
+            }
+        }
+    }
+}

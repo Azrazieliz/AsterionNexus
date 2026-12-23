@@ -1,0 +1,25 @@
+name: Native dependency lock preparation
+on:
+  workflow_dispatch:
+    inputs:
+      dependency_resolution_authorized:
+        description: 'Owner authorized dependency acquisition after code-only phase'
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  lock:
+    if: inputs.dependency_resolution_authorized == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cp -a native /tmp/asterion-native-lock
+          cargo generate-lockfile --manifest-path /tmp/asterion-native-lock/Cargo.toml
+          cat /tmp/asterion-native-lock/Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-lock
+          path: /tmp/asterion-native-lock/Cargo.lock

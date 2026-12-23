@@ -1,0 +1,136 @@
+name: WP04 source regression
+on:
+  push:
+    branches:
+      - implementation/wp04-geometry-motion
+permissions:
+  contents: read
+jobs:
+  source-regression:
+    if: contains(github.event.head_commit.message, '[wp04-source-verify]') || contains(github.event.head_commit.message, '[wp04-python-verify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q asterion tests
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Prepare diagnostic inventory
+        run: mkdir -p wp04-results
+      - name: Compile native regression binary
+        id: native-compiled
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib --no-run 2>&1 | tee wp04-results/native-compile.log
+      - name: Execute native regression binary
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib 2>&1 | tee wp04-results/native-regression.log
+      - name: Retain native-phase evidence before Python execution
+        if: always()
+        run: |
+          mkdir -p wp04-results
+          python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-native-phase-diagnostics
+          path: |
+            wp04-results/native-compile.log
+            wp04-results/native-regression.log
+            wp04-results/summary.json
+          if-no-files-found: error
+      - name: Build native library
+        id: native-built
+        if: ${{ !cancelled() && steps.native-compiled.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          cargo build --locked --manifest-path native/Cargo.toml --lib 2>&1 | tee wp04-results/native-build.log
+          test -f native/target/debug/libasterion_store.so
+      - name: Install Python regression dependencies
+        id: python-dependencies
+        if: ${{ !cancelled() && steps.native-built.outcome == 'success' }}
+        run: |
+          python -m pip install 'torch>=2.7,<3' --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt '.[owned,verification]' pytest
+      - name: Bind independently installed native and JavaScript runtimes
+        id: runtimes
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: |
+          test -f "$PWD/native/target/debug/libasterion_store.so"
+          node_path="$(command -v node)"
+          test -x "$node_path"
+          printf 'ASTERION_NATIVE_LIBRARY=%s\nASTERION_JAVASCRIPT_RUNTIME=%s\nPYTHONPATH=.\n' "$PWD/native/target/debug/libasterion_store.so" "$node_path" >> "$GITHUB_ENV"
+      - name: Native synthetic Knowledge regression
+        if: ${{ !cancelled() && steps.runtimes.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p test_native_knowledge_reconstruction.py -v 2>&1 | tee wp04-results/native-knowledge.log
+      - name: WP04 native-backed source and qualification regression
+        if: ${{ !cancelled() && steps.runtimes.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:tests python -m pytest -q --tb=short --continue-on-collection-errors -p wp04_regression_diagnostics --junitxml=wp04-results/wp04-regression.xml tests/test_knowledge_portable.py tests/test_wp04_*.py 2>&1 | tee wp04-results/python-regression.log
+      - name: Retain structured regression summary
+        if: always()
+        run: |
+          mkdir -p wp04-results
+          python tests/wp04_regression_diagnostics.py wp04-results >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp04-regression-results
+          path: wp04-results/
+          if-no-files-found: error
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+  python-source-regression:
+    if: contains(github.event.head_commit.message, '[wp04-source-verify]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q asterion tests
+      - run: python -m pip install -r requirements.txt
+      - name: Independent fixed-grid geometry regression
+        run: PYTHONPATH=. python -m unittest discover -s tests -p test_wp04_wet_footprint_geometry.py -v
+  dependency-lock:
+    if: contains(github.event.head_commit.message, '[wp04-lock-reconcile]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reconcile the existing source dependency lock
+        run: |
+          cargo update --workspace --manifest-path native/Cargo.toml
+          printf '\nWP04-CARGO-LOCK-BEGIN\n'
+          cat native/Cargo.lock
+          printf '\nWP04-CARGO-LOCK-END\n'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wp04-reconciled-native-lock
+          path: native/Cargo.lock

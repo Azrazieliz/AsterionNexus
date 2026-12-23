@@ -1,0 +1,19 @@
+{
+  "status": "passed",
+  "checks": [
+    "contextual-value-edit",
+    "workspace-authoring-preview-save",
+    "save-copy",
+    "independent-template",
+    "fast-ordered-template-input",
+    "source-preservation"
+  ],
+  "runtime_sha256": "ad19fcc6fcdde0708e4ab582c08d3fe32695aeeff23c1ec6fefb9fee9908a91a",
+  "files": {
+    "PromptStudy.asterion": "870e9dfbc6deb41ead1d14ef1f42c9f758c889fa3d03b0354ad6459a5bf335b8",
+    "AuthoredWorkspace.asterion": "98244adfc97da73aac4c913f62311dd03fb599f78826a72eee4c933e4a6318d3",
+    "WindowCopy.asterion": "6e8e35a9238d889f52a185005e5019307bacc1eeb0c8dcb69598c84c93a23e06",
+    "WindowTemplate.asterion": "b99a85937b09869d3607b1beac606e4257333099fb8094d564df1aef76475453",
+    "FastTemplate.asterion": "028cb8c88e6a9e7904b3b5b092f295c8c1259a9c5e972153079698ceedf53a4c"
+  }
+}

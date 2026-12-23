@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.asterion.runtime">
+    <uses-sdk android:minSdkVersion="26"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <application android:extractNativeLibs="true">
+        <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+        <uses-native-library android:name="libadsprpc.so" android:required="false"/>
+        <provider android:name="org.asterion.runtime.NexusAssetProvider"
+            android:authorities="${applicationId}.asterion.bridge"
+            android:exported="true" android:grantUriPermissions="true">
+            <grant-uri-permission android:pathPrefix="/output/"/>
+        </provider>
+        <service android:name="org.asterion.runtime.NexusAssetJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+        <service android:name="org.asterion.runtime.CollectionJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+    </application>
+</manifest>

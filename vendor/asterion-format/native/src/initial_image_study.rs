@@ -1,0 +1,520 @@
+//! Retain the exact selected field/edit annotation, never a caller's
+//! precomputed latent or numerical feature sheet. Implements
+//! asterion.owned.construction.conditioning_tensors (owned-typed-fields/1).
+use super::{exact, json, operative, parse, Budget, Result, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+const KINDS: [&str; 7] = [
+    "object", "array", "null", "boolean", "integer", "number", "string",
+];
+const SCHEMA: &str = "asterion.initial-visual-supervision/1";
+
+fn extent(value: &Value, maximum: usize) -> Result<usize> {
+    Ok(value
+        .as_u64()
+        .filter(|n| *n > 0 && *n <= maximum as u64)
+        .ok_or("E_LIMIT: bounded visual supervision extent")? as usize)
+}
+
+// Ordered pair replacement is equivalent to ByteTokenizer.encode: an
+// earlier rank can never refer to a later newly formed token.
+fn encode(raw: &[u8], merges: &Value, capacity: usize, b: &mut Budget<'_>) -> Result<Vec<usize>> {
+    let rules = merges
+        .as_array()
+        .filter(|v| v.len() <= 504)
+        .ok_or("E_MODEL: bounded visual tokenizer")?;
+    if raw.is_empty() || raw.len() > 2048 {
+        return Err("E_LIMIT: bounded native label".into());
+    }
+    let mut ids = raw.iter().map(|x| *x as usize + 8).collect::<Vec<_>>();
+    let mut used = BTreeSet::new();
+    for (i, pair) in rules.iter().enumerate() {
+        b.charge(ids.len() as u64 * 3 + 16, 0)?;
+        let a = extent(&pair[0], 263 + i)?;
+        let d = extent(&pair[1], 263 + i)?;
+        if a < 8 || d < 8 || pair.as_array().is_none_or(|v| v.len() != 2) || !used.insert((a, d)) {
+            return Err("E_MODEL: unknown literal merge".into());
+        }
+        let (mut r, mut w) = (0, 0);
+        while r < ids.len() {
+            if ids[r] == a && ids.get(r + 1) == Some(&d) {
+                ids[w] = 264 + i;
+                r += 2;
+            } else {
+                ids[w] = ids[r];
+                r += 1;
+            }
+            w += 1;
+        }
+        ids.truncate(w);
+    }
+    if ids.len() + 2 > capacity {
+        return Err("E_LIMIT: full visual label or brief required".into());
+    }
+    ids.insert(0, 1);
+    ids.push(2);
+    ids.resize(capacity, 0);
+    Ok(ids)
+}
+
+struct Row<'a> {
+    parent: Option<usize>,
+    value: &'a Value,
+    identity: Option<&'a str>,
+    label: Value,
+    numbers: [f32; 16],
+}
+
+fn walk<'a>(
+    v: &'a Value,
+    parent: Option<usize>,
+    path: &mut Vec<Value>,
+    ordinal: usize,
+    unit: &'a Value,
+    frame: &'a Value,
+    cap: usize,
+    out: &mut Vec<Row<'a>>,
+) -> Result<()> {
+    if path.len() > 8 || out.len() >= cap {
+        return Err("E_LIMIT: complete native visual construction required".into());
+    }
+    let kind = match v {
+        Value::Object(_) => 0,
+        Value::Array(_) => 1,
+        Value::Null => 2,
+        Value::Bool(_) => 3,
+        Value::Number(n) if n.is_i64() || n.is_u64() => 4,
+        Value::Number(_) => 5,
+        Value::String(_) => 6,
+    };
+    let unit = v.get("units").or_else(|| v.get("unit")).unwrap_or(unit);
+    let frame = v.get("frame").unwrap_or(frame);
+    if [unit, frame]
+        .iter()
+        .any(|x| !x.is_null() && x.as_str().is_none_or(|s| s.len() > 128))
+    {
+        return Err("E_TYPE: visual units and frames require literal strings".into());
+    }
+    let mut numbers = [0.0f32; 16];
+    numbers[kind] = 1.;
+    if v.as_bool() == Some(true) {
+        numbers[7] = 1.;
+    }
+    if let Some(value) = v.as_f64() {
+        numbers[8] = if value > 0. {
+            1.
+        } else if value < 0. {
+            -1.
+        } else {
+            0.
+        };
+        if value != 0. {
+            numbers[9] = (libm::log(value.abs()) / 745.) as f32;
+        }
+    }
+    if let Some(magnitude) = v.as_u64().or_else(|| v.as_i64().map(i64::unsigned_abs)) {
+        for limb in 0..4 {
+            numbers[10 + limb] = (((magnitude >> (16 * limb)) & 65535) as f64 / 65535.) as f32;
+        }
+    }
+    numbers[14] = (libm::log1p(ordinal as f64) / 64.) as f32;
+    numbers[15] = (libm::log1p(path.len() as f64) / 64.) as f32;
+    let label = json!({"path":path,"kind":KINDS[kind],"text":v.as_str(),"unit":unit,"frame":frame});
+    let index = out.len();
+    out.push(Row {
+        parent,
+        value: v,
+        identity: v["id"].as_str(),
+        label,
+        numbers,
+    });
+    if let Some(m) = v.as_object() {
+        let mut keys = m.keys().collect::<Vec<_>>();
+        keys.sort();
+        for (i, k) in keys.into_iter().enumerate() {
+            if k.len() > 128 {
+                return Err("E_LIMIT: native field key".into());
+            }
+            path.push(json!(k));
+            walk(&m[k], Some(index), path, i, unit, frame, cap, out)?;
+            path.pop();
+        }
+    }
+    if let Some(items) = v.as_array() {
+        for (i, child) in items.iter().enumerate() {
+            path.push(json!(i));
+            walk(child, Some(index), path, i, unit, frame, cap, out)?;
+            path.pop();
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn typed(
+    construction: &Value,
+    profile: &Value,
+    merges: &Value,
+    fields: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    let n = extent(&profile["construction"]["nodes"], 32)?;
+    let capacity = extent(&profile["construction"]["label_tokens"], 256)?;
+    let mut rows = Vec::new();
+    if construction.as_object().is_none_or(|m| m.is_empty()) {
+        return Err("E_TYPE: nonempty visual construction".into());
+    }
+    walk(
+        construction,
+        None,
+        &mut Vec::new(),
+        0,
+        &Value::Null,
+        &Value::Null,
+        n,
+        &mut rows,
+    )?;
+    let empty = json!({"path":[],"kind":"null","text":null,"unit":null,"frame":null});
+    let mut labels = Vec::with_capacity(n * capacity);
+    let mut numbers = Vec::with_capacity(n * 16);
+    let mut adjacency = Vec::with_capacity(n * n);
+    let mut valid = Vec::with_capacity(n);
+    for i in 0..n {
+        let row = rows.get(i);
+        labels.extend(encode(
+            &serde_json::to_vec(row.map_or(&empty, |r| &r.label))?,
+            merges,
+            capacity,
+            b,
+        )?);
+        numbers.extend(row.map_or([0.; 16], |r| r.numbers));
+        valid.push(i32::from(row.is_some()));
+        let mut edges = Vec::with_capacity(n);
+        for j in 0..n {
+            let adjacent = i == j
+                || row.zip(rows.get(j)).is_some_and(|(l, r)| {
+                    l.parent == Some(j)
+                        || r.parent == Some(i)
+                        || l.value.as_str().is_some_and(|s| Some(s) == r.identity)
+                        || r.value.as_str().is_some_and(|s| Some(s) == l.identity)
+                });
+            edges.push(if adjacent { 1.0f32 } else { 0.0 });
+        }
+        let total: f32 = edges.iter().sum();
+        adjacency.extend(edges.into_iter().map(|x| x / total));
+    }
+    fields["labels"] = json!({"dtype":"int32","shape":[1,n,capacity],"values":labels});
+    fields["fields"] = json!({"dtype":"f32le","shape":[1,n,16],"values":numbers});
+    fields["adjacency"] = json!({"dtype":"f32le","shape":[1,n,n],"values":adjacency});
+    fields["valid"] = json!({"dtype":"f32le","shape":[1,n],"values":valid});
+    Ok(())
+}
+
+pub(super) fn project(
+    request: &Value,
+    role: &str,
+    sample: &mut Value,
+    grid: [usize; 4],
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    let source = &request["proposal"]["architecture"]["source"];
+    let profile = &source["imageProfile"];
+    let assets = &source["ownedAssets"];
+    let Some(raw) = assets.get("initialImageSupervision") else {
+        if profile.get("flowProjection").is_some() {
+            return Err("E_EVIDENCE: original visual supervision required".into());
+        }
+        return Ok(());
+    };
+    let text = raw
+        .as_str()
+        .filter(|s| s.len() <= 16384)
+        .ok_or("E_LIMIT: bounded visual annotation")?;
+    if profile.get("flowProjection").is_none() || b.limits.memory_bytes < 4 << 20 {
+        return Err("E_LIMIT: supervised codec allocation".into());
+    }
+    b.charge(text.len() as u64 * 16 + 1, 0)?;
+    let note = parse(text.as_bytes(), b)?;
+    exact(
+        &note,
+        &[
+            "schema",
+            "profile",
+            "source",
+            "target",
+            "fit",
+            "teaching",
+            "brief",
+            "construction",
+            "coverage",
+        ],
+    )?;
+    if note["schema"] != SCHEMA || note["profile"] != request["profile"] {
+        return Err("E_EVIDENCE: wrong visual annotation profile".into());
+    }
+    let direct = if request["profile"] == "E01" {
+        "analytic-drawing"
+    } else {
+        "radiometric-construction"
+    };
+    let teaching = &note["teaching"];
+    if direct == "analytic-drawing" {
+        exact(teaching, &[direct])?;
+    } else {
+        exact(teaching, &[direct, "radiometric-inverse"])?;
+    }
+    let before = operative::field(&note, "source")?;
+    let after = operative::field(&note, "target")?;
+    let fit = note["fit"]
+        .as_array()
+        .ok_or("E_EVIDENCE: ordered fit set")?;
+    let mut images = BTreeSet::from([before, after]);
+    if before == after
+        || (request["profile"] == "E01" && !fit.is_empty())
+        || (request["profile"] == "E02"
+            && (fit.len() < 2
+                || fit.len() > extent(&profile["inverse"]["maximumViews"], 16)?
+                || fit[0] != after))
+    {
+        return Err("E_EVIDENCE: expected a distinct edit pair and ordered fit originals".into());
+    }
+    for id in fit.iter().skip(1) {
+        if !images.insert(id.as_str().ok_or("E_TYPE: fit original")?) {
+            return Err("E_EVIDENCE: duplicate fit".into());
+        }
+    }
+    let catalog = assets["initialImages"]
+        .as_object()
+        .ok_or("E_EVIDENCE: image catalogue")?;
+    if images != catalog.keys().map(String::as_str).collect() {
+        return Err("E_EVIDENCE: visual roster mismatch".into());
+    }
+    let id = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let mut allowed = images;
+    if !allowed.insert(&id) {
+        return Err("E_EVIDENCE: reused supervision".into());
+    }
+    for doc in teaching
+        .as_object()
+        .ok_or("E_TYPE: teaching documents")?
+        .values()
+    {
+        if !allowed.insert(doc.as_str().ok_or("E_TYPE: teaching document")?) {
+            return Err("E_EVIDENCE: reused visual teaching document".into());
+        }
+    }
+    let approved = request["authority"]["originals"]
+        .as_array()
+        .ok_or("E_PERMISSION: visual originals")?;
+    if approved.len() != allowed.len()
+        || !approved
+            .iter()
+            .all(|s| s.as_str().is_some_and(|k| allowed.contains(k)))
+    {
+        return Err("E_PERMISSION: supervision outside signed acquisition".into());
+    }
+    let mut roots = vec![id.as_str()];
+    let originals = &sample["imageOriginals"];
+    let before_ok = originals["source"]["sha256"] == before;
+    let after_ok = originals["media"]["sha256"] == after;
+    let direct_or_inverse = teaching.get(role).is_some();
+    let ok = match role {
+        "codec" | "image-flow" | "realistic-image-flow" | "radiometric-construction" => {
+            roots.push(after);
+            after_ok
+        }
+        "analytic-drawing" => true,
+        "native-conditioning" => {
+            roots.extend([before, after]);
+            before_ok && after_ok
+        }
+        "edit-localization" => {
+            roots.extend([before, after]);
+            originals["image"]["sha256"] == before
+        }
+        "radiometric-inverse" => {
+            let pins = sample["fitOriginals"]
+                .as_array()
+                .ok_or("E_EVIDENCE: ordered fit")?;
+            for d in fit {
+                roots.push(d.as_str().ok_or("E_TYPE: fit original")?);
+            }
+            pins.len() >= fit.len()
+                && pins.iter().zip(fit).all(|(p, d)| &p["sha256"] == d)
+                && pins[fit.len()..].iter().all(Value::is_null)
+        }
+        _ => false,
+    };
+    if direct_or_inverse {
+        roots.push(operative::field(teaching, role)?);
+        exact(&sample["fields"], &["tokens", "targets"])?;
+    } else {
+        exact(&sample["fields"], &[])?;
+    }
+    roots.sort();
+    if !ok || sample["evidence"] != json!(roots) {
+        return Err("E_EVIDENCE: ordered visual originals or annotation binding changed".into());
+    }
+    let [_, c, h, w] = grid;
+    let coverage = operative::field(&note, "coverage")?.as_bytes();
+    if coverage.len() != h * w
+        || !coverage.contains(&b'E')
+        || !coverage.contains(&b'P')
+        || !coverage.iter().all(|v| matches!(v, b'E' | b'P' | b'?'))
+    {
+        return Err("E_EVIDENCE: explicit editable, protected or unknown coverage required".into());
+    }
+    if role == "codec" {
+        return Ok(());
+    }
+    let fields = &mut sample["fields"];
+    let merges = &assets["tokenizer"]["merges"];
+    let capacity = extent(&profile["context_capacity"], 512)?;
+    let brief = operative::field(&note, "brief")?;
+    if brief.trim().is_empty() || brief.chars().any(char::is_control) {
+        return Err("E_EVIDENCE: visual brief".into());
+    }
+    let labels = encode(brief.as_bytes(), merges, capacity, b)?;
+    fields["brief_tokens"] = json!({"dtype":"int32","shape":[1,capacity],"values":labels});
+    if role == "native-conditioning" {
+        typed(&note["construction"], profile, merges, fields, b)?;
+        let protected = coverage
+            .iter()
+            .cycle()
+            .take(c * h * w)
+            .map(|v| i32::from(*v == b'P'))
+            .collect::<Vec<_>>();
+        fields["protected"] = json!({"dtype":"f32le","shape":grid,"values":protected});
+    }
+    if role == "edit-localization" {
+        let editable = coverage
+            .iter()
+            .map(|v| i32::from(*v == b'E'))
+            .collect::<Vec<_>>();
+        let valid = coverage
+            .iter()
+            .map(|v| i32::from(*v != b'?'))
+            .collect::<Vec<_>>();
+        fields["editable"] = json!({"dtype":"f32le","shape":[1,1,h,w],"values":editable});
+        fields["editable_valid"] = json!({"dtype":"f32le","shape":[1,1,h,w],"values":valid});
+    }
+    let bytes = crate::native_program::value_bytes(fields, b.limits.memory_bytes, 0)?;
+    b.limits.memory_bytes = b
+        .limits
+        .memory_bytes
+        .checked_sub(bytes)
+        .ok_or("E_LIMIT: typed visual observation")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn sample() -> (Value, Value) {
+        let before = "1".repeat(64);
+        let after = "2".repeat(64);
+        let answer = "3".repeat(64);
+        let note = json!({"schema":SCHEMA,"profile":"E01","source":before,"target":after,"fit":[],
+            "teaching":{"analytic-drawing":answer},"brief":"é","coverage":"PE?P",
+            "construction":{"id":"a","ref":"a","x":-65537}});
+        let text = serde_json::to_string(&note).unwrap();
+        let id = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let mut roots = vec![before.clone(), after.clone(), id.clone()];
+        roots.sort();
+        let request = json!({"profile":"E01","authority":{"originals":[before,after,answer,id]},"proposal":{"architecture":{"source":{
+            "ownedAssets":{"initialImageSupervision":text,"initialImages":{(before.clone()):"png",(after.clone()):"png"},"tokenizer":{"merges":[]}},
+            "imageProfile":{"flowProjection":"asterion.initial-owned-codec-flow/1","context_capacity":8,"construction":{"nodes":5,"label_tokens":128}}
+        }}}});
+        let row = json!({"fields":{},"evidence":roots,"imageOriginals":{"source":{"sha256":before},"media":{"sha256":after}}});
+        (request, row)
+    }
+
+    #[test]
+    fn native_field_types_links_masks_and_bytes_retain_exact_support() -> Result<()> {
+        let c = AtomicBool::new(false);
+        let mut b = Budget::new(operative::Limits::default(), &c);
+        let (request, mut row) = sample();
+        let mut edit = row.clone();
+        edit["imageOriginals"] = json!({"image":row["imageOriginals"]["source"]});
+        project(
+            &request,
+            "native-conditioning",
+            &mut row,
+            [1, 3, 2, 2],
+            &mut b,
+        )?;
+        let fields = &row["fields"];
+        assert_eq!(
+            fields["brief_tokens"]["values"],
+            json!([1, 203, 177, 2, 0, 0, 0, 0])
+        );
+        assert_eq!(fields["valid"]["values"], json!([1, 1, 1, 1, 0]));
+        assert_eq!(
+            fields["protected"]["values"],
+            json!([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1])
+        );
+        let values = &fields["fields"]["values"];
+        assert_eq!(values[3 * 16 + 4], 1.0);
+        assert_eq!(values[3 * 16 + 8], -1.0);
+        for i in [10, 11] {
+            assert_eq!(values[3 * 16 + i].as_f64().unwrap() as f32, 1. / 65535.);
+        }
+        assert_eq!(fields["adjacency"]["values"][24], 1.0);
+        let labels = &fields["labels"]["values"];
+        assert_eq!(labels[4 * 128], 1);
+        let expected = br#"{"frame":null,"kind":"null","path":[],"text":null,"unit":null}"#;
+        for (i, ch) in expected.iter().enumerate() {
+            assert_eq!(labels[4 * 128 + i + 1], *ch as u64 + 8);
+        }
+        assert_eq!(labels[4 * 128 + expected.len() + 1], 2);
+        project(
+            &request,
+            "edit-localization",
+            &mut edit,
+            [1, 3, 2, 2],
+            &mut b,
+        )?;
+        assert_eq!(edit["fields"]["editable"]["values"], json!([0, 1, 0, 0]));
+        assert_eq!(
+            edit["fields"]["editable_valid"]["values"],
+            json!([1, 1, 0, 1])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn refuse_replaced_annotation_reassigned_evidence_and_precomputed_inputs() {
+        let c = AtomicBool::new(false);
+        let mut b = Budget::new(operative::Limits::default(), &c);
+        let (request, row) = sample();
+        let reject = |req: &Value, mut page: Value, b: &mut Budget<'_>| {
+            assert!(project(req, "native-conditioning", &mut page, [1, 3, 2, 2], b).is_err())
+        };
+        let mut swapped = row.clone();
+        swapped["imageOriginals"]["source"] = row["imageOriginals"]["media"].clone();
+        reject(&request, swapped, &mut b);
+        for key in [
+            "state",
+            "noise",
+            "time",
+            "target_velocity",
+            "labels",
+            "protected",
+            "brief_tokens",
+        ] {
+            let mut injected = row.clone();
+            injected["fields"][key] = json!({});
+            reject(&request, injected, &mut b);
+        }
+        let mut changed = request.clone();
+        let note = &mut changed["proposal"]["architecture"]["source"]["ownedAssets"]
+            ["initialImageSupervision"];
+        *note = json!(note.as_str().unwrap().replace("PE?P", "PEPP"));
+        reject(&changed, row.clone(), &mut b);
+        let mut unselected = request;
+        unselected["authority"]["originals"][3] = json!("0".repeat(64));
+        reject(&unselected, row, &mut b);
+    }
+}

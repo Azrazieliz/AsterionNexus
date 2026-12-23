@@ -1,0 +1,71 @@
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_cooperative_matrix : require
+#pragma use_vulkan_memory_model
+// Three separately compiled layouts, following the SM8850 V2 probe.
+// No control-flow-dependent cooperative layout operand is permitted.
+layout(local_size_x=64,local_size_y=1) in;
+layout(set=0,binding=0,std430) coherent readonly buffer A {float a[];};
+layout(set=0,binding=1,std430) coherent readonly buffer B {float b[];};
+layout(set=0,binding=2,std430) coherent readonly buffer Bias {float bias[];};
+layout(set=0,binding=6,std430) coherent writeonly buffer C {float c[];};
+layout(set=0,binding=7,std430) readonly buffer Meta {uint p[128];float s[16];};
+layout(push_constant) uniform Tile {uint base;uint count;} tile;
+#ifdef PADDED
+// Exactly 20 KiB, separately admitted by the device feature check.
+shared float pa[512],pb[512],pc[4096];
+#endif
+void main(){
+    uint M=p[25],N=p[26],K=p[27];
+    uint tilesM=(M-1u)/64u+1u,tilesN=(N-1u)/64u+1u;
+    uint id=tile.base+gl_WorkGroupID.x,bb=id/(tilesM*tilesN);
+    uint row=(id/tilesN%tilesM)*64u,col=(id%tilesN)*64u;
+    uint ao=bb*M*K,bo=bb*K*N,co=bb*M*N;
+    coopmat<float,gl_ScopeSubgroup,64,8,gl_MatrixUseA> ma;
+    coopmat<float,gl_ScopeSubgroup,8,64,gl_MatrixUseB> mb;
+    coopmat<float,gl_ScopeSubgroup,64,64,gl_MatrixUseAccumulator> acc=coopmat<float,gl_ScopeSubgroup,64,64,gl_MatrixUseAccumulator>(0.0);
+    for(uint k=0u;k<K;k+=8u){
+#ifdef PADDED
+        // Normalize the strided/transposed source into row-major shared tiles.
+        // Partial tiles are explicitly zero-padded, not out-of-range reads.
+        for(uint i=gl_LocalInvocationIndex;i<512u;i+=64u){
+            uint rr=row+i/8u,kk=k+i%8u;
+            float va=0.0;
+            if(rr<M&&kk<K){uint ai=p[28]==2u?kk*M+rr:rr*K+kk;va=a[ao+ai];}
+            pa[i]=va;
+            kk=k+i/64u;uint cc=col+i%64u;
+            float vb=0.0;
+            if(kk<K&&cc<N){uint bi=p[28]==1u?cc*K+kk:kk*N+cc;vb=b[bo+bi];}
+            pb[i]=vb;
+        }
+        barrier();
+        coopMatLoad(ma,pa,0,8,gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb,pb,0,64,gl_CooperativeMatrixLayoutRowMajor);
+#else
+#if MODE == 2
+        coopMatLoad(ma,a,ao+k*M+row,M,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+        coopMatLoad(ma,a,ao+row*K+k,K,gl_CooperativeMatrixLayoutRowMajor);
+#endif
+#if MODE == 1
+        coopMatLoad(mb,b,bo+col*K+k,K,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+        coopMatLoad(mb,b,bo+k*N+col,N,gl_CooperativeMatrixLayoutRowMajor);
+#endif
+#endif
+        acc=coopMatMulAdd(ma,mb,acc);
+#ifdef PADDED
+        barrier();
+#endif
+    }
+#ifdef PADDED
+    coopMatStore(acc,pc,0,64,gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    for(uint i=gl_LocalInvocationIndex;i<4096u;i+=64u){
+        uint rr=row+i/64u,cc=col+i%64u;
+        if(rr<M&&cc<N)c[co+rr*N+cc]=pc[i]+(p[29]!=0u?bias[cc]:0.0);
+    }
+#else
+    coopMatStore(acc,c,co+row*N+col,N,gl_CooperativeMatrixLayoutRowMajor);
+#endif
+}

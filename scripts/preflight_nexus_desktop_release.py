@@ -37,12 +37,12 @@ def main():
 
     need(file(root / "scripts/admit_asterion_runtime.py"), "An actual Nexus source checkout.")
     try:
-        link = git("rev-parse", "HEAD:vendor/asterion-format")
-        files = subprocess.run(["git", "-C", str(root / "vendor/asterion-format"), "rev-parse", "HEAD"],
-                               capture_output=True, text=True, check=True).stdout.strip()
-        need(files == link, "The exact Files submodule pinned by this Nexus commit.")
+        tree = git("rev-parse", "HEAD:vendor/asterion-format")
+        need(git("cat-file", "-t", tree) == "tree" and not git("status", "--porcelain", "--untracked-files=all", "--", "vendor/asterion-format")
+             and not (root / "vendor/asterion-format/.git").exists(),
+             "The exact clean Files source committed inside Nexus.")
     except (OSError, subprocess.CalledProcessError):
-        missing.append("The exact Files submodule pinned by this Nexus commit.")
+        missing.append("The exact clean Files source committed inside Nexus.")
 
     sdk = env_path("ANDROID_HOME") or env_path("ANDROID_SDK_ROOT")
     if not sdk:

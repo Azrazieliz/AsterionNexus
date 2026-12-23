@@ -1,0 +1,611 @@
+//! Private E05 lowering. This module has no public/JNI entry. Only the
+//! independent, fresh target + resolver admission can supply both leases.
+//! A score-guided window is not acceptance of long-form musical competence.
+use super::super::{parse, storage};
+use super::*;
+#[path = "bootstrap_sound_graphs.rs"]
+mod graphs;
+
+const ROLES: [(&str, &str, &str); 6] = [
+    ("musical-structure", "sound-structure", "structure"),
+    ("arrangement", "long-form-sound", "long-form"),
+    ("timbre", "audio-codec", "decode"),
+    ("acoustics", "audio-flow", "flow"),
+    ("production", "audio-continuation", "flow-continuation"),
+    (
+        "non-musical-sound",
+        "native-conditioning",
+        "native-construction",
+    ),
+];
+
+/// A bootstrap original is a complete, explicitly retained PCM16 WAVE
+/// document. Do not silently select a prefix of a longer file, convert a
+/// recording or broaden the already signed V2 request or storage grant.
+fn wave(
+    hex: &str,
+    channels: usize,
+    rate: usize,
+    frames: usize,
+    b: &mut Budget<'_>,
+) -> Result<Vec<u8>> {
+    let n = channels
+        .checked_mul(frames)
+        .and_then(|n| n.checked_mul(2))
+        .filter(|&n| n > 0 && n <= 1 << 19)
+        .ok_or("E_RESOURCE_EXHAUSTED: Sound observation")?;
+    if hex.len() != 2 * (44 + n)
+        || !hex
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    {
+        return Err("E_EVIDENCE: exact complete study bytes required".into());
+    }
+    b.charge((n + 44) as u64 * 8 + 1, 0)?;
+    let raw = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let u16at = |i: usize| u16::from_le_bytes([raw[i], raw[i + 1]]) as usize;
+    let u32at =
+        |i: usize| u32::from_le_bytes([raw[i], raw[i + 1], raw[i + 2], raw[i + 3]]) as usize;
+    if &raw[..4] != b"RIFF"
+        || u32at(4) != n + 36
+        || &raw[8..16] != b"WAVEfmt "
+        || u32at(16) != 16
+        || u16at(20) != 1
+        || u16at(22) != channels
+        || u32at(24) != rate
+        || u32at(28) != rate * channels * 2
+        || u16at(32) != channels * 2
+        || u16at(34) != 16
+        || &raw[36..40] != b"data"
+        || u32at(40) != n
+    {
+        return Err("E_EVIDENCE: Sound original clock, extent, channels or encoding differ".into());
+    }
+    Ok(raw)
+}
+
+fn measured(
+    raw: &[u8],
+    sample: &Value,
+    channels: usize,
+    frames: usize,
+    prefix: Option<usize>,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    let field = |k: &str, n: usize| -> Result<&[Value]> {
+        let d = &sample["fields"][k];
+        if d["dtype"] != "f32le" || d["shape"] != json!([1, channels, n]) {
+            return Err("E_EVIDENCE: actual PCM shape".into());
+        }
+        d["values"]
+            .as_array()
+            .filter(|v| v.len() == channels * n)
+            .map(Vec::as_slice)
+            .ok_or_else(|| "E_EVIDENCE: actual PCM extent".into())
+    };
+    let media = field("media", frames)?;
+    let continuation = prefix
+        .map(|n| -> Result<_> { Ok((n, field("prefix", n)?, field("boundary_delta", 3)?)) })
+        .transpose()?;
+    for ch in 0..channels {
+        let pcm = |i: usize| {
+            let at = 44 + 2 * (i * channels + ch);
+            i16::from_le_bytes([raw[at], raw[at + 1]]) as f64 / 32768.0
+        };
+        b.charge(frames as u64 * 4 + 10, 0)?;
+        if (0..frames).any(|i| media[ch * frames + i].as_f64() != Some(pcm(i))) {
+            return Err("E_EVIDENCE: codec or continuation training samples differ from the actual original".into());
+        }
+        if let Some((n, prior, delta)) = continuation {
+            if (0..n).any(|i| prior[ch * n + i].as_f64() != Some(pcm(i)))
+                || (0..3)
+                    .any(|i| delta[ch * 3 + i].as_f64() != Some(pcm(n - 1 + i) - pcm(n - 2 + i)))
+            {
+                return Err(
+                    "E_EVIDENCE: retained prefix or splice derivative differs from original PCM"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn observations(
+    request: &Value,
+    work: &Work,
+    b: &mut Budget<'_>,
+) -> Result<BTreeMap<&'static str, Vec<u8>>> {
+    let source = &request["proposal"]["architecture"]["source"];
+    let policy = &source["ownedAssets"]["initialSound"];
+    exact(policy, &["studies", "declaredBoundaries"])?;
+    if policy["declaredBoundaries"].as_array().is_none_or(|a| {
+        a.is_empty()
+            || a.len() > 64
+            || a.iter().any(|s| {
+                s.as_str()
+                    .is_none_or(|t| t.trim().is_empty() || t.len() > 2048)
+            })
+    }) {
+        return Err("E_EVIDENCE: state the actual Sound limitations".into());
+    }
+    let inputs = object(policy, "studies")?;
+    let spec = &source["ownedArchitecture"];
+    let profile = &source["soundProfile"];
+    let channels = spec["input_channels"]
+        .as_u64()
+        .filter(|n| (1..=8).contains(n))
+        .ok_or("E_MODEL: Sound channels")? as usize;
+    let rate = spec["sample_rate"]
+        .as_u64()
+        .filter(|n| (1..=1 << 20).contains(n))
+        .ok_or("E_MODEL: Sound rate")? as usize;
+    let frames = profile["extent"][0]
+        .as_u64()
+        .filter(|n| (6..=1 << 20).contains(n))
+        .ok_or("E_MODEL: Sound frames")? as usize;
+    let prefix = profile["long_form"]["prefixSamples"]
+        .as_u64()
+        .filter(|&n| n >= 2 && n <= frames as u64 / 2 && n + 4 <= frames as u64)
+        .ok_or("E_MODEL: Sound prefix")? as usize;
+    let stages = request["proposal"]["acquisition"]["stages"]
+        .as_array()
+        .ok_or("E_MODEL: Sound curriculum")?;
+    let samples = request["samples"]
+        .as_array()
+        .ok_or("E_EVIDENCE: Sound samples")?;
+    let mut ids = BTreeSet::new();
+    let mut output = BTreeMap::new();
+    if inputs.len() != ROLES.len()
+        || stages.len() != ROLES.len()
+        || profile["extent"] != json!([frames])
+    {
+        return Err("E_MODEL: expected the complete Sound study and first-window curriculum".into());
+    }
+    for (role, component, _) in ROLES {
+        let i = stages
+            .iter()
+            .position(|v| v["entry"] == component && v["corpus"] == component)
+            .ok_or("E_MODEL: Sound role does not select its own teaching graph")?;
+        let name = format!("stage-{i}");
+        let raw = wave(
+            operative::field(&policy["studies"], role)?,
+            channels,
+            rate,
+            frames,
+            b,
+        )?;
+        let digest = hash(&raw);
+        if !ids.insert(digest.clone()) {
+            return Err("E_EVIDENCE: Sound studies alias the same original".into());
+        }
+        let mut count = 0;
+        for row in samples {
+            b.charge(1, 0)?;
+            if row["stage"] != name {
+                continue;
+            }
+            // All rows were independently shown to fall under this
+            // checkpoint's weighted cursors; now bind the exact raw source.
+            if row["evidence"] != json!([digest]) {
+                return Err("E_EVIDENCE: Sound stage uses a different original".into());
+            }
+            if matches!(component, "audio-codec" | "audio-continuation") {
+                let limit = b
+                    .limits
+                    .memory_bytes
+                    .checked_sub(1 << 20)
+                    .ok_or("E_RESOURCE_EXHAUSTED: Sound observations")?;
+                b.with_memory_cap(limit, |b| {
+                    let page = parse(&storage::read(work, row, b)?, b)?;
+                    if page["evidence"] != row["evidence"] || page["stage"] != name {
+                        return Err("E_EVIDENCE: different retained Sound page".into());
+                    }
+                    measured(
+                        &raw,
+                        &page,
+                        channels,
+                        frames,
+                        (component == "audio-continuation").then_some(prefix),
+                        b,
+                    )
+                })?;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Err("E_EVIDENCE: unvisited Sound study".into());
+        }
+        output.insert(role, raw);
+    }
+    let originals = super::super::roots(&request["authority"]["originals"])?;
+    if originals
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>()
+        != ids
+    {
+        return Err("E_EVIDENCE: Sound study closure differs from authorized originals".into());
+    }
+    Ok(output)
+}
+
+fn contract(name: &str, inputs: &[&str], outputs: &[&str]) -> Value {
+    let ports = |keys: &[&str]| {
+        let mut roles = json!({});
+        for &key in keys {
+            roles[key] = json!({"semantic_id":format!("asterion:e05/{key}"),"native_type":format!("e05:{key}"),
+                "schema_revision":"asterion.native/1","shape":[],"unit":null,"frame":null,"orientation":null,
+                "range":{"lower":null,"upper":null},"statuses":["known","unknown","conflicted","inapplicable"]});
+        }
+        roles
+    };
+    let conditions = inputs
+        .iter()
+        .map(|k| json!({"op":"present","value":{"path":format!("/{k}")}}))
+        .collect::<Vec<_>>();
+    json!({"id":format!("asterion.e05.{name}/1"),"version":1,"owner_revision":"self",
+        "inputs":ports(inputs),"outputs":ports(outputs),"effects":[],
+        "preconditions":conditions,"postconditions":[],"numeric_policy":"strict-reference-v1",
+        "fidelity":{},"reference_checks":[],"applicability":format!("owned-e05-{name}")})
+}
+
+fn symbolically_bind(value: &mut Value, bindings: &Value) -> Result<()> {
+    match value {
+        Value::Array(values) => {
+            for v in values {
+                symbolically_bind(v, bindings)?
+            }
+        }
+        Value::Object(values) => {
+            for v in values.values_mut() {
+                symbolically_bind(v, bindings)?
+            }
+        }
+        Value::String(s) if s.starts_with('@') => {
+            *value = bindings
+                .get(&s[1..])
+                .ok_or("E_MODEL: missing Sound relocation")?
+                .clone();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn add_heads(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    tokenizer: &Value,
+    b: &mut Budget<'_>,
+) -> Result<Value> {
+    let source = &arch["source"];
+    let profile = &source["soundProfile"];
+    let label = nonempty(profile, "id")?;
+    if label.len() > 128
+        || !label
+            .bytes()
+            .all(|k| k.is_ascii_alphanumeric() || matches!(k, b'.' | b'-' | b'_'))
+    {
+        return Err("E_MODEL: unscoped Sound resource profile".into());
+    }
+    let maximum = profile["maximum_steps"]
+        .as_u64()
+        .filter(|v| (1..=1 << 20).contains(v))
+        .ok_or("E_MODEL: Sound step ceiling")?;
+    let steps = profile["steps"]
+        .as_u64()
+        .filter(|v| (1..=maximum).contains(v))
+        .ok_or("E_MODEL: Sound integration steps")?;
+    let mut refs = json!({});
+    let heads = graphs::recover(arch, b)?;
+    let prefix = format!("owned/{label}/");
+    for (key, g) in heads {
+        let name = format!("{prefix}{key}");
+        let graph = em.fill(arch, g)?;
+        let (program, kernel, boundary) = match key {
+            "context" => {
+                let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":tokenizer});
+                p["encoder"] = graph;
+                (
+                    p,
+                    "sequence.encode",
+                    contract(&name, &["text"], &["context", "mask", "tokenCount"]),
+                )
+            }
+            "flow" | "flow-continuation" => {
+                let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],
+                        "velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"}});
+                let ports = object(&graph, "inputs")?
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                let c = contract(&name, &ports, &["state"]);
+                p["field"] = graph;
+                (p, "tensor.flow", c)
+            }
+            _ => {
+                let roles = |k: &str| -> Result<Vec<&str>> {
+                    Ok(object(&graph, k)?.keys().map(String::as_str).collect())
+                };
+                let c = contract(&name, &roles("inputs")?, &roles("outputs")?);
+                (graph, "tensor.program", c)
+            }
+        };
+        refs[key] = json!(em.mechanism(&name, program, kernel, boundary, true, b)?);
+    }
+    if em.parents.as_object().map(|t| t.len()) != em.weights.as_object().map(|t| t.len())
+        || em.primary.len() != 9
+    {
+        return Err("E_INTEGRITY: Sound has unbound learned slots".into());
+    }
+    let name = format!("{prefix}score-tokens");
+    let score = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+        "encode_only":true,"token_capacity":profile["token_capacity"],"context_encode":{"input":"text","textOnly":true},"tokenizer":tokenizer});
+    refs["score-tokens"] = json!(em.mechanism(
+        &name,
+        score,
+        "sequence.encode",
+        contract(&name, &["text"], &["tokens", "mask", "tokenCount"]),
+        false,
+        b
+    )?);
+    let wave = json!({"schema":"asterion.codec/1","format":"wav","layout":"NCT","sampleDomain":"signed-unit",
+        "sampleRate":source["ownedArchitecture"]["sample_rate"],"bitDepth":24,"input":"media"});
+    let name = format!("{prefix}wav");
+    refs["wav"] = json!(em.mechanism(
+        &name,
+        wave,
+        "media.encode",
+        contract(&name, &["media"], &["bytes", "mime", "sha256", "format"]),
+        false,
+        b
+    )?);
+    Ok(refs)
+}
+
+/// Write one bounded score-guided operation, not a stand-in for the
+/// separately exported arrangement and continuation graphs.
+fn window(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    namespace: &str,
+    mut refs: Value,
+    templates: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<String> {
+    let source = &arch["source"];
+    let profile = &source["soundProfile"];
+    let spec = &source["ownedArchitecture"];
+    let bound = |k: &Value| {
+        k.as_u64()
+            .filter(|n| (1..=1 << 20).contains(n))
+            .ok_or("E_MODEL: bounded Sound profile")
+    };
+    let nodes = bound(&profile["construction"]["nodes"])?;
+    let count = bound(&profile["context_capacity"])?;
+    let tokens = bound(&profile["token_capacity"])?;
+    let width = bound(&spec["context_width"])?;
+    refs["owner"] = json!(namespace);
+    refs["rate"] = spec["sample_rate"].clone();
+    refs["samples"] = profile["extent"][0].clone();
+    refs["latent"] = arch["programs"]["audio-flow"]["inputs"]["state"]["shape"].clone();
+    refs["contextShape"] = json!([1, count + nodes, width]);
+    refs["contextPad"] = json!(nodes * width);
+    refs["maskShape"] = json!([1, 1, 1, count + nodes]);
+    refs["maskPad"] = json!(nodes);
+    let mut win = templates["window"].take();
+    symbolically_bind(&mut win, &refs)?;
+    crate::knowledge_media::bind(&mut win,&mut templates["productionContract"],
+        super::finish::contract("e05","produce/sound",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
+        "wave","artist.transfer")?;
+    let bound=win["body"]["value"]["bindings"].as_array_mut().and_then(|a|a.iter_mut().find(|r|r["name"]=="wave"))
+        .ok_or("E_MODEL: acoustic output")?;
+    bound["value"]["rate"]=json!({"op":"const","value":refs["rate"]});
+    let id = em.mechanism(
+        "produce/sound",
+        win,
+        "native.program",
+        templates["productionContract"].take(),
+        true,
+        b,
+    )?;
+    em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
+    let roots = em.exports["produce/sound"]["closureRoots"]
+        .as_array_mut()
+        .ok_or("E_INTERNAL: Sound dependencies")?;
+    for key in [
+        "context",
+        "score-tokens",
+        "score-context",
+        "flow",
+        "decode",
+        "wav",
+    ] {
+        roots.push(json!({"table":"mechanisms","id":refs[key]}));
+    }
+    let production=em.object("production","owned:production-interface",json!({
+        "title":"Sound","actions":{"produce":{"operation":"produce/sound","mode":"creative"}},
+        "actionLabels":{"produce":"Render a sound window"},"inputSlots":[],
+        "parameterControls":[{"id":"instruction","label":"Sound brief","type":"text"},{"id":"score","label":"Score","type":"text"}],
+        "nativeStateRetained":true,"tokenCapacity":tokens,"contextCapacity":count,
+        "sampleRate":refs["rate"],"samples":refs["samples"],"mechanism":id}),b)?;
+    em.object("catalog","owned:request-catalog",json!({
+        "namespace":namespace,"records":{"objects":[{"id":production,"label":"Sound"}],
+            "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
+        "max_query_depth":1,"max_patch_changes":1,"query_pointers":["","/payload"],
+        "traversal_roles":[],"editable_fields":{},"protected":{},"permitted_effects":[],
+        "retention":"preserve","canonical_maintenance":false,"creative_operations":{
+            "produce/sound":{"input_schema":{"type":"object","properties":{
+                "instruction":{"type":"string","minLength":1,"maxLength":count-2},
+                "score":{"type":"string","minLength":1,"maxLength":tokens-2}},
+                "required":["instruction","score"],"additionalProperties":false},"referents":[production]}}}),b)
+}
+
+fn pin(registry: &Value) -> Value {
+    json!({"requestSha256":registry["requestSha256"],"checkpointSha256":registry["checkpointSha256"],
+       "modelRevision":registry["modelRevision"],"selectorDigest":registry["selectorDigest"]})
+}
+
+pub(super) fn compile(
+    target: Acquired<'_>,
+    resolver: Acquired<'_>,
+    scope_sha256: &str,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let registry = target.registry;
+    if scope_sha256.parse::<Digest>()? == Digest::default()
+        || maximum == 0
+        || registry["profile"] != "E05"
+        || resolver.registry["profile"] != "E07"
+        || registry["productionSourceBound"] != true
+        || resolver.registry["productionSourceBound"] != true
+        || registry["signerSha256"] != resolver.registry["signerSha256"]
+        || registry["job"] == resolver.registry["job"]
+        || registry["job"] == namespace
+        || resolver.registry["job"] == namespace
+        || registry["modelRevision"] == resolver.registry["modelRevision"]
+    {
+        return Err("E_PERMISSION: distinct signed Sound and resolver journals required".into());
+    }
+    let arch = &target.request["proposal"]["architecture"];
+    let source = &arch["source"];
+    let assets = &source["ownedAssets"];
+    let observed = observations(target.request, target.work, b)?;
+    let vocabulary = source["ownedArchitecture"]["vocabulary"]
+        .as_u64()
+        .filter(|v| *v >= 264)
+        .ok_or("E_MODEL: Sound vocabulary")?;
+    let (lex, token_pin) = tokenizer(assets, vocabulary, b)?;
+    let mut em = new_emitter(namespace.parse()?, registry, maximum, sink, b)?;
+    let mut templates = parse(include_bytes!("bootstrap_sound.json"), b)?;
+    for k in [
+        "sequence.encode",
+        "media.encode",
+        "tensor.flow",
+        "profileContract",
+    ] {
+        em.templates[k] = templates[k].take();
+    }
+    em.acquired(target.request, target.proof, target.work, None, b)?;
+    let refs = add_heads(&mut em, arch, &lex, b)?;
+    let primary = std::mem::take(&mut em.primary);
+    let catalog = window(&mut em, arch, namespace, refs.clone(), &mut templates, b)?;
+
+    // Never inherit the Writing export, its general heads, its examples,
+    // a namespace identity, or a requester's unverified language graph.
+    let (_, tokens, vocab) = selectors(resolver.request)?;
+    let res = &resolver.request["proposal"]["architecture"];
+    let only = object(&res["programs"]["request-encoder"], "parameters")?
+        .keys()
+        .chain(object(&res["programs"]["request-decoder"], "parameters")?.keys())
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    em.registry = resolver.registry;
+    em.weights = json!({});
+    em.acquired(
+        resolver.request,
+        resolver.proof,
+        resolver.work,
+        Some(&only),
+        b,
+    )?;
+    let (tok, res_pin) = tokenizer(&res["source"]["ownedAssets"], vocab, b)?;
+    let mut decode = request_graph(&em, res, tok, tokens)?;
+    decode["schema"] = json!({"type":"null"});
+    decode["schema_input"] = json!("value_schema");
+    let decoder = em.mechanism(
+        "asterion.request.decode",
+        decode,
+        "sequence.decode",
+        em.templates["decoderContract"].clone(),
+        false,
+        b,
+    )?;
+    attach_resolver(&mut em, namespace, &catalog, &decoder, b)?;
+    let (learn, graph_names, parameter_names) = learning(&mut em, b)?;
+    if parameter_names.len() != object(&registry["manifest"], "parameters")?.len() + only.len() {
+        return Err("E_INTEGRITY: Sound or resolver parameter not in the live closure".into());
+    }
+    let mut evidence_roots = BTreeSet::new();
+    let mut evidence = vec![];
+    for (role, _, head) in ROLES {
+        let raw = &observed[role];
+        let sha = hash(raw);
+        let chunk = em.chunk(raw, b)?;
+        evidence_roots.insert(nonempty(&chunk, "chunk")?.to_owned());
+        let resource = em.object(
+            &format!("artifact/{role}/resource"),
+            "native:resource",
+            json!({"mime":"audio/wav","size":raw.len(),"sha256":sha,"chunks":[chunk]}),
+            b,
+        )?;
+        let artifact=em.object(&format!("artifact/{role}"),"native:representation",json!({
+            "title":role,"mime":"audio/wav","resource":resource,"bytes":raw.len(),"sha256":sha,"evidence":[sha]}),b)?;
+        evidence.push(em.object(&format!("study/{role}"),"owned:mechanism-study",json!({
+            "title":role,"competencies":[role],"mechanism":[refs[head]],"evidence":[sha],
+            "status":"construction-evidence","demonstrations":[{"object":artifact,"label":"Authorized original"}]}),b)?);
+    }
+    let evolution=em.object("evolution","owned:evolution-evidence",json!({
+        "title":"Acquired revision","status":"trained-candidate","independentAcceptance":"pending",
+        "acquisitionComponents":registry["components"],"evidence":registry["manifest"]["evidence_roots"],
+        "sourceRevision":registry["modelRevision"],"improvements":[],"regressions":[],
+        "boundaries":assets["initialSound"]["declaredBoundaries"]}),b)?;
+    let mut roots = em
+        .ops
+        .as_object()
+        .ok_or("E_INTERNAL: Sound profile operations")
+        .map(|v| {
+            v.values()
+                .map(|id| json!({"table":"mechanisms","id":id}))
+                .collect::<Vec<_>>()
+        })?;
+    let mut resolver_pin = pin(resolver.registry);
+    resolver_pin["job"] = resolver.registry["job"].clone();
+    resolver_pin["tokenizerRevision"] = json!(res_pin);
+    resolver_pin["scopeSha256"] = json!(scope_sha256);
+    let profile=em.object("asterion.profile","asterion:profile",json!({
+        "content":{"executable.production":[em.id("production")],"executable.mechanisms":evidence,"executable.evolution":[evolution]},
+        "operations":em.ops,"data":{"domain":"E05","ownedModelState":"trained_candidate","acquisitionSteps":registry["step"],
+            "soundSequence":{"schema":"asterion.sound-sequence/1",
+                "frames":arch["source"]["soundProfile"]["extent"][0],
+                "prefix":arch["source"]["soundProfile"]["long_form"]["prefixSamples"],
+                "rate":arch["source"]["ownedArchitecture"]["sample_rate"],
+                "channels":arch["source"]["ownedArchitecture"]["input_channels"],
+                "latentChannels":arch["programs"]["audio-flow"]["inputs"]["state"]["shape"][1],
+                "latentFrames":arch["programs"]["audio-flow"]["inputs"]["state"]["shape"][2],
+                "context":arch["source"]["soundProfile"]["context_capacity"].as_u64().ok_or("E_MODEL: Sound context")?
+                    .checked_add(arch["source"]["soundProfile"]["construction"]["nodes"].as_u64().ok_or("E_MODEL: Sound construction")?).ok_or("E_LIMIT: Sound context")?,
+                "width":arch["source"]["ownedArchitecture"]["context_width"],
+                "score":arch["source"]["soundProfile"]["token_capacity"],
+                "form":arch["source"]["soundProfile"]["long_form"]["formTokenCapacity"]},
+            "ownedArchitecture":registry["manifest"]["architecture"],
+            "initialOwnedAcquisition":{"profile":"E05","modelRevision":registry["modelRevision"],
+                "selectorDigest":registry["selectorDigest"],"tokenizerRevision":token_pin,
+                "qualityAccepted":false,"primaryOperations":primary,"requestResolver":resolver_pin},
+            "nativeAcquisitionOperations":{"asterion.acquire.parameters":{"mechanism":learn,
+                "program":em.id("program/asterion.acquire.parameters"),"source":"authenticated-operational-episodes",
+                "graphs":graph_names,"parameters":parameter_names,"canonicalWrite":false,"independentReleaseRequired":true}}
+        }}),b)?;
+    roots.push(json!({"table":"objects","id":profile}));
+    em.exports["asterion.profile"] = json!({"object":profile,"contract":em.templates["profileContract"],
+        "policy":{"scope":"private","publication":false},"closureRoots":roots});
+    let mut plan = json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":"E05",
+        "authorityEpoch":epoch,"ownedRoots":em.roots,"evidenceRoots":evidence_roots,
+        "dependencies":[],"discovery":{"initialOwnedRegistry":pin(registry),"requestResolver":resolver_pin}});
+    plan["records"] = em.records;
+    plan["exports"] = em.exports;
+    plan["chunks"] = Value::Array(em.chunks);
+    let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
+    document(&plan, usize::try_from(b.limits.output_bytes)?, b, c)
+}

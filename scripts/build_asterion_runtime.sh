@@ -5,8 +5,8 @@ python_bin=${ASTERION_PYTHON:-python3}
 output=${1:?AAR output directory required}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 source_dir="$repo/vendor/asterion-format"
-# Check the committed and staged gitlink before touching an existing
-# checkout. Prepare only the exact clean, production Files source.
+# Verify Files directly in the committed Nexus tree. No separate checkout
+# or moving dependency pin is needed.
 "$python_bin" "$repo/scripts/admit_asterion_runtime.py" prepare-source "$repo"
 export ASTERION_EXPECTED_SOURCE_REVISION="$(git -C "$repo" rev-parse HEAD:vendor/asterion-format)"
 # Select the existing upstream build profile. The phone host must never
@@ -102,6 +102,6 @@ esac
 export ASTERION_PYTHON="$python_bin"
 bash "$source_dir/native/android/build.sh" "$output" "${abis[@]}"
 # The private handoff binds the actual produced AAR and the upstream ELF
-# receipt to the exact submodule revision. It is not a competence or
+# receipt to the exact committed Files tree. It is not a competence or
 # independent device qualification receipt.
 "$python_bin" "$repo/scripts/admit_asterion_runtime.py" record "$repo" "$output" "$profile"

@@ -1,0 +1,9 @@
+asterion 2;
+package Archive knowledge;
+data records : db:rows = [
+  {"station":"Morrow","depth":18,"temperature":12},
+  {"station":"Tern","depth":45,"temperature":8},
+  {"station":"Lumen","depth":120,"temperature":4},
+  {"station":"Sable","depth":72,"temperature":6}
+];
+export fn deeper(limit:int) -> list = filter(read(Archive/records), row => limit < field(row,"depth"));

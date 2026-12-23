@@ -1,0 +1,21 @@
+{
+  "status": "passed",
+  "checks": [
+    "step-changes-plot",
+    "play-changes-plot",
+    "pause-after-observed-motion",
+    "pause-holds-plot",
+    "source-preservation"
+  ],
+  "runtime_sha256": "0bda953924706a05198f9ca65b2b33cde59e329f8d48c077045252a1252653e9",
+  "source_sha256": "8b0702702e14d38b9a18d9111b45f7bd46ed844c76bf42fcd25b252be37e2e51",
+  "plot_sha256": {
+    "frame-1.rgb": "4fb472f5de45964500d7f55bcf7e7b88729feec2b167006c887d1687313513cc",
+    "frame-2.rgb": "2a79f8e01fa0b46b355c4298df5826ccca673d0ee52f2fa0d9c075590339995a",
+    "paused-stable.rgb": "5192c60b606b3399c60ce22a545d8799bf7fb85d84210f5ff57fbea4e7c02104",
+    "paused.rgb": "5192c60b606b3399c60ce22a545d8799bf7fb85d84210f5ff57fbea4e7c02104",
+    "playing.rgb": "6961e0e25d9fc5ada380e728c6df4aebced2713bc690bb13c50acf423df2528b"
+  },
+  "local_environment": "Authenticated Xvfb TCP, actual native desktop host; shared working tree (receipt identifies exact executable, not a clean-source release)",
+  "script_sha256": "1a165aa5d58c90e74744dfca4a8f72a3f95cd00ca947f5c7b1b03ffe7f697e1c"
+}

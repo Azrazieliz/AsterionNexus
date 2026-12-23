@@ -8,7 +8,8 @@ source_dir="$root/vendor/asterion-format"
 python_bin=${ASTERION_PYTHON:-python3}
 "$python_bin" "$root/scripts/admit_asterion_runtime.py" check-source "$root"
 expected=$(git -C "$root" rev-parse HEAD:vendor/asterion-format)
-test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
+test "$(git -C "$root" cat-file -t "$expected")" = tree
+test "$(git -C "$source_dir" rev-parse --show-prefix)" = vendor/asterion-format/
 test -z "$(git -C "$source_dir" status --porcelain --untracked-files=normal -- native/android/src)"
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 test -n "$sdk"

@@ -34,12 +34,14 @@ class NativeRuntimeIntegration(unittest.TestCase):
 
     def test_contract_retains_source_only_boundary(self):
         contract = json.loads((ROOT / "spec/nexus-corpus-contract.v1.json").read_text())
-        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], subprocess.check_output(
-            ["git", "rev-parse", "HEAD:vendor/asterion-format"], cwd=ROOT, text=True).strip())
-        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], admission.FILES_COMMIT)
-        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntimeTree"], admission.FILES_TREE)
-        self.assertEqual((contract["reviewedConsumer"]["nexusPinnedRuntime"],
-                          contract["reviewedConsumer"]["nexusPinnedRuntimeTree"]), admission.CREATOR_PAIR)
+        consumer = contract["reviewedConsumer"]
+        self.assertEqual(consumer["nativeSourceLayout"], "vendored-tree")
+        self.assertEqual(consumer["nativeSourcePath"], "vendor/asterion-format")
+        current = subprocess.check_output(["git", "rev-parse", "HEAD:vendor/asterion-format"], cwd=ROOT, text=True).strip()
+        self.assertEqual(subprocess.check_output(["git", "cat-file", "-t", current], cwd=ROOT, text=True).strip(), "tree")
+        self.assertEqual(current, admission.FILES_COMMIT)
+        self.assertEqual(current, admission.FILES_TREE)
+        self.assertEqual(admission.CHECKPOINT["identityKind"], "git-tree")
         self.assertTrue(admission.creator_required(), "Exact current Files pin must verify the Creator Java and mapped JNI surface")
         self.assertTrue(contract["reviewedConsumer"]["readOnly"])
         self.assertIn("researchBegin", contract["methods"])

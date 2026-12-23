@@ -1,0 +1,2565 @@
+{
+  "schema": "asterion.wp09.current-native-dependency-contract/1",
+  "scope": "WP09 source only; not a Cargo-native or Android runtime acceptance",
+  "checkedSource": "7e06cf330ec300bc0ba98c451bfad58513fd728f",
+  "artifactInputs": [
+    {
+      "path": "native/Cargo.toml",
+      "blob": "0b41d553659a3fc249067543346f397d3a0b61b4",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/Cargo.lock",
+      "blob": "3ae78c5fc1f1279725bdb7fdcc013da0082aa012",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/build.sh",
+      "blob": "7bb00e06bf84799b0ab0466a180106c4d5ad1ea0",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/package_qairt.py",
+      "blob": "29e205d0cbceca44e1a39f6ce6b01f06276a475e",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/AndroidManifest.xml",
+      "blob": "b73c2648238ce6db917aaf5c98125fbd177d1bb4",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/NativePackage.java",
+      "blob": "808bcfd20e81d064855a7df9cc110512b78f64e7",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+      "blob": "6239abd712e3b763bdbae5f0230342770d9243c8",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/qa/physical_device.py",
+      "blob": "bd956c2caebba286a9867f4c854772e280dc1fc8",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
+      "blob": "e5ec884bc5dba8d0d5e4d59c68b8309a0411d196",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
+      "blob": "018be700520f9dcc2ff056b30362d90c5083cc32",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    },
+    {
+      "path": "tests/browser.py",
+      "blob": "ba6ced2e01f49a1088866e1c5b5e0cf371bad574",
+      "scope": "exact source from the reviewed integrated checkpoint; not package or execution evidence"
+    }
+  ],
+  "registry": {
+    "repository": "rust-lang/crates.io-index",
+    "commit": "266cb9829b125fbec92d79d42ae79e03688ecdc8",
+    "externalPackages": 252,
+    "officialIndexFiles": 241,
+    "yankedAtPin": 0,
+    "mismatches": [],
+    "entries": [
+      {
+        "name": "adler2",
+        "version": "2.0.1",
+        "path": "ad/le/adler2",
+        "indexBlob": "0d126ce188d328098a5ae8a3324d59a27baa3ad5",
+        "checksum": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
+        "rustVersion": null
+      },
+      {
+        "name": "aead",
+        "version": "0.5.2",
+        "path": "ae/ad/aead",
+        "indexBlob": "ce7b7db03ee8d0f680637041b60d14a4b01a4855",
+        "checksum": "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "allocator-api2",
+        "version": "0.2.22",
+        "path": "al/lo/allocator-api2",
+        "indexBlob": "172d9a2830a5da59277279deca7a6cced75d8ac0",
+        "checksum": "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "ar_archive_writer",
+        "version": "0.5.5",
+        "path": "ar/_a/ar_archive_writer",
+        "indexBlob": "418fb0141b03b8accadc097c506783f6c0f4710a",
+        "checksum": "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "arbitrary",
+        "version": "1.5.0",
+        "path": "ar/bi/arbitrary",
+        "indexBlob": "313d7041fdd682935cb938e859a9d236db7aa131",
+        "checksum": "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed",
+        "rustVersion": "1.71.0"
+      },
+      {
+        "name": "arrayref",
+        "version": "0.3.9",
+        "path": "ar/ra/arrayref",
+        "indexBlob": "1152a347f4d3134ff79eb584f531d20ccb11d800",
+        "checksum": "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb",
+        "rustVersion": null
+      },
+      {
+        "name": "arrayvec",
+        "version": "0.7.9",
+        "path": "ar/ra/arrayvec",
+        "indexBlob": "f8e5ccb87c3e0e93f6065819e9f3e6575fde4e40",
+        "checksum": "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d",
+        "rustVersion": "1.51"
+      },
+      {
+        "name": "autocfg",
+        "version": "1.5.1",
+        "path": "au/to/autocfg",
+        "indexBlob": "2be5299d602525d6cec450a19fb6cc3baad5ca44",
+        "checksum": "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53",
+        "rustVersion": "1.0"
+      },
+      {
+        "name": "base64ct",
+        "version": "1.8.3",
+        "path": "ba/se/base64ct",
+        "indexBlob": "c76a68a070ff06bc6f2a86ef093c2a9dc5ed4821",
+        "checksum": "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "bitflags",
+        "version": "1.3.2",
+        "path": "bi/tf/bitflags",
+        "indexBlob": "2c105e706953b5d64835d2064063ebfcb894ab4a",
+        "checksum": "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a",
+        "rustVersion": null
+      },
+      {
+        "name": "bitflags",
+        "version": "2.13.2",
+        "path": "bi/tf/bitflags",
+        "indexBlob": "2c105e706953b5d64835d2064063ebfcb894ab4a",
+        "checksum": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+        "rustVersion": "1.56.0"
+      },
+      {
+        "name": "block-buffer",
+        "version": "0.10.4",
+        "path": "bl/oc/block-buffer",
+        "indexBlob": "a529baf8a45d9bc2441ef4b0303b091030de1d58",
+        "checksum": "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
+        "rustVersion": null
+      },
+      {
+        "name": "built",
+        "version": "0.7.7",
+        "path": "bu/il/built",
+        "indexBlob": "ebef49016411a1a484ab92cc4554e5fd25791745",
+        "checksum": "56ed6191a7e78c36abdb16ab65341eefd73d64d303fffccdbb00d51e4205967b",
+        "rustVersion": "1.74"
+      },
+      {
+        "name": "bumpalo",
+        "version": "3.20.4",
+        "path": "bu/mp/bumpalo",
+        "indexBlob": "52de709bc085e40dd55e526ea23bb69ee1c4956f",
+        "checksum": "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db",
+        "rustVersion": "1.71.1"
+      },
+      {
+        "name": "bytemuck",
+        "version": "1.25.2",
+        "path": "by/te/bytemuck",
+        "indexBlob": "6f120e330b1c8b646395c402a0fdbb783b947827",
+        "checksum": "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797",
+        "rustVersion": null
+      },
+      {
+        "name": "byteorder-lite",
+        "version": "0.1.0",
+        "path": "by/te/byteorder-lite",
+        "indexBlob": "9ae829e045b71388e01c57d61a3468abcac79a38",
+        "checksum": "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "byteorder",
+        "version": "1.5.1",
+        "path": "by/te/byteorder",
+        "indexBlob": "0f6dd0ef64896558b4e9952124214602738d8e4f",
+        "checksum": "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "bytes",
+        "version": "1.12.2",
+        "path": "by/te/bytes",
+        "indexBlob": "197b9ad1a9dc4532bff2791c3da6e44c44f41350",
+        "checksum": "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c",
+        "rustVersion": "1.57"
+      },
+      {
+        "name": "cc",
+        "version": "1.12.0",
+        "path": "2/cc",
+        "indexBlob": "61068435a47015ca7f2788550959349dd7b22e05",
+        "checksum": "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66",
+        "rustVersion": "1.65.0"
+      },
+      {
+        "name": "cesu8",
+        "version": "1.1.0",
+        "path": "ce/su/cesu8",
+        "indexBlob": "11e2089f6f69af06f00be7f16b030a74587db234",
+        "checksum": "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c",
+        "rustVersion": null
+      },
+      {
+        "name": "cfg-if",
+        "version": "1.0.5",
+        "path": "cf/g-/cfg-if",
+        "indexBlob": "5cec2d21258b41ca0d156f90997c296d6f00f80c",
+        "checksum": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+        "rustVersion": "1.32"
+      },
+      {
+        "name": "chacha20",
+        "version": "0.9.1",
+        "path": "ch/ac/chacha20",
+        "indexBlob": "7bbc65aa829ad918deffed3ce6ad40aff38450c3",
+        "checksum": "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "chacha20poly1305",
+        "version": "0.10.1",
+        "path": "ch/ac/chacha20poly1305",
+        "indexBlob": "ada3005d15c4846edde18963c960beeea9be6dc4",
+        "checksum": "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35",
+        "rustVersion": null
+      },
+      {
+        "name": "cipher",
+        "version": "0.4.4",
+        "path": "ci/ph/cipher",
+        "indexBlob": "1dbd8e0186bc722fca4318edaebd71171bf80f53",
+        "checksum": "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "cmake",
+        "version": "0.1.58",
+        "path": "cm/ak/cmake",
+        "indexBlob": "53cdceefd64053d7a08d4eb9213c1a0a31d60b7a",
+        "checksum": "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "combine",
+        "version": "4.6.9",
+        "path": "co/mb/combine",
+        "indexBlob": "91a8e39075c7bc6e2343c2dee674fa742c9150c6",
+        "checksum": "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92",
+        "rustVersion": null
+      },
+      {
+        "name": "console_error_panic_hook",
+        "version": "0.1.7",
+        "path": "co/ns/console_error_panic_hook",
+        "indexBlob": "30d5691db2de74b840a070c7e6263c27f201bde7",
+        "checksum": "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc",
+        "rustVersion": null
+      },
+      {
+        "name": "const-oid",
+        "version": "0.9.6",
+        "path": "co/ns/const-oid",
+        "indexBlob": "8d2027726e864bf70370288dfced6ade33eeceda",
+        "checksum": "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8",
+        "rustVersion": "1.57"
+      },
+      {
+        "name": "core_detect",
+        "version": "1.0.0",
+        "path": "co/re/core_detect",
+        "indexBlob": "ed500e0ac3e423dcab47abc7d9140f970963afe7",
+        "checksum": "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48",
+        "rustVersion": null
+      },
+      {
+        "name": "core_maths",
+        "version": "0.1.1",
+        "path": "co/re/core_maths",
+        "indexBlob": "585c3807e59eacb2e1e66a55632d70b61e011373",
+        "checksum": "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30",
+        "rustVersion": null
+      },
+      {
+        "name": "cpu-time",
+        "version": "1.0.0",
+        "path": "cp/u-/cpu-time",
+        "indexBlob": "6e075a15b7fe7d77258fb03dca0e5840ae7b5e30",
+        "checksum": "e9e393a7668fe1fad3075085b86c781883000b4ede868f43627b34a87c8b7ded",
+        "rustVersion": null
+      },
+      {
+        "name": "cpufeatures",
+        "version": "0.2.17",
+        "path": "cp/uf/cpufeatures",
+        "indexBlob": "6bd4c47c6d3047b2aeaea213e51207a7134e00fb",
+        "checksum": "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280",
+        "rustVersion": null
+      },
+      {
+        "name": "crc-catalog",
+        "version": "2.5.0",
+        "path": "cr/c-/crc-catalog",
+        "indexBlob": "3a46f80e0c1de80331c570d54ae6e99dd491dbf3",
+        "checksum": "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853",
+        "rustVersion": null
+      },
+      {
+        "name": "crc",
+        "version": "3.4.0",
+        "path": "3/c/crc",
+        "indexBlob": "b089f53b6427e062e0c5f7efec8b17001ccad20b",
+        "checksum": "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d",
+        "rustVersion": "1.83"
+      },
+      {
+        "name": "crc32fast",
+        "version": "1.5.6",
+        "path": "cr/c3/crc32fast",
+        "indexBlob": "7407056135a1e7c211f7dcc4b83344bf222b63c9",
+        "checksum": "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "crossbeam-utils",
+        "version": "0.8.23",
+        "path": "cr/os/crossbeam-utils",
+        "indexBlob": "216328fe7257104f6e26b62b9571e0ad9d0b93af",
+        "checksum": "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "crypto-common",
+        "version": "0.1.7",
+        "path": "cr/yp/crypto-common",
+        "indexBlob": "b0a1c95f1321d8fcf23fe5bc7c505db6e51103cc",
+        "checksum": "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a",
+        "rustVersion": null
+      },
+      {
+        "name": "curve25519-dalek-derive",
+        "version": "0.1.1",
+        "path": "cu/rv/curve25519-dalek-derive",
+        "indexBlob": "90f99bfd8cca1d64010fb3b5a703e9a148ef7108",
+        "checksum": "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3",
+        "rustVersion": null
+      },
+      {
+        "name": "curve25519-dalek",
+        "version": "4.1.3",
+        "path": "cu/rv/curve25519-dalek",
+        "indexBlob": "bcfa564205bc70b2a0c744af49073cc378227c0c",
+        "checksum": "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be",
+        "rustVersion": "1.60.0"
+      },
+      {
+        "name": "der",
+        "version": "0.7.10",
+        "path": "3/d/der",
+        "indexBlob": "44191db4ef69cba1b0e9bed5f7040b098171d00c",
+        "checksum": "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "derive_arbitrary",
+        "version": "1.5.0",
+        "path": "de/ri/derive_arbitrary",
+        "indexBlob": "86dd4862c87100a84fc618f3fa7687bcc77230d8",
+        "checksum": "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac",
+        "rustVersion": "1.71.0"
+      },
+      {
+        "name": "digest",
+        "version": "0.10.7",
+        "path": "di/ge/digest",
+        "indexBlob": "8aa991f86c5616d7ae0080055ea7382e8694ffea",
+        "checksum": "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292",
+        "rustVersion": null
+      },
+      {
+        "name": "downcast-rs",
+        "version": "2.0.2",
+        "path": "do/wn/downcast-rs",
+        "indexBlob": "c0c7a5deec65c318888a9a7e12b233e389019ab6",
+        "checksum": "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "ed25519-dalek",
+        "version": "2.2.0",
+        "path": "ed/25/ed25519-dalek",
+        "indexBlob": "19810c3a54c9c5bb24d2ae646c323a5935a034eb",
+        "checksum": "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "ed25519",
+        "version": "2.2.3",
+        "path": "ed/25/ed25519",
+        "indexBlob": "c08532da0cc24b3e429dbc4d2a1fcffe293844c9",
+        "checksum": "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "encoding_rs",
+        "version": "0.8.44",
+        "path": "en/co/encoding_rs",
+        "indexBlob": "ff27f150fd715ddc7fbbff4f4f8a3e84bfc7e277",
+        "checksum": "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5",
+        "rustVersion": "1.88"
+      },
+      {
+        "name": "equivalent",
+        "version": "1.0.3",
+        "path": "eq/ui/equivalent",
+        "indexBlob": "bfc3ac3480194cd41ea7b75015a170e25fa1e548",
+        "checksum": "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826",
+        "rustVersion": "1.6"
+      },
+      {
+        "name": "errno",
+        "version": "0.3.15",
+        "path": "er/rn/errno",
+        "indexBlob": "6a32e92888ea0666f6c2e75794d339885e596fa0",
+        "checksum": "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "extended",
+        "version": "0.1.0",
+        "path": "ex/te/extended",
+        "indexBlob": "e8ec2eddea0b325306fdcf5e5babfbd5be72abeb",
+        "checksum": "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365",
+        "rustVersion": null
+      },
+      {
+        "name": "fallible-iterator",
+        "version": "0.3.0",
+        "path": "fa/ll/fallible-iterator",
+        "indexBlob": "7e94ff4a9e654da1cd7f0a0b0737af84fd92fc1b",
+        "checksum": "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649",
+        "rustVersion": null
+      },
+      {
+        "name": "fallible-streaming-iterator",
+        "version": "0.1.9",
+        "path": "fa/ll/fallible-streaming-iterator",
+        "indexBlob": "f93566e62de1147146381a6815572c4c93fd279a",
+        "checksum": "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a",
+        "rustVersion": null
+      },
+      {
+        "name": "fastrand",
+        "version": "2.5.0",
+        "path": "fa/st/fastrand",
+        "indexBlob": "8a976e910cf87c432e6c5bef32f518748ef169a1",
+        "checksum": "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "fdeflate",
+        "version": "0.3.7",
+        "path": "fd/ef/fdeflate",
+        "indexBlob": "c53ba7cc45011e65fa6e96d483b66375c7103465",
+        "checksum": "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c",
+        "rustVersion": "1.67.0"
+      },
+      {
+        "name": "fiat-crypto",
+        "version": "0.2.9",
+        "path": "fi/at/fiat-crypto",
+        "indexBlob": "a5bd6f019218ba7ac5a091fdd3a5cdb80ea65335",
+        "checksum": "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d",
+        "rustVersion": null
+      },
+      {
+        "name": "find-msvc-tools",
+        "version": "0.1.16",
+        "path": "fi/nd/find-msvc-tools",
+        "indexBlob": "13406df2381bb23e6c35cc5425f44ef6242cedc5",
+        "checksum": "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8",
+        "rustVersion": "1.65.0"
+      },
+      {
+        "name": "flacenc",
+        "version": "0.5.1",
+        "path": "fl/ac/flacenc",
+        "indexBlob": "7b970d017bac8078a33c53d775ca53055237ee9e",
+        "checksum": "74c892c2b5fa08f967e8b5ad29121570b4762202f2402033ce08479ec65eccd0",
+        "rustVersion": null
+      },
+      {
+        "name": "flate2",
+        "version": "1.1.11",
+        "path": "fl/at/flate2",
+        "indexBlob": "285bbfcb454466cff62b1055c4ba19f92bf13771",
+        "checksum": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
+        "rustVersion": "1.67.0"
+      },
+      {
+        "name": "foldhash",
+        "version": "0.1.5",
+        "path": "fo/ld/foldhash",
+        "indexBlob": "7f62e4276db0754a36d367effc92fd36a48121e8",
+        "checksum": "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "fontdue",
+        "version": "0.9.5",
+        "path": "fo/nt/fontdue",
+        "indexBlob": "bc2f55e369028f679fe4d4fdc3786ec2df2c4fed",
+        "checksum": "e796cb6894e6418daacea84b28dd4f98d3b32c74d5bb452ba1ecfbf5ad8e84ca",
+        "rustVersion": null
+      },
+      {
+        "name": "fs2",
+        "version": "0.4.3",
+        "path": "3/f/fs2",
+        "indexBlob": "a588f51674bf7197faa2506f65cde3ba79659b99",
+        "checksum": "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213",
+        "rustVersion": null
+      },
+      {
+        "name": "futures-channel",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-channel",
+        "indexBlob": "639e82edfc809c7883b6a04de8eb5d16e6cdf706",
+        "checksum": "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "futures-core",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-core",
+        "indexBlob": "b69a1dede8df25793e157b3aacdc3939d331e6db",
+        "checksum": "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e",
+        "rustVersion": "1.36"
+      },
+      {
+        "name": "futures-executor",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-executor",
+        "indexBlob": "cd361d0ef4d852daa047c0ee167e0252a2030a91",
+        "checksum": "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "futures-io",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-io",
+        "indexBlob": "c0388298a79a8de54285d3cf51c95a5e35ab7f96",
+        "checksum": "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed",
+        "rustVersion": "1.36"
+      },
+      {
+        "name": "futures-macro",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-macro",
+        "indexBlob": "0e96f708b34000daaa7171057e743f0734336ea1",
+        "checksum": "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "futures-sink",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-sink",
+        "indexBlob": "f282a9f80ec9797def3056e5c1fde2cd4060a573",
+        "checksum": "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d",
+        "rustVersion": "1.36"
+      },
+      {
+        "name": "futures-task",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-task",
+        "indexBlob": "bbf2dca773882de83438bfbe78a1925a3f311272",
+        "checksum": "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "futures-util",
+        "version": "0.3.34",
+        "path": "fu/tu/futures-util",
+        "indexBlob": "e533c8bc8500e9b83ef6e9380f350c0449d2f05e",
+        "checksum": "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "futures",
+        "version": "0.3.34",
+        "path": "fu/tu/futures",
+        "indexBlob": "31b12add50f9d5d55f5c2577c6f48a8deecd1587",
+        "checksum": "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "generic-array",
+        "version": "0.14.7",
+        "path": "ge/ne/generic-array",
+        "indexBlob": "f183f6ca0bd902ad4ed8e61a9db6ed597e04c748",
+        "checksum": "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
+        "rustVersion": null
+      },
+      {
+        "name": "getrandom",
+        "version": "0.2.17",
+        "path": "ge/tr/getrandom",
+        "indexBlob": "6ba0cc83d94e7de99845c8601b73d761ca0ffe73",
+        "checksum": "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0",
+        "rustVersion": null
+      },
+      {
+        "name": "getrandom",
+        "version": "0.3.4",
+        "path": "ge/tr/getrandom",
+        "indexBlob": "6ba0cc83d94e7de99845c8601b73d761ca0ffe73",
+        "checksum": "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "getrandom",
+        "version": "0.4.3",
+        "path": "ge/tr/getrandom",
+        "indexBlob": "6ba0cc83d94e7de99845c8601b73d761ca0ffe73",
+        "checksum": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "gltf-derive",
+        "version": "1.4.1",
+        "path": "gl/tf/gltf-derive",
+        "indexBlob": "fb9c67457ace33ad8c42ddfabd24be4e5dd1bcd6",
+        "checksum": "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51",
+        "rustVersion": null
+      },
+      {
+        "name": "gltf-json",
+        "version": "1.4.1",
+        "path": "gl/tf/gltf-json",
+        "indexBlob": "82b57e74c59162668dad9feeae22325485722daa",
+        "checksum": "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14",
+        "rustVersion": "1.61"
+      },
+      {
+        "name": "gltf",
+        "version": "1.4.1",
+        "path": "gl/tf/gltf",
+        "indexBlob": "451418d7595fe962f5bc6d036bd659ff7844a819",
+        "checksum": "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7",
+        "rustVersion": "1.61"
+      },
+      {
+        "name": "hash32",
+        "version": "0.3.1",
+        "path": "ha/sh/hash32",
+        "indexBlob": "dd3a2372c6a6c9f0020a324a625ecd1651836185",
+        "checksum": "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606",
+        "rustVersion": null
+      },
+      {
+        "name": "hashbrown",
+        "version": "0.15.5",
+        "path": "ha/sh/hashbrown",
+        "indexBlob": "3f58047e816162c9504a0712bdef5129feaf8c1d",
+        "checksum": "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1",
+        "rustVersion": "1.65.0"
+      },
+      {
+        "name": "hashbrown",
+        "version": "0.17.2",
+        "path": "ha/sh/hashbrown",
+        "indexBlob": "3f58047e816162c9504a0712bdef5129feaf8c1d",
+        "checksum": "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc",
+        "rustVersion": "1.85.0"
+      },
+      {
+        "name": "hashlink",
+        "version": "0.10.0",
+        "path": "ha/sh/hashlink",
+        "indexBlob": "e453f5630d58ac171fe1962af643763b7167f8de",
+        "checksum": "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "heapless",
+        "version": "0.8.0",
+        "path": "he/ap/heapless",
+        "indexBlob": "d9dcd4e1425334699724ff1e74bf9e102a27889c",
+        "checksum": "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad",
+        "rustVersion": null
+      },
+      {
+        "name": "hound",
+        "version": "3.5.1",
+        "path": "ho/un/hound",
+        "indexBlob": "f8aa665c3340cb80db5574c57235bb52204602f6",
+        "checksum": "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f",
+        "rustVersion": null
+      },
+      {
+        "name": "image-webp",
+        "version": "0.2.5",
+        "path": "im/ag/image-webp",
+        "indexBlob": "5924df42a4fc849f9e33bd52fea945db5b04d412",
+        "checksum": "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f",
+        "rustVersion": "1.80.1"
+      },
+      {
+        "name": "image",
+        "version": "0.25.9",
+        "path": "im/ag/image",
+        "indexBlob": "804d64cce880474899aa4cc820f2cb288d807de0",
+        "checksum": "e6506c6c10786659413faa717ceebcb8f70731c0a60cbae39795fdf114519c1a",
+        "rustVersion": "1.85.0"
+      },
+      {
+        "name": "indexmap",
+        "version": "2.14.2",
+        "path": "in/de/indexmap",
+        "indexBlob": "14096e51b28c1832e8bbf2da90097fbda565cb6e",
+        "checksum": "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "inflections",
+        "version": "1.1.1",
+        "path": "in/fl/inflections",
+        "indexBlob": "89e42ae744293c51936e89a5b403eac26aa9d4a7",
+        "checksum": "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a",
+        "rustVersion": null
+      },
+      {
+        "name": "inout",
+        "version": "0.1.4",
+        "path": "in/ou/inout",
+        "indexBlob": "17ffc774ce94082991a594fcaa89bbc2bf7d6652",
+        "checksum": "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "instant",
+        "version": "0.1.13",
+        "path": "in/st/instant",
+        "indexBlob": "c337a4a6636a53c89cc85ee0494f7035d9d42552",
+        "checksum": "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222",
+        "rustVersion": null
+      },
+      {
+        "name": "itoa",
+        "version": "1.0.19",
+        "path": "it/oa/itoa",
+        "indexBlob": "b7e4c403cc3202cd9823496e1c1cf8fa15207f60",
+        "checksum": "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4",
+        "rustVersion": "1.68"
+      },
+      {
+        "name": "jni-sys-macros",
+        "version": "0.4.1",
+        "path": "jn/i-/jni-sys-macros",
+        "indexBlob": "15495de2d7f1b89b9b428fa5ae97c8f65114e218",
+        "checksum": "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264",
+        "rustVersion": null
+      },
+      {
+        "name": "jni-sys",
+        "version": "0.3.1",
+        "path": "jn/i-/jni-sys",
+        "indexBlob": "bf539b926de2854624696787f6f6d2b4937eef28",
+        "checksum": "41a652e1f9b6e0275df1f15b32661cf0d4b78d4d87ddec5e0c3c20f097433258",
+        "rustVersion": "1.77.0"
+      },
+      {
+        "name": "jni-sys",
+        "version": "0.4.1",
+        "path": "jn/i-/jni-sys",
+        "indexBlob": "bf539b926de2854624696787f6f6d2b4937eef28",
+        "checksum": "c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2",
+        "rustVersion": "1.76.0"
+      },
+      {
+        "name": "jni",
+        "version": "0.21.1",
+        "path": "3/j/jni",
+        "indexBlob": "78e4df36e4b97f44ad5a5ef359588314448a4534",
+        "checksum": "1a87aa2bb7d2af34197c04845522473242e1aa17c12f4935d5856491a7fb8c97",
+        "rustVersion": null
+      },
+      {
+        "name": "jobserver",
+        "version": "0.1.35",
+        "path": "jo/bs/jobserver",
+        "indexBlob": "8088a452615cb3e9adf8b70ff938c0eee6f553d5",
+        "checksum": "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "js-sys",
+        "version": "0.3.107",
+        "path": "js/-s/js-sys",
+        "indexBlob": "46341ba3599b2b6e3f1bc04166eb7158813d2ea3",
+        "checksum": "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "lazy_static",
+        "version": "1.5.1",
+        "path": "la/zy/lazy_static",
+        "indexBlob": "227d628d4ad8e15edebdc47d3621d233e11da33f",
+        "checksum": "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb",
+        "rustVersion": null
+      },
+      {
+        "name": "leb128fmt",
+        "version": "0.1.0",
+        "path": "le/b1/leb128fmt",
+        "indexBlob": "13b3afee4a29a319deaebd7083dc9429ee37f9b4",
+        "checksum": "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2",
+        "rustVersion": "1.56.0"
+      },
+      {
+        "name": "libc",
+        "version": "0.2.191",
+        "path": "li/bc/libc",
+        "indexBlob": "eda57a0cc8c2cf87ce83260df44067b231665dfb",
+        "checksum": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "libm",
+        "version": "0.2.16",
+        "path": "li/bm/libm",
+        "indexBlob": "b4049627e6595b7156ac29a049601eccbaae8a9e",
+        "checksum": "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "libredox",
+        "version": "0.1.25",
+        "path": "li/br/libredox",
+        "indexBlob": "9c5f586a6c5adb7cc293e08141088753710d81d1",
+        "checksum": "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d",
+        "rustVersion": null
+      },
+      {
+        "name": "libsqlite3-sys",
+        "version": "0.35.0",
+        "path": "li/bs/libsqlite3-sys",
+        "indexBlob": "3380e8880ceb7c05ea84a0e6994e1ff716c5f23e",
+        "checksum": "133c182a6a2c87864fe97778797e46c7e999672690dc9fa3ee8e241aa4a9c13f",
+        "rustVersion": null
+      },
+      {
+        "name": "linux-raw-sys",
+        "version": "0.12.1",
+        "path": "li/nu/linux-raw-sys",
+        "indexBlob": "d34aac9f3d89f26cb33cc942ea8d049c4ee11346",
+        "checksum": "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "log",
+        "version": "0.4.35",
+        "path": "3/l/log",
+        "indexBlob": "4ca3b54c72f9150c88f4dc2995d4909d4772832e",
+        "checksum": "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c",
+        "rustVersion": "1.71.0"
+      },
+      {
+        "name": "md-5",
+        "version": "0.10.6",
+        "path": "md/-5/md-5",
+        "indexBlob": "97539a5ce199cbc2b8f1be67c41a518f583290f3",
+        "checksum": "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf",
+        "rustVersion": null
+      },
+      {
+        "name": "memchr",
+        "version": "2.8.3",
+        "path": "me/mc/memchr",
+        "indexBlob": "5a23ff3d2c6526b2b6723052bee0d5a449a301bc",
+        "checksum": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
+        "rustVersion": "1.61"
+      },
+      {
+        "name": "minifb",
+        "version": "0.28.0",
+        "path": "mi/ni/minifb",
+        "indexBlob": "68589cf8a9dc6b8b0975c72dc84da7259bbef5b9",
+        "checksum": "d1a093126f2ed9012fc0b146934c97eb0273e54983680a8bf5309b6b4a365b32",
+        "rustVersion": null
+      },
+      {
+        "name": "miniz_oxide",
+        "version": "0.8.9",
+        "path": "mi/ni/miniz_oxide",
+        "indexBlob": "b1be298db263625d4735901904f25fd232cc45d3",
+        "checksum": "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316",
+        "rustVersion": null
+      },
+      {
+        "name": "miniz_oxide",
+        "version": "0.9.1",
+        "path": "mi/ni/miniz_oxide",
+        "indexBlob": "b1be298db263625d4735901904f25fd232cc45d3",
+        "checksum": "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c",
+        "rustVersion": null
+      },
+      {
+        "name": "moxcms",
+        "version": "0.7.11",
+        "path": "mo/xc/moxcms",
+        "indexBlob": "069b88a6db5ca365dc7a6a521eae9c870d13e7ce",
+        "checksum": "ac9557c559cd6fc9867e122e20d2cbefc9ca29d80d027a8e39310920ed2f0a97",
+        "rustVersion": "1.85.0"
+      },
+      {
+        "name": "multi-stash",
+        "version": "0.2.0",
+        "path": "mu/lt/multi-stash",
+        "indexBlob": "ae07ad257e9e785ed1e4cbc50761b172ec41c6a1",
+        "checksum": "685a9ac4b61f4e728e1d2c6a7844609c16527aeb5e6c865915c08e619c16410f",
+        "rustVersion": null
+      },
+      {
+        "name": "multiversion_no_op",
+        "version": "1.0.0",
+        "path": "mu/lt/multiversion_no_op",
+        "indexBlob": "385062f697265b62a3165251fef8905035f42cb7",
+        "checksum": "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "num-bigint",
+        "version": "0.4.8",
+        "path": "nu/m-/num-bigint",
+        "indexBlob": "57d23fb3b11f99636c14cd76f56f63ca5fde5798",
+        "checksum": "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "num-integer",
+        "version": "0.1.47",
+        "path": "nu/m-/num-integer",
+        "indexBlob": "1fb64bb76094e59caf7311c95503bb92a3b33ea2",
+        "checksum": "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b",
+        "rustVersion": "1.31"
+      },
+      {
+        "name": "num-traits",
+        "version": "0.2.19",
+        "path": "nu/m-/num-traits",
+        "indexBlob": "01a838df1c854d96e8913aa08bf178552006ba37",
+        "checksum": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "object",
+        "version": "0.39.1",
+        "path": "ob/je/object",
+        "indexBlob": "4b663194d2abe2fc884d06836e49c52b6994bd25",
+        "checksum": "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "once_cell",
+        "version": "1.21.4",
+        "path": "on/ce/once_cell",
+        "indexBlob": "aa03f7bf8878f0726fd36287027eed153dba9f6e",
+        "checksum": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "opaque-debug",
+        "version": "0.3.1",
+        "path": "op/aq/opaque-debug",
+        "indexBlob": "13dc46816784b5f999240af5008b9cb0456f3753",
+        "checksum": "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381",
+        "rustVersion": null
+      },
+      {
+        "name": "orbclient",
+        "version": "0.3.55",
+        "path": "or/bc/orbclient",
+        "indexBlob": "72e652f4289c8464b7c8d6e507b589fd9c7b1cef",
+        "checksum": "5df339f526ea9a60e371768d50efc2f2508c7203290731565d1f7a6f71d21747",
+        "rustVersion": null
+      },
+      {
+        "name": "pest_derive",
+        "version": "2.9.7",
+        "path": "pe/st/pest_derive",
+        "indexBlob": "f5bb1e1f20216dabf622b8ecebf842d902a78f20",
+        "checksum": "082f5f21b49230a02b9ee78a8a39d5771fd0ed6dc4d88ecc9fd583cb781e5751",
+        "rustVersion": "1.88"
+      },
+      {
+        "name": "pest_generator",
+        "version": "2.9.7",
+        "path": "pe/st/pest_generator",
+        "indexBlob": "db1c2b784a4ddff5f7c4722ec2a2095b0a583af2",
+        "checksum": "5e4725db179c5bc5ea719d3312ce518f4b70d368139d630f4c9309d9117a3ac1",
+        "rustVersion": "1.88"
+      },
+      {
+        "name": "pest_meta",
+        "version": "2.9.7",
+        "path": "pe/st/pest_meta",
+        "indexBlob": "f6e8dc965588fcac7f9dc71106cba1ac7701d239",
+        "checksum": "8363b5d48f0960fc3db68b1c8aa0bdc1a370d465a8c74287172ed5093a4cf293",
+        "rustVersion": "1.88"
+      },
+      {
+        "name": "pest_stack_guard",
+        "version": "1.0.1",
+        "path": "pe/st/pest_stack_guard",
+        "indexBlob": "2a0f755860964df2ad4cd9a892392ef469f6266c",
+        "checksum": "9ac6154fd4418b8f0b82532c59c26f303f9ca59a64c883e8ce3971fd82733439",
+        "rustVersion": "1.83"
+      },
+      {
+        "name": "pest",
+        "version": "2.9.7",
+        "path": "pe/st/pest",
+        "indexBlob": "236f32cc9f0ecae2b656c8cb6da2d7c8c29019f2",
+        "checksum": "44cf434b793f79ab490e99ae3b2f9acce4ef02cdac3eee541a69de78c1aadd7c",
+        "rustVersion": "1.88"
+      },
+      {
+        "name": "pin-project-lite",
+        "version": "0.2.19",
+        "path": "pi/n-/pin-project-lite",
+        "indexBlob": "26b9a32f93f174db13751b7aa42a855dc686b986",
+        "checksum": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+        "rustVersion": "1.37"
+      },
+      {
+        "name": "pkcs8",
+        "version": "0.10.2",
+        "path": "pk/cs/pkcs8",
+        "indexBlob": "cf322887439c8123e5dacb9cd68cd80f1e61538e",
+        "checksum": "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "pkg-config",
+        "version": "0.3.34",
+        "path": "pk/g-/pkg-config",
+        "indexBlob": "5466292b46fae5db6a4810ec41a00aef89bb6216",
+        "checksum": "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "plain",
+        "version": "0.2.3",
+        "path": "pl/ai/plain",
+        "indexBlob": "109334525c7f0c368858c3d5cb0b3f427536b72c",
+        "checksum": "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6",
+        "rustVersion": null
+      },
+      {
+        "name": "png",
+        "version": "0.17.16",
+        "path": "3/p/png",
+        "indexBlob": "8b39bfe54017aa4a0aecb712b7080e65b8bab323",
+        "checksum": "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526",
+        "rustVersion": "1.57"
+      },
+      {
+        "name": "png",
+        "version": "0.18.1",
+        "path": "3/p/png",
+        "indexBlob": "8b39bfe54017aa4a0aecb712b7080e65b8bab323",
+        "checksum": "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61",
+        "rustVersion": "1.73"
+      },
+      {
+        "name": "poly1305",
+        "version": "0.8.0",
+        "path": "po/ly/poly1305",
+        "indexBlob": "21f5e805d4e7e9b27b3003540f405293a7915728",
+        "checksum": "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "proc-macro2",
+        "version": "1.0.107",
+        "path": "pr/oc/proc-macro2",
+        "indexBlob": "f27bda3445f77091c4f5b58c1e0fccb189527626",
+        "checksum": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "psm",
+        "version": "0.1.32",
+        "path": "3/p/psm",
+        "indexBlob": "8e40caac2647522bdbc3dcafbb0c91e75b419959",
+        "checksum": "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "pxfm",
+        "version": "0.1.30",
+        "path": "px/fm/pxfm",
+        "indexBlob": "29b6ab72acdfb8d1ef7506c65eb7eadc60527e37",
+        "checksum": "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "quick-error",
+        "version": "2.0.1",
+        "path": "qu/ic/quick-error",
+        "indexBlob": "9f98f5be1c65878780a97b990d8a4c8e5db4b468",
+        "checksum": "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3",
+        "rustVersion": null
+      },
+      {
+        "name": "quote",
+        "version": "1.0.47",
+        "path": "qu/ot/quote",
+        "indexBlob": "221c20293c7c15853f4ec54a3e80d333be502ca4",
+        "checksum": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "r-efi",
+        "version": "5.3.0",
+        "path": "r-/ef/r-efi",
+        "indexBlob": "af0fb352beaa92e1462c9d5e3393e7ee2905e258",
+        "checksum": "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f",
+        "rustVersion": "1.68"
+      },
+      {
+        "name": "r-efi",
+        "version": "6.0.0",
+        "path": "r-/ef/r-efi",
+        "indexBlob": "af0fb352beaa92e1462c9d5e3393e7ee2905e258",
+        "checksum": "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf",
+        "rustVersion": "1.68"
+      },
+      {
+        "name": "rand_core",
+        "version": "0.6.4",
+        "path": "ra/nd/rand_core",
+        "indexBlob": "0d62d4d4e0bbed2bff3df61553e06cf7a00789b0",
+        "checksum": "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c",
+        "rustVersion": null
+      },
+      {
+        "name": "raw-window-handle",
+        "version": "0.6.2",
+        "path": "ra/w-/raw-window-handle",
+        "indexBlob": "bd9afb3ce9e4a30e79d6d7ac90f15bcc768b2aa7",
+        "checksum": "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539",
+        "rustVersion": "1.64"
+      },
+      {
+        "name": "redox_syscall",
+        "version": "0.9.5",
+        "path": "re/do/redox_syscall",
+        "indexBlob": "2c2f98403e860fad795a63a35750f11213841e81",
+        "checksum": "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd",
+        "rustVersion": null
+      },
+      {
+        "name": "rusqlite",
+        "version": "0.37.0",
+        "path": "ru/sq/rusqlite",
+        "indexBlob": "8d48243aa0472f8aace1017a2a6cf55e7e73435c",
+        "checksum": "165ca6e57b20e1351573e3729b958bc62f0e48025386970b6e4d29e7a7e71f3f",
+        "rustVersion": null
+      },
+      {
+        "name": "rustc_version",
+        "version": "0.4.1",
+        "path": "ru/st/rustc_version",
+        "indexBlob": "52dd74dc5541a9558d15470cb9e93418f5239cff",
+        "checksum": "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92",
+        "rustVersion": "1.32"
+      },
+      {
+        "name": "rustix",
+        "version": "1.1.6",
+        "path": "ru/st/rustix",
+        "indexBlob": "57451ee990e1116c4065ae8e044c01b04432ed97",
+        "checksum": "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "rustversion",
+        "version": "1.0.23",
+        "path": "ru/st/rustversion",
+        "indexBlob": "56efa190d2df46786c13b736be2b9abb8c42f3aa",
+        "checksum": "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f",
+        "rustVersion": "1.31"
+      },
+      {
+        "name": "rustybuzz",
+        "version": "0.20.1",
+        "path": "ru/st/rustybuzz",
+        "indexBlob": "b2df518034de9cabb0bee5fad5a3f30e91172de9",
+        "checksum": "fd3c7c96f8a08ee34eff8857b11b49b07d71d1c3f4e88f8a88d4c9e9f90b1702",
+        "rustVersion": null
+      },
+      {
+        "name": "same-file",
+        "version": "1.0.6",
+        "path": "sa/me/same-file",
+        "indexBlob": "3d8f2fdc16389f758c3629c08734c57a52d8eee6",
+        "checksum": "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502",
+        "rustVersion": null
+      },
+      {
+        "name": "scopeguard",
+        "version": "1.2.0",
+        "path": "sc/op/scopeguard",
+        "indexBlob": "474a4eed9a534a7b7d962810d88421f6deb825df",
+        "checksum": "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49",
+        "rustVersion": null
+      },
+      {
+        "name": "sdl2-sys",
+        "version": "0.38.1",
+        "path": "sd/l2/sdl2-sys",
+        "indexBlob": "fe498570db5566ed6f63982e3ee0e74895e5895d",
+        "checksum": "7bde51d5e086579801b2a2b08c1983ec7c5db9f16ffdba3c609b084b5ef1477c",
+        "rustVersion": null
+      },
+      {
+        "name": "sdl2",
+        "version": "0.38.1",
+        "path": "sd/l2/sdl2",
+        "indexBlob": "ced2cbf91bc5f8d36686658dd6fbb494a63eb213",
+        "checksum": "4db1d240858317779637c181e89447d56cb10b32d3cc058458a3832b6595f958",
+        "rustVersion": null
+      },
+      {
+        "name": "semver",
+        "version": "1.0.28",
+        "path": "se/mv/semver",
+        "indexBlob": "b5f52e3cd6fdbeb8a15c24b7acd9250893520a39",
+        "checksum": "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
+        "rustVersion": "1.68"
+      },
+      {
+        "name": "seq-macro",
+        "version": "0.3.6",
+        "path": "se/q-/seq-macro",
+        "indexBlob": "20cd779d9700b352eca32fdd677fd3a402c205a0",
+        "checksum": "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc",
+        "rustVersion": "1.45"
+      },
+      {
+        "name": "serde_core",
+        "version": "1.0.229",
+        "path": "se/rd/serde_core",
+        "indexBlob": "c9ffb9db74f2f8cfe076ae03c86ec612709276a9",
+        "checksum": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "serde_derive",
+        "version": "1.0.229",
+        "path": "se/rd/serde_derive",
+        "indexBlob": "5a57e8b59624b796be8b21b047a36a4fc387d1e3",
+        "checksum": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.154",
+        "path": "se/rd/serde_json",
+        "indexBlob": "eb18e890dd6a80c3ceba2557f9051641a1e45b30",
+        "checksum": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "serde",
+        "version": "1.0.229",
+        "path": "se/rd/serde",
+        "indexBlob": "2e47127124c9ab2aa272522fbdf03751a1843260",
+        "checksum": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "sha2",
+        "version": "0.10.9",
+        "path": "sh/a2/sha2",
+        "indexBlob": "981f0b399ce7d744f5cadbec1d359771552a28bd",
+        "checksum": "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283",
+        "rustVersion": null
+      },
+      {
+        "name": "shlex",
+        "version": "2.0.1",
+        "path": "sh/le/shlex",
+        "indexBlob": "d7cc3b39ea478a190dc59bb33974642ed0465999",
+        "checksum": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
+        "rustVersion": "1.46.0"
+      },
+      {
+        "name": "signature",
+        "version": "2.2.0",
+        "path": "si/gn/signature",
+        "indexBlob": "16af12fc4749bbf8ebcbf49c5677f35c59e4ce78",
+        "checksum": "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de",
+        "rustVersion": "1.60"
+      },
+      {
+        "name": "simd-adler32",
+        "version": "0.3.10",
+        "path": "si/md/simd-adler32",
+        "indexBlob": "599719141dd92f707abe49c471dd37d57175259a",
+        "checksum": "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea",
+        "rustVersion": null
+      },
+      {
+        "name": "simdutf8",
+        "version": "0.1.5",
+        "path": "si/md/simdutf8",
+        "indexBlob": "b040800136b8a52ef5431a8a985b3bb902330732",
+        "checksum": "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e",
+        "rustVersion": null
+      },
+      {
+        "name": "slab",
+        "version": "0.4.12",
+        "path": "sl/ab/slab",
+        "indexBlob": "2313b75e03a15a3168917a4789d18ffc55ec6b29",
+        "checksum": "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5",
+        "rustVersion": "1.51"
+      },
+      {
+        "name": "smallvec",
+        "version": "1.16.6",
+        "path": "sm/al/smallvec",
+        "indexBlob": "f603677578a0c2e51b7d20159f77c6250cefda37",
+        "checksum": "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59",
+        "rustVersion": null
+      },
+      {
+        "name": "spin",
+        "version": "0.9.9",
+        "path": "sp/in/spin",
+        "indexBlob": "1b9e24f6c1a358c4823c6a1eb0a0f2d1c7b0ca08",
+        "checksum": "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e",
+        "rustVersion": "1.38"
+      },
+      {
+        "name": "spki",
+        "version": "0.7.3",
+        "path": "sp/ki/spki",
+        "indexBlob": "a44e559cbefdb6cd3a3af64aec4634f6a629ffb7",
+        "checksum": "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d",
+        "rustVersion": "1.65"
+      },
+      {
+        "name": "stable_deref_trait",
+        "version": "1.2.1",
+        "path": "st/ab/stable_deref_trait",
+        "indexBlob": "db5623d78f9e268ee9c6b681f42fb228b5db3bc7",
+        "checksum": "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596",
+        "rustVersion": null
+      },
+      {
+        "name": "stacker",
+        "version": "0.1.25",
+        "path": "st/ac/stacker",
+        "indexBlob": "e510cdf5cfd4b4a409d9cc90a16c45b7cb6f44cb",
+        "checksum": "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "strict-num",
+        "version": "0.1.1",
+        "path": "st/ri/strict-num",
+        "indexBlob": "e9afa7d5ee8bf05bf00857e459dc2d067bc1e0eb",
+        "checksum": "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731",
+        "rustVersion": null
+      },
+      {
+        "name": "string-interner",
+        "version": "0.19.0",
+        "path": "st/ri/string-interner",
+        "indexBlob": "0c80b0fb76a361bc721d6fcd1dc6bc8994335e7a",
+        "checksum": "23de088478b31c349c9ba67816fa55d9355232d63c3afea8bf513e31f0f1d2c0",
+        "rustVersion": null
+      },
+      {
+        "name": "subtle",
+        "version": "2.6.1",
+        "path": "su/bt/subtle",
+        "indexBlob": "92d38c77688f68c3fd279eec95d4314e891a8064",
+        "checksum": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
+        "rustVersion": null
+      },
+      {
+        "name": "symphonia-bundle-flac",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-bundle-flac",
+        "indexBlob": "d56375e494ae573733bb619284e942d7e731da49",
+        "checksum": "c91565e180aea25d9b80a910c546802526ffd0072d0b8974e3ebe59b686c9976",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-bundle-mp3",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-bundle-mp3",
+        "indexBlob": "c40ebda5a01ca27d6f0378b404eb589256355bd3",
+        "checksum": "4872dd6bb56bf5eac799e3e957aa1981086c3e613b27e0ac23b176054f7c57ed",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-codec-aac",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-codec-aac",
+        "indexBlob": "3ea343a226156e3d61be1554cf34b99a912f633d",
+        "checksum": "4c263845aa86881416849c1729a54c7f55164f8b96111dba59de46849e73a790",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-codec-pcm",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-codec-pcm",
+        "indexBlob": "32ec2e195dcd79d1b8b88e07f3ac75e899e1479e",
+        "checksum": "4e89d716c01541ad3ebe7c91ce4c8d38a7cf266a3f7b2f090b108fb0cb031d95",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-codec-vorbis",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-codec-vorbis",
+        "indexBlob": "6b12eeea2173d13137e4b4dacad97962b11ce080",
+        "checksum": "f025837c309cd69ffef572750b4a2257b59552c5399a5e49707cc5b1b85d1c73",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-core",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-core",
+        "indexBlob": "b365d2a23d1d671e1c3a1444411d05cf2c765fee",
+        "checksum": "ea00cc4f79b7f6bb7ff87eddc065a1066f3a43fe1875979056672c9ef948c2af",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-format-isomp4",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-format-isomp4",
+        "indexBlob": "fb5f847c158103498df7c4ee1ab5b27c36fb1c76",
+        "checksum": "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-format-ogg",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-format-ogg",
+        "indexBlob": "c76ab6269a61cafdaa49067511992d3d2f459680",
+        "checksum": "2b4955c67c1ed3aa8ae8428d04ca8397fbef6a19b2b051e73b5da8b1435639cb",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-format-riff",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-format-riff",
+        "indexBlob": "0d37b44f6290fbe9f8f484c88a0e8ed560871c40",
+        "checksum": "c2d7c3df0e7d94efb68401d81906eae73c02b40d5ec1a141962c592d0f11a96f",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-metadata",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-metadata",
+        "indexBlob": "b5fc22ef00b4bd7ac466a5561bec70fd410f8bcb",
+        "checksum": "36306ff42b9ffe6e5afc99d49e121e0bd62fe79b9db7b9681d48e29fa19e6b16",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia-utils-xiph",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia-utils-xiph",
+        "indexBlob": "56c2e4de2139ddb0aaaa3bc79600f55dbdffc875",
+        "checksum": "ee27c85ab799a338446b68eec77abf42e1a6f1bb490656e121c6e27bfbab9f16",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "symphonia",
+        "version": "0.5.5",
+        "path": "sy/mp/symphonia",
+        "indexBlob": "77425c05a80cec11d1a28db82a7509b9b19f6823",
+        "checksum": "5773a4c030a19d9bfaa090f49746ff35c75dfddfa700df7a5939d5e076a57039",
+        "rustVersion": "1.53"
+      },
+      {
+        "name": "syn",
+        "version": "2.0.119",
+        "path": "3/s/syn",
+        "indexBlob": "b79d32fdacbd9ac23be280c4397c0c64cde86a7e",
+        "checksum": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "syn",
+        "version": "3.0.10",
+        "path": "3/s/syn",
+        "indexBlob": "b79d32fdacbd9ac23be280c4397c0c64cde86a7e",
+        "checksum": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "tempfile",
+        "version": "3.27.0",
+        "path": "te/mp/tempfile",
+        "indexBlob": "193b821f3dbb4eb89c3213d2e9a3185f9342870c",
+        "checksum": "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd",
+        "rustVersion": "1.63"
+      },
+      {
+        "name": "thiserror-impl",
+        "version": "1.0.69",
+        "path": "th/is/thiserror-impl",
+        "indexBlob": "d134e97c65139ff38a91129d1f6438b4731bc39c",
+        "checksum": "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1",
+        "rustVersion": "1.61"
+      },
+      {
+        "name": "thiserror",
+        "version": "1.0.69",
+        "path": "th/is/thiserror",
+        "indexBlob": "5484441e18f5529cc16fd24233d4dbd6a1cb1527",
+        "checksum": "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52",
+        "rustVersion": "1.61"
+      },
+      {
+        "name": "tiny-skia-path",
+        "version": "0.11.4",
+        "path": "ti/ny/tiny-skia-path",
+        "indexBlob": "d1b229f5f4176258e999eb0dba5210fbfaa8f0f9",
+        "checksum": "9c9e7fc0c2e86a30b117d0462aa261b72b7a99b7ebd7deb3a14ceda95c5bdc93",
+        "rustVersion": null
+      },
+      {
+        "name": "tiny-skia",
+        "version": "0.11.4",
+        "path": "ti/ny/tiny-skia",
+        "indexBlob": "fdce4ea2116272c734f563d1485fe0d3f45238f2",
+        "checksum": "83d13394d44dae3207b52a326c0c85a8bf87f1541f23b0d143811088497b09ab",
+        "rustVersion": null
+      },
+      {
+        "name": "tinyvec",
+        "version": "1.13.3",
+        "path": "ti/ny/tinyvec",
+        "indexBlob": "b5e945ca8b336a0719b092982221ceff6efd2ac2",
+        "checksum": "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee",
+        "rustVersion": null
+      },
+      {
+        "name": "tokio",
+        "version": "1.54.1",
+        "path": "to/ki/tokio",
+        "indexBlob": "037257da23bdc21f407957e1631661f669216710",
+        "checksum": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "ttf-parser",
+        "version": "0.25.1",
+        "path": "tt/f-/ttf-parser",
+        "indexBlob": "bbf8c4d5dd1b36eb4553786399cba37042a0ae7f",
+        "checksum": "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31",
+        "rustVersion": "1.63.0"
+      },
+      {
+        "name": "typenum",
+        "version": "1.20.1",
+        "path": "ty/pe/typenum",
+        "indexBlob": "2415d6415e7480b24943f40ef92fda2d4081ff2a",
+        "checksum": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+        "rustVersion": "1.41.0"
+      },
+      {
+        "name": "ucd-trie",
+        "version": "0.1.8",
+        "path": "uc/d-/ucd-trie",
+        "indexBlob": "737440502aa9d10069636c667494927f540e5836",
+        "checksum": "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6",
+        "rustVersion": null
+      },
+      {
+        "name": "unicode-bidi-mirroring",
+        "version": "0.4.0",
+        "path": "un/ic/unicode-bidi-mirroring",
+        "indexBlob": "6fb24e2c36b9a0184e8c603cd1cee61d3bb1e3b9",
+        "checksum": "5dfa6e8c60bb66d49db113e0125ee8711b7647b5579dc7f5f19c42357ed039fe",
+        "rustVersion": null
+      },
+      {
+        "name": "unicode-ccc",
+        "version": "0.4.0",
+        "path": "un/ic/unicode-ccc",
+        "indexBlob": "21d220b6cc52440007b101e0f4f9bbfddf7d34e6",
+        "checksum": "ce61d488bcdc9bc8b5d1772c404828b17fc481c0a582b5581e95fb233aef503e",
+        "rustVersion": null
+      },
+      {
+        "name": "unicode-ident",
+        "version": "1.0.27",
+        "path": "un/ic/unicode-ident",
+        "indexBlob": "718bc847a11b2db7d390f47f9fa5d2ea51e03acd",
+        "checksum": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "unicode-linebreak",
+        "version": "0.1.5",
+        "path": "un/ic/unicode-linebreak",
+        "indexBlob": "32b6a1cb81b51f98124d1886f7677ce4690170c4",
+        "checksum": "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "unicode-normalization",
+        "version": "0.1.26",
+        "path": "un/ic/unicode-normalization",
+        "indexBlob": "248ac9f51aa8e1836ced2851ab32cb76025c896c",
+        "checksum": "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d",
+        "rustVersion": "1.36"
+      },
+      {
+        "name": "unicode-properties",
+        "version": "0.1.5",
+        "path": "un/ic/unicode-properties",
+        "indexBlob": "bf23eb9023189df01e97d9e0dc17360cff6e044d",
+        "checksum": "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833",
+        "rustVersion": null
+      },
+      {
+        "name": "unicode-script",
+        "version": "0.5.9",
+        "path": "un/ic/unicode-script",
+        "indexBlob": "51ae2176a64c00a4f8c1557074f600839f130d9a",
+        "checksum": "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf",
+        "rustVersion": null
+      },
+      {
+        "name": "unicode-segmentation",
+        "version": "1.13.3",
+        "path": "un/ic/unicode-segmentation",
+        "indexBlob": "87425358e6a7d0f25d994d94b25f75a5a8b15be4",
+        "checksum": "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8",
+        "rustVersion": "1.85.0"
+      },
+      {
+        "name": "unicode-width",
+        "version": "0.2.3",
+        "path": "un/ic/unicode-width",
+        "indexBlob": "78ecc26113f2136c420fad84aa87d4cc9fbb3e9d",
+        "checksum": "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557",
+        "rustVersion": "1.66"
+      },
+      {
+        "name": "universal-hash",
+        "version": "0.5.1",
+        "path": "un/iv/universal-hash",
+        "indexBlob": "4fdc76eeade42182b5e4586c08644d3dcf81e0be",
+        "checksum": "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea",
+        "rustVersion": "1.56"
+      },
+      {
+        "name": "vcpkg",
+        "version": "0.2.15",
+        "path": "vc/pk/vcpkg",
+        "indexBlob": "c500ee6c390a008ed508d0ea32976d10abb35744",
+        "checksum": "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426",
+        "rustVersion": null
+      },
+      {
+        "name": "version_check",
+        "version": "0.9.5",
+        "path": "ve/rs/version_check",
+        "indexBlob": "75abfcbdfa0c7c533737cef21ec3671b6b693f37",
+        "checksum": "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a",
+        "rustVersion": null
+      },
+      {
+        "name": "version-compare",
+        "version": "0.1.1",
+        "path": "ve/rs/version-compare",
+        "indexBlob": "a2b056dd5d67a6456496f2a775f0187d3f054b13",
+        "checksum": "579a42fc0b8e0c63b76519a339be31bed574929511fa53c1a3acae26eb258f29",
+        "rustVersion": null
+      },
+      {
+        "name": "vp8-decoder",
+        "version": "0.1.3",
+        "path": "vp/8-/vp8-decoder",
+        "indexBlob": "7b1b2d95ecf94703fed5a154ea0aa24db9be49d3",
+        "checksum": "7011d3a4631e53d8384affbae3a64d40434740d546ec618e31080eb433ebe3e0",
+        "rustVersion": "1.80"
+      },
+      {
+        "name": "walkdir",
+        "version": "2.5.1",
+        "path": "wa/lk/walkdir",
+        "indexBlob": "381a603e389cf98c985cc6819d58e82a7117f990",
+        "checksum": "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403",
+        "rustVersion": null
+      },
+      {
+        "name": "wasi",
+        "version": "0.11.1+wasi-snapshot-preview1",
+        "path": "wa/si/wasi",
+        "indexBlob": "18d222f72ee97f84d45167c23fd1718090ef8aed",
+        "checksum": "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b",
+        "rustVersion": null
+      },
+      {
+        "name": "wasip2",
+        "version": "1.0.4+wasi-0.2.12",
+        "path": "wa/si/wasip2",
+        "indexBlob": "24cb9bc2e0bceb4133f552658ecd28ec66af17f3",
+        "checksum": "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487",
+        "rustVersion": "1.87.0"
+      },
+      {
+        "name": "wasm-bindgen-futures",
+        "version": "0.4.80",
+        "path": "wa/sm/wasm-bindgen-futures",
+        "indexBlob": "57da2ebefb1e84ca24895dc3ba8817a959472fef",
+        "checksum": "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "wasm-bindgen-macro-support",
+        "version": "0.2.130",
+        "path": "wa/sm/wasm-bindgen-macro-support",
+        "indexBlob": "acd42125d6446c4e76e0bcb94fb01038df2d9066",
+        "checksum": "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "wasm-bindgen-macro",
+        "version": "0.2.130",
+        "path": "wa/sm/wasm-bindgen-macro",
+        "indexBlob": "4904ef15b33d8a63b657922211a43d5cdc17daf9",
+        "checksum": "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "wasm-bindgen-shared",
+        "version": "0.2.130",
+        "path": "wa/sm/wasm-bindgen-shared",
+        "indexBlob": "8c003127462345e64b0b956c835bc146f7794409",
+        "checksum": "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "wasm-bindgen",
+        "version": "0.2.130",
+        "path": "wa/sm/wasm-bindgen",
+        "indexBlob": "985862bbda2e2d3afbd429279e3ce58c2e48ab55",
+        "checksum": "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "wasm-encoder",
+        "version": "0.264.0",
+        "path": "wa/sm/wasm-encoder",
+        "indexBlob": "ce4e8bec53a63f4adfe6ffa222bea66c5d7074c5",
+        "checksum": "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "wasmi_collections",
+        "version": "0.46.0",
+        "path": "wa/sm/wasmi_collections",
+        "indexBlob": "f62a626f242308a0b54d085dcf4374e843a538ab",
+        "checksum": "001f3a73d68df33e164c935fd64a4bf63bcd6cd6a6e88ae0e4328fd5aff1b7a7",
+        "rustVersion": "1.83"
+      },
+      {
+        "name": "wasmi_core",
+        "version": "0.46.0",
+        "path": "wa/sm/wasmi_core",
+        "indexBlob": "457b7e6ef0f1d5b6425e0732f0d03b452f4e8d39",
+        "checksum": "909e4dcf38f60274b2d098802371e232d92c2c612b0b47a0016ec5234a3f425d",
+        "rustVersion": "1.83"
+      },
+      {
+        "name": "wasmi_ir",
+        "version": "0.46.0",
+        "path": "wa/sm/wasmi_ir",
+        "indexBlob": "06a10bcd01312e083e0ea9e32ffa9f57e808c256",
+        "checksum": "cab7c61bb8aa9de5b09fb63f95649af9d206f3a912b54508756a827f29eae678",
+        "rustVersion": "1.83"
+      },
+      {
+        "name": "wasmi",
+        "version": "0.46.0",
+        "path": "wa/sm/wasmi",
+        "indexBlob": "fcade048f0c63a863bae1a5dc02c9e3d5b84591e",
+        "checksum": "c602dd253549139314b217cb18557ac290135ed25a3d806c81d73db6b0effd49",
+        "rustVersion": "1.83"
+      },
+      {
+        "name": "wasmparser",
+        "version": "0.228.0",
+        "path": "wa/sm/wasmparser",
+        "indexBlob": "fa54a35786e9dad7e491df777a6b64c7de5d2d6f",
+        "checksum": "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3",
+        "rustVersion": "1.76.0"
+      },
+      {
+        "name": "wasmparser",
+        "version": "0.264.0",
+        "path": "wa/sm/wasmparser",
+        "indexBlob": "fa54a35786e9dad7e491df777a6b64c7de5d2d6f",
+        "checksum": "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "wast",
+        "version": "264.0.0",
+        "path": "wa/st/wast",
+        "indexBlob": "179d5db262ae3fb46ef76ff8d6fd94708f0aad6c",
+        "checksum": "398d8ec24feb170a7225c6111ed41b3a25ed592c1fdd12671669036570352ef5",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "wat",
+        "version": "1.264.0",
+        "path": "3/w/wat",
+        "indexBlob": "6aa57ce6ab61c61a1a1f8666781ba644dcf141f4",
+        "checksum": "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "web-sys",
+        "version": "0.3.107",
+        "path": "we/b-/web-sys",
+        "indexBlob": "884b99d9e1384f01532b74f6f7823f603dc043aa",
+        "checksum": "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88",
+        "rustVersion": "1.81"
+      },
+      {
+        "name": "winapi-i686-pc-windows-gnu",
+        "version": "0.4.0",
+        "path": "wi/na/winapi-i686-pc-windows-gnu",
+        "indexBlob": "394b321b0bdbcf50008bca91765291301f5019d7",
+        "checksum": "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6",
+        "rustVersion": null
+      },
+      {
+        "name": "winapi-util",
+        "version": "0.1.11",
+        "path": "wi/na/winapi-util",
+        "indexBlob": "da19a42b845e421f8ed9a58911c1dafbe4ee8b31",
+        "checksum": "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22",
+        "rustVersion": null
+      },
+      {
+        "name": "winapi-x86_64-pc-windows-gnu",
+        "version": "0.4.0",
+        "path": "wi/na/winapi-x86_64-pc-windows-gnu",
+        "indexBlob": "271d2fac19042b1320b87645f76adfaaf604a3c7",
+        "checksum": "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f",
+        "rustVersion": null
+      },
+      {
+        "name": "winapi",
+        "version": "0.3.9",
+        "path": "wi/na/winapi",
+        "indexBlob": "96114db338606cec8b0672a087be308deefb293f",
+        "checksum": "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_aarch64_gnullvm",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_aarch64_gnullvm",
+        "indexBlob": "a678f68ecdd3a4f155e5f069662c3fb6098e02a0",
+        "checksum": "597a5118570b68bc08d8d59125332c54f1ba9d9adeedeef5b99b02ba2b0698f8",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_aarch64_msvc",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_aarch64_msvc",
+        "indexBlob": "48e628a087db32ee1e4a89d5d0eb271d198bae96",
+        "checksum": "e08e8864a60f06ef0d0ff4ba04124db8b0fb3be5776a5cd47641e942e58c4d43",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_i686_gnu",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_i686_gnu",
+        "indexBlob": "a4891089c051cc708fbfd541d04201d5c050e9dc",
+        "checksum": "c61d927d8da41da96a81f029489353e68739737d3beca43145c8afec9a31a84f",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_i686_msvc",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_i686_msvc",
+        "indexBlob": "b0fa591686f54030914eb214b17521ccc76b359b",
+        "checksum": "44d840b6ec649f480a41c8d80f9c65108b92d89345dd94027bfe06ac444d1060",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_x86_64_gnu",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_x86_64_gnu",
+        "indexBlob": "cf006109e4a1c43cf3e520287e6c6a87a8967b1d",
+        "checksum": "8de912b8b8feb55c064867cf047dda097f92d51efad5b491dfb98f6bbb70cb36",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_x86_64_gnullvm",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_x86_64_gnullvm",
+        "indexBlob": "06d8847582f26c44813cfb6a2bbe067bf8ef2d52",
+        "checksum": "26d41b46a36d453748aedef1486d5c7a85db22e56aff34643984ea85514e94a3",
+        "rustVersion": null
+      },
+      {
+        "name": "windows_x86_64_msvc",
+        "version": "0.42.2",
+        "path": "wi/nd/windows_x86_64_msvc",
+        "indexBlob": "b5eed32011a9307bc516bfe1517c120f06ff7f3a",
+        "checksum": "9aec5da331524158c6d1a4ac0ab1541149c0b9505fde06423b02f5ef0106b9f0",
+        "rustVersion": null
+      },
+      {
+        "name": "windows-link",
+        "version": "0.2.1",
+        "path": "wi/nd/windows-link",
+        "indexBlob": "904d2726901c81a97bb78eb8e253cb86084883f2",
+        "checksum": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.45.0",
+        "path": "wi/nd/windows-sys",
+        "indexBlob": "b66e63ffe5d6f42e88fff15014936b4a069d7dfa",
+        "checksum": "75283be5efb2831d37ea142365f009c02ec203cd29a3ebecbc093d52315b66d0",
+        "rustVersion": "1.48"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.61.2",
+        "path": "wi/nd/windows-sys",
+        "indexBlob": "b66e63ffe5d6f42e88fff15014936b4a069d7dfa",
+        "checksum": "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "windows-targets",
+        "version": "0.42.2",
+        "path": "wi/nd/windows-targets",
+        "indexBlob": "a522229b7bd15c45798a7667d1f178859cdcd156",
+        "checksum": "8e5180c00cd44c9b1c88adb3693291f1cd93605ded80c250a75d472756b4d071",
+        "rustVersion": null
+      },
+      {
+        "name": "wit-bindgen",
+        "version": "0.57.1",
+        "path": "wi/t-/wit-bindgen",
+        "indexBlob": "c627503bae7d24eac98b40db12d439e0dbd5d852",
+        "checksum": "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e",
+        "rustVersion": "1.85.0"
+      },
+      {
+        "name": "x11-dl",
+        "version": "2.21.0",
+        "path": "x1/1-/x11-dl",
+        "indexBlob": "2f6f574a0c697d4ba70c0b5f1dcf6e26bd334369",
+        "checksum": "38735924fedd5314a6e548792904ed8c6de6636285cb9fec04d5b1db85c1516f",
+        "rustVersion": null
+      },
+      {
+        "name": "zeroize",
+        "version": "1.9.2",
+        "path": "ze/ro/zeroize",
+        "indexBlob": "517516033353ef6d6a6def4d671174dfca2a64a4",
+        "checksum": "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
+        "rustVersion": "1.85"
+      },
+      {
+        "name": "zip",
+        "version": "2.6.1",
+        "path": "3/z/zip",
+        "indexBlob": "9ef16c354dbdd115c62942b1500b5bd2183b9036",
+        "checksum": "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744",
+        "rustVersion": "1.73.0"
+      },
+      {
+        "name": "zlib-rs",
+        "version": "0.6.9",
+        "path": "zl/ib/zlib-rs",
+        "indexBlob": "da659d9a3e9d5616f2ca984ecbd4d9634b43ef73",
+        "checksum": "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac",
+        "rustVersion": "1.75"
+      },
+      {
+        "name": "zmij",
+        "version": "1.0.23",
+        "path": "zm/ij/zmij",
+        "indexBlob": "1fcab454e0fe9c9492f1855af52db7378e30e6cc",
+        "checksum": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b",
+        "rustVersion": "1.71"
+      },
+      {
+        "name": "zopfli",
+        "version": "0.8.4",
+        "path": "zo/pf/zopfli",
+        "indexBlob": "091024e266bd429cc00ac1b16435b74a11b5ca8b",
+        "checksum": "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11",
+        "rustVersion": "1.88.0"
+      },
+      {
+        "name": "zstd-safe",
+        "version": "7.4.2",
+        "path": "zs/td/zstd-safe",
+        "indexBlob": "6f75fb154bcfd61a81de5b7c58475515ee89ea59",
+        "checksum": "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281",
+        "rustVersion": "1.64"
+      },
+      {
+        "name": "zstd-sys",
+        "version": "2.2.0+zstd.1.6.0",
+        "path": "zs/td/zstd-sys",
+        "indexBlob": "bf086a2718e4273b9eeaeb15274cde23b2e977b4",
+        "checksum": "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160",
+        "rustVersion": "1.64"
+      },
+      {
+        "name": "zstd",
+        "version": "0.13.6",
+        "path": "zs/td/zstd",
+        "indexBlob": "28ebf7b1f64e1a7d9afec1575d3b685522ccb036",
+        "checksum": "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45",
+        "rustVersion": "1.64"
+      },
+      {
+        "name": "zune-core",
+        "version": "0.5.4",
+        "path": "zu/ne/zune-core",
+        "indexBlob": "707f87b717975e309e47015ff1ad3551ceb37fee",
+        "checksum": "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18",
+        "rustVersion": "1.75.0"
+      },
+      {
+        "name": "zune-jpeg",
+        "version": "0.5.15",
+        "path": "zu/ne/zune-jpeg",
+        "indexBlob": "8db24fd81d674cef931a6d336b583ef0b854d37c",
+        "checksum": "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296",
+        "rustVersion": "1.75.0"
+      }
+    ]
+  },
+  "localGraph": {
+    "lockFormat": 4,
+    "lockedPackages": 253,
+    "listedEdges": 496,
+    "missingOrAmbiguousListedEdges": 0,
+    "aliasesAndListedVersionConstraints": "Compared every listed lock edge against the matched non-dev official package metadata (including proper interpretation of the winapi-util upper bound <=0.61). This checks the listed graph, not the completeness of selected features or target activation.",
+    "declaredDirectDependencies": [
+      {
+        "name": "rusqlite",
+        "requirement": "0.37",
+        "selected": "0.37.0",
+        "listedFeatures": [
+          "bundled",
+          "limits"
+        ],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "sha2",
+        "requirement": "0.10",
+        "selected": "0.10.9",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "zstd",
+        "requirement": "0.13",
+        "selected": "0.13.6",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "unicode-normalization",
+        "requirement": "0.1",
+        "selected": "0.1.26",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "unicode-segmentation",
+        "requirement": "1.12",
+        "selected": "1.13.3",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "fs2",
+        "requirement": "0.4",
+        "selected": "0.4.3",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "cpu-time",
+        "requirement": "1",
+        "selected": "1.0.0",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "zip",
+        "requirement": "2.4",
+        "selected": "2.6.1",
+        "listedFeatures": [
+          "deflate"
+        ],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "serde",
+        "requirement": "1",
+        "selected": "1.0.229",
+        "listedFeatures": [
+          "derive"
+        ],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "ed25519-dalek",
+        "requirement": "=2.2.0",
+        "selected": "2.2.0",
+        "listedFeatures": [
+          "rand_core"
+        ],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "chacha20poly1305",
+        "requirement": "=0.10.1",
+        "selected": "0.10.1",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "getrandom",
+        "requirement": "=0.3.4",
+        "selected": "0.3.4",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "rustybuzz",
+        "requirement": "=0.20.1",
+        "selected": "0.20.1",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "unicode-linebreak",
+        "requirement": "=0.1.5",
+        "selected": "0.1.5",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "libm",
+        "requirement": "=0.2.16",
+        "selected": "0.2.16",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "num-bigint",
+        "requirement": "0.4",
+        "selected": "0.4.8",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "serde_json",
+        "requirement": "1",
+        "selected": "1.0.154",
+        "listedFeatures": [
+          "float_roundtrip"
+        ],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "flate2",
+        "requirement": "1",
+        "selected": "1.1.11",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "tempfile",
+        "requirement": "3",
+        "selected": "3.27.0",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "wasmi",
+        "requirement": "0.46",
+        "selected": "0.46.0",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "pest",
+        "requirement": "2.8",
+        "selected": "2.9.7",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "pest_derive",
+        "requirement": "2.8",
+        "selected": "2.9.7",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "tiny-skia",
+        "requirement": "0.11",
+        "selected": "0.11.4",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "fontdue",
+        "requirement": "0.9",
+        "selected": "0.9.5",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "vp8-decoder",
+        "requirement": "=0.1.3",
+        "selected": "0.1.3",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "hound",
+        "requirement": "3.5",
+        "selected": "3.5.1",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "symphonia",
+        "requirement": "=0.5.5",
+        "selected": "0.5.5",
+        "listedFeatures": [
+          "flac",
+          "mp3",
+          "pcm",
+          "wav",
+          "ogg",
+          "vorbis",
+          "isomp4",
+          "aac"
+        ],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "flacenc",
+        "requirement": "=0.5.1",
+        "selected": "0.5.1",
+        "listedFeatures": [],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "jni",
+        "requirement": "0.21",
+        "selected": "0.21.1",
+        "listedFeatures": [],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "sdl2",
+        "requirement": "0.38",
+        "selected": "0.38.1",
+        "listedFeatures": [
+          "bundled",
+          "static-link"
+        ],
+        "defaultFeatures": true,
+        "optional": true,
+        "target": null
+      },
+      {
+        "name": "minifb",
+        "requirement": "0.28",
+        "selected": "0.28.0",
+        "listedFeatures": [
+          "x11"
+        ],
+        "defaultFeatures": false,
+        "optional": true,
+        "target": null
+      },
+      {
+        "name": "gltf",
+        "requirement": "=1.4.1",
+        "selected": "1.4.1",
+        "listedFeatures": [
+          "utils",
+          "names",
+          "extensions",
+          "KHR_materials_unlit",
+          "KHR_texture_transform",
+          "KHR_materials_emissive_strength",
+          "KHR_materials_ior",
+          "KHR_materials_specular",
+          "KHR_lights_punctual"
+        ],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "image",
+        "requirement": "=0.25.9",
+        "selected": "0.25.9",
+        "listedFeatures": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "zune-core",
+        "requirement": "=0.5.4",
+        "selected": "0.5.4",
+        "listedFeatures": [],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "zune-jpeg",
+        "requirement": "=0.5.15",
+        "selected": "0.5.15",
+        "listedFeatures": [],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "moxcms",
+        "requirement": "=0.7.11",
+        "selected": "0.7.11",
+        "listedFeatures": [],
+        "defaultFeatures": false,
+        "optional": false,
+        "target": null
+      },
+      {
+        "name": "libc",
+        "requirement": "=0.2.191",
+        "selected": "0.2.191",
+        "listedFeatures": [],
+        "defaultFeatures": true,
+        "optional": false,
+        "target": "cfg(target_os = android)"
+      }
+    ],
+    "externalEntriesWithoutDeclaredRustMinimum": 88,
+    "semverPartialComparatorReference": "https://docs.rs/semver/latest/semver/enum.Op.html",
+    "highestDeclaredExternalRustMinimum": "1.88.0"
+  },
+  "androidRuntime": {
+    "artifact": "AAR with native C/JNI runtime in same Nexus APK",
+    "phone": {
+      "host": "aarch64-linux-android / locally installed Bionic toolchain",
+      "abi": "arm64-v8a",
+      "cargo": "offline + locked",
+      "nativeApiDefault": 26,
+      "javaPlatform": 35,
+      "requiresLocallyInstalledTools": [
+        "Rust/target libraries",
+        "Cargo registry/cache",
+        "Bionic C/C++ toolchain",
+        "JDK",
+        "Vulkan shader compiler",
+        "Python"
+      ],
+      "sdkLicenseAcknowledgment": "explicit local owner acknowledgment of applicable license/packaging terms",
+      "qairt": {
+        "version": "2.50.40.260831",
+        "localArchiveSha256": "e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da",
+        "signedApkAndRuntimeEvidence": "separate owner-authorized operation"
+      }
+    },
+    "ndk": {
+      "defaultAbis": [
+        "arm64-v8a",
+        "x86_64"
+      ],
+      "cargo": "locked",
+      "javaPlatform": 35
+    },
+    "nexusJavaPlatform": {
+      "partnerRevision": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+      "standaloneDefaultsAbove": true,
+      "hostOverride": "ANDROID_JAR",
+      "hostPlatform": 36,
+      "source": "scripts/build_asterion_runtime.sh and scripts/admit_asterion_runtime.py",
+      "verification": "The Nexus wrapper sets the actual local android-36/android.jar on both routes. Compare androidJavaPlatformSha256 and cargoLockSha256 in the private AAR admission. This is not a target SDK or signer change."
+    },
+    "production": {
+      "qualificationFixtureFeature": false,
+      "fixtureEvidence": "The build reopens linked Rust JNI and accelerator ELF exports, checks their ordinary and fixture symbols against the requested mode and binds qualificationFixtures in the receipt. An absent, inconsistent or enabled flag cannot qualify for D29.",
+      "canonicalPublication": "separate owner-authorized capability",
+      "referenceBackend": "owned CPU reference remains required; acceleration does not grant competence or authority"
+    },
+    "receipt": "assets/asterion/native-build-receipt.json",
+    "immutableSourceBinding": {
+      "requiredForFinalHandoff": true,
+      "openingOption": "ASTERION_EXPECTED_SOURCE_REVISION",
+      "nexusGitlink": "A vendor/asterion-format submodule reads the committed host HEAD gitlink before build and before AAR assembly. An explicit pin must match it. Standalone protected builds require the explicit pin. Provenance is not a final-source decision.",
+      "receiptKey": "sourceCheckpoint",
+      "fields": [
+        "commit",
+        "gitTree",
+        "scope"
+      ],
+      "unboundProvisionalBuildsDoNotQualify": true
+    },
+    "installedProductionPreflight": {
+      "entry": "native/qa/physical_device.py",
+      "profile": "SM-S948B-native",
+      "requiredInputs": [
+        "--authorized",
+        "--serial",
+        "--package",
+        "--apk-sha256",
+        "--runtime-pin",
+        "--require-d29-build-receipt",
+        "--runtime-receipt-sha256",
+        "--output"
+      ],
+      "independentReceiptPin": "Use receiptSha256 from the separately retained nexus.native-runtime-handoff/1 record, not from the installed APK. The verified build manifest supplies the final runtime pin; the owner supplies the exact signed APK digest.",
+      "reopened": "Installed base APK; matched embedded production receipt; ARM64 store, accelerator, five QAIRT native libraries and optional packaged libc++_shared; pinned V81 manifest and all three digest-bound DSP assets. This is not operational or artistic acceptance.",
+      "reviewBinding": "Bind the measured deviceScope, exact preflight file and independent preflight pin under D29. Native review rejects legacy store-only or qualification-fixture presentations.",
+      "partnerHandoff": "Nexus repo source at 9f97f616a0fed59e751b0e8929d1b72db29c4f9a builds an AAR from the exact committed vendor/asterion-format gitlink. Its nexus.native-runtime-handoff/1 records sourceRevision, aarSha256 and receiptSha256. Independently bind sourceCheckpoint.commit and gitTree in the embedded native-build receipt; intermediate branch refs and unsigned play-only smoke runs cannot substitute.",
+      "presentation": "Ordinary Android review obtains immutable live Samsung fields and exact same-APK identities before presentation and judgment. Separate human-facing browser companion uses independently opened persisted native file, actual foreground Studio, displayed exact revision and actual context updates; no browser requirement for machine-only K07."
+    }
+  },
+  "remainingAuthorizedVerification": [
+    "Cargo-native locked feature/target resolution with the actual provisioned toolchain",
+    "Downloaded crate byte and licence verification where required for distribution; index checksums are not downloaded archive checks",
+    "Exact local SDK platform/linkage and Android ABI/ELF build, physical device qualification and signed Nexus packaging",
+    "Actual protected product execution, original evidence acquisition, trained competence and independent owner acceptance"
+  ],
+  "performed": {
+    "build": false,
+    "tests": false,
+    "productExecution": false,
+    "acquisition": false,
+    "training": false,
+    "deviceUse": false,
+    "ci": false
+  }
+}

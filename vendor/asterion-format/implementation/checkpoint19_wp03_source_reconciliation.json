@@ -1,0 +1,442 @@
+{
+  "schema": "asterion.wp-source-reconciliation/1",
+  "work_package": "WP03",
+  "specification": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+  "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+  "branch": "implementation/wp03-05-production",
+  "base_commit": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
+  "audited_implementation_commit": "039fb6db10e0806f03b501bb464813a188f46f15",
+  "phase": "strictly-code-only",
+  "implementation_state": "dedicated-wp03-source-scope-reconciled-unexecuted",
+  "unconditional_product_completion": false,
+  "product_executed": false,
+  "tests_executed": false,
+  "training_or_acquisition_executed": false,
+  "branch_merged": false,
+  "source_review": {
+    "method": "Read actual connected source and controlling specification; textual delimiter/literal scan of 20 changed Python files; no parser, compiler, runtime or test invocation. Recovery inspected controlling sections, Annex A, owner directives and actual affected source; a new exhaustive whole-specification/whole-branch review has not been established. Subsequent targeted source reconciliation read the actual native task admission, independent reader, retained evidence, Theme stage/publication/reopen, producer construction and radiometry result contracts, and the complete-product experiment/instrument interfaces. Read all 16 changed Python files since 5c837c85 for textual NUL/conflict markers (none observed). New regression source was authored but not executed. This is branch-local source review, not exhaustive integrated verification.",
+    "source_requirements": [
+      {
+        "id": "K03.1/K03.2",
+        "specification": "5.3, 5.3.1, Annex A K03",
+        "connected": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_scene.py",
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/visual_study_native.py"
+        ],
+        "implementation": "Existing same-namespace resolved version grammar and owned role construction with explicit constraints, source invocation, scoped version controls, source-authority checked actual comparative constructions and retained visual results.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Actual accepted versions, interaction/environment/lighting laws, version inheritance propagation and unfamiliar morphology interventions remain independent evidence obligations."
+      },
+      {
+        "id": "K04.1/K04.2",
+        "specification": "5.4, Annex A K04",
+        "connected": [
+          "asterion/knowledge_providers.py",
+          "asterion/knowledge_style_native_evidence.py",
+          "asterion/knowledge_style_native_fit.py",
+          "asterion/knowledge_style_native_palette.py",
+          "asterion/knowledge_style_study.py",
+          "native/src/owned_image_resource.rs",
+          "native/src/owned_image_color.rs"
+        ],
+        "implementation": "Actual source-bound neutral/treatment role extraction with independent alignment, source-coordinate paint measurements, bounded exact color conversion, existing role-conditioned morphology/stroke/material/palette fits including weighted isotonic projection, render passes, registered matched-subject and cross-file boundary comparisons retaining actual output bytes and provenance.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Requires authorized aligned evidence and independent verifier, unfamiliar subjects, actual authored owned operators and blinded style/identity acceptance. Source-conditioned operators do not establish acquired general artistic competence."
+      },
+      {
+        "id": "E01.1",
+        "specification": "6.1 and Annex A E01",
+        "connected": [
+          "asterion/owned/illustration_native.py",
+          "asterion/owned/illustration_continuation_native.py",
+          "asterion/owned/production_native.py",
+          "asterion/owned/visual_tiling_native.py",
+          "asterion/owned/visual_study_native.py",
+          "native/src/owned_image_stream.rs",
+          "native/src/owned_codec.rs"
+        ],
+        "implementation": "Analytic drawing with continuation, independent direct image-native learned production routes, local exact original conditioning, explicit/acquired feature protection, whole original oriented-source correction without downquantizing protected codes, full resolution streaming PNG, actual retained matched high-resolution study and bounded distinct-seed multi-composition portfolio with coarse layout and duplicate screening.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Portfolio screening is not a proof of meaningful artistic diversity, anatomy, identity or perceptual quality. Requires actual independent release evidence."
+      },
+      {
+        "id": "E01.2",
+        "specification": "6.1 native Knowledge and specialist production",
+        "connected": [
+          "asterion/owned/visual_knowledge_native.py",
+          "asterion/owned/production_native.py",
+          "asterion/owned/illustration_native.py",
+          "asterion/owned/visual_tiling_native.py",
+          "asterion/owned/radiance_native.py",
+          "asterion/owned/radiance_inverse_native.py",
+          "native/src/native_session.rs"
+        ],
+        "implementation": "Direct typed exported operation selection and receipt retention for independently owned Character, Theme and Style; actual native drawing/physical state and learned visual context bindings. General Artwork does not force Methodology or receiver retraining; specialist uses its existing scoped operation.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Actual unfamiliar compatible Knowledge transfer and hard obligation correctness require independent evidence; UI bindings coordinated with WP08."
+      },
+      {
+        "id": "E02.1",
+        "specification": "6.2 and Annex A E02",
+        "connected": [
+          "asterion/owned/radiance_native.py",
+          "asterion/owned/radiance_tiling_native.py",
+          "asterion/owned/radiance_inverse_native.py",
+          "asterion/owned/sensor_calibration_native.py",
+          "asterion/owned/executable_providers.py",
+          "native/src/owned_inverse_observation.rs",
+          "native/src/owned_inverse_transport.rs",
+          "asterion/owned/production_native.py"
+        ],
+        "implementation": "Separate owned realistic image-native production and physical spectral renderer; original-resolution inverse observations with camera-global coordinates, non-overlapping fit/holdout evidence, repeated capture sensor response/noise fitting, explicit calibration candidate revision admission, bounded physical/learned continuation and actual matched studies.",
+        "state": "connected-source-unexecuted",
+        "qualification": "Actual measured calibration, independent approval and promoted acquired assets, independent physical credibility and realistic image quality remain required."
+      },
+      {
+        "id": "ASRC-007",
+        "specification": "bounded compressed original reference media",
+        "connected": [
+          "native/src/owned_png_conditioning.rs",
+          "native/src/owned_jpeg_conditioning.rs",
+          "native/src/owned_jpeg_replay.rs",
+          "native/src/owned_webp_conditioning.rs",
+          "native/src/owned_vp8/mod.rs",
+          "native/src/owned_image_color.rs",
+          "native/src/owned_image_resource.rs",
+          "native/src/owned_codec.rs",
+          "asterion/owned/visual_tiling_native.py",
+          "asterion/owned/production_native.py",
+          "asterion/owned/radiance_inverse_native.py",
+          "asterion/owned/sensor_calibration_native.py",
+          "asterion/knowledge_style_native_evidence.py"
+        ],
+        "implementation": "Mandatory admitted still reference acquisition/generation paths use bounded authenticated range decoding or bounded conditioning of admitted compressed bytes; retain original compressed authority and exact source codes only for the requested windows. PNG scanline/Adam7, sequential and progressive Huffman DCT JPEG MCU/replay, VP8 and VP8L WebP; shared bounded horizontal source bands, global coordinate scaling, correction, color/profile paths. Existing full-image legacy/non-conditioning API is not claimed removed globally.",
+        "state": "source-correction-complete-for-admitted-still-codecs",
+        "source_complete_for_admitted_scope": true,
+        "unrestricted_codec_universality": false,
+        "runtime_verified": false,
+        "qualification": "Exact conventional decoder equivalence, corruption/memory/error paths, continuation, original digest and device measurements must be executed in the authorized phase. Unsupported codec modes are explicit admission boundaries, not successful decodes."
+      },
+      {
+        "id": "D02/D03/D06/D24/D26/D27/G04/G05/G13/G14/G15/G17",
+        "specification": "independent observable acceptance; WP03 portions",
+        "connected": [
+          "asterion/owned/visual_study_native.py",
+          "asterion/knowledge_scene.py",
+          "asterion/knowledge_style_study.py",
+          "asterion/owned/conformance.py",
+          "asterion/owned/conventional_observation.py",
+          "asterion/owned/independent_metrics.py",
+          "native/src/native_independent_metrics.rs",
+          "tests/test_owned_conformance.py",
+          "native/src/owned_image_stream_tests.rs",
+          "asterion/owned/wp03_visual_trials.py",
+          "asterion/owned/native_experiments.py",
+          "asterion/owned/retained_trial.py",
+          "asterion/owned/visual_observation.py",
+          "asterion/owned/radiometric_observation.py",
+          "asterion/owned/full_product_validation.py",
+          "asterion/owned/flow_objective.py",
+          "tests/test_wp03_visual_trials.py",
+          "native/src/native_action_tasks.rs"
+        ],
+        "implementation": "Frozen native visual scenarios, actual independent measurements, exact geometry and protected pixel witnesses, complete PNG study/portfolio membership and all selected-pair numerical comparison, independent radiometry, actual learned-closure omission and shared flow-objective arithmetic, actual Theme local/shared/rollback/historical publication studies, retained actual prefix/output replay and separate signed owner-review bindings. Applicable gate observables and independent signed instrument pins join the existing complete-product plan; no gate label alone establishes acceptance.",
+        "state": "dedicated-wp03-trial-source-reconciled-unexecuted",
+        "qualification": "Independent actual host allocations, trained/accepted model and Knowledge pins, signed instruments and evidence, actual physically omitted package copies, empirical review and complete cross-package D/G/Annex plan execution remain later authorized work. D24 temporal, all-domain D26, native contextual UI and integrated G17 belong to other allocated work packages."
+      }
+    ],
+    "new_regression_source": {
+      "path": "tests/test_wp03_visual_trials.py",
+      "methods": 18,
+      "executed": false
+    },
+    "post_first_reconciliation": {
+      "base": "5c837c85c3274fcdc3ef63eccee197616d2e727a",
+      "commits": 24,
+      "changed_files": 19,
+      "additions": 3284,
+      "deletions": 93
+    }
+  },
+  "capability_boundaries": [
+    "Still PNG admitted legal 1/2/4/8/16-bit samples and Adam7; JPEG admitted eight-bit Huffman DCT grayscale/RGB/YCbCr sequential and progressive/multiscan; WebP still VP8/VP8L and applicable alpha. This does not claim arbitrary codecs, JPEG arithmetic/12-bit/CMYK/YCCK, or animation inputs as stills.",
+    "Bounded complete RGB ICC, explicit complete gAMA+cHRM and standard sRGB/untagged source-code semantics are handled. Partial, conflicting or unadmitted HDR/CMYK/grayscale ICC authority is not silently relabelled; exact correction rejects unsupported color metadata.",
+    "Bounded band reuse reduces repeated traversal but does not establish optimal asymptotic or actual phone performance; progressive replay and overlapping windows may repeat source reads.",
+    "Actual profile/capture/region evidence, model acquisition and independent ratings are not manufactured by this branch. Existing shared acceleration, package, scheduler, accounting and consent/evolution mechanisms are reused."
+  ],
+  "handoff": {
+    "shared_branch": "implementation/checkpoint19-code-only",
+    "merge_authorized": false,
+    "global_ledger_unchanged": true,
+    "proposed_shared_reconciliation": "ASRC-007 source correction remains limited to explicit admitted still image profiles. ASRC-013's dedicated WP03 visual source implementation, including actual durable trial recovery, is reconciled at the audited source checkpoint. Preserve every unresolved shared/cross-package source and qualification obligation and explicit capability boundary; no global ledger, shared branch or merge changed. runtime_verified=false. WP08 may proceed on its separately allocated branch after this handoff.",
+    "dependencies": [
+      "Reconcile concurrent shared accounting/runtime changes on authorized integration.",
+      "WP08 bind actual contextual native study/edit/portfolio and review controls.",
+      "Shared independent end-to-end experiment/release orchestration.",
+      "Owner-authorized later build, test, acquisition and on-phone qualification."
+    ],
+    "wp04": "separate-owner-Dot",
+    "wp05": "preserved-separate-owner",
+    "wp08": "not-started-by-this-agent; eligible for separate authorized source implementation",
+    "wp09": "deferred-integration-owner"
+  },
+  "source_complete": true,
+  "recovery": {
+    "starting_checkpoint": "22b9c0f3eea860b7c77264f47077956c9bae5c0d",
+    "previous_audited_implementation_commit": "edb738d3c0347806af6fa3c2452b1bd14508aaa5",
+    "latest_source_checkpoint": "039fb6db10e0806f03b501bb464813a188f46f15",
+    "checkpoint_note": "The final branch-local reconciliation-only commit records this exact source checkpoint as its parent. All source commits are remotely preserved; the reconciliation commit identity is resolved separately from the branch.",
+    "source_complete": true,
+    "correction_commits": [
+      {
+        "commit": "a832568fe25da1a182d05004450f9b2fc2b751de",
+        "scope": "Production PNG/JPEG/WebP conditioning requires actual color authority; exact raw source-code observation remains separate."
+      },
+      {
+        "commit": "c5ff4383f4f1e5a9d6fb2e66cda469082abb106a",
+        "scope": "Distinguish uncalibrated EXIF from incompatible explicit color authority; resolve actual complete embedded ICC or PNG chromaticity/gamma and account for EXIF sRGB in bounded preflight; future regressions."
+      },
+      {
+        "commit": "18188dc00494f7910887b24af478333962419b99",
+        "scope": "Independent still observations reject unsupported/incomplete/conflicting explicit color authority; empty protected domains yield unknown, not success; future regressions."
+      },
+      {
+        "commit": "01e2c8f3d30d3f1365871c645b022ed09055a228",
+        "scope": "Frozen native experiment runner can drive an actual prior signed derivative task through bounded stages and select only an authenticated completed retained result; future structural regressions."
+      },
+      {
+        "commit": "e9adaca310f6fe61af011fa2d77f78e12fab198a",
+        "scope": "Native original import admitted through independently host-pinned path and frozen byte extent/digest; no trial-controlled path or source receipt."
+      },
+      {
+        "commit": "754608536aa3c4a6b83e387eab3419595b4a4544",
+        "scope": "Future protected original-import authority counterexamples."
+      },
+      {
+        "commit": "016bd8a439e316534fe9b85e0f3772dab1f6402b",
+        "scope": "WP03 ASRC-013: retain actual completed trial bytes and exact native execution provenance for independent recovery"
+      },
+      {
+        "commit": "1b85675e788a638cc93119ff012e45e110d059e4",
+        "scope": "WP03 ASRC-013: exact host-keyed recoverable action submission and bounded historical evidence inspection"
+      },
+      {
+        "commit": "50bea75d863de3d996bd9e3c4893805aa8b6323f",
+        "scope": "WP03: bind each durable visual submission to its immutable independent prefix and exact source artifacts"
+      },
+      {
+        "commit": "3d6b5531d9d9736b62b74643237654c2a06d082b",
+        "scope": "WP03 ASRC-013: resume frozen visual work using authenticated submissions, retained preparation and actual durable stage history"
+      },
+      {
+        "commit": "8b607b157fdd67e155517d077eb98c59df5ce7ee",
+        "scope": "WP03: preserve canonical prefix order and inspect recovered native output"
+      },
+      {
+        "commit": "aa3af30fbafe32d5c82d4512e9f6ec883e2ac1a1",
+        "scope": "WP03 D24: compare actual full-resolution protected and editable codes under independent frozen selection"
+      },
+      {
+        "commit": "8cac98604d9ac422ab80854504b6deedead5ed9c",
+        "scope": "WP03: derive independent retained mark, palette, alpha and extent evidence from actual PNG pixels"
+      },
+      {
+        "commit": "83aecebdc40a7262af0b157eb7086dc81a13cce1",
+        "scope": "WP03: bind independent D02/D03/D06/D24 visual recipes to actual producers and exact native measurements"
+      },
+      {
+        "commit": "d91edfeeaae23eb787f236ef43776067e28190e6",
+        "scope": "WP03: direct E01 vector/paint realization and actual D27 guarded Theme revision trial"
+      },
+      {
+        "commit": "b2fbd63c8ad4799261a3b323618e41ff34f65e73",
+        "scope": "WP03: exact actual-to-actual assertions, correct D06 compositor route, and retained historical Theme inspection"
+      },
+      {
+        "commit": "0e7b22697ab415286a6176b1cbec129cb16b63ef",
+        "scope": "WP03: independent geometric operands, exact worked-equation bindings and complete-product task allocation"
+      },
+      {
+        "commit": "b55e6c11399c77eeeb4bbed45f50e69e805b6e89",
+        "scope": "WP03: connect independent visual behavior instruments and terminal recovery limits"
+      },
+      {
+        "commit": "8227158254d0dbb3556f95407515932dc9729123",
+        "scope": "WP03: select authenticated conventional image sets from retained high-resolution study and portfolio results"
+      },
+      {
+        "commit": "52c728b565398ba2523a645995803efa385dd2b1",
+        "scope": "WP03: independently reconcile actual study and portfolio membership and measure all selected PNG pairs"
+      },
+      {
+        "commit": "e37b988d69b845f599769430d911f1cae635ab9e",
+        "scope": "WP03: frozen native matched studies, complete factorial allocation and actual-artifact artistic review bindings"
+      },
+      {
+        "commit": "a39ac6c8d1bfe8c8f1c8ed4667c7da2a3f5feed1",
+        "scope": "WP03: independently decode bounded E02 radiometric tiles and bind full-sensor acceptance"
+      },
+      {
+        "commit": "e5905b529c41f7856d4f209cde3a1fa0bcedd22d",
+        "scope": "WP03: preserve Theme trial publication frontiers and reconcile interrupted atomic revision commits"
+      },
+      {
+        "commit": "d68b5bbceb726b1518351b3d76efb52549437d9b",
+        "scope": "WP03: bind actual D27 complete imagery and system inspection, D06/D24 native authority, and factorial production cells"
+      },
+      {
+        "commit": "3caf4ddda8776deded93827a2811539560ac5090",
+        "scope": "WP03: correct independent authority comparisons and complete pre-edit Theme study allocation"
+      },
+      {
+        "commit": "df83e0d3225caa0505e34607d8009d684a00cfc0",
+        "scope": "WP03: add D26 actual learned-closure omission and unfamiliar visual Knowledge trials"
+      },
+      {
+        "commit": "b9f76ffeb08307c73f04840cdd4d5ec4a3c22992",
+        "scope": "WP03: bind actual D26 production to independently observed cache-omitted package"
+      },
+      {
+        "commit": "bc848f560a95c00729ad01e3151164024c44fdd9",
+        "scope": "WP03: preserve future regression tests for visual observations, fixture coverage and durable publication recovery"
+      },
+      {
+        "commit": "ad1aa22493176f9ada25ba0d1fbcbafdff283317",
+        "scope": "WP03: connect D26 numerical acceptance to the actual shared rectified-flow objective"
+      },
+      {
+        "commit": "039fb6db10e0806f03b501bb464813a188f46f15",
+        "scope": "WP03: reobserve actual cache omission before resuming the durable learned visual trial"
+      }
+    ],
+    "completed_source_obligations": [
+      {
+        "id": "WP03-COLOR-AUTHORITY",
+        "state": "corrective-source-preserved-unexecuted",
+        "details": "Explicit color declarations cannot be silently ignored in production projections. Retain raw exact source observations separately, including for independently calibrated consumers."
+      },
+      {
+        "id": "WP03-PROTECTED-OBSERVATION",
+        "state": "corrective-source-preserved-unexecuted",
+        "details": "Conventional independent comparison requires real nonempty protected samples and consistent observed color authority."
+      },
+      {
+        "id": "ASRC-007",
+        "state": "corrected-for-admitted-still-source-paths-unexecuted",
+        "details": "Preserve existing bounded PNG/JPEG/WebP decoding, band reuse and actual original media authority. No arbitrary-format claim, no claim of empirical decode equivalence or phone performance."
+      },
+      {
+        "id": "ASRC-013-PARTIAL",
+        "state": "corrective-source-preserved-unexecuted",
+        "details": "Host-bound exact original import and bounded authenticated multi-stage completion are connected to the existing native experiment path, not a separate producer or fake successful result."
+      },
+      {
+        "id": "ASRC-013-WP03",
+        "state": "corrective-source-reconciled-unexecuted",
+        "details": "Concrete future native recipes and separately allocated independent instruments for D02, D03, D06, D24 still, D26 visual, D27 and applicable visual gate strata. Actual full-canvas matched studies, bounded composition portfolio, all Cartesian intervention cells, original protected pixels and source color, exact full-sensor radiometry and signed artistic/identity/physical review binding. No generated expected output is substituted for actual evidence."
+      },
+      {
+        "id": "ASRC-013-DURABLE-REPLAY",
+        "state": "corrective-source-reconciled-unexecuted",
+        "details": "Bounded actual native task lookup and event-history completion; independently captured prefixes and original/output bytes; append-only Theme observation frontiers; exact staged candidate and independently authenticated signed head/parent recovery; rejects unrelated head and never fabricates lost native receipt; actual physical cache-omission scope reobserved before resuming."
+      },
+      {
+        "id": "WP03-D26",
+        "state": "corrective-source-reconciled-unexecuted",
+        "details": "Actual shared interpolation/velocity helper used in training and separately observed as the numerical worked equation; exact learned-weight/body omission probes on host-supplied physical copies of same signed revision; actual cache-omitted file bound to producing native role; unfamiliar Character and Style invocation pins and immutable closures. Objective arithmetic is not training or acquired quality. Nonvisual domains and independent acquisition lineage remain their applicable shared obligations."
+      },
+      {
+        "id": "WP03-STATIC-RECONCILIATION",
+        "state": "branch-local-source-review-completed",
+        "details": "Reviewed identified outstanding dedicated-branch source paths and corrected actual structured pin comparator, missing initial Theme study, both-version resolution, failure code witness, physical omission binding and recovery. Regression source: 18 new test methods in tests/test_wp03_visual_trials.py; not run. Integrated latest shared contracts/acceleration and empirical completeness are not certified."
+      }
+    ],
+    "remaining_source_defects": [],
+    "other_package_dependencies": [
+      {
+        "id": "ASRC-012",
+        "state": "cross-package-dependency",
+        "details": "Respect K01/K02, E06/E07/E09 specialist and applicable producer contracts; their implementation belongs to their assigned agents. WP03 must use actual compatible Knowledge, not substitute a producer."
+      },
+      {
+        "id": "WP04",
+        "state": "separate-owner",
+        "details": "Character, geometry, Motion, Animation including D24 native temporal creation and preservation."
+      },
+      {
+        "id": "WP05/WP06",
+        "state": "separate-owner",
+        "details": "Sound, Artist, Voice, Writing and linguistic production; retain actual contracts."
+      },
+      {
+        "id": "WP07",
+        "state": "separate-owner",
+        "details": "Methodology, File Creator and autonomous workflows; no implementation or branch mutation by this agent."
+      },
+      {
+        "id": "WP08",
+        "state": "eligible-after-dedicated-source-closure-not-started",
+        "details": "Dedicated WP08 branch has not been created or modified by this agent; use the independently preserved historical WP08 source checkpoint and respect the other owner's ongoing WP07 branch."
+      },
+      {
+        "id": "WP09",
+        "state": "deferred",
+        "details": "Final branch integration and joint source reconciliation, not authorized here."
+      },
+      {
+        "id": "G13/D26-shared",
+        "state": "cross-package-integration-and-qualification",
+        "details": "Full all-domain learned closure, authorized acquisition lineage, creator outputs, device acceleration-cache and portable inference qualification require actual independent allocations and other producer/evaluator contracts. WP03 implements visual scope and does not mint actual acquisition evidence."
+      }
+    ],
+    "deferred_empirical_qualification": [
+      "Actual decoder/profile equivalence and exact protection checks on admitted real originals, malformed inputs and independent output observations.",
+      "Authorized acquisition and calibration, independent blinded artistic/identity/physical acceptance, and novel-subject competence.",
+      "Device execution on Samsung SM-S948B including actual native acceleration, memory/work/output accounting, responsiveness, offline execution and interrupted-task recovery.",
+      "Build, compilation, tests and runtime verification expressly deferred; no product acceptance claimed.",
+      "Execute actual visual worked trials, independent signed owner reviews and frozen complete-product plan using real authored fixtures, accepted learned weights and Knowledge; provision genuine same-signed-revision omission copies and inspect physical cache absence; run new and preserved tests only in authorized phase."
+    ],
+    "execution": {
+      "build": false,
+      "compile": false,
+      "test": false,
+      "product": false,
+      "train": false,
+      "infer": false,
+      "acquire": false,
+      "benchmark": false,
+      "migrate": false,
+      "demonstrate": false,
+      "install": false,
+      "deploy": false,
+      "operate_device": false
+    },
+    "other_branches_modified": false,
+    "wp08_started": false,
+    "wp09_started": false,
+    "resolved_previous_source_defects": [
+      {
+        "id": "ASRC-013-WP03",
+        "state": "reconciled-in-dedicated-source-scope",
+        "details": "Complete frozen native visual scenarios and their independent observable bindings for D02/D03/D06/D24/D27 and applicable G04/G05/G13/G14/G15/G17 strata remain to be reconciled; existing numerical references and measurement constructors are not complete end-to-end trials. In particular freeze D24's independently authored original, actual signed 2D production/edit actions, region and transition mask, protected point, actual conventional output and mark observation; do not generate or acquire evidence during this phase.",
+        "resolved_at": "039fb6db10e0806f03b501bb464813a188f46f15"
+      },
+      {
+        "id": "ASRC-013-DURABLE-REPLAY",
+        "state": "reconciled-in-dedicated-source-scope",
+        "details": "The bounded completion helper admits a real task and retained checkpoint but does not implement full per-step restart of an interrupted independent experiment; reconcile replay of transient import identities, durable task identities, exact source bytes and retained output provenance without masking meaningful discrepancies.",
+        "resolved_at": "039fb6db10e0806f03b501bb464813a188f46f15"
+      },
+      {
+        "id": "WP03-STATIC-RECONCILIATION",
+        "state": "reconciled-in-dedicated-source-scope",
+        "details": "Exhaustive final specification-to-source reconciliation, including interactions with shared accounting/acceleration and latest producer contracts, is not established by the recovery commits. No claim that every remaining visual obligation is empirical only.",
+        "resolved_at": "039fb6db10e0806f03b501bb464813a188f46f15"
+      }
+    ],
+    "remaining_source_defects_scope": "No identified outstanding WP03-specific source defect in the reconciled admitted scope. This is not a guarantee of build/runtime correctness or absence of unobserved defects. Preserve global open defects and integrate against other current branches in WP09."
+  },
+  "source_complete_scope": "Dedicated K03/K04/E01/E02 implementation and independently allocated visual acceptance source, within explicit supported native/codec contracts. Source closure is not runtime verification, acquisition completion, global integration, all-format acceptance, or a proof that no latent defect exists."
+}

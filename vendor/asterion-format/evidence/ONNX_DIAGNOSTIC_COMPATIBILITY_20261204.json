@@ -1,0 +1,56 @@
+{
+  "schema": "asterion/onnx-ci-diagnostic-compatibility/v1",
+  "failedCommit": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+  "failedRun": 47375797643,
+  "failedJob": 145190427019,
+  "versions": {
+    "python": "3.12.16",
+    "onnx": "1.23.2",
+    "onnxruntime": "1.32.0",
+    "numpy": "2.5.5"
+  },
+  "originalHarnessFailureReproduced": true,
+  "runtimeSha256": "60a1167b9adf648d89102f1331ac66ce21dc9590a53b343dfb3f6b3038b8cc2b",
+  "harnessSha256": "305a8f2dca9e3f2c7f45da3128aa3baaf8756113cf1705a43c73432f139b2b50",
+  "adapterSha256": "00c6f713e57ea3e71cfce269e1b449fd7a0c0058160a17fd55d88f49a2f07930",
+  "checks": [
+    {
+      "arguments": [
+        "tests/onnx_interop.py"
+      ],
+      "exitCode": 0,
+      "stdout": "{\"runtime\": \"1.32.0\", \"provider\": \"CPUExecutionProvider\", \"input\": [2, 1], \"initial\": [2.0, 1.0], \"fitted\": [4.0, 5.960464477539063e-08], \"checkpoints\": 2, \"casesPerCheckpoint\": 4, \"opset\": 17}\n",
+      "stderr": ""
+    },
+    {
+      "arguments": [
+        "native/qa/graph_backend_interop.py",
+        "--onnx",
+        "/workspace/scratch/fa083025681c/asterion/native/target/debug/asterion-store"
+      ],
+      "exitCode": 0,
+      "stdout": "{\"onnx\": \"actual graph export and external CPU execution\", \"cases\": 3}\n{\"large_binary_tensor\": true, \"elements\": 4194304, \"decodedBytes\": 16777216}\n{\"matmul\": \"onnx\", \"cases\": 4, \"broadcast_and_vector_parity\": true}\n{\"topology\": \"onnx\", \"nodes\": 512, \"external_execution\": true, \"reference_limit_separate\": true}\n{\"composite_math\": \"onnx\", \"nodes\": 11, \"outputs\": 3, \"independent_numpy_parity\": true}\n{\"onnx_nonfinite_rejection\": true, \"actual_provider_cases\": 3, \"valid_scalar_preserved\": true}\n",
+      "stderr": ""
+    },
+    {
+      "arguments": [
+        "native/qa/external_onnx_qualification.py",
+        "/workspace/scratch/fa083025681c/asterion/native/target/debug/asterion-store"
+      ],
+      "exitCode": 0,
+      "stdout": "{\n  \"nativeRevision\": \"fdf25dba12c899ec6e3154ba1d5c3e6a24c5843fa91ed952ea6026f8b18e61d9\",\n  \"modelSha256\": \"7d6298798b6c3b87c6cfc3f9ec5cc8cfc5790bfda94036e0b3ac5fccdb0b577a\",\n  \"provider\": \"CPUExecutionProvider\",\n  \"backendVersion\": \"1.32.0\",\n  \"repeatOutputHashes\": {\n    \"features\": {\n      \"interface\": \"interop/features-v1\",\n      \"shape\": [\n        2,\n        4\n      ],\n      \"dtype\": \"f32le\",\n      \"sha256\": \"c16f2dfa02fc587312bd398b40be25c3f37a13913cdee7581de5bcd988ea3b46\"\n    }\n  },\n  \"invalidConditioningRejected\": 3,\n  \"externalTensorPathRejected\": true,\n  \"dynamicOutputBoundBeforeAllocation\": {\n    \"hostIOBytes\": 16,\n    \"unboundOutputBytes\": 400000,\n    \"boundExtentMismatchRejected\": true,\n    \"subsequentValidIOBytes\": 12\n  },\n  \"rankZeroAndMultipleOutputIdentityPreserved\": true,\n  \"fixtureOnly\": true\n}\n",
+      "stderr": "\u001b[1;31m2026-12-04 17:32:35.322573397 [E:onnxruntime:, sequential_executor.cc:677 ExecuteKernel] Non-zero status code returned while running ConstantOfShape node. Name:'' Status Message: /onnxruntime_src/onnxruntime/core/framework/op_kernel.cc:87 virtual OrtValue* onnxruntime::OpKernelContext::OutputMLValue(int, const onnxruntime::TensorShape&) [ONNXRuntimeError] : 2 : INVALID_ARGUMENT : The output OrtValue provided for output 'result' of node '' (ConstantOfShape) has shape {1} but the computed output shape for this run is {100000}. When calling Run() with pre-allocated output OrtValues on a model with dynamic output shapes, either supply unallocated output OrtValues or ensure the pre-allocated shapes match the expected output shapes for each run.\n\u001b[m\n"
+    }
+  ],
+  "assertionsPreserved": [
+    "ConstantOfShape runtime rejection",
+    "preallocated extent {1}",
+    "computed extent {100000}",
+    "16-byte host IO budget",
+    "400000-byte unbound counterexample",
+    "subsequent 12-byte valid execution",
+    "rank-zero and output identity",
+    "invalid conditioning and external tensor paths"
+  ],
+  "passed": true
+}

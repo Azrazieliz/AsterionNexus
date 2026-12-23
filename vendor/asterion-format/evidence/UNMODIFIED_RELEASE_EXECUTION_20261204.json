@@ -1,0 +1,73 @@
+{
+  "schema": "asterion/unmodified-ci-release-execution/v1",
+  "sourceRevision": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+  "workflowRun": 47375797557,
+  "artifact": 15862770068,
+  "runtimeSha256": "e2249223e7db5b6987a8097952f5b12d9226ee2d2ce74a20c8d7decc1187ebd8",
+  "librarySha256": "d8e47e760a9b2f3e48a65c93c5748115a3024afd2d64064d4f0144de44b10214",
+  "binaryModification": false,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cases": [
+    {
+      "file": "SourceComposition.asterion",
+      "sha256Before": "902b0e2bcffa7efc6d53caf4c1d38a064449c45cf18a5dd927f91de1ec0743e6",
+      "revisionBefore": "49d2abd71fd37fa6a8530a7b1b7552e9e3df1fd81552ee2ca8beb625922062c8",
+      "verification": {
+        "objects": 310,
+        "resources": 34,
+        "snapshots": 55,
+        "verified": true
+      },
+      "replay": {
+        "classification": "deterministic-replay",
+        "inputRevision": "b09dc42b9c00f66130fc067f76f97d14c9a04b8d41511ea24f07ad7419c8afec",
+        "ownerAcceptance": "not-established",
+        "receiptHash": "300a1c68aca11a7e146af840492b33391270438cfb5f2e1e9e2dac576690b2b3",
+        "selectedRevision": "49d2abd71fd37fa6a8530a7b1b7552e9e3df1fd81552ee2ca8beb625922062c8",
+        "verified": true
+      },
+      "revisionAfter": "49d2abd71fd37fa6a8530a7b1b7552e9e3df1fd81552ee2ca8beb625922062c8",
+      "frame": {
+        "image": "SourceComposition-release.png",
+        "width": 1200,
+        "height": 1000,
+        "semanticNodes": 18,
+        "section": 0,
+        "editMode": false,
+        "offset": 0,
+        "revisionUnchanged": true,
+        "sha256": "d674ac814fabbbcffecae6c9e9855f0597c36dacb85ddec77b3336f4172df4d9"
+      },
+      "sha256After": "902b0e2bcffa7efc6d53caf4c1d38a064449c45cf18a5dd927f91de1ec0743e6"
+    },
+    {
+      "file": "LanternWorkspace.asterion",
+      "sha256Before": "a28c218f59c7d58317c59f3a8844f5f28d75ac686d88767ca7766b15bbed3926",
+      "revisionBefore": "a57877222e79250fc6899127ef47636bd83fb57910d33f2ce052edac73ada8ec",
+      "verification": {
+        "objects": 4,
+        "resources": 1,
+        "snapshots": 3,
+        "verified": true
+      },
+      "revisionAfter": "a57877222e79250fc6899127ef47636bd83fb57910d33f2ce052edac73ada8ec",
+      "frame": {
+        "image": "LanternWorkspace-release.png",
+        "width": 1200,
+        "height": 900,
+        "semanticNodes": 12,
+        "section": 0,
+        "editMode": false,
+        "offset": 0,
+        "revisionUnchanged": true,
+        "sha256": "b04f6cf81fd6e75b9248a88278847a0db929d02a408e9038d12364e0845bd3da"
+      },
+      "sha256After": "a28c218f59c7d58317c59f3a8844f5f28d75ac686d88767ca7766b15bbed3926"
+    }
+  ],
+  "scope": "Actual unmodified release CLI and C library execution; GUI window interaction is separately observed in CI.",
+  "runtimeSha256After": "e2249223e7db5b6987a8097952f5b12d9226ee2d2ce74a20c8d7decc1187ebd8",
+  "librarySha256After": "d8e47e760a9b2f3e48a65c93c5748115a3024afd2d64064d4f0144de44b10214",
+  "passed": true,
+  "sourceReceiptSha256": "8fde197a6d2f03f5da8733d7a989ca3f053668b01e23b7536150fd6a05463a75"
+}

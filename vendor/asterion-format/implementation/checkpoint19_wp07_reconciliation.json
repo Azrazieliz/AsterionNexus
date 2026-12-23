@@ -1,0 +1,1148 @@
+{
+  "schema": "asterion.wp07-source-reconciliation/1",
+  "date": "2026-12-08",
+  "branch": "implementation/wp08-06-intelligence",
+  "inspectedImplementationHead": "07250807e0c0823e8840de18e8559a60db1312bd",
+  "startingHead": "2494809a2dfa6d625ba87042b4b4031973466e4b",
+  "specification": {
+    "file": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+    "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+    "digestVerified": true,
+    "fullObligationAuditComplete": false,
+    "annexABinding": true,
+    "ownerDirectivesBinding": true,
+    "finiteOwnerScopeAuditComplete": true,
+    "assignedWP07SourceReviewComplete": true,
+    "auditBoundary": "Assigned WP07 A–F/PHONE source obligations and existing implemented entry points reviewed across continuations. Not an exhaustive independent verification of every clause of the complete integrated sixteen-derivative architecture; O01–O08, Annex A and all owner requirements remain binding. No runtime evidence."
+  },
+  "scope": {
+    "wp07": "source-implementation-closed-unqualified-for-wp09",
+    "asrc012": "open",
+    "wp08": "preserved-not-modified-as-assigned-work",
+    "wp09": "not-started",
+    "otherBranchesModified": false,
+    "fullSourceCompletionClaimed": false,
+    "notes": "All identified concrete WP07-local mechanism and binding obligations in A–F/PHONE addressed. Source handoff ready; this does not certify complete global normative compliance, compilation, integration, acquired competence or independent acceptance. ASRC-012 remains open.",
+    "latestContinuation": {
+      "startingHead": "10ea65cb6274e037ffd4fedde6f33dca93c11afb",
+      "implementationHead": "406cc774498a8bdd6cdb269ab4ab5794606c4f14",
+      "commits": 33,
+      "files": 20,
+      "additions": 1212,
+      "deletions": 147,
+      "behind": 0
+    },
+    "readOnlyDependencyInspection": {
+      "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
+      "wp04": "d2c29695ff0c7151028a4547522ad513bc111ab6",
+      "wp09": "17146d593441712b0e28fba51314e9866bb01a23",
+      "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
+      "acceleration": "335bc41b99907da518b38d95b6189cdd13837def",
+      "priorShared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "merged": false
+    },
+    "previousContinuation": {
+      "startingHead": "e277ea7bfe432e910ec15dd884d502d8359ebab6",
+      "implementationHead": "34bcc18859a6b8db8cea87c67f2561686998d5d7",
+      "commits": 20,
+      "files": 17,
+      "additions": 924,
+      "deletions": 74,
+      "behind": 0
+    },
+    "assignedWP07LocalSourceClosureClaimed": true,
+    "finalContinuation": {
+      "startingHead": "e3fd08efb1e66213d37e05b095daff5499c83c3f",
+      "implementationHead": "07250807e0c0823e8840de18e8559a60db1312bd",
+      "commits": 5,
+      "files": 5,
+      "additions": 110,
+      "deletions": 16,
+      "behind": 0
+    }
+  },
+  "qualification": {
+    "build": false,
+    "testsExecuted": false,
+    "productExecuted": false,
+    "acquisition": false,
+    "training": false,
+    "inference": false,
+    "benchmarks": false,
+    "migration": false,
+    "deviceOperation": false,
+    "deploy": false,
+    "acceptance": "deferred-owner-authorized"
+  },
+  "entries": [
+    {
+      "id": "WP07-A",
+      "authority": [
+        "§5.2",
+        "Annex A K02"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "asterion/knowledge_methodology.py::compile_role_fitting",
+        "asterion/knowledge_providers.py::compile_methodology_integration",
+        "native/src/native_intervention_discovery.rs::discover",
+        "native/src/native_program.rs::intervention.discover",
+        "asterion/knowledge_providers.py::compile_methodology_variable_discovery",
+        "asterion/knowledge_laboratory.py::compile_laboratory (discover-variables/finalize-candidate)",
+        "asterion/knowledge_methodology_archive.py::_reproduction_functions (mutate-parameter)",
+        "native/src/native_intervention_learning.rs::learn",
+        "native/src/native_intervention_learning.rs::eligible",
+        "native/src/native_program.rs::intervention.learn/intervention.eligible",
+        "asterion/knowledge_providers.py::methodology.learn-variables",
+        "native/src/native_learning_candidate.rs::learning_materialize",
+        "native/src/native_construct.rs::refreshLearningProfile",
+        "native/src/native_learning_cycle.rs",
+        "native/src/native_intervention_learning.rs::bindings/mutate_aligned/focused",
+        "native/src/native_intervention_discovery.rs (observePaths)",
+        "asterion/knowledge_methodology_archive.py::validate_archive_policy",
+        "native/src/native_intervention_learning.rs",
+        "native/src/native_intervention_discovery.rs",
+        "asterion/knowledge_methodology_archive.py",
+        "asterion/knowledge_providers.py",
+        "native/src/native_intervention_learning.rs::mutate_with_learning",
+        "native/src/native_program.rs",
+        "native/src/native_intervention_learning.rs::coordinate_observations",
+        "native/src/native_intervention_learning.rs::keyed_coordinate_path",
+        "native/src/native_learning_cycle.rs::advance_learning"
+      ],
+      "existingCommits": [
+        "039057d400857b0df2ba06146dda5d92faa7982e",
+        "ee3b20606d50d62199c42264b043d7e32a4c98d0",
+        "aa5d47793f626e2c3669c0310e7db496e4e7683d"
+      ],
+      "mechanisms": [
+        "bounded native joint alternatives",
+        "observed intervention lattice and higher-order interaction coefficients",
+        "unknown propagation and coalition connectivity",
+        "bounded union of actual native intervention field pointers; numeric and structural/context-dependent response witnesses without assumed array-index identity",
+        "exact row/lattice digest binds resumable pages, unknown observations propagate; no automatic causal or artistic significance or taxonomy mutation",
+        "owned variable-discovery export and durable Laboratory page checkpoints; retained results feed existing authorized mutation ranges and repair while preserving seeded ordinary exploration",
+        "actual admitted unsealed operational experiment episodes produce reusable typed native search allocation proposals",
+        "distinct original-work components with transitive lineage overlap; later observations and adverse evidence retained",
+        "reuse and withdraw exact scoped variable allocations, preserve authored ranges and independent artistic authority",
+        "native profile delta materialization preserves unrelated closure topology and operational memory; independently reviewed release remains mandatory",
+        "owned K02 learning provider and subsequent Laboratory mutation path consume released scope-compatible allocations",
+        "exact owner-authored scalar semantic correspondence across distinct native paths, units, frames and representation metadata, pinned source roots",
+        "atomic common-coordinate mutation of all present compatible representations; conflicting scope or measurements refuse mutation without changing the source",
+        "independent learning pools compatible observed scope across native paths, invariant observed parameters retain negative evidence without becoming new discoveries",
+        "Authored evidence-bound scalar/vector correspondences use dual coordinate projection and update direction; atomic coupled mutations preserve unselected degrees of freedom.",
+        "The actual controlled intervention lattice measures the projected coordinate and binds its correspondence digest; unrelated vector components cannot create reusable positive response evidence.",
+        "Discover monotone invertible piecewise nonlinear scalar-to-scalar or vector-coordinate correspondence from grouped native observations with disjoint fitting and development groups. Preserve explicit semantic role, type, anchor, unit, frame, authored bounds and unrelated vector axes; reject ambiguity and extrapolation.",
+        "Release retained candidate laws only through the existing learning profile and independent evaluation machinery. Mutation consumes the learned profile, preserves authored correspondence and ordinary seeded exploration, and supports adverse-evidence withdrawal and unaffected prior law retention.",
+        "Discovered nonlinear correspondences now bind stable explicit semantic row identities across reordered and variable-cardinality native collections, rather than positional alignment. Mutation preserves every unrelated row and axis, refuses ambiguous repeated semantic identity, and retains exact local role/type/anchor/unit/frame and grouped fit/development scope.",
+        "The existing archive consumption, authored parameter policies, candidate learning cycle, protected evaluation, independent review and authorized promotion remain the release path; discovery is not itself authority or artistic acceptance."
+      ],
+      "remainingSource": [],
+      "qualification": [
+        "independent artistic evaluation and genuinely differentiated native constructions"
+      ],
+      "commits": [
+        "2d7116623d9ac905c7a601c55ce830afdfba40fd",
+        "d2cd32a782b0bae5fb7de1e106c027ac80f6b553",
+        "00b4d9151fb9412425813aa39eeb0b9eaed07680",
+        "f418f20a12a3703ac49ae8196ffc0424feb0d11c",
+        "4b7ccbf016d43c4665a0c7ba71069fcfe86046ca",
+        "68809da5498693953168b9dbdd7a618cb17f803e",
+        "75e7861324cbaf2d991c20df7d59a6a1f0a01852",
+        "bb1da57ef1f47c70e8337c4dcb0d96ba773dc456",
+        "5d7ef0098e0ce9d61f39ba1f5432ed402428b658",
+        "3acff06407748cd4c8f3fe31de9d8d54076060f4",
+        "927d2d0386c003a2b717ca61e6e33b2df01d13b6",
+        "5005bd4c1d005c1c679d52b59a2aad4d9621c8a8",
+        "d27c8efc790390794d3880e4a5478bfcaeb7348c",
+        "ef47191162b78423eef6fa3a6822c6966c022b8e",
+        "ace0328908abcbba40f016ed3664ac08e603c5d2",
+        "007d115d581c445a5c345b6656b666127b0cdaa1",
+        "32bd39326c84718419ff8938e4d1cd5afc2a8924",
+        "855b825101e8633350c78ef3c279e460668110cd",
+        "ced470dd1326c47a479e3c8a0f59c88b4adc5ad6",
+        "d2b3937d85a4413648eb49b2f74141b49d73bc44",
+        "cd98eba595aed236ea49d8a07dfd5dcdd525f15c",
+        "c429e85cdc17d65923678d615440b3535448d580",
+        "82279050536949fe8c71b0c2414328ab9edd014e",
+        "5d6614b81ce9d125065c645963adfcfcb7bcf954",
+        "debd5c52b0a153299719b0b271feb7b79449007e",
+        "642cff3ea7246a46f815298997d149e5ab135753",
+        "030fbf7bc47a286c8898b939b181d7ffd171e7a6",
+        "fe7e216bcb039be977e6cb354e97da5ec89549c7",
+        "9cade592505b154061253646c104181c4f147513",
+        "af01ad35f8cf27d1ce154b50df0ec0bd9f0f15c4",
+        "e86222c360f742a9ae423c2da08a7e845c5ddb19",
+        "a1c3f0bc57b748b12c04206c337d3a655847e765",
+        "20d475c8c116c6193983787f1ea6eb43884c07cd",
+        "d32c724df51939fec55091658d047d9d369afbbc"
+      ],
+      "futureFixtures": [
+        "mixed_unmeasured_field_discovered_and_missing_row_remains_unknown",
+        "repeated_native_response_becomes_reusable_but_scope_and_conflict_do_not",
+        "aligned_parameter_updates_two_actual_representations_and_refuses_disagreement",
+        "scalar_and_vector_coordinates_share_a_mutation_without_erasing_other_dimensions",
+        "vector_projection_not_incidental_component_change_enters_actual_interventions",
+        "nonlinear_observed_correspondence_changes_actual_native_vector_without_erasing_other_coordinates",
+        "discovered_keyed_coordinate_survives_reordering_and_preserves_unrelated_native_rows"
+      ],
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "WP09 must retain native intervention operation and archive consumption alongside its updated native interpreter and learning candidate paths."
+        ],
+        "deferred": [
+          "Independent artistic evaluation, meaningful discovery generalization, and actual competence acquisition."
+        ],
+        "implementedContinuation": "Concrete previously recorded heterogeneous-coordinate extension implemented. Static review covers the existing K02 intervention/collection and protected-release path; no claim that these bounded learned families constitute universal artistic inference or independently accepted artistic quality."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "K02 §5.2 selection, signed local controls, taxonomy and role/port fitting",
+          "source": "asterion/knowledge_providers.py::compile_selection/compile_controls/compile_dpo; asterion/knowledge_methodology.py::compile_role_fitting",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Higher-order joint artistic integration, same-seed controlled ablation, unknown alternatives and actual editable native representations",
+          "source": "asterion/knowledge_providers.py::compile_methodology_integration; asterion/knowledge_laboratory.py::compile_laboratory; native/src/native_intervention_discovery.rs::discover",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Observed heterogeneous semantic correspondence, reusable learning, whole-population diversity and independently released evolution",
+          "source": "native/src/native_intervention_learning.rs::learn/mutate_with_learning/eligible; asterion/knowledge_methodology_archive.py::archive_functions; native/src/native_learning_cycle.rs",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved."
+    },
+    {
+      "id": "WP07-B",
+      "authority": [
+        "§6.9",
+        "§7",
+        "Annex A E09"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "native/src/native_mechanism_induction.rs::induce",
+        "native/src/native_program.rs::mechanism.induce",
+        "asterion/owned/closure_native.py::nativeInduction",
+        "native/src/native_creator_verify.rs",
+        "native/src/native_mechanism_induction.rs::graph_rewrite_laws",
+        "native/src/native_mechanism_induction.rs::controlled_contrasts",
+        "native/src/native_mechanism_induction.rs::controlled_input_paths",
+        "native/src/native_mechanism_induction.rs::induce_search",
+        "native/src/native_mechanism_induction.rs::measurement_value",
+        "native/src/native_mechanism_induction.rs::joint_affine",
+        "native/src/native_creator_source.rs (durable mechanismSearch catalog)",
+        "native/src/native_creator_successor.rs::creator_successor",
+        "native/src/native_mechanism_paths.rs",
+        "native/src/native_mechanism_abstraction.rs::mine/expand",
+        "native/src/native_mechanism_induction.rs::expanded_induced_body",
+        "native/src/native_mechanism_composition.rs",
+        "native/src/native_mechanism_induction.rs",
+        "native/src/native_mechanism_row_laws.rs",
+        "native/src/native_creator_successor.rs::validate_successor_admission",
+        "native/src/native_creator_source.rs::creator_discover",
+        "native/src/native_mechanism_induction.rs::measurement_extract",
+        "native/src/native_creator_source.rs::creator_evidence",
+        "native/src/native_creator_successor.rs::successor_contract",
+        "native/src/native_creator_successor.rs::successor_catalog"
+      ],
+      "commits": [
+        "94b1c2007190ce7b05cbb230c3d7e6a5293c8981",
+        "873bd5c0b4fc68991dd0bdcfbdb0e3b3c257964f",
+        "b7df2d34722e7bc6c919b81e1a4e84b9f4dbacd8",
+        "31d861d5c01bb9f5700b18684526c9ebc85a6b56",
+        "f4497a163ee4084a2cb3f8281c07268bf816462e",
+        "2f73251ac4b16bb2ce0b9c3e8b7fd409f212dd15",
+        "60dc558306c8161649c20631521d068c34196aa6",
+        "438c68fb74bd5af151c164c6277dd1967fee6877",
+        "0a07bbd0d38cd9630ec0851d4ccf20aa14561043",
+        "f97934c102aaa2f44bac1a2e82b9011527ad3e59",
+        "60133546edbbd61d8df89f6af0806f265b503d68",
+        "87b7ffdf7044322c7f2652f4843ce9a76539853c",
+        "70eeb3352b37ea0f789239bbc2f1c31d6c11eac1",
+        "fe007f99748c193c570e6b292877fd74fe9cf8a7",
+        "e433790921779ab8a3350e7e7f0424161021ca1b",
+        "6d42fd2a7148666c9b772f898db720ae7735aac8",
+        "f3ce252ad956faaa299c63e4f65f6f147ed19493",
+        "e31f0919ad5cc31a22a8c60c43ec745e2845316e",
+        "d6e1b066aec270e05b7c0cd7fa411955df2f5b7c",
+        "0eeda3ef4ff30e39ffb3f69e1c98f61f16dc8542",
+        "23117ec8e368098a81c2b206fc28b53acdcfbc93",
+        "575921259922c4f864bf337bba1b8f0f894964f6",
+        "bc0a7b3f227db1c8769074c576465e53989d3eba",
+        "02a75a748c91f616aa3d2305c292fcc53d49af1f",
+        "e412d4dcef9e0091d645d9a639316f23793a7025"
+      ],
+      "mechanisms": [
+        "typed variable-cardinality relational joins",
+        "fit-only generation and frozen selection",
+        "recurrent scalar transition induction with free trajectory rollout",
+        "nonlinear dimensionless terms and typed discrete piecewise terms",
+        "retained alternatives and bounded rejected witnesses",
+        "typed port-matched graph removal, retention, replacement and extension",
+        "preserved linear/compositional frontier before nonlinear exploration",
+        "source-attested measured controlled-intervention witnesses with exact invariant input context and replayed contrasts",
+        "newer preserved source: dimensionally typed products, joint affine fitting, multivariate temporal law forms",
+        "newer preserved source: signed measurement role extraction from actual original observations, distinct source-work authority",
+        "newer preserved source: durable per-mechanism/per-field search checkpoint and selective repair continuation",
+        "predecessor-free successor source path inspected: actual clean E09 catalog and held-out derivative publication with independent review remain present",
+        "typed multi-relation and transitive relationship search with retained fit/selection evidence",
+        "typed least-general generalization of actual arithmetic native terms; only exact reusable function expansion accepted and paired runtime-work observations retained for independent review",
+        "signed discovered-field checkpoint audit of actual expanded program",
+        "successor trial checks source roots and protected work groups against predecessor construction evidence in fresh seed-executable-free session",
+        "Typed variable-cardinality aggregate basis over actual declared measurement ports, including count, numeric and logical reductions and dimensionally valid variance.",
+        "Bounded higher-order dimensional product/quotient search through order four, retaining distinct intermediate units and fitting/ranking before selection-label evaluation.",
+        "Bounded keyed cross-representation collection equations discover semantic row alignment and dimensional numeric output laws from fitting data, preserve exact nonnumeric structure and replay the whole collection against held-out inputs including unseen keys and cardinality.",
+        "Independent frozen successor suites bind per-trial source grants, unique derivative publication targets, actual newly authored file SHA-256/revision, independent reviewer and witnesses; optional required derivative coverage and source-disjoint trial policy; prior acceptance is invalidated on candidate repair.",
+        "Preflight all frozen trial source lineages before publication where independence is required; check actual owned successor observer mechanisms and contracts.",
+        "Reinspected existing signed measurement plan extraction: native-source or actual original observer values are selected by exact source root and pointer; source aliases and fit/selection independence are preserved. Existing owned observers cover declared image/audio/video/geometry/text modalities subject to actual enrollment. No additional induction mechanism is claimed in this batch.",
+        "Signed source-bound measurement declarations now select actual retained numeric sequences, grounded boolean masks, semantic rows, original Unicode scalar ranges, point distances, temporal differences, means and RMS. Record extraction and both original and measured digests. Literal fabricated observations remain inadmissible; typed induction and held-out selection remain separate.",
+        "Companion frame-clock evidence contributes its own immutable record, live rights and independent work lineage to the actual media observation, excluding protected source groups.",
+        "Successor checks the actual signed native export contract chunk against its owned mechanism and actual required caller ports, retaining portable and architecture construction contracts for all sixteen derivatives, five observation families, derivative reconstruction and owned discovery contracts."
+      ],
+      "futureFixtures": [
+        "native_join_generalizes_to_unseen_graph_sizes_and_retains_ports",
+        "recurrent_transition_is_selected_by_free_rollout_not_teacher_forcing",
+        "controlled_pair_rejects_an_unmeasured_context_change",
+        "typed_rewrite_removes_only_relations_with_matched_port_on_new_graph",
+        "signed_measurement_role_extracts_actual_original_observation_and_rejects_literals",
+        "dimensionally_typed_product_and_joint_affine_are_discovered_from_fit_only",
+        "repeated_typed_terms_emit_actual_reusable_calls_and_expand_exactly",
+        "collection_mean_generalizes_across_unseen_cardinalities",
+        "dimensional_three_factor_law_requires_intermediate_non_target_units",
+        "future_successor_scope",
+        "keyed heterogeneous collection held-out variable cardinality",
+        "source_measurement_extracts_actual_multimodal_values_without_fabricated_observations"
+      ],
+      "remainingSource": [],
+      "qualification": [
+        "independent held-out unseen works and contracts",
+        "phone-native resource bounds"
+      ],
+      "causalValidity": "not established; source-attested controlled contrasts retained independently from model-generated counterfactuals",
+      "preservedNewerCheckpoint": "c4b197360efaf42a81776f8902f74ac886062cd7",
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "Reconcile WP09's owned observer and derivative export contracts with the existing signed measurement declaration, independent trials, and exact successor publication contracts."
+        ],
+        "ownerResources": [
+          "Independent source-disjoint works, authorized suite grants, and signed reviewer assets."
+        ],
+        "deferred": [
+          "Predecessor-absent competence construction, held-out unseen works, and phone resource/precision qualification."
+        ],
+        "implementedContinuation": "Concrete multimodal extraction and successor contract preflight implemented against existing actual signed observers/constructors. No empirical claim of arbitrary architecture search, full acquired competence, or predecessor-absent successful publication. Integration must use actual current specialist exports and acquisition bindings."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "§6.9 typed bounded induction, actual original-source modalities, controlled contexts and held-out selection",
+          "source": "native/src/native_mechanism_induction.rs::induce_search/measurement_value/measurement_extract/controlled_contrasts; native/src/native_mechanism_composition.rs; native/src/native_mechanism_row_laws.rs::discover",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Reusable term abstraction, graph rewrite and recurrent trajectories",
+          "source": "native/src/native_mechanism_abstraction.rs::mine; native/src/native_mechanism_induction.rs::graph_rewrite_laws/temporal_laws/expanded_induced_body; native/src/native_creator_source.rs::creator_discover/creator_fit",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "R01 and E09 independent portable derivative construction, actual new-topology acquisition and predecessor-free successor admission",
+          "source": "asterion/owned/portable_acquisition.py::compile_architecture_acquisition; asterion/owned/package.py; native/src/native_creator_successor.rs::successor_catalog/creator_successor_trial/validate_successor_admission; native/src/native_corpus_acquisition.rs",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "e04305e977c2dba0bea4efed7d5edcc0b299c958",
+          "source": "native/src/native_creator_successor.rs::successor_catalog",
+          "correction": "Canonical typed contract fingerprints, exact separately granted topology acquisition mechanism and program, portable effects, bounded policy, derivative coverage and actual architecture-provider enrollment."
+        },
+        {
+          "commit": "09d040bfacd9ef5fac6b85650c9224a7781ebfe6",
+          "source": "native/src/native_mechanism_induction.rs::measurement_extract",
+          "correction": "Explicit native result type for actual measured sequence extraction."
+        }
+      ]
+    },
+    {
+      "id": "WP07-C",
+      "authority": [
+        "§6.9",
+        "Annex A K01",
+        "Annex A E09"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "asterion/owned/closure_native.py::retainedOriginal",
+        "native/src/native_creator_verify.rs",
+        "native/src/native_creator.rs",
+        "native/src/native_collection.rs",
+        "native/src/native_creator_verify.rs::original_inventory",
+        "native/src/native_creator_verify.rs::original_source_coverage",
+        "native/src/native_creator_verify.rs::creator_select_original_plan",
+        "native/src/native_creator_action.rs::original_character_action",
+        "native/src/native_creator_source.rs::creator_fit",
+        "native/src/native_collection_source.rs::target_association",
+        "native/src/native_collection_external.rs::collection_external_association",
+        "native/src/native_creator_specialists.rs::creator_original_specialists",
+        "asterion/owned/original_review_native.py",
+        "native/src/native_creator_specialists.rs",
+        "native/src/native_creator_correspondence.rs",
+        "native/src/native_corpus_assets.rs",
+        "native/src/native_corpus_assets.rs::stage_specialist_artifact",
+        "native/src/native_corpus_assets.rs::verify_specialist_artifact",
+        "native/src/native_creator_specialists.rs::route_input_roles"
+      ],
+      "mechanisms": [
+        "retained source pointer and identity relocation",
+        "original preservation exercise and exact staged revision witness",
+        "independent K01 constructor and association path",
+        "retained vocal closure corrected previously",
+        "derive exact available intrinsic native fragment inventory and actual realized E03 native asset; conservative role hints, unfamiliar structures remain reviewable",
+        "independent source-specific pure selector against approved reviewer template; exact source and template digest and invocation receipt retained before fitting; merge selected exercises without changing owner policy",
+        "require full available source coverage and exact intrinsic/context dispositions; reject unavailable claims for observed intrinsic fragment and source-as-answer circular exercises",
+        "admission bound to exact candidate revision and complete source coverage with resolved reviewer plan",
+        "actual signed native external Character target constraint without treating partner metadata as independent native file proof",
+        "owner-granted exact original specialist route catalog, input bindings from source and previously constructed operative results, durable per-route continuation and retained receipts",
+        "independent source-specific original review provider and original coverage checks",
+        "Actual pinned authorized specialist exported contract and declared input/output ports; export-only resource transfer verifies MIME, revision, owner, object, chunks, complete SHA-256 and exact byte coverage.",
+        "Portable original specialist resources must be consumed by an actual candidate program; no external resource handle substitutes for a native resource.",
+        "Independent reviewer-owned evidence roots bind total, nonoverlapping heterogeneous preservation comparisons, including invertible affine coordinate transformations, stable keyed rows, exact fields and semantic symbols.",
+        "Owner-granted selected original media are materialized as private native inputs and individually scoped to actual pinned specialists.",
+        "Transfer selected actual invocation artifacts before transient production disappears into content-addressed candidate spans with full SHA-256, chunk digest, MIME and extent. Reopen checks staged bytes, provider authority and retained invocation receipt; persistent resource path remains available. Final candidate requires actual operative consumption.",
+        "Preflight every applicable route against actual authorized pinned pure owned provider export and exact input/output contract. Require actual original native/resource or earlier applicable source-bound input, reject forward dependencies and duplicate literal/native ports, and optionally bind explicit expectedContract fingerprint. Actual outputs and portable resources continue through existing constructor and independent review, not a second production mechanism.",
+        "Expand actual retained original inventory using WP03/WP04-owned emitted payloads: analytic E01 drawing and retained native construction, E02 physical and native construction, visual/E04 native construction and typed motion material/rig evidence, E03 editable asset, E06 actual voice identity/audio. Preserve context separately and use existing independent source-pointer selection, coverage, operative candidate verification and specialist route execution."
+      ],
+      "remainingSource": [],
+      "dependencies": [
+        "WP04 K01 geometry/material/anatomy/motion contracts",
+        "WP03 applicable native production mechanisms"
+      ],
+      "commits": [
+        "2d45d211a5cc576d8eaf66eb99f25b69987da84c",
+        "76f959f54f2031c34abe6c3a7e1145016eb476c3",
+        "f166087d586837b0433b622cfb76bb7e173fceaf",
+        "660b0d836e4ea45d4e84fd33ac04c185dc8a2a25",
+        "8e49c9bd64d0396b6bf3f0bc5f8208d811dc2322",
+        "7d71b303799a79a040cb19af7c210a1c0ab6c90",
+        "0170e4257cf85353150c2bbc069d29329273d4e9",
+        "64046798831dfa036eacc37e5ad92ebdca1e86c1",
+        "5f9d06c29de9b6d73d30a6896e2e8cc4f6136f4c",
+        "a4309572f6141ed9a502cb08cb8f9232b25034f1",
+        "901f9533ec4b31becdc3f6d81d12395f0284f6ad",
+        "6e7001c141b29b700cc5ac9449644e999fa6f133",
+        "52a277b2f8db2337a7f13dd30cf457be3f3c4909",
+        "9b1d51b7c470f3c126a3ccfca9c253e6bde262e1",
+        "f7f2f548383b3cf2edc9f697eb44e6c1a7d2ead6",
+        "d128c461198eca51831b7afd4af1c070b8460c7a",
+        "137852afb1fc682da012caf5d29091df5cbeaea0",
+        "9e3c9473a9b27e99ab82d721236562089962d0d1",
+        "cd551e690e60745cfc62534dbde55ae55e605a68",
+        "6915cc42249da9e34400d42756bcecca427eefd6",
+        "4f5dc58b24584ae38076e07c52390b9241fed996",
+        "1f446f39863e4feee4d3eff94a948e65f27c9d45",
+        "cf1266f8b2381d16a63ccd16d4ae046e09e1bf75",
+        "a43bc146331b4d2534d4da4980e35cbc0f217f4a",
+        "a823bccd4654740877773c66e7d1ee7ca084f0af",
+        "c885652c5d4722a6f67daf1f278240e356abadec",
+        "0bf66de25506ef99cbb06f78fcc5178a57804d2a",
+        "f906c4f1baa0c9585ebaa94709fde94b91c87e15",
+        "f7d9eb95295798be1d029e0f324c86dafdaeac36",
+        "90ff1935cda9b72bb99f0042d945b8dfe5a97929"
+      ],
+      "futureFixtures": [
+        "present_material_and_geometry_cannot_be_hidden_by_unavailable_role",
+        "original_inventory_retains_actual_realized_editable_asset",
+        "preservation_exercise_cannot_receive_its_structured_expected_output",
+        "typed_material_nested_in_context_is_not_disposable",
+        "coordinate_and_keyed_correspondences_preserve_all_source_fields",
+        "original_route_preflight_rejects_literal_only_and_unbound_dependency",
+        "original_inventory_retains_realized_drawing_voice_and_motion_material"
+      ],
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "Enroll actual WP03/WP04 signed package revision/export, exact input port maps and result pointer, optional expectedContract, retention grant, and artifact resource bindings; preserve specialist invocation and output-span consumption in E09. Do not hard-code guessed provider operation names."
+        ],
+        "ownerResources": [
+          "Original artifacts and separately signed independent reviewer selection policies and exercises."
+        ],
+        "deferred": [
+          "Actual independent K01 preservation and K07 admission/association qualification."
+        ],
+        "implementedContinuation": "Concrete emitted-source inventory coverage expanded; specialist route preflight, output-resource staging, independently selected source correspondence and exact K01 admission are retained. The source implementation does not invent an actual provider route, reviewer or reference asset; exact grants and export maps remain enrollment/integration inputs."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "K01 actual source-derived and original intrinsic knowledge, cross-representation preservation, no circular answer source",
+          "source": "native/src/native_creator_verify.rs::original_inventory/original_source_coverage/creator_select_original_plan/creator_review; asterion/owned/original_review_native.py; native/src/native_creator_correspondence.rs",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Owned specialist route contracts and actual portable resource/media transfer",
+          "source": "native/src/native_creator_specialists.rs::creator_original_specialists/creator_install_specialist_resources; native/src/native_corpus_assets.rs; native/src/native_creator_voice.rs",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved."
+    },
+    {
+      "id": "WP07-D",
+      "authority": [
+        "§6.9",
+        "Annex A E09"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "native/src/native_research.rs::research",
+        "native/src/native_research_reasoning.rs",
+        "asterion/owned/series_research_native.py",
+        "creator.research.reason",
+        "creator.research.reconcile",
+        "native/src/native_research.rs::research_host_preflight",
+        "native/src/native_research.rs::research_receipt_digest",
+        "native/src/native_research_capture.rs::research_capture_plan",
+        "native/src/native_research_capture.rs::research_source_preflight",
+        "native/src/native_research_capture.rs::research_capture_original",
+        "native/src/native_research_capture.rs::research_capture_requirements",
+        "native/android/src/org/asterion/runtime/NexusResearch.java::open",
+        "native/android/src/org/asterion/runtime/NexusResearch.java::advance",
+        "native/android/src/org/asterion/runtime/NativePackage.java::request",
+        "native/android/src/org/asterion/runtime/WebResearch.java",
+        "native/android/src/org/asterion/runtime/NexusResearch.java::openWeb",
+        "native/src/native_input.rs::immutable_web_receipt",
+        "native/src/native_research_capture.rs::web_provider",
+        "native/android/src/org/asterion/runtime/NexusResearch.java::WorkspaceGrant",
+        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java::externalResearchWorkspace",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+        "native/android/src/org/asterion/runtime/PackageView.java::openResearch",
+        "native/src/native_research_admission.rs",
+        "native/src/native_input.rs::research_text_mime",
+        "native/src/native_research_capture.rs",
+        "native/android/src/org/asterion/runtime/NexusResearch.java",
+        "native/src/native_research.rs",
+        "native/src/native_research_capture.rs::TextWindowPlan",
+        "native/src/native_research.rs::research_handoff"
+      ],
+      "commits": [
+        "0c3e27ed74a779abead3ebfebbc2699883d4217a",
+        "2396ef23342f126c6342ca6a31885969e1c56152",
+        "124d964a9645c8a824fd2cd3839d3efefbca33d0",
+        "ebd63c33e96ef3e8f344dcb38a491d298af596f9",
+        "f439853372ca202d7f2580efd926900f87598220",
+        "c65356953dc4da4abade5e610289ed33b41f040e",
+        "358281917b61232439a4ecab236a3081e8d6b710",
+        "ad45cbce50db9e2cb057d5ef94610e3b8e3ee001",
+        "a7eafe95f70ff1e5b1f7f6f8bd60c89c9c7764c9",
+        "ae4bad8173a130b068f77f7a2b1df61c973e5dcd",
+        "2b6f10f1929cda3086863b5bbb59cd3053f99c92",
+        "bb9c33735a91adfd83a61a5c00c48e7d22d00710",
+        "1afbc407ef5ef65296c868ec17746140896ddfd6",
+        "67f79633ff264cc74be2783d56f0142e23d52d27",
+        "ca56d1cf22f8d13ac09b8aaa271f8214e8a02274",
+        "329bedfe697c9bee936ad3def9273688c8333799",
+        "2325c7bc3b2319b0f8c64797479e131fb3e01935",
+        "b187a0df1f79ca5d5d1a9dd0987a10e8e12ef224",
+        "b1a92be391875e2afd268e8f59495c21ba9729cb",
+        "270575bf23e5a6723514c320ca61c3c8ffef184a",
+        "2a715d73347790fa7c866d0276c28a1ea5521334",
+        "c4b376f6dd01435b40fee6991a39079e5eb7bb3a",
+        "b15f3e240aa2e791189f7b2f0bf9fd9c3eb9a33c",
+        "a39b5a0f7e4f4281d0d549620599fbe9a70ec102",
+        "42c114e266a25d30261df672b087766ed283b598",
+        "8fc6901ee5d056eb8e7f0be4899f971c70f59276",
+        "b142a27b438f3dbf33b2008c6a5e6193d6a2128c",
+        "9d2cf3e9001d2d44d9ce0064b520aca574117c38",
+        "fadf3e230db6db15962def7d77cff62b990a9088",
+        "4998e973c90a1dfb42da8bbdbe975a90f6b03001",
+        "d76c50f4d5717fc93119fc4e578a396c502ae51d",
+        "a4adf59169f8f074ca8e78c34a0b21a45477586e",
+        "48ab72f0c94b99ff99a14c594ab0cc6de219052f",
+        "d7f1ee4a080ec6f661979c04e0e52e1f743eb313",
+        "4792dc3e594d5f6a7a1f52538ee22584241db94d",
+        "553d045d40c6813431fe3a674ab7658d96cf4367"
+      ],
+      "mechanisms": [
+        "signed durable research state",
+        "exact E07 factual reconciliation",
+        "K07 alias alternatives",
+        "source assertion and contested evidence separation",
+        "exact original image references and lineage",
+        "exact candidate review bindings",
+        "authenticated exact pending discovery and source retrieval, retained full signed transport receipts, exact continuation and hit binding",
+        "explicit opening-grant immutable Nexus snapshot IDs/revisions/query digests and actual provider certificate",
+        "private stable source identity reserved before effects; actual original descriptor streamed into the existing independently signed native source capture",
+        "UTF-8 original scalar windows under live rights, cumulative source/byte/window and cache limits",
+        "reopen exact original resource with renewed authority, preserve prior receipts/portrait witnesses, replan and reconcile before owner submission",
+        "Android one-page/one-original activation with actual Nexus provider, durable store and cancellation",
+        "indexed goal/action/page frontier, retained prior pages, prioritized relevance and exact attribution, non-descriptive originals remain eligible",
+        "actual owner-enrolled HTTPS MediaWiki text/image search pages and immutable original revision selection",
+        "exact remote SHA-1 and extent verified over actual selected bytes; actual native SHA-256 derived and signed native capture retained",
+        "exact continuation over combined Nexus and enrolled web source frontier; no redirects or fabricated original",
+        "current separately approved research and construction rights, explicit source lineage and current expiry checks",
+        "explicit exact existing local file opening through trusted host-provisioned research and canonical adapters; no incoming URI or work identifier grants authority",
+        "existing document workspace native research start/reopen, bounded advance, actual original roster presentation and proposal-bound explicit owner decisions",
+        "canonical placement review, signed owner submission and separately authorized canonical admission",
+        "Exact owner selection binds original resource, verified preview hash and native receipt; no automatically selected compatible portrait substitutes for actual owner review.",
+        "Add owner-enrolled pinned-https provider catalog with exact immutable HTTPS locator, SHA-256, revision, MIME, size, source lineage and current rights. Bounded durable discovery enumerates actual enrolled pins; selected retrieval verifies exact original bytes and scope, and retains signed evidence. MediaWiki and Nexus paths preserved.",
+        "Original UTF-8 plain/Markdown/CSV/TSV/JSON/NDJSON/HTML/XHTML/XML representations reach existing E07 literal Unicode windows with source MIME and origin context. This is literal reading, not a new linguistic engine or proof of arbitrary structured document understanding.",
+        "Plan exact complete contiguous original Unicode scalar coverage for CSV/TSV, JSON/NDJSON, HTML/XML/XHTML, Markdown and plain UTF-8. Prefer lexical boundaries; explicitly mark bounded fragments and preserve raw bytes/offsets. Validate contiguous windows before E07; pass exact source MIME, literal representation, original-span origin and lexical structure metadata. No normalization, HTML execution, arbitrary binary decoding, or invented source span.",
+        "Existing pinned HTTPS, MediaWiki and Nexus source capture, signed durable state, contradiction-preserving E07 reconciliation, lease renewal and K07 authority remain in place."
+      ],
+      "remainingSource": [],
+      "dependencies": [
+        "pinned WP06 E07 factual interpretation and reconciliation",
+        "authorized Nexus host and original-source grants",
+        "opening host Ed25519 signer, exact retained Nexus corpus snapshots with research purpose, authenticated external provider implementing the contract"
+      ],
+      "futureFixtures": [
+        "acquisition_requires_exact_retained_hit_and_locator",
+        "continuation_requires_exact_previous_page",
+        "lease_refresh_never_changes_original_identity",
+        "literal_structure_windows_never_omit_or_duplicate_unicode_scalars"
+      ],
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "Bind actual WP06 E07 factual_source_native.py::factual_source_program and factual_reconciliation_native.py; reconcile source/window caps, role mapping and source MIME context against actual E07 contracts."
+        ],
+        "partner": [
+          "Nexus original-source grants, immutable original snapshots and authenticated external provider implementing research contract."
+        ],
+        "ownerResources": [
+          "Owner-signed provider endpoint/catalog, current exact source rights, trusted signer and permitted live network access."
+        ],
+        "deferred": [
+          "Live retrieval and research competence qualification."
+        ],
+        "implementedContinuation": "Concrete structured literal source window extension implemented. This is lexical source handling through existing E07, not a separate parser or proof of arbitrary document understanding; actual integrated E07 interpretation and live enrolled sources remain required."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "E09 research, attributed observations, conflicting source assertions, actual evidence rather than retrieval titles",
+          "source": "native/src/native_research.rs::research_handoff; native/src/native_research_reasoning.rs; asterion/owned/series_research_native.py; native/src/native_research_capture.rs",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Immutable, exact research source retrieval, complete original text, host access and restart",
+          "source": "native/src/native_research.rs::verify_transport_text_extent; native/src/native_research_capture.rs::text_windows/research_capture_original; native/android/src/org/asterion/runtime/WebResearch.java; native/android/src/org/asterion/runtime/NexusResearch.java",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Actual E07 source and reconciliation contract (integration dependency at verified WP09 head)",
+          "source": "asterion/owned/factual_source_native.py::factual_source_program; asterion/owned/factual_reconciliation_native.py::factual_reconciliation_program",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "f3ee2a70f0f4038fe0974eabf04794ef9ba84abe",
+          "source": "native/src/native_research.rs::verify_transport_text_extent",
+          "correction": "All other authorized signed text transports must authenticate complete original UTF-8 bytes and SHA-256 through the exact query capability and match the complete scalar extent; no omitted suffix, expired rights, unbounded allocation or fabricated window coverage."
+        }
+      ]
+    },
+    {
+      "id": "WP07-E",
+      "authority": [
+        "owner WP07 directive E",
+        "§6.9",
+        "Annex A E08",
+        "Annex A E09"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "native/src/native_research_portraits.rs::research_provisional_portrait",
+        "native/src/native_research_portraits.rs::research_observe_provisional",
+        "native/src/native_research_reasoning.rs::portrait_comparison",
+        "asterion/owned/recognition_calibration_native.py",
+        "asterion/owned/series_research_native.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_research_admission.rs::reviewed_portrait",
+        "native/src/native_research_capture.rs::research_refresh_captured",
+        "native/src/native_research_portraits.rs::observe_region",
+        "native/src/native_research_reasoning.rs::portrait_comparison (local region/mask binding)",
+        "native/src/native_research_reasoning.rs::portrait_reference",
+        "native/src/native_research_portraits.rs::attribution/merge_support",
+        "native/src/native_research_calibration.rs::feature_payload",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java::preview",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+        "native/src/native_research_admission.rs",
+        "native/src/native_portrait_reference.rs",
+        "native/src/native_creator_calibration.rs",
+        "native/src/native_research_calibration.rs",
+        "native/src/native_portrait_reference.rs::review_mask_digest",
+        "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+        "native/android/src/org/asterion/runtime/NativePackage.java",
+        "native/android/src/org/asterion/runtime/PackageView.java::openPortraitReference",
+        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java::independentPortraitReferenceWorkspace",
+        "native/src/native_research_calibration.rs::research_portrait_calibration_cases",
+        "native/src/native_research_calibration.rs::research_portrait_calibration_requirements",
+        "native/android/src/org/asterion/runtime/NexusResearch.java::CalibrationGrant"
+      ],
+      "commits": [
+        "04003a36b08a75ec6fbc804d1040027d021c2fe2",
+        "23b59e84daee58bac08a6f25ba34d60c910fa53d",
+        "745bacc1709b01d6f21e3b32b0966a3f48a56796",
+        "f4f4cf9485f44594010d22a1eb7e00c4c3eea7f7",
+        "dac21934c3431e349e8b9a518926adf127c58b4d",
+        "0bb4ccdd4789233c85de14a46c479ca6c02249b5",
+        "5882748f74a874dd9bd59589d277899a13a9c127",
+        "16734e126c5313cbb98714db38c3fabc33fb32c3",
+        "0e12e6ee28d6f0ec3988c27998b158121ca16f70",
+        "4bbb8dbecd5f5eed3a9cf8faac22dbb16c2d0be8",
+        "9fa1f050997768d5e34ac3aad15e4cfa9ee9f42f",
+        "49ff4b886c582f32e3cc1a1457dab4fe2f1fe6b6",
+        "229a0cef9451b011e93f6a67bb7435dc97050b7f",
+        "8a07791a51861a15d9d1c2c309ba62689fe047a3",
+        "bba761206202a15264001bdf2518efaa34c306a0",
+        "aeb118de795277d804f4f6b910c9b07245383396",
+        "b142a27b438f3dbf33b2008c6a5e6193d6a2128c",
+        "9d2cf3e9001d2d44d9ce0064b520aca574117c38",
+        "f86e7854c2bed69fef6475e6c5d2834270d0e9a6",
+        "7bb0956c4e17e1bcbe2d667ee973ab3a89ce789d",
+        "3e55b653c06cb898f9af036c22b6afc60e3c0614",
+        "e5f806dc0614714380058de66c77b270b5be656a",
+        "40111bd008573c3f81130018114db8552847d19b",
+        "d8169934ee8893db3a6a4756ce13631529bc597c",
+        "8a035c09d2f6e57324ae679947128980528a0a5b",
+        "76fb1bc12be04c2b8a84cd74ee904e80630e7e62",
+        "93fed49abe95ba50bc7851c5af7ae7e22315a728",
+        "52f646e60495a2a67889c6c1ccdfc3a64ce3c00d",
+        "d9521475dd79ab5ee7aa61c54591e7f56295ef17",
+        "f2f40dda88fa24a61797a01c1b966e16872ef7fc",
+        "94ab9bb5f91717c8bae698ad963c089d47c13e0e",
+        "17681bb641466a46015ee454043e93b7f4c5da3d",
+        "207b566471739edc8bd88aa8f5ab3dd42ebbf1d8",
+        "34bcc18859a6b8db8cea87c67f2561686998d5d7",
+        "bec0923db8d3ad200974a0fc457ce02f4fe21a9a",
+        "bf2be8259a3cffb28d7a7c70fefd8ffcf12965ed",
+        "bc0754c2e380e48af2e0a2f5a90732d2e631c7d8",
+        "e2c11377334e0a78c2e7fc44a9fea8fbe574b0f7",
+        "76ec479035d9cacc6b68343dbe9f7379975aaf12",
+        "839f43c3b2adc3e923112e565ac0e4f3720ac72b",
+        "5a74dbeaca48acf66dcf7577e29505b82993b572",
+        "dbee73de0089008757cc450b794e5bc7569128d2",
+        "9fbbec195721b61ff52327059dce6d9a1841db16",
+        "588e527da08c044e1dac984d68ebf46de82d362b",
+        "fdddbda3795d4481db9f15a6d71d1377a0c7d93e",
+        "5ae716919421f06bb9b85ef509aba2292a971765"
+      ],
+      "mechanisms": [
+        "exact E07 attributed independent originals",
+        "actual E08 single grounded subject features and calibrated visible-family comparison",
+        "separate cross-original fit calibration and uncertainty",
+        "one observation/comparison per durable step",
+        "lineage-independent support and contrary evidence",
+        "actual comparison invocation receipt",
+        "no provisional Character file",
+        "explicit unverified owner acknowledgment without changing verification status",
+        "exact original bytes retained by E09 capture, source authority renewal cannot silently substitute a different native resource; changed handle forces reobservation and replan",
+        "multi-subject originals retain actual independently grounded local subject masks, features and visible family observations",
+        "per-region comparison against attributed independent single-subject originals, exact region and mask-bound receipts, separate conflicting/unsupported evidence",
+        "unique supported local region remains region evidence only; whole multi-subject image is not mislabeled as a verified individual portrait",
+        "exact independent literal original-mask attribution for reference region, no guessed subject order",
+        "transitive image and attribution-text original-work support components, exact source and both mask/region pins; multiple conflicting region attributions are unresolved",
+        "actual signed native prediction capture and independently sourced reference evidence, no self-label",
+        "bounded Android original byte-range stream, decoded actual image preview with identity and source status; explicit acknowledgement for unresolved visual evidence",
+        "revalidate original research rights at frozen owner decision",
+        "Image inclusion is disabled during preview; complete original bytes are streamed, SHA-256 checked, and expiry rechecked before verified image-first owner selection. Unverified inclusion remains separately acknowledged.",
+        "Independent reviewer creates signed neutral original-pair references with disjoint original lineages and separately owned authority; unresolved adjudication emits no label.",
+        "Actual retained measured predictions are paired with independently signed exact source/region adjudication and scoped producer/taxonomy/partition/lineage; native fitter receives verified reference and prediction bindings rather than fabricated labels.",
+        "Retain actual binary grounded perception-grid masks with exact digest and shape. Export score-free review material separately from prediction package; prepare independently authorized presentation with original SHA-256 verification; explicit signed original and region inspection required for reference publication and calibration enrollment.",
+        "Grounded region digest v2 binds schema, frame, grid shape and exact binary values. Legacy masks require new observation; changed observation invalidates stale provisional comparisons and native identity witness. Source grant lifetime bounds both prepare and capture.",
+        "Distinct trusted Android reviewer WorkspaceGrant opens score-free native reference preparation and exact source byte SHA-256 streaming, bounded decoded original preview and actual perception grid, explicit original/region inspection, independent same/distinct/unresolved adjudication and Ed25519 native preflight/capture. ReceiptSink retains signed reference for separate calibration enrollment. Cancellation, byte limits, temporary-file cleanup and technical-only package access wired.",
+        "Independent original-pair inspection uses exact SHA-256 verified originals in unlinked private file descriptors, actual native-resolution pixel tiles, bounded preview, original-region/mask inspection, expiry/cancel cleanup and explicit signed native-resolution attestation. Resolved reference and calibration enrollment both require that attestation; legacy incomplete inspection cannot be relabeled.",
+        "Native score-free retained case enumeration and exact separate source-use requirements bind original pair, groups, consumer, run and comparison. Actual Android producer workspace exposes explicit transfer through separately supplied trusted CalibrationGrant and separate idempotent prediction and blind review sinks; no proposed label, scores or prediction package reaches blind review. Native grant proof, independent reviewer and actual calibration enrollment remain separate. Restore current durable sequence after interruption."
+      ],
+      "futureFixtures": [
+        "original_lineage_aliases_never_count_as_independent",
+        "original_image_and_attribution_work_components_merge_transitively",
+        "mask_digest_and_exact_binary_extent_cannot_be_substituted"
+      ],
+      "remainingSource": [],
+      "qualification": [
+        "independent source-disjoint calibration and held-out identity error",
+        "identity-matched original media inspection",
+        "end-to-end owner review on phone"
+      ],
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "Merge the native v2 mask producers, comparison/calibration consumers and independent Android WorkspaceGrant and ReceiptSink with the actual WP09/WP08 host. Separate reviewer and producer; preserve score-free preparation and signed enrollment. Reobserve legacy masks rather than relabel them."
+        ],
+        "ownerResources": [
+          "Independently signed reviewer assets, exact original-image rights, actual trusted independent reviewer signer, durable sink and calibration cases."
+        ],
+        "deferred": [
+          "Source-disjoint identity/calibration measurements, exact visual review and on-phone acceptance."
+        ],
+        "implementedContinuation": "Concrete full-resolution independent inspection and producer-to-independent-reference transfer source bindings implemented. Actual independent signer, current original-use rights, durable separate sinks, eligible E08 producer and independent calibration case/reviewer packages must be supplied by owner and integrated; no case is accepted by preparation alone."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "E08/E09 distinct observed regions, attributed original evidence, competing identity hypotheses and uncertainty",
+          "source": "native/src/native_research_portraits.rs; native/src/native_research_reasoning.rs; native/src/native_research_admission.rs::reviewed_portrait",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Independent score-free original resolution, mask and original hash, source-disjoint label/calibration binding and owner-granted Android review",
+          "source": "native/src/native_portrait_reference.rs::calibration_reference/review_mask_digest; native/src/native_creator_calibration.rs::creator_calibration_enrollment; native/src/native_research_calibration.rs; native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java; native/android/src/org/asterion/runtime/NexusResearch.java",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved."
+    },
+    {
+      "id": "WP07-F",
+      "authority": [
+        "§6.9",
+        "§7",
+        "Annex A K07"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "native/src/native_research_admission.rs::research_frozen_decisions",
+        "native/src/native_research_admission.rs::research_admit",
+        "native/src/native_collection.rs",
+        "native/src/native_research.rs::research_learn",
+        "native/src/native_research_admission.rs::research_canonical_preflight",
+        "native/src/native_research_admission.rs::research_canonical_digest",
+        "native/src/native_research_admission.rs::research_canonical_handoff",
+        "native/src/native_research_admission.rs::external_entry",
+        "native/src/native_research.rs::research(canonicalHostPreflight,canonicalReceiptDigest,canonicalHandoff,admit)",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::completeResearch",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::bindResearchSnapshot",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::reconcileResearchSnapshot",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java::canonicalSnapshot",
+        "native/android/src/org/asterion/runtime/NexusCanonicalMirror.java::advance",
+        "native/src/native_research_admission.rs::research_renew_construction_queue",
+        "native/src/native_collection_source.rs::approved_source_binding",
+        "native/src/native_collection_external.rs::collection_external_association",
+        "native/src/native_collection_external.rs::collection_external_handoff",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::completeCollection",
+        "native/src/native_canonical_session.rs (association-only delegated external operation)",
+        "native/src/native_collection_runner.rs::collection_renew_entry/collection_renewal_requirements",
+        "native/src/operative/tasks_collection.rs::collection_bind_rebase",
+        "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+        "native/android/src/org/asterion/runtime/NativeCollection.java::Host.openCollection",
+        "native/android/src/org/asterion/runtime/CollectionJobService.java",
+        "native/src/native_collection_runner.rs",
+        "native/src/operative/tasks_collection.rs",
+        "native/src/native_collection_external.rs::association_source_rebase",
+        "native/src/native_collection_external.rs::collection_external_rebase",
+        "native/src/operative/tasks_collection.rs::collection_resume_association",
+        "native/src/native_collection_runner.rs::collection_recover",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::refreshAssociationSnapshot"
+      ],
+      "mechanisms": [
+        "owner-only frozen submission",
+        "local K07 allocation intent and existing identity preservation",
+        "exact identity-compatible portrait evidence or explicit missing-evidence acknowledgment",
+        "signed subset construction queue and source grants",
+        "preference learning distinct from canonical authority",
+        "forward only existing opening host external canonical authority grant to actual K07 child session",
+        "freeze exact owner-signed external CH/SE intent and native K07 namespace",
+        "authenticate trusted non-revoked opening host signing key before real provider effect",
+        "reuse authenticated Nexus provider and durable exact idempotent outbox",
+        "bind terminal receipt to reviewed submission and retain signed external transaction",
+        "resume authorized immutable source revision enumeration and native mirror synchronization under explicit page/work bound",
+        "require reconciled exact authority snapshot, entry revision, owner-reviewed identity, placement and relationships before queue advancement",
+        "unchanged new SE requires exact creation provenance rather than implicit duplicate acceptance",
+        "separate research-time original recovery path integrated with signed E09 investigation; stale proposals cannot be submitted after renewed original evidence",
+        "owner-approved construction source bindings freeze identity, bytes, original provenance and native resource; separate live construction use grant",
+        "post-submission recovery of exact approved originals and signed renewal bound to original queue digest",
+        "new host handoff and renewed source grant cannot replace frozen source identities",
+        "external K07 association requires actual independently reviewed and published native K01, durable signed intent and terminal authority receipt",
+        "phone host verifies proof preflight before idempotent external effect and reconciles exact committed authority snapshot before association completes",
+        "external association-only operation excludes arbitrary canonical fact writes; existing independent native owner retained; maintenance bookkeeping separated from canonical construction facts",
+        "expired grant requirement inspection with exact prior checkpoint, independently re-admitted signed replacement with same source scope and historical workspace preserved",
+        "fence old task and atomically bind stage-zero replacement and queue state; superseded/unbound work cannot execute or finish collection entries",
+        "explicit native workspace renewal control and trusted host reopen hook shared by foreground and restart worker",
+        "Signed revision-bound census of the current K07 roster plus exact current indexed identities and construction facts; stale and legacy count-only population sweeps cannot claim completion.",
+        "Roster changes produce explicit maintenance-required status; independently admitted unchanged Characters remain eligible for reuse in a newly owner-authorized run at the current K07 revision.",
+        "Allow revision-only reconciliation before first external association transaction only if complete canonical facts and prior Character association/status/maintenance remain identical; sign frozen/current revision and exact fact/prior-association digests in intent. Concurrent canonical or association changes fail closed. No canonical identity allocation or migration.",
+        "Refused external association conflict preserves independent Character file and immutable signed transaction/receipt. Owner inspects exact successor against fresh complete K07 authority snapshot; unchanged canonical facts, prior association, exact target, previous intent and conflict receipt are mandatory; fresh revision and idempotency key. A rejection is not retryable. No identity reallocation, canonical change, or reconstruction through rebase.",
+        "Pause association stage, atomically resume same immutable task once with checkpoint-bound owner-approved successor, invalidate stale sweep, fence generic retries. Signed retained successor can be recovered after interruption without new approval or duplicate attempt increment.",
+        "Android bounded authorized snapshot refresh and explicit successor inspection/confirmation; existing provider snapshot lifetime is not inadvertently revoked when already complete. Existing selective maintenance, current census, source renewal and native collection persistence retained."
+      ],
+      "remainingSource": [],
+      "qualification": [
+        "idempotent retry, crash recovery, exact IDs, authoritative snapshots and population invariants",
+        "native host proof, immutable revision conflict, exact receipt retention, interrupted page synchronization, reopen and authority association"
+      ],
+      "commits": [
+        "353008eef82c852ae3004302fefcf0bc3b19bedb",
+        "f4a009b488f94848da8404c9060e9dfee12730aa",
+        "8aa930191d324454fef8de871fef9d1e93e22579",
+        "e64492f741c224c2fc7f61e29fb555befa970c02",
+        "4edff865af2507fff5dba6b1b44e8e8e3b9973ea",
+        "81ba540425b0f0ce279bf7ca558a997f160951aa",
+        "126e205360215b105de2cb5ad9e27c0073ccb939",
+        "832a7fa5ba222de999aabde02dc148646ac057fc",
+        "43ebe0ff25ab49b1f5d57ac4424d0496dbdd039a",
+        "2c8634f8eeb19f646ccfd11e28c5a34e0e389ee4",
+        "e97282104dd47190f3df5dd80aab3f70900e73fd",
+        "294c395824de232d655a0f6192a213ac808ce2f7",
+        "fd002b7938d22217b5366ba61873698fa84cf2c0",
+        "f1e3e25e513d85abab3f618e0a0dde6cf2522025",
+        "f62dec9ae126ec975e5f965a7a2ac57faabcb3b2",
+        "834f22aa4d141b98e89a45fa61f5bd78196a944c",
+        "a4332da57f78bac075fb04f451a04f0980685490",
+        "2f1336fcb5cba8128b0811d77bebbdb7066a9e5a",
+        "52a277b2f8db2337a7f13dd30cf457be3f3c4909",
+        "8f151ed4c5132d0d07c90897d20b6ad967081aa6",
+        "8d0027dafab171d637ef69236fe794b253575bf8",
+        "ab1d65719b4f4d8169ae9da246fbba858921a525",
+        "1daf9acd4bc2c4d89e927a597a14fc0342697c69",
+        "a56a70f664d7a631d3bb15dddf139f8f887af8c2",
+        "8468249cd594c67c4cbda9f6b0be4f92439997da",
+        "6e7001c141b29b700cc5ac9449644e999fa6f133",
+        "ce4f084a0c9f60d0f5858284ff36a3d8ee444c2a",
+        "a4e6ad90a9b7ed8ab9539e2abd54bfd379cbf9e9",
+        "94642a1808b6e6f2f7443d23240cbd97a39d74de",
+        "7e595949929586e2d42fc00293b63c53d3abd352",
+        "359e519ffa96929d65773fd67d56faad35ababc0",
+        "407ba4999a62e91655078a5a105df429caf12a25",
+        "e8b550d0cb376d0d89be4d262ddded3e5b96d4e3",
+        "efcdd603a24cc66ce0122fb54b28f07d6c666d06",
+        "c4a05acf510d5fa7f48e611bd02340e63fcccdc0",
+        "df0eb2b04c4d3adc076814ef180311c2585a3ae5",
+        "c856c9c2b7bc5c470b302178baa17aec22cc70bc",
+        "28ffef5261504504728f63ca27288e17fd565e8b",
+        "a304f7a09dd9113f3d50ec68dc23ce74395877ae",
+        "c856e337304c155328e166d3123f1613a3280365",
+        "2b3752d1a918ae28edaa7912d234a024a3549ef9",
+        "1e29049291aebffcdad648d74eba3e9a0c28e2c3",
+        "705759c88cb3df5f45fe3d2f1a115a0ec90a3448",
+        "ddb0d6e0945ffa6e4b717f3dc2749330ddbde39d",
+        "9cce5dcbe526872725c0ac992269a94d1a29255a",
+        "08d3b7a3f637f31cceba3e58b58b699954b4a613",
+        "69db2b6959e7ad1f897b5ca6dc55f0094001252c",
+        "7847b7ff4e4b22c831d7c5a49d5e4f0a7d836262",
+        "406cc774498a8bdd6cdb269ab4ab5794606c4f14"
+      ],
+      "futureFixtures": [
+        "external_research_receipt_binds_exact_owner_intent_and_namespace",
+        "source_revision_rebase_requires_identical_facts_and_prior_association",
+        "successor_requires_exact_refused_transaction_and_unchanged_target"
+      ],
+      "dependencies": [
+        "actual authenticated Nexus canonical provider and its granted exact immutable committed revision",
+        "owner-authorized K07 mirror signing and snapshot/writeback grants",
+        "trusted research host Ed25519 key",
+        "existing NexusCorpusStore and NexusCanonicalMirror",
+        "WP04 specialist Character operative mechanisms"
+      ],
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "Keep exact signed collection work and census, canonical mirror, independent published K01, prior association and immutable receipt. Partner must return exact mutation digest, terminal receipt and complete authoritative snapshot."
+        ],
+        "partner": [
+          "Authenticated association-only provider, immutable committed revision and compatible source snapshot projection."
+        ],
+        "ownerResources": [
+          "Fresh owner authority for changed canonical facts or refused transaction; exact original handoffs."
+        ],
+        "deferred": [
+          "Population, selective repair, crash/interruption, idempotency, exact IDs and snapshot qualification."
+        ],
+        "implementedContinuation": "Concrete terminal external conflict successor and interruption recovery implemented, with actual host snapshot/approval control. Partner's authenticated current snapshot and exact receipts, owner approval and actual transaction qualification remain outside code-only WP07."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "§6.9 collection-scale automatic creation/maintenance, stable identities, original grants, provenance, independent publication and exact authority",
+          "source": "native/src/native_research_admission.rs::research_frozen_decisions/research_admit/research_renew_construction_queue; native/src/native_collection_source.rs::collection_prepare; native/src/native_collection.rs; native/src/native_collection_runner.rs",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Bounded persistence, interrupted recovery, selective maintenance, current census, exact signed conflict successor, no duplicate allocation",
+          "source": "native/src/operative/tasks_collection.rs::collection_resume_association/collection_recovery_frontier/collection_census; native/src/native_collection_external.rs::collection_external_association/collection_external_rebase; native/android/src/org/asterion/runtime/NexusCanonicalActions.java; native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+          "disposition": "local-source-implemented-static-review"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "2921877605a2a070534d5b7ef1ee74e88c9a7fbf",
+          "source": "native/src/operative/tasks_collection.rs::collection_recovery_frontier",
+          "correction": "Paged recovery finds retained paused association conflicts and can resume the exact already signed successor after an interrupted journal update."
+        },
+        {
+          "commit": "07250807e0c0823e8840de18e8559a60db1312bd",
+          "source": "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+          "correction": "Do not release potentially reused provider snapshot capabilities in exact-revision reconciliation or refresh. Preserve existing exact terminal receipt and committed snapshot requirement."
+        }
+      ]
+    },
+    {
+      "id": "WP07-PHONE",
+      "authority": [
+        "owner phone-native clarification",
+        "§7",
+        "§13"
+      ],
+      "state": "assigned-source-closed-unqualified",
+      "entryPoints": [
+        "shared native session metering and cancellation",
+        "existing native runtime resource and acceleration contracts",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+        "native/android/src/org/asterion/runtime/NexusCanonicalMirror.java",
+        "native/android/src/org/asterion/runtime/NexusResearch.java",
+        "native/src/native_research_capture.rs",
+        "native/android/src/org/asterion/runtime/NativePackage.java::request",
+        "native/android/src/org/asterion/runtime/WebResearch.java",
+        "native/android/src/org/asterion/runtime/NexusResearch.java::openWeb",
+        "native/src/native_collection_external.rs",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java::externalResearchWorkspace",
+        "native/android/src/org/asterion/runtime/NativeCollection.java::Host.openCollection",
+        "native/src/native_corpus_assets.rs",
+        "native/src/native_mechanism_composition.rs",
+        "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+        "implementation/SM8850_NATIVE_ACCELERATION_WP09_HANDOFF.md",
+        "native/android/src/org/asterion/runtime/NativePackage.java::requestDirect",
+        "native/src/native_research_capture.rs::TextWindowPlan",
+        "native/src/native_collection_runner.rs::collection_recover"
+      ],
+      "remainingSource": [],
+      "qualification": [
+        "SM-S948B execution and precision",
+        "measured memory, cancellation and recovery"
+      ],
+      "mechanisms": [
+        "phone host bounded source-page retrieval and live original descriptor capture, no remote computation",
+        "reuse existing Android provider authentication, immutable durable corpus metadata store, native streaming source storage and signed research checkpoint",
+        "bounded device-side HTTPS retrieval, private spool, streaming byte verification and native durable capture",
+        "native signed original and collection association grant/receipt lifecycle",
+        "actual bounded local research workspace with ephemeral owner-bound host adapter and existing UI lifecycle; no independent authority created",
+        "restartable collection host opening carries current separately granted source and canonical adapter bindings",
+        "no new acceleration backend; existing native shared budgets and Android native worker entry retained",
+        "Bounded native measured collection frontier, dimensionally typed compositions, chunkwise export transfer, complete streamed original preview verification; existing cancellation and shared work/resource meters retained.",
+        "Transient output staging uses existing bounded native span storage, cancellation and work accounting, with complete byte identity checked on reopening. Grounded mask retention is bounded by the native memory budget.",
+        "Review UI uses existing NativePackage worker, original streams with exact byte budgets and cancellation, temporary cache deletion, bounded preview, expiry before signing and native publication. Pinned HTTPS provider capture checks current rights. Reuse shared scheduler/native budget/acceleration; no second learning or inference engine.",
+        "Native-resolution original inspection uses bounded tiles, aggregate byte and heap limits, exact descriptor cleanup and revocation/expiry checks. Research uses bounded scalar windows and actual live companion grants. Calibration transfer has cancellable host grant/sink boundary and durable sequence recovery. External association preserves durable native task recovery.",
+        "Keep actual NativeAcceleration.enterWorker and the existing shared native budget, scheduler, acquisition and storage paths. No duplicate Vulkan/QNN/HTP/ARM engine; no remote acquisition/training or device operation."
+      ],
+      "dependencies": [
+        "actual compatible authorized external Nexus provider and snapshots with research purpose",
+        "actual product host opening and scheduler enrollment"
+      ],
+      "commits": [
+        "2325c7bc3b2319b0f8c64797479e131fb3e01935",
+        "b187a0df1f79ca5d5d1a9dd0987a10e8e12ef224",
+        "1daf9acd4bc2c4d89e927a597a14fc0342697c69",
+        "2a715d73347790fa7c866d0276c28a1ea5521334",
+        "42c114e266a25d30261df672b087766ed283b598",
+        "94642a1808b6e6f2f7443d23240cbd97a39d74de",
+        "f7f2f548383b3cf2edc9f697eb44e6c1a7d2ead6",
+        "fe007f99748c193c570e6b292877fd74fe9cf8a7",
+        "9d2cf3e9001d2d44d9ce0064b520aca574117c38",
+        "a823bccd4654740877773c66e7d1ee7ca084f0af",
+        "575921259922c4f864bf337bba1b8f0f894964f6",
+        "7bb0956c4e17e1bcbe2d667ee973ab3a89ce789d",
+        "207b566471739edc8bd88aa8f5ab3dd42ebbf1d8",
+        "4998e973c90a1dfb42da8bbdbe975a90f6b03001",
+        "34bcc18859a6b8db8cea87c67f2561686998d5d7",
+        "bec0923db8d3ad200974a0fc457ce02f4fe21a9a",
+        "bf2be8259a3cffb28d7a7c70fefd8ffcf12965ed",
+        "02a75a748c91f616aa3d2305c292fcc53d49af1f",
+        "d7f1ee4a080ec6f661979c04e0e52e1f743eb313",
+        "9fbbec195721b61ff52327059dce6d9a1841db16",
+        "7847b7ff4e4b22c831d7c5a49d5e4f0a7d836262"
+      ],
+      "futureFixtures": [],
+      "finiteClosureAudit": {
+        "sourceGaps": [],
+        "integration": [
+          "Reconcile native_session, native_memory, native_learning_cycle, native_program and NativePackage.requestDirect with actual cooperative Vulkan/QNN/HTP/ARM and paged learning contracts at 335bc41. Supply explicit NativeAcceleration.configureInferenceScratch grant, existing NativeAcceleration.enterWorker, FastRPC SDK packaging and runtime locks via integrated host; never duplicate acceleration."
+        ],
+        "partner": [
+          "Authenticated provider and immutable purpose-bound snapshots."
+        ],
+        "ownerResources": [
+          "Actual phone host grant, trusted signer and required native runtime installation/configuration."
+        ],
+        "deferred": [
+          "SM-S948B measured product execution, acquisition, memory/precision, cancellation and recovery. Synthetic hardware probes are not product acceptance."
+        ],
+        "implementedContinuation": "Concrete WP07-local phone resource, expiry and recovery corrections implemented. Actual shared acceleration integration and native package host scheduling qualification must be reconciled in WP09 with dedicated acceleration source and actual phone host grants."
+      },
+      "finalSourceReview": [
+        {
+          "obligation": "Existing shared local native budgets, exact immutable original and candidate resources, cancellation, live grants, restart and bounded full-resolution inspection",
+          "source": "native/src/native_research.rs::verify_transport_text_extent; native/src/native_research_capture.rs; native/src/native_collection_runner.rs; native/src/native_corpus_assets.rs; native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+          "disposition": "local-source-implemented-static-review"
+        },
+        {
+          "obligation": "Reuse dedicated native SM8850 acceleration, storage-backed acquisition, worker/scratch and packaging contracts; integration and later qualification",
+          "source": "implementation/SM8850_NATIVE_ACCELERATION_WP09_HANDOFF.md at 335bc41b99907da518b38d95b6189cdd13837def",
+          "disposition": "wp09-integration"
+        }
+      ],
+      "finalSourceReviewLimits": "Actual code paths reviewed; not runtime or independent acceptance. Existing finiteClosureAudit integration, partner, ownerResources and deferred boundaries preserved.",
+      "finalCorrections": [
+        {
+          "commit": "f3ee2a70f0f4038fe0974eabf04794ef9ba84abe",
+          "source": "native/src/native_research.rs::verify_transport_text_extent",
+          "correction": "Bounded scalar verification via the existing native metered read capability, cancellation, live rights and exact byte hashing."
+        },
+        {
+          "commit": "07250807e0c0823e8840de18e8559a60db1312bd",
+          "source": "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+          "correction": "Preserve shared original snapshot grants until their actual provider lifetime ends."
+        }
+      ]
+    }
+  ],
+  "handoff": {
+    "wp09Ready": true,
+    "reason": "Assigned WP07-local A–F/PHONE source implementation closed for integration; no identified remaining local source item. WP09 must reconcile the actual source contracts and all integration obligations, not merely merge. Global normative completeness, actual compile/runtime and independent empirical acceptance are not certified; ASRC-012 remains open.",
+    "latestImplementationHead": "07250807e0c0823e8840de18e8559a60db1312bd",
+    "qualificationDeferred": true,
+    "sourceConflictPaths": [
+      "native/src/native_program.rs",
+      "native/src/native_input.rs",
+      "native/src/native_research.rs",
+      "native/src/native_research_capture.rs",
+      "native/src/native_research_portraits.rs",
+      "native/src/native_research_calibration.rs",
+      "native/src/native_portrait_reference.rs",
+      "native/src/native_creator_specialists.rs",
+      "native/src/native_collection_external.rs",
+      "asterion/knowledge_methodology_archive.py",
+      "native/android/src/org/asterion/runtime/NativePackage.java",
+      "native/android/src/org/asterion/runtime/PackageView.java",
+      "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+      "native/android/src/org/asterion/runtime/NexusResearch.java",
+      "native/android/src/org/asterion/runtime/WebResearch.java",
+      "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+      "native/src/native_collection.rs",
+      "native/src/native_collection_runner.rs",
+      "native/src/operative/tasks_collection.rs",
+      "native/src/native_creator_verify.rs",
+      "native/src/native_creator_source.rs",
+      "native/src/native_creator_successor.rs",
+      "native/src/native_creator_calibration.rs",
+      "native/src/native_mechanism_induction.rs",
+      "native/src/native_intervention_learning.rs",
+      "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+      "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+      "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+    ],
+    "finiteSourceImplementationHandoffReady": true,
+    "exactSnapshotBoundary": "For committed external transactions require the exact authenticated committed revision and matching canonical entry/effect. Nexus must grant the required retained snapshot; absence of that snapshot is an explicit partner availability/reconciliation block, never permission to resend a committed action or overwrite canonical facts.",
+    "finalReviewLimitations": [
+      "Complete independent global Checkpoint 19 normative compliance is not certified by this source-only specialist handoff.",
+      "Exact specialist/provider, reviewer, source rights and actual host/partner grants remain integration/enrollment inputs; no fictitious grants or capabilities were inserted.",
+      "Build, execution and all empirical qualification remain unauthorized in this phase."
+    ]
+  }
+}

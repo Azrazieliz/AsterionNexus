@@ -167,7 +167,9 @@ class NexusCreatorRuntimeContractTest {
         val spec = listOf(File(".."), File(".")).map { File(it, "spec/nexus-corpus-contract.v1.json") }
             .first { it.isFile }
         val consumer = JSONObject(spec.readText()).getJSONObject("reviewedConsumer")
-        val bridge = contract(consumer.getString("nexusPinnedRuntime"), consumer.getString("nexusPinnedRuntimeTree"))
+        val vendored = consumer.optString("nativeSourceLayout") == "vendored-tree"
+        val bridge = if(vendored) Bridge.CREATOR_VERIFICATION
+            else contract(consumer.getString("nexusPinnedRuntime"), consumer.getString("nexusPinnedRuntimeTree"))
         val component = bridge != Bridge.LEGACY
         val creator = bridge == Bridge.CREATOR_VERIFICATION
         val verification = creator || bridge == Bridge.PAIRED_VERIFICATION
@@ -188,7 +190,7 @@ class NexusCreatorRuntimeContractTest {
         assertEquals(verification, NexusGenesisJobs.pairPreparationAvailable())
         assertEquals(creator, NexusGenesisInput.creatorAvailable())
         val embedded=pair?.declaredMethods?.any{it.name=="lowerOperationalCreatorStored"}==true
-        if(consumer.getString("nexusPinnedRuntime")=="d6c1a8a137ec8083833874dce36d94831122c11f")
+        if(vendored||consumer.optString("nexusPinnedRuntime")=="d6c1a8a137ec8083833874dce36d94831122c11f")
             assertTrue("The phone runtime must include embedded Creator, not just historical issuance",embedded)
         assertEquals(embedded,NexusGenesisInput.operationalCreatorAvailable())
         assertEquals(embedded && NexusCreatorTraining.fullAvailable(),NexusCreatorTraining.fullAvailable("E09"))

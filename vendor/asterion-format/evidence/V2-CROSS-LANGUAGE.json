@@ -1,0 +1,1 @@
+{"identicalNativeAndPythonReceipts": 24, "comparedLegacyOracleFrames": 21, "writers": ["python", "javascript"], "readers": ["rust", "javascript", "python"], "identicalSnapshot": "48e9efc4ba97568ba5a705b745f08c6c240e19711cf19975d437f6c9d35ca2ac"}

@@ -1,0 +1,375 @@
+//! File Creator lowering from acquired E09 and a separately acquired E07.
+//! Historical qualification additionally requires the independent K06/G11/D23
+//! witness. Operational initialization never claims that empirical acceptance.
+use super::super::parse;
+use super::finish::{contract, symbolically_bind};
+use super::*;
+#[path = "bootstrap_creator_graphs.rs"]
+mod graphs;
+
+// Acquisition study, learned head, demonstrated competency, additional heads.
+const ROLES: [(&str, &str, &str, &[&str]); 8] = [
+    (
+        "native-construction",
+        "native-construction",
+        "knowledge-construction",
+        &["context"],
+    ),
+    (
+        "operator-induction",
+        "operator-induction",
+        "mechanism-construction",
+        &["context"],
+    ),
+    (
+        "source-image",
+        "image-source-interpretation",
+        "evidence-extraction",
+        &["context", "image-source-features"],
+    ),
+    (
+        "source-audio",
+        "audio-source-interpretation",
+        "evidence-extraction",
+        &["context", "audio-source-features"],
+    ),
+    (
+        "source-video",
+        "video-source-interpretation",
+        "evidence-extraction",
+        &["context", "video-source-features"],
+    ),
+    (
+        "source-geometry",
+        "geometry-source-interpretation",
+        "cross-representation",
+        &["context", "observed-geometry-fields"],
+    ),
+    (
+        "source-text",
+        "text-source-interpretation",
+        "evidence-extraction",
+        &["context"],
+    ),
+    (
+        "architecture-synthesis",
+        "architecture-synthesis",
+        "revision",
+        &["context"],
+    ),
+];
+
+fn dimension(x: &Value) -> Result<u64> {
+    x.as_u64()
+        .filter(|n| (1..=1 << 20).contains(n))
+        .ok_or_else(|| "E_MODEL: bounded Creator profile dimension required".into())
+}
+
+// Witness input is never taken from an acquisition, student or learned output.
+#[path = "bootstrap_creator_evidence.rs"]
+mod evidence;
+
+pub(super) fn source_bound(request: &Value, work: &Work, b: &mut Budget<'_>) -> Result<bool> {
+    if request["proposal"]["architecture"]["source"]["ownedAssets"]
+        .get("initialCreator")
+        .is_none()
+    {
+        return Ok(false);
+    }
+    b.with_memory_cap(b.limits.memory_bytes, |b| {
+        evidence::read(request, work, b)?;
+        graphs::recover(&request["proposal"]["architecture"], b)?;
+        Ok(true)
+    })
+}
+
+pub(super) fn validate(
+    request: &Value,
+    role: &str,
+    page: &Value,
+    b: &mut Budget<'_>,
+) -> Result<()> {
+    let role = ROLES
+        .iter()
+        .find(|r| r.0 == role)
+        .ok_or("E_MODEL: Creator role")?
+        .0;
+    b.with_memory_cap(b.limits.memory_bytes, |b| {
+        evidence::page(request, role, page, b)?;
+        Ok(())
+    })
+}
+
+fn heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>) -> Result<Value> {
+    let profile = &arch["source"]["creatorProfile"];
+    let name = nonempty(profile, "id")?;
+    let t = dimension(&profile["token_capacity"])?;
+    if t < 2
+        || dimension(&profile["context_capacity"])? < 7
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'.' | b'-' | b'_'))
+    {
+        return Err("E_MODEL: invalid Creator resource profile".into());
+    }
+    let mut ids = json!({});
+    let mut policy = json!({"beam_width":4,"max_tokens":t,"max_grammar_states":32768,
+        "plausibility_log_margin":4.0,"max_interpretations":4});
+    policy["revision"] = json!(hash(&serde_json::to_vec(&policy)?));
+    for (key, g) in graphs::recover(arch, b)? {
+        let op = format!("owned/{name}/{key}");
+        let graph = em.fill(arch, g)?;
+        let (program, kernel, boundary) = if key == "context" {
+            let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex});
+            p["encoder"] = graph;
+            (
+                p,
+                "sequence.encode",
+                contract("e09", &op, &["text"], &["context", "mask", "tokenCount"]),
+            )
+        } else if graph["entry"] == "sequence" {
+            if let Some(modality) = key
+                .strip_suffix("-source-interpretation")
+                .filter(|k| *k != "text")
+            {
+                let shape = &graph["inputs"]["native"]["shape"];
+                let count = dimension(&shape[1])?
+                    .checked_sub(dimension(&profile["context_capacity"])?)
+                    .filter(|n| *n > 0)
+                    .ok_or("E_MODEL: absent Creator observation")?;
+                ids[format!("{modality}Count")] = json!(count);
+                ids[format!("{modality}Context")] = shape.clone();
+                ids[format!("{modality}Mask")] = graph["inputs"]["native_mask"]["shape"].clone();
+            }
+            let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                "tokenizer":lex,"policy":policy,"token_input":"tokens","logits_output":"logits",
+                "context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
+                "schema":{"type":"null"},"schema_input":"value_schema"});
+            p["forward"] = graph;
+            (
+                p,
+                "sequence.decode",
+                contract(
+                    "e09",
+                    &op,
+                    &["context_tensor", "context_mask", "value_schema"],
+                    &["complete", "values", "decode_policy", "bounded_search"],
+                ),
+            )
+        } else {
+            let inputs = object(&graph, "inputs")?
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let outputs = object(&graph, "outputs")?
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let boundary = contract("e09", &op, &inputs, &outputs);
+            (graph, "tensor.program", boundary)
+        };
+        ids[key] = json!(em.mechanism(&op, program, kernel, boundary, true, b)?);
+    }
+    if em.primary.len() != 13 {
+        return Err("E_MODEL: missing Creator heads".into());
+    }
+    Ok(ids)
+}
+
+fn production(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    namespace: &str,
+    ids: &Value,
+    templates: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<String> {
+    let profile = &arch["source"]["creatorProfile"];
+    let n = dimension(&profile["context_capacity"])?;
+    let mut observations = json!({});
+    for modality in ["image", "audio", "video", "geometry", "text"] {
+        let name = format!("interpret/{modality}");
+        let decoder = format!("{modality}-source-interpretation");
+        let mut keys = vec!["context", &decoder];
+        let mut inputs = vec!["text", "value_schema"];
+        let features = format!("{modality}-source-features");
+        match modality {
+            "geometry" => {
+                keys.push("observed-geometry-fields");
+                inputs.extend(["labels", "fields", "adjacency", "valid"]);
+            }
+            "text" => {}
+            _ => {
+                keys.push(&features);
+                inputs.push("media");
+            }
+        }
+        let mut program = templates["observations"][modality].take();
+        symbolically_bind(&mut program, ids)?;
+        em.mechanism(
+            &name,
+            program,
+            "native.program",
+            contract(
+                "e09",
+                &name,
+                &inputs,
+                &["complete", "values", "decode_policy", "bounded_search"],
+            ),
+            true,
+            b,
+        )?;
+        let roots = em.exports[&name]["closureRoots"]
+            .as_array_mut()
+            .ok_or("E_MODEL: Creator observation roots")?;
+        for k in keys {
+            roots.push(json!({"table":"mechanisms","id":nonempty(ids,k)?}));
+        }
+        observations[modality] = json!(name);
+    }
+    let types = &templates["knowledge"];
+    let mut controller = templates["construction"].clone();
+    symbolically_bind(&mut controller, ids)?;
+    let name = "produce/knowledge-proposal";
+    let mid = em.mechanism(
+        name,
+        controller,
+        "native.program",
+        templates["productionContract"].clone(),
+        true,
+        b,
+    )?;
+    em.records["mechanisms"][&mid]["payload"]["mode"] = json!("creative");
+    let closure = em.exports[name]["closureRoots"]
+        .as_array_mut()
+        .ok_or("E_MODEL: Creator production roots")?;
+    for k in ["context", "native-construction"] {
+        closure.push(json!({"table":"mechanisms","id":nonempty(ids,k)?}));
+    }
+    let production=em.object("production","owned:production-interface",json!({
+        "title":"File Creator","actions":{"produce":{"operation":name,"mode":"creative"}},
+        "actionLabels":{"produce":"Construct Knowledge"},"inputSlots":[],
+        "parameterControls":[{"id":"derivative","label":"Knowledge type","type":"choice","choices":types},
+            {"id":"instruction","label":"Construction brief","type":"text"}],
+        "nativeStateRetained":true,"contextCapacity":n,"tokenCapacity":profile["token_capacity"],
+        "observationWindows":profile["observation_profiles"],"interpretationOperations":observations,
+        "mechanism":mid,"independentAdmissionRequired":true}),b)?;
+    em.object("catalog","owned:request-catalog",json!({
+        "namespace":namespace,"records":{"objects":[{"id":production,"label":"File Creator"}],
+            "assertions":[],"relations":[],"mechanisms":[]},"query_limit":32,
+        "max_query_depth":1,"max_patch_changes":1,"query_pointers":["","/payload"],
+        "traversal_roles":[],"editable_fields":{},"protected":{},"permitted_effects":[],
+        "retention":"preserve","canonical_maintenance":false,"creative_operations":{
+            (name):{"input_schema":{"type":"object","properties":{
+                "instruction":{"type":"string","minLength":1,"maxLength":n-6},"derivative":{"enum":types}},
+                "required":["instruction","derivative"],"additionalProperties":false},"referents":[production]}}}),b)
+}
+
+fn retain(
+    em: &mut Emitter<'_>,
+    originals: Vec<evidence::Original>,
+    ids: &Value,
+    b: &mut Budget<'_>,
+) -> Result<(Vec<String>, BTreeSet<String>)> {
+    let mut roots = BTreeSet::new();
+    let mut studies = Vec::new();
+    for (role, key, competency, additional) in ROLES {
+        let mut examples = Vec::new();
+        let mut hashes = Vec::new();
+        for (i, item) in originals.iter().filter(|o| o.role == role).enumerate() {
+            let sha = hash(&item.bytes);
+            let name = format!("artifact/{role}/{i}");
+            let chunk = em.chunk(&item.bytes, b)?;
+            roots.insert(nonempty(&chunk, "chunk")?.to_owned());
+            let resource = em.object(
+                &format!("{name}/resource"),
+                "native:resource",
+                json!({
+                "mime":item.mime,"size":item.bytes.len(),"sha256":sha,"chunks":[chunk]}),
+                b,
+            )?;
+            let mut row = json!({"title":role,"mime":item.mime,"resource":resource,
+                "bytes":item.bytes.len(),"sha256":sha,"evidence":[sha]});
+            if !item.shape.is_null() {
+                row["rawObservation"] = json!({"dtype":"f32le","channelFirst":true,"sampleDomain":"signed-unit","shape":item.shape});
+            }
+            let artifact = em.object(&name, "native:representation", row, b)?;
+            hashes.push(sha);
+            examples.push(json!({"object":artifact,"label":role}));
+        }
+        let mut related = vec![nonempty(ids, key)?];
+        for &head in additional {
+            related.push(nonempty(ids, head)?);
+        }
+        studies.push(em.object(
+            &format!("study/{role}"),
+            "owned:mechanism-study",
+            json!({
+            "title":role,"competencies":[competency],"mechanism":related,
+            "evidence":hashes,"status":"construction-evidence","demonstrations":examples}),
+            b,
+        )?);
+    }
+    if roots.len() != 13 {
+        return Err("E_EVIDENCE: missing Creator original chunks".into());
+    }
+    Ok((studies, roots))
+}
+
+pub(super) fn compile(
+    target: Acquired<'_>,
+    resolver: Acquired<'_>,
+    scope_sha256: &str,
+    namespace: &str,
+    epoch: u64,
+    maximum: u64,
+    seed: Option<&str>,
+    sink: &mut dyn FnMut(&[u8]) -> Result<()>,
+    b: &mut Budget<'_>,
+    c: &AtomicBool,
+) -> Result<Vec<u8>> {
+    if maximum == 0
+        || target.registry["profile"] != "E09"
+        || target.request["profile"] != "E09"
+        || seed.map(str::parse::<Digest>).transpose()?.is_some_and(|pin|pin==Digest::default())
+        || resolver.registry["profile"] != "E07"
+    {
+        return Err("E_PERMISSION: Creator requires acquired E09 and a distinct acquired E07".into());
+    }
+    let arch = &target.request["proposal"]["architecture"];
+    let source = &arch["source"];
+    let assets = &source["ownedAssets"];
+    let observed = evidence::read(target.request, target.work, b)?;
+    let (lex, pin) = tokenizer(
+        assets,
+        dimension(&source["ownedArchitecture"]["vocabulary"])?,
+        b,
+    )?;
+    let mut em = new_emitter(namespace.parse()?, target.registry, maximum, sink, b)?;
+    em.creator_seed = seed.map(str::to_owned);
+    em.creator_operational = seed.is_none();
+    let mut templates = parse(include_bytes!("bootstrap_creator.json"), b)?;
+    for key in ["sequence.encode", "profileContract"] {
+        em.templates[key] = templates[key].take();
+    }
+    em.acquired(target.request, target.proof, target.work, None, b)?;
+    let mut ids = heads(&mut em, arch, &lex, b)?;
+    ids["owner"] = json!(namespace);
+    let catalog = production(&mut em, arch, namespace, &ids, &mut templates, b)?;
+    let (studies, roots) = retain(&mut em, observed, &ids, b)?;
+    finish::paired(
+        em,
+        resolver,
+        scope_sha256,
+        epoch,
+        &catalog,
+        &pin,
+        studies,
+        roots,
+        &assets["initialCreator"]["declaredBoundaries"],
+        b,
+        c,
+    )
+}

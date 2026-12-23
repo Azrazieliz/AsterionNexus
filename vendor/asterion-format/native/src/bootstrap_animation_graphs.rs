@@ -1,0 +1,333 @@
+//! Recover the actual eleven E04 inference interiors from the seven visited
+//! V2 programs. No separately supplied inference graph or parameter table.
+use super::super::finish::{at, edge, extract, key, producer};
+use super::{json, nonempty, BTreeMap, Budget, Result, Value};
+
+type Heads = BTreeMap<&'static str, Value>;
+
+fn cut(heads: &mut Heads, g: &Value, role: &'static str, b: &mut Budget<'_>) -> Result<()> {
+    let n = g["nodes"]
+        .as_array()
+        .filter(|n| !n.is_empty())
+        .ok_or("E_MODEL: E04 nodes")?;
+    if g["numerical_policy"] != "ordered-cpu-f64-accumulation-f32-storage/v1" {
+        return Err("E_MODEL: E04 inference numeric policy".into());
+    }
+    if role == "temporal-codec" {
+        let start = at(n, "conv", "parameter/codec.decoder.0.weight")?;
+        let latent = key(&n[start], 0)?;
+        let decoded = nonempty(&g["outputs"], "reconstruction")?;
+        // Never expose the teaching clip or finite difference targets.
+        if producer(n, latent)? + 1 != start || producer(n, decoded)? + 10 != n.len() {
+            return Err("E_MODEL: E04 clip codec boundary".into());
+        }
+        extract(
+            heads,
+            g,
+            "clip-encoder",
+            "codec.encode",
+            0,
+            start,
+            &[("media", "media")],
+            &[("latent", latent)],
+            b,
+        )?;
+        // A clip page may authorize conversion of its external float64
+        // samples. An internal expanded f32 still never crosses that port.
+        let media = heads
+            .get_mut("clip-encoder")
+            .ok_or("E_MODEL: E04 encoder")?["inputs"]["media"]
+            .as_object_mut()
+            .ok_or("E_MODEL: E04 encoder input")?;
+        if let Some(policy) = media.remove("conversion") {
+            if policy
+                != json!({"from":["float64","<f8",">f8"], "to":"f32","rounding":"nearest-even","purpose":"derived-conditioning"})
+            {
+                return Err("E_MODEL: E04 clip input conversion".into());
+            }
+        }
+        return extract(
+            heads,
+            g,
+            "decode",
+            "codec.decode",
+            start,
+            producer(n, decoded)? + 1,
+            &[("latent", latent)],
+            &[("media", decoded)],
+            b,
+        );
+    }
+
+    // The intent graph has its own internal attention mask. The *external*
+    // one is the final not_equal(brief_tokens, 0) immediately after it.
+    let stop = n
+        .iter()
+        .rposition(|v| v["op"] == "not_equal" && v["inputs"] == json!(["brief_tokens"]))
+        .filter(|&i| i > 0 && i + 4 < n.len())
+        .ok_or("E_MODEL: E04 brief mask")?;
+    if n[stop]["attrs"]["scalar"] != 0
+        || n[stop + 1]["op"] != "reshape"
+        || key(&n[stop + 1], 0)? != edge(stop)
+    {
+        return Err("E_MODEL: altered E04 context mask".into());
+    }
+    extract(
+        heads,
+        g,
+        "context",
+        "intent",
+        0,
+        stop,
+        &[("tokens", "brief_tokens")],
+        &[("context", nonempty(&n[stop - 1], "id")?)],
+        b,
+    )?;
+    let typed = matches!(role, "native-conditioning" | "spatial-motion");
+    let join = if typed {
+        n.iter()
+            .position(|v| v["op"] == "concat" && v["inputs"][0] == edge(stop - 1))
+            .filter(|&i| i > stop + 2 && i + 2 < n.len())
+            .ok_or("E_MODEL: E04 construction join")?
+    } else {
+        stop + 2
+    };
+    let (a, m) = (&n[join], &n[join + 1]);
+    if key(a, 0)? != edge(stop - 1) || key(m, 0)? != edge(stop + 1) {
+        return Err("E_MODEL: E04 unbound context or mask".into());
+    }
+    if typed {
+        if a["op"] != "concat"
+            || m["op"] != "concat"
+            || a["attrs"]["axis"] != 1
+            || m["attrs"]["axis"] != 3
+        {
+            return Err("E_MODEL: E04 construction context axis".into());
+        }
+        extract(
+            heads,
+            g,
+            "native-construction",
+            "native.construction",
+            stop + 2,
+            join,
+            &[
+                ("labels", "labels"),
+                ("fields", "fields"),
+                ("adjacency", "adjacency"),
+                ("valid", "valid"),
+            ],
+            &[("context", key(a, 1)?), ("mask", key(m, 1)?)],
+            b,
+        )?;
+    } else if a["op"] != "pad"
+        || m["op"] != "pad"
+        || a["attrs"]["start"] != json!([0, 0, 0])
+        || m["attrs"]["start"] != json!([0, 0, 0, 0])
+    {
+        return Err("E_MODEL: shifted E04 context".into());
+    }
+    let mut start = join + 2;
+    let mut inputs = vec![
+        ("native", nonempty(a, "id")?),
+        ("native_mask", nonempty(m, "id")?),
+    ];
+    let (name, entry, output) = match role {
+        "temporal-flow" | "native-conditioning" => {
+            inputs.extend([("state", "state"), ("time", "time")]);
+            let begin = at(n, "conv", "parameter/input.weight")?;
+            if typed {
+                let wire = key(&n[at(n, "conv", "parameter/source.weight")?], 0)?;
+                if producer(n, wire)? + 1 != begin
+                    || begin <= start + 2
+                    || n[start]["op"] != "reshape"
+                    || n[start + 1]["op"] != "expand"
+                    || key(&n[start + 1], 0)? != edge(start)
+                {
+                    return Err("E_MODEL: E04 repeated still source".into());
+                }
+                extract(
+                    heads,
+                    g,
+                    "source-encode",
+                    "source.animation",
+                    start,
+                    begin,
+                    &[("media", "image")],
+                    &[("latent", wire)],
+                    b,
+                )?;
+                // Check the whole repeated-artwork projection (including
+                // padding and strides) against the acquired clip encoder.
+                extract(
+                    heads,
+                    g,
+                    "clip-encoder",
+                    "codec.encode",
+                    start + 2,
+                    begin,
+                    &[("media", nonempty(&n[start + 1], "id")?)],
+                    &[("latent", wire)],
+                    b,
+                )?;
+                inputs.push(("source", wire));
+                start = begin;
+            } else if begin != start {
+                return Err("E_MODEL: unexpected E04 unconditioned field".into());
+            }
+            (
+                if typed { "flow-source" } else { "flow" },
+                "media.velocity",
+                "velocity",
+            )
+        }
+        "edit-localization" => {
+            inputs.push(("image", "image"));
+            ("edit-localization", "visual.edit-localization", "logits")
+        }
+        "artwork-correspondence" => {
+            let begin = at(n, "embedding", "parameter/artwork_plan.tokens.weight")?;
+            if begin <= start + 3 {
+                return Err("E_MODEL: missing E04 artwork projection".into());
+            }
+            let (left, ones, right) = (&n[begin - 3], &n[begin - 2], &n[begin - 1]);
+            if left["op"] != "concat"
+                || left["attrs"]["axis"] != 1
+                || key(left, 0)? != inputs[0].1
+                || right["op"] != "concat"
+                || right["attrs"]["axis"] != 3
+                || key(right, 0)? != inputs[1].1
+                || key(right, 1)? != edge(begin - 2)
+                || ones["op"] != "constant"
+                || ones["attrs"]["values"]
+                    .as_array()
+                    .is_none_or(|v| v.is_empty() || v.iter().any(|x| *x != 1))
+            {
+                return Err("E_MODEL: E04 artwork attention must observe each still patch".into());
+            }
+            extract(
+                heads,
+                g,
+                "artwork-source",
+                "animation.source.context",
+                start,
+                begin - 3,
+                &[("media", "media")],
+                &[("context", key(left, 1)?)],
+                b,
+            )?;
+            inputs = vec![
+                ("native", nonempty(left, "id")?),
+                ("native_mask", nonempty(right, "id")?),
+                ("tokens", "tokens"),
+            ];
+            start = begin;
+            (role, "sequence", "logits")
+        }
+        "spatial-motion" | "spatial-construction" => {
+            inputs.push(("tokens", "tokens"));
+            (
+                if typed {
+                    "spatial-motion"
+                } else {
+                    "spatial-scene"
+                },
+                "sequence",
+                "logits",
+            )
+        }
+        _ => return Err("E_MODEL: unknown E04 curriculum".into()),
+    };
+    extract(
+        heads,
+        g,
+        name,
+        entry,
+        start,
+        n.len(),
+        &inputs,
+        &[(output, nonempty(&g["outputs"], output)?)],
+        b,
+    )?;
+    if name == "edit-localization" {
+        // Training uses BCE-with-logits. Restore only the parameter-free
+        // probability projection specified by portable.visual.edit-localization.
+        let graph = heads.get_mut(name).ok_or("E_MODEL: E04 editing")?;
+        let id = edge(n.len() - start);
+        let probability = json!({"op":"sigmoid","attrs":{},"id":id,"inputs":[graph["outputs"]["logits"]],
+                                 "shape":n[n.len()-1]["shape"]});
+        graph["nodes"]
+            .as_array_mut()
+            .ok_or("E_MODEL: edit nodes")?
+            .push(probability);
+        graph["outputs"]["probability"] = json!(id);
+    }
+    Ok(())
+}
+
+pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
+    let mut heads = Heads::new();
+    for role in [
+        "temporal-codec",
+        "temporal-flow",
+        "native-conditioning",
+        "spatial-motion",
+        "spatial-construction",
+        "artwork-correspondence",
+        "edit-localization",
+    ] {
+        cut(&mut heads, &arch["programs"][role], role, b)?;
+    }
+    // Clip encoding is only used for training: source-encode and
+    // artwork-source own its shared parameters at inference.
+    heads
+        .remove("clip-encoder")
+        .ok_or("E_MODEL: E04 clip encoder")?;
+    let profile = &arch["source"]["animationProfile"];
+    let spec = &arch["source"]["ownedArchitecture"];
+    let dimension = |x: &Value| {
+        x.as_u64()
+            .filter(|n| (1..=1 << 20).contains(n))
+            .ok_or("E_MODEL: E04 dimension")
+    };
+    let count = dimension(&profile["context_capacity"])?;
+    let nodes = dimension(&profile["construction"]["nodes"])?;
+    let width = dimension(&spec["context_width"])?;
+    let shape = |head: &str, port: &str| &heads[head]["inputs"][port]["shape"];
+    let latent = shape("flow", "state");
+    let patches = dimension(&latent[3])? * dimension(&latent[4])?;
+    if heads.len() != 11
+        || spec["input_channels"] != 4
+        || count < 3
+        || *shape("context", "tokens") != json!([1, count])
+        || *shape("native-construction", "labels")
+            != json!([1, nodes, profile["construction"]["label_tokens"]])
+        || shape("flow-source", "state") != latent
+        || shape("flow-source", "source") != latent
+        || shape("decode", "latent") != latent
+        || shape("source-encode", "media") != shape("artwork-source", "media")
+        || [
+            "flow",
+            "flow-source",
+            "spatial-motion",
+            "spatial-scene",
+            "edit-localization",
+            "artwork-correspondence",
+        ]
+        .iter()
+        .any(|k| {
+            let length = count
+                + nodes
+                + if *k == "artwork-correspondence" {
+                    patches
+                } else {
+                    0
+                };
+            *shape(k, "native") != json!([1, length, width])
+                || *shape(k, "native_mask") != json!([1, 1, 1, length])
+        })
+    {
+        return Err("E_MODEL: E04 production heads differ from selected grid".into());
+    }
+    Ok(heads)
+}

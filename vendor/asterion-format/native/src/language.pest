@@ -1,0 +1,42 @@
+WHITESPACE = _{ " " | "\t" | NEWLINE }
+COMMENT = _{ "#" ~ (!NEWLINE ~ ANY)* }
+name = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_")* }
+part = @{ ASCII_ALPHA ~ (ASCII_ALPHANUMERIC | "_" | "." | "-")* }
+address = @{part ~ "/" ~ part}
+ty = @{part ~ ":" ~ part}
+string = @{ "\"" ~ ("\\" ~ ANY | !("\""|"\\") ~ ANY)* ~ "\"" }
+int = @{ "-"? ~ ("0" | ASCII_NONZERO_DIGIT ~ ASCII_DIGIT*) }
+literal = { string | int | "true" | "false" | "null" | "[" ~ (literal ~ ("," ~ literal)*)? ~ "]" | "{" ~ (string ~ ":" ~ literal ~ ("," ~ string ~ ":" ~ literal)*)? ~ "}" }
+file = { SOI ~ "asterion" ~ "2" ~ ";" ~ "package" ~ name ~ name ~ ";" ~ declaration* ~ EOI }
+declaration = _{ data | gap | use_dep | edge | function }
+data = { "data" ~ name ~ ":" ~ ty ~ "=" ~ literal ~ ";" }
+gap = { "gap" ~ name ~ string ~ ";" }
+use_dep = { "use" ~ name ~ "at" ~ string ~ ";" }
+edge = { "relate" ~ name ~ name ~ address ~ ":" ~ ty ~ ";" }
+function = { "export" ~ "fn" ~ name ~ "(" ~ params ~ ")" ~ "->" ~ name ~ contract* ~ "=" ~ expr ~ ";" }
+params = { (name ~ ":" ~ name ~ ("," ~ name ~ ":" ~ name)*)? }
+contract = { constraint ~ expr }
+constraint = {"requires"|"ensures"}
+expr = _{cond | logic}
+cond = {"if" ~ expr ~ "then" ~ expr ~ "else" ~ expr}
+logic = {compare ~ (logic_op ~ compare)*}
+logic_op = {"and"|"or"}
+compare = {sum ~ (compare_op ~ sum)?}
+compare_op = {"=="|"<"}
+sum = {product ~ (sum_op ~ product)*}
+sum_op = {"+"|"-"}
+product = {atom ~ (product_op ~ atom)*}
+product_op = {"*"|"%"}
+atom = _{read | field | call | mapper | collection | builtin | literal | name | "(" ~ expr ~ ")"}
+path = _{"," ~ (string|int)}
+read = {"read" ~ "(" ~ address ~ path* ~ ")"}
+field = {"field" ~ "(" ~ expr ~ path+ ~ ")"}
+binding = {name ~ "=" ~ expr}
+call = {"call" ~ "(" ~ address ~ ("," ~ binding)* ~ ")"}
+mapper = {map_op ~ "(" ~ expr ~ "," ~ name ~ "=>" ~ expr ~ ")"}
+map_op = {"map"|"filter"}
+collection = {record | vector}
+record = {"struct" ~ "(" ~ (binding ~ ("," ~ binding)*)? ~ ")"}
+vector = {"vector" ~ "(" ~ (expr ~ ("," ~ expr)*)? ~ ")"}
+builtin = {builtin_name ~ "(" ~ (expr ~ ("," ~ expr)*)? ~ ")"}
+builtin_name = {"random32"|"not"|"length"|"at"|"quot"}

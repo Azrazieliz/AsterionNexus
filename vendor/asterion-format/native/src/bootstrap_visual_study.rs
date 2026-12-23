@@ -1,0 +1,865 @@
+//! Construction from whole-frame, host-observed sRGB projections. Stored
+//! SHA-256s distinguish original files from the actual studied projections.
+use super::*;
+use crate::{native_session::NativeSession,neutral::{container::AuthorityState,identity::Profile},operative::Snapshot,
+    visual_transfer::{Rgb,Transfer}};
+use std::sync::Arc;
+#[path="bootstrap_written_context.rs"]mod written_context;
+const SIDE:usize=32;
+const N:usize=SIDE*SIDE;
+struct Study {
+    raw:Vec<u8>, pixels:Vec<Rgb>, root:String,
+    feature:Vec<f64>, alignment:f64,
+}
+
+impl AsRef<[u8]> for Study{
+    fn as_ref(&self)->&[u8]{&self.raw}
+}
+
+fn mean_feature(t:&Value,valid:Option<usize>,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    let s=t["shape"].as_array().filter(|s|s.len()==3&&s[0]==1).ok_or("E_SHAPE: E09 sequence")?;
+    let dim=|i:usize|s[i].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: feature extent");
+    let (n,w)=(dim(1)? as usize,dim(2)? as usize);
+    let used=valid.unwrap_or(n);
+    let rows=t["values"].as_array().filter(|r|used>0&&used<=n&&r.len()==n.checked_mul(w).unwrap_or(0))
+        .ok_or("E_SHAPE: actual E09 feature coverage")?;
+    b.charge(rows.len() as u64*4,0)?;
+    let mut out=vec![0.;w];
+    for row in rows.chunks_exact(w).take(used){
+        for (sum,x) in out.iter_mut().zip(row){*sum+=x.as_f64().filter(|x|x.is_finite()).ok_or("E_NUMERIC: E09 feature")?/used as f64;}
+    }
+    let norm=out.iter().map(|x|x*x).sum::<f64>().sqrt();
+    if !norm.is_finite()||norm<=1e-12{return Err("E_INCONCLUSIVE: no directional E09 features".into())}
+    for x in &mut out{*x/=norm}
+    Ok(out)
+}
+fn similarity(a:&[f64],z:&[f64])->Result<f64>{
+    if a.len()!=z.len(){return Err("E_SHAPE: source and brief spaces differ".into())}
+    Ok(a.iter().zip(z).map(|(x,y)|x*y).sum::<f64>().clamp(-1.,1.))
+}
+fn project(raw:&[u8],h:usize,w:usize)->Result<Value>{
+    if h==0||w==0||SIDE%h!=0||SIDE%w!=0{return Err("E_CAPACITY: exact divisors of the observed image grid required".into())}
+    let mut values=vec![0.;4*h*w];
+    for (i,p) in raw.chunks_exact(4).enumerate(){
+        let j=(i/SIDE*h/SIDE)*w+(i%SIDE*w/SIDE);
+        for c in 0..4{values[c*w*h+j]+=(p[c] as f64/127.5-1.)/(N/(w*h)) as f64;}
+    }
+    Ok(json!({"shape":[1,4,h,w],"values":values}))
+}
+
+fn signature(pixels:&[Rgb],profile:&str,k:usize)->Vec<Rgb>{
+    if profile=="K04"{
+        let mut q=vec![[0.;3];k];
+        for c in 0..3{
+            let mut values=pixels.iter().map(|p|p[c]).collect::<Vec<_>>();
+            values.sort_by(f64::total_cmp);
+            for (i,v) in q.iter_mut().enumerate(){v[c]=values[i*(N-1)/(k-1)];}
+        }
+        q
+    }else{
+        let mut grid=vec![[0.;3];k*k];let mut avg=[0.;3];
+        for (i,rgb) in pixels.iter().enumerate(){
+            let cell=&mut grid[(i/SIDE*k/SIDE)*k+i%SIDE*k/SIDE];
+            for c in 0..3 {cell[c]+=rgb[c]/(N/(k*k)) as f64;avg[c]+=rgb[c]/N as f64;}
+        }
+        for cell in &mut grid{for c in 0..3{cell[c]=(cell[c]-avg[c]).clamp(-1.,1.);}}
+        grid
+    }
+}
+
+// Solve the ridge normal equations with a prior on the identity map.
+// Each original pair contributes equally, regardless of spatial resolution.
+fn fit_pairs(rows:&[Study],lambda:f64)->Result<Transfer>{
+    let mut a=[[0.;7];4];
+    for (i,row) in a.iter_mut().enumerate(){row[i]=lambda;if i<3{row[4+i]=lambda;}}
+    for pair in rows.chunks_exact(2){
+        for (x,y) in pair[0].pixels.iter().zip(&pair[1].pixels){
+            let v=[x[0],x[1],x[2],1.,y[0],y[1],y[2]];
+            for i in 0..4{for j in 0..7{a[i][j]+=v[i]*v[j]/N as f64;}}
+        }
+    }
+    for i in 0..4{
+        let mut p=i;
+        for r in i+1..4{if a[r][i].abs()>a[p][i].abs(){p=r}}
+        a.swap(i,p);let d=a[i][i];
+        if d.abs()<1e-10{return Err("E_INCONCLUSIVE: underdetermined colour mapping".into())}
+        for v in &mut a[i]{*v/=d}
+        let pivot=a[i];
+        for (r,row) in a.iter_mut().enumerate(){if r!=i{let gain=row[i];for j in i..7{row[j]-=gain*pivot[j];}}}
+    }
+    Ok(Transfer::Affine{rows:std::array::from_fn(|c|std::array::from_fn(|i|a[i][4+c]))})
+}
+fn distance(a:&[Rgb],z:&[Rgb])->Rgb{
+    std::array::from_fn(|c|a.iter().zip(z).map(|(x,y)|(x[c]-y[c]).abs()).sum::<f64>()/a.len() as f64)
+}
+fn fit(profile:&str,rows:&[Study],b:&mut Budget<'_>)->Result<(Transfer,Value)>{
+    let paired=profile=="K02";
+    let split=rows.len()-if paired{2}else{1};
+    let (train,check)=rows.split_at(split);
+    let mut choices=Vec::new();let mut report=Vec::new();
+    let mut weights=Vec::new();
+    for row in train{
+        let mut density=0.;
+        for other in train{density+=1.+similarity(&row.feature,&other.feature)?;}
+        // Downweight redundant sources. The acquired brief affinity is a
+        // bounded relevance prior, never a truth or an authorship decision.
+        weights.push((1.+0.25*row.alignment)/(1.+density/train.len() as f64));
+    }
+    let sum=weights.iter().sum::<f64>();
+    for w in &mut weights{*w/=sum;}
+    let mut control=None;
+    for variant in 0..(if paired{4}else{3}){
+        b.charge((rows.len()*N*320) as u64,0)?;
+        let (model,errors)=if paired{
+            let model=if variant==3{
+                Transfer::Affine{rows:[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]}
+            }else{fit_pairs(train,[0.0001,0.01,0.1][variant])?};
+            let prediction=check[0].pixels.iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|x|x.clamp(0.,1.))).collect::<Vec<_>>();
+            control=Some(distance(&check[0].pixels,&check[1].pixels));
+            (model,distance(&prediction,&check[1].pixels))
+        }else{
+            let k=if profile=="K04"{[5,17,33][variant]}else{[2,4,8][variant]};
+            let mut field=vec![[0.;3];if profile=="K04"{k}else{k*k}];
+            for (row,w) in train.iter().zip(&weights){
+                for (cell,s) in field.iter_mut().zip(signature(&row.pixels,profile,k)){
+                    for c in 0..3{cell[c]+=s[c]*w;}
+                }
+            }
+            for cell in &mut field{for v in cell{*v=(*v).clamp(-1.,1.);}}
+            let model=if profile=="K04"{Transfer::Tone{quantiles:field}}else{Transfer::Layout{side:k,residual:field}};
+            // All alternatives face the same dense comparison grid.
+            let resolution=if profile=="K04"{33}else{8};
+            let target=signature(&check[0].pixels,profile,resolution);
+            let prediction=(0..target.len()).map(|i|model.predict([0.;3],((i%8)as f64+0.5)/8.,
+                ((i/8)as f64+0.5)/8.,[i as f64/32.;3])).collect::<Vec<_>>();
+            (model,distance(&prediction,&target))
+        };
+        if model.validate().is_err()&&paired{
+            report.push(json!({"variant":variant,"state":"unstable"}));
+            continue
+        }
+        model.validate()?;
+        let worst=errors.iter().copied().fold(0.,f64::max);
+        report.push(json!({"variant":variant,"channelMAE":errors,"worstChannel":worst}));
+        choices.push((variant,(worst,model,errors)));
+    }
+    let (index,(_,model,error))=choices.into_iter().min_by(|a,z|a.1.0.total_cmp(&z.1.0)).ok_or("E_INCOMPLETE: no operator")?;
+    // K02 admission is made after fitting the contextual correction. A
+    // colour-only gate would reject a pure change of edges or line weight.
+    if !paired&&error.iter().any(|x|*x>0.25){
+        return Err("E_CONFLICT: independent example disagrees with the visual collection".into())
+    }
+    Ok((model,json!({"alternatives":report,"selected":index,"identityChannelMAE":control,
+        "selectionRoots":check.iter().map(|r|&r.root).collect::<Vec<_>>(),
+        "fitRoots":train.iter().map(|r|&r.root).collect::<Vec<_>>(),
+        "visualWeights":if paired{None}else{Some(weights)},"independentQuality":"unevaluated"})))
+}
+fn image_content(em:&mut Emitter<'_>,profile:&str,brief:&str,rows:&[Study],report:&Value,
+    mechanism:&str,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
+    let mut examples=Vec::new();let mut roots=BTreeSet::new();
+    if profile=="K06"{
+        // A repeated closing observation is evidence at precisely T. Do not
+        // play it twice at T and T + 1/fps, or loop an open capture.
+        let closed=report["motion"]["cycle"]["sameSourceEndpoint"]==true;
+        let span=rows.len()-usize::from(closed);
+        let durations=Value::Array((0..span).map(|_|json!({"numerator":1,"denominator":report["motion"]["clockHz"]})).collect());
+        b.charge((span*N*256) as u64,0)?;
+        let frames=rows[..span].iter().map(|row|row.raw.as_slice());
+        let bytes=crate::owned_codec::animation_borrowed(frames,SIDE,SIDE,&durations,if closed{0}else{1},||b.check())?;
+        let chunk=em.chunk(&bytes,b)?;
+        roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+        let res=em.object("sequence","native:resource",json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/apng","sha256":hash(&bytes)}),b)?;
+        let loop_title=if report["motion"]["correspondence"]["schema"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT{
+            "Small motion preview (not tracking evidence)"
+        }else{"Observed motion"};
+        let loop_id=em.object("loop","native:representation",json!({"title":loop_title,"resource":res,"durations":durations,
+            "periodic":closed,"sourceFrames":rows.len(),"duplicateEndpointFrame":false}),b)?;
+        let id=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,"mechanism":mechanism}),b)?;
+        let dynamics=em.object("dynamics","native:representation",json!({"title":"Action phase","motion":report["motion"],"mechanism":mechanism}),b)?;
+        let links=em.object("tracked","native:representation",json!({"title":"Reversible local displacements","grid":[4,4],"regionMask":report["motion"]["regionMask"],
+            "samples":rows.iter().map(|r|json!({"sha256":r.root,"briefAffinity":r.alignment})).collect::<Vec<_>>(),
+            "operation":"motion.condition","unknown":report["motion"]["unresolvedTiles"]}),b)?;
+        let range=em.object("transfer","native:representation",json!({"title":"Transfer timing to observed target activity",
+            "minimumFrames":3,"preserves":["endpoints"],"unknown":["physical scale","joint identity","contact"],
+            "combination":"Shared frame rate and length, identical overlapping observations, one target clock."}),b)?;
+        return Ok((json!({"motion.identity":[id],"motion.loops":[loop_id],"motion.dynamics":[dynamics],
+            "motion.interactions":[links],"motion.variation":[range]}),
+            json!({"motion":{"drivers":report["motion"]["drivers"],"periodic":report["motion"]["cycle"]["allDriversPeriodic"],"timeUnit":"second"}}),roots))
+    }
+    for row in rows{
+        b.charge((N*256) as u64,0)?;
+        let bytes=crate::owned_codec::png(&row.raw,SIDE,SIDE)?;
+        let chunk=em.chunk(&bytes,b)?;
+        roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+        let resource=em.object(&format!("projection/{}",row.root),"native:resource",
+            json!({"chunks":[chunk],"size":bytes.len(),"mime":"image/png","sha256":hash(&bytes)}),b)?;
+        let palette=signature(&row.pixels,"K04",5);
+        let id=em.object(&format!("study/{}",row.root),"native:representation",json!({
+            "title":brief,"resource":resource,"sourceSha256":row.root,"projectionSha256":hash(&row.raw),
+            "legend":{"sampleDomain":"sRGB","quantileStep":0.25,"extent":[SIDE,SIDE]},
+            "palette":palette,"briefAffinity":row.alignment,"construction":{"method":"whole-frame-projection"}
+        }),b)?;
+        examples.push(id);
+    }
+    let identity=em.object("identity","native:representation",json!({"title":brief,"purpose":brief,
+        "examples":examples,"operator":mechanism,"qualityAccepted":false}),b)?;
+    let study=em.object("comparison","native:representation",json!({"title":"Construction comparison",
+        "comparison":report,"mechanism":mechanism}),b)?;
+    let (content,data)=match profile{
+        "K02"=>{
+            let controls=em.object("controls","native:representation",json!({"title":"Transfer strength","range":[0,1],
+                "input":"strength","preserves":["alpha","protected pixels"]}),b)?;
+            let pairs=examples.chunks_exact(2).map(|p|json!({"before":p[0],"after":p[1]})).collect::<Vec<_>>();
+            let taxonomy=em.object("taxonomy","native:representation",json!({"title":"Aligned colour and detail corrections",
+                "pairs":pairs,"space":"sRGB","mapping":"RGB and multiscale neighbourhood to RGB","evaluation":"channelMAE"}),b)?;
+            let lab=em.object("lab","owned:production-interface",json!({"title":"Paired colour and structure",
+                "actions":{"condition":{"operation":"visual.condition"}},"inputDefaults":{"strength":1.0},
+                "parameterControls":[{"id":"strength","type":"number","minimum":0,"maximum":1,"label":"Strength"}],
+                "mechanism":mechanism,"examples":pairs}),b)?;
+            (json!({"methodology.purpose":[identity],"methodology.rules":[study],"methodology.controls":[controls],
+                "methodology.taxonomy":[taxonomy],"methodology.laboratory":[lab],"methodology.experiments":[study]}),json!({}))
+        },
+        "K03"=>{
+            let system=em.object("layout","native:representation",json!({"title":"Spatial hierarchy, light and colour",
+                "requirements":["normalised whole-frame coordinates"],"dependencies":examples,
+                "variation":{"strength":[0,1]},"interaction":"spatial light and coupled contrast by scale",
+                "verification":study,"mechanism":mechanism}),b)?;
+            let links=rows.windows(2).enumerate().map(|(i,w)|Ok(json!({"from":examples[i],"to":examples[i+1],
+                "featureCosine":similarity(&w[0].feature,&w[1].feature)?,
+                "spatialDifference":distance(&signature(&w[0].pixels,profile,4),&signature(&w[1].pixels,profile,4))})))
+                .collect::<Result<Vec<_>>>()?;
+            let relations=em.object("relations","native:representation",json!({"title":"Observed scene relationships","edges":links}),b)?;
+            let version=em.object("version","native:representation",json!({"title":brief,"version":"observed","system":system}),b)?;
+            (json!({"theme.identity":[identity],"theme.representations":examples,"theme.systems":[system],
+                "theme.relations":[relations],"theme.versions":[version],"theme.variation":[study]}),
+                json!({"theme":{"shared":{"rules":{"composition":{"id":"composition","obligation":"preferred",
+                    "mechanism":mechanism,"dependencies":[],"conditions":[]}}},"versions":{"observed":{
+                    "delta":{"refinements":{},"overrides":{},"additions":{}}}}}}))
+        },
+        "K04"=>{
+            let grammar=em.object("transfer","native:representation",json!({"title":"Edge grammar and channel ranks",
+                "mechanism":mechanism,"examples":examples,"preserves":["alpha"],"crossScale":report["structure"]["scaleComparison"]}),b)?;
+            let variation=em.object("variation","native:representation",json!({"title":"Tonal variation",
+                "domain":"sRGB","comparison":study,"channelRanges":rows.iter().map(|r|signature(&r.pixels,profile,5)).collect::<Vec<_>>()}),b)?;
+            (json!({"style.identity":[identity],"style.illustrations":examples,"style.grammar":[grammar],
+                "style.studies":[study],"style.variation":[variation]}),json!({}))
+        },
+        _=>return Err("E_TYPE: visual Knowledge profile".into())
+    };
+    Ok((content,data,roots))
+}
+
+fn audio_original(row:&Value)->Result<Vec<u8>>{
+    let encoded=row["wave"].as_str().filter(|s|s.is_ascii()&&s.len()%2==0&&s.len()<=131072)
+        .ok_or("E_LIMIT: complete WAV up to 64 KiB")?;
+    let bytes=encoded.as_bytes().chunks_exact(2).map(|p|->Result<u8>{
+        Ok(u8::from_str_radix(std::str::from_utf8(p)?,16)?)
+    }).collect::<Result<Vec<_>>>()?;
+    if hash(&bytes)!=nonempty(row,"sha256")?{return Err("E_INTEGRITY: WAV original digest".into())}
+    Ok(bytes)
+}
+fn artist_content(em:&mut Emitter<'_>,input:&[Value],brief:&str,report:&Value,mechanism:&str,
+    streamed:&[Vec<Value>],audition:Option<Vec<u8>>,b:&mut Budget<'_>)->Result<(Value,Value,BTreeSet<String>)>{
+    let mut examples=Vec::new();let mut controls=Vec::new();let mut roots=BTreeSet::new();
+    for (i,row) in input.iter().enumerate(){
+        let (chunks,extent)=if streamed.is_empty(){
+            let bytes=audio_original(row)?;
+            let chunk=em.chunk(&bytes,b)?;
+            roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+            (vec![chunk],bytes.len()as u64)
+        }else{
+            let mut chunks=Vec::new();let mut length=0u64;
+            for page in streamed.get(i).ok_or("E_INTEGRITY: missing Artist track descriptors")?{
+                b.branch()?;
+                let id=nonempty(page,"expectedDigest")?;
+                let n=page["length"].as_u64().ok_or("E_INTEGRITY: Artist page extent")?;
+                if page["artistOriginal"]!=row["sha256"]||page["sourceOffset"].as_u64()!=Some(length){
+                    return Err("E_INTEGRITY: changed Artist source or order".into())
+                }
+                length=length.checked_add(n).ok_or("E_LIMIT: Artist page coverage")?;
+                roots.insert(id.to_owned());em.roots.insert(id.to_owned());
+                chunks.push(json!({"chunk":id,"kind":6,"bytes":n}));
+            }
+            if length==0||row["bytes"].as_u64()!=Some(length){return Err("E_INTEGRITY: Artist source extent".into())}
+            (chunks,length)
+        };
+        // A retained comparison pair can move to the end of a longer
+        // roster without surrendering either existing semantic identity.
+        let ordinal=if streamed.is_empty(){i as u64}else{row["sourceOrdinal"].as_u64().unwrap_or(i as u64)};
+        let res=em.object(&format!("recording/{ordinal}"),"native:resource",json!({
+            "chunks":chunks,"size":extent,"mime":"audio/wav","sha256":row["sha256"]}),b)?;
+        let work=em.object(&format!("work/{ordinal}"),"native:representation",json!({
+            "resource":res,"mime":"audio/wav","title":if i%2==0{"Matched comparison"}else{"Attributed original"},
+            "attribution":row["attribution"],"sourceSha256":row["sha256"],"pair":i/2,"sourceOrdinal":ordinal}),b)?;
+        if i%2==0{controls.push(work)}else{examples.push(work)}
+    }
+    let id=em.object("identity","native:representation",json!({"title":brief,"attribution":input[1]["attribution"],
+        "authority":"user supplied","authorshipVerified":false}),b)?;
+    let rule=em.object("contrast","native:representation",json!({"title":"Relative spectral balance and local level variation","mechanism":mechanism,
+        "observations":report["artist"],"excludes":["intent","independent attribution","voice identity"]}),b)?;
+    // The audition is the only derived track with a known time mapping.
+    // Two independent source performances have no automatic synchronization.
+    let alignment=if let Some(a)=report["artist"].get("audition"){
+        let frame=a["firstFrame"].as_i64().filter(|n|*n>=0).ok_or("E_CLOCK: audition frame")?;
+        let rate=a["sampleRate"].as_u64().ok_or("E_CLOCK: audition sample rate")?;
+        crate::operative::contracts::Rational::new(-frame,rate)?
+    }else{crate::operative::contracts::Rational::new(0,1)?};
+    let comparison=controls.last().ok_or("E_EVIDENCE: missing Artist control")?;
+    let mut listen=Vec::new();
+    for (i,(control,work)) in controls.iter().zip(&examples).enumerate(){
+        listen.push(json!({"object":control,"label":format!("Pair {} · control",i+1)}));
+        listen.push(json!({"object":work,"label":format!("Pair {} · attributed",i+1)}));
+    }
+    let study=em.object("pairs","native:representation",json!({"title":"Matched material","attributed":examples,
+        "comparators":controls,"comparison":report,"examples":listen,
+        "comparisons":[{"label":"Selection control and applied change",
+            "description":"Play the applied audio, then compare at the same point in the original. Other recordings are independent.",
+            "reference":{"object":comparison,"label":"Complete selection control"},
+            "generated":{"object":em.id("audition"),"label":"Applied audition"},
+            "alignment":{"offsetSeconds":alignment}}]}),b)?;
+    let variation=em.object("variation","native:representation",json!({"title":"Between-work variation","ranges":report["artist"]["trainingRange"],
+        "conflicts":report["artist"]["unsupported"],"periods":"unknown","examples":examples,
+        "description":"Attributed works. Neither chronology nor creative period was established by these pairs."}),b)?;
+    // Generate an audible application on the comparison work. This derivative
+    // must not label a source recording as an independent demonstration.
+    let title=if report["artist"]["audition"]["excerpt"]==true{"Applied excerpt of selection control"}else{"Applied to selection control"};
+    let bytes=if let Some(bytes)=audition{bytes}else{
+    let original=audio_original(&input[input.len()-2])?;
+    let audio=crate::knowledge_audio::read(&original,b)?;
+    let t=json!({"shape":[1,1,audio.samples.len()],"values":audio.samples});
+    let out=crate::knowledge_audio::apply(t,&json!([{"model":{"kind":"ArtistContrast","offset":report["artist"]["offset"],"levelExponent":report["artist"]["levelExponent"]},
+        "strength":1.}]),audio.rate,false,b)?;
+    let mut cursor=std::io::Cursor::new(Vec::new());
+    let mut wav=hound::WavWriter::new(&mut cursor,hound::WavSpec{channels:1,sample_rate:audio.rate,bits_per_sample:16,sample_format:hound::SampleFormat::Int})?;
+    for v in out["values"].as_array().ok_or("E_SHAPE: demonstration")?{
+        wav.write_sample((v.as_f64().ok_or("E_TYPE: PCM")?.clamp(-1.,1.)*32767.).round() as i16)?;
+    }
+    wav.finalize()?;
+    cursor.into_inner()
+    };
+    let chunk=em.chunk(&bytes,b)?;
+    let res=em.object("demonstration","native:resource",json!({"chunks":[chunk],"mime":"audio/wav","size":bytes.len(),"sha256":hash(&bytes)}),b)?;
+    let demo=em.object("audition","native:representation",json!({"title":title,"mime":"audio/wav",
+        "resource":res,"mechanism":mechanism,"source":controls.last(),"attributed":false}),b)?;
+    Ok((json!({"artist.identity":[id],"artist.examples":examples,"artist.studies":[study],"artist.variation":[variation],
+        "artist.grammar":[rule],"artist.demonstrations":[demo]}),json!({}),roots))
+}
+
+impl NativeSession{
+    pub(in crate::native_session) fn visual_study(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if manifest.profile!=Some(Profile::Executable(9))||q["expected"]!=self.source.revision()||!self.compute||self.output_only{
+            return Err("E_PERMISSION: current signed E09 required".into())
+        }
+        let profile=nonempty(q,"derivative")?;
+        if !matches!(profile,"K01"|"K02"|"K03"|"K04"|"K05"|"K06"){return Err("E_UNSUPPORTED: visual construction scope".into())}
+        let brief=nonempty(q,"instruction")?.trim();
+        let target=nonempty(q,"target")?.parse::<NamespaceId>()?;
+        if target==manifest.namespace{return Err("E_IDENTITY: separate Knowledge authority required".into())}
+        let recordings=if profile=="K05"{
+            self.artist_originals.as_ref().map(|grant|crate::knowledge_audio::stream::Roster::open(grant,q,b)).transpose()?
+        }else{None};
+        let original_motion=profile=="K06"&&q["motionTransport"]==crate::knowledge_media::MOTION_RASTER_TRANSPORT;
+        if (profile=="K06"&&q.get("motionTransport").is_some()&&q["motionTransport"]!="exact-hex/1"&&!original_motion)||
+            q.get("motionOriginalRasters").is_some()!=original_motion||q.get("motionOriginalStage").is_some()!=original_motion{
+            return Err("E_SCOPE: exact versioned Motion transport required".into());
+        }
+        if original_motion&&(self.source.reader.authority()!=AuthorityState::Authorized||
+            self.source.reader.preserved_sha256().is_none()||self.edit){
+            return Err("E_PERMISSION: current preserved read-only Creator required for original Motion".into());
+        }
+        if original_motion&&!q["predecessor"].is_null()&&
+            (q["predecessor"]["profile"]!="K06"||q["predecessor"]["namespace"]!=target.to_string()||
+             q["predecessor"]["model"]["correspondence"]!=2||
+             nonempty(&q["predecessor"],"revision")?.parse::<Digest>().is_err()){
+            return Err("E_STALE: original Motion predecessor must be the same v2 study".into());
+        }
+        let compact_motion=profile=="K06"&&(q["motionTransport"]=="exact-hex/1"||original_motion);
+        let input=q["originals"].as_array().filter(|v|recordings.is_some()||
+            (profile=="K06"&&v.len()>=4)||
+            v.len()<=16&&profile!="K06"&&if profile=="K05"{(6..=8).contains(&v.len())&&v.len()%2==0}else if profile=="K02"{v.len()>=6&&v.len()%2==0}else{v.len()>=3})
+            .ok_or("E_INCOMPLETE: three distinct examples or three ordered before/after pairs required")?;
+        if original_motion{
+            let signed_preview=["sha256","rgba","width","height"];
+            if input.iter().any(|row|!row.as_object().is_some_and(|o|
+                o.len()==signed_preview.len()&&signed_preview.iter().all(|key|o.contains_key(*key)))){
+                return Err("E_TYPE: separate Motion preview and original raster fields required".into());
+            }
+        }
+        let head=|name:&str|->Result<&str>{
+            let mut candidates=manifest.exports.keys().filter(|s|s.starts_with("owned/")&&s.rsplit('/').next()==Some(name));
+            let selected=candidates.next().ok_or("E_UNAVAILABLE: Creator observation head")?;
+            if candidates.next().is_some(){return Err("E_AMBIGUOUS: multiple observation heads".into())}
+            Ok(selected.as_str())
+        };
+        let artist=profile=="K05";
+        let feature=head(if artist{"audio-source-features"}else{"image-source-features"})?;
+        let context=head("context")?;
+        let profile_id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Creator profile")?.object.to_string();
+        let root=self.source.record("objects",&profile_id,b)?.ok_or("E_INCOMPLETE: E09 root")?;
+        let production=nonempty(&json!({"id":root["payload"]["content"]["executable.production"][0]}),"id")?.to_owned();
+        let form=self.source.record("objects",&production,b)?.ok_or("E_INCOMPLETE: E09 production")?;
+        let size=&form["payload"]["observationWindows"][if artist{"audio"}else{"image"}]["source_extent"];
+        let dim=|i:usize|size[i].as_u64().filter(|v|*v<=SIDE as u64).ok_or("E_CAPACITY: image observation shape");
+        let (h,w)=if artist{(0,0)}else{(dim(1)? as usize,dim(2)? as usize)};
+        if !artist&&size[0]!=4{return Err("E_TYPE: RGBA E09 required".into())}
+        let workspace=if profile=="K06"{
+            // Each interval needs 16 forward searches plus at least two
+            // inverse searches before it can supply any evidence. This is a
+            // necessary floor; actual matches and E09 calls remain metered.
+            let count=input.len()as u64;
+            let work=(count-1).checked_mul(18*17*17*25*18).ok_or("E_LIMIT: Motion correspondence grant")?;
+            if !original_motion&&work>b.limits.work.saturating_sub(b.work){return Err("E_RESOURCE_EXHAUSTED: complete Motion interval search".into())}
+            // Whole projected views, typed grid reports, overlapping
+            // evidence tables, trajectory controls and APNG transport.
+            // Legacy array-per-octet envelopes cost a Value per octet.
+            let payload=if compact_motion{2}else{std::mem::size_of::<Value>()as u64};
+            let per_frame=N as u64*(4*payload+4*8)+16*16384;
+            count.checked_mul(per_frame).and_then(|v|v.checked_add(12<<20)).and_then(|v|
+                v.checked_add(if original_motion{crate::knowledge_media::MOTION_RASTER_WORKSPACE}else{0}))
+                .filter(|v|*v<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete Motion evidence workspace")?
+        }else{recordings.as_ref().map(|r|r.workspace).unwrap_or(if artist{72<<20}else{24<<20})};
+        let workspace=match q.get("surveys"){
+            Some(bank)=>workspace.checked_add(crate::visual_field::survey_workspace(bank,profile,b)?)
+                .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: full regional study and visual head")?,
+            None=>workspace,
+        };
+        let _held=self.reserve_external(workspace)?;
+        // A byte-complete tokenizer can only shorten the byte sequence
+        // through merges. Reserve both boundary tokens for every window.
+        let limit=form["payload"]["contextCapacity"].as_u64().filter(|n|(7..=65536).contains(n))
+            .ok_or("E_CAPACITY: E09 context window")? as usize-2;
+        if brief.is_empty()||brief.len()>16384{return Err("E_LIMIT: missing or excessive Knowledge purpose".into())}
+        let purpose=format!("{profile}:{brief}");
+        let mut tail=purpose.as_str();
+        let mut intent=Vec::<f64>::new();
+        let mut coverage=Vec::new();
+        while !tail.is_empty(){
+            b.check()?;
+            let mut end=limit.min(tail.len());
+            while !tail.is_char_boundary(end){end-=1;}
+            if end<tail.len(){
+                if let Some((i,ch))=tail[..end].char_indices().rev().find(|&(i,c)|i>=end/2&&c.is_whitespace()){
+                    end=i+ch.len_utf8();
+                }
+            }
+            let (fragment,next)=tail.split_at(end);
+            let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":fragment}}),b,cancel.clone())?;
+            let used=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: brief tokens")? as usize;
+            let v=mean_feature(&goal["result"]["context"],Some(used),b)?;
+            if intent.is_empty(){intent.resize(v.len(),0.);}
+            if intent.len()!=v.len(){return Err("E_SHAPE: inconsistent purpose features".into())}
+            for (sum,value) in intent.iter_mut().zip(v){*sum+=value*end as f64;}
+            coverage.push([end,used]);tail=next;
+        }
+        let norm=libm::sqrt(intent.iter().map(|x|x*x).sum::<f64>());
+        if !norm.is_finite()||norm<=1e-12{return Err("E_INCONCLUSIVE: no coherent instruction direction".into())}
+        for v in &mut intent{*v/=norm;}
+        // A paired procedure can learn the residual correction after composing
+        // earlier signed studies. Embed the actual operators so exports remain
+        // self-contained. The host resolves their source pins independently.
+        let parents=q["parents"].as_array().ok_or("E_TYPE: explicit study parents")?;
+        if parents.len()>2||(!parents.is_empty()&&!matches!(profile,"K02"|"K04")){return Err("E_TYPE: incompatible study dependency".into())}
+        let mut dependencies=Vec::new();let mut last=0;let mut namespaces=BTreeSet::new();
+        for row in parents{
+            let ns=nonempty(row,"namespace")?.parse::<NamespaceId>()?;
+            for k in ["revision","sha256","manifestChunk"]{let _:Digest=nonempty(row,k)?.parse()?;}
+            let model:Transfer=serde_json::from_value(row["model"].clone())?;
+            model.validate()?;
+            let order=match model.profile(){"K03"=>1,"K04"=>2,_=>0};
+            if ns==target||!namespaces.insert(ns.to_string())||(profile=="K04"&&order!=1)||order<=last||row["profile"]!=model.profile()||row["strength"].as_f64()!=Some(1.0){
+                return Err("E_CONFLICT: incompatible visual parent or order".into())
+            }
+            last=order;
+            dependencies.push(json!({"namespace":row["namespace"],"revision":row["revision"],"manifestChunk":row["manifestChunk"],
+                "class":3,"policy":{"embeddedVisualRule":true,"sha256":row["sha256"],"profile":row["profile"]}}));
+        }
+        let mut rows=Vec::new();let mut originals=BTreeSet::new();let mut projections=BTreeSet::new();
+        let mut levels=Vec::new();let mut bands=Vec::new();let mut affinity=Vec::new();
+        let mut control_track=None;let mut articulations=Vec::new();let mut attacks=Vec::new();let mut releases=Vec::new();let mut tracks=Vec::new();let mut measurements=Vec::new();let mut audition=None;
+        for (index,row) in input.iter().enumerate(){
+            if artist{
+                if index%2==0{
+                    if !row["attribution"].is_null(){return Err("E_CONFLICT: controls must not claim artist attribution".into())}
+                }else if nonempty(row,"attribution")?!=nonempty(&input[1],"attribution")?{
+                    return Err("E_CONFLICT: multiple attributions in one study".into())
+                }
+                let width=size[1].as_u64().filter(|n|(1..=65536).contains(n)).ok_or("E_SHAPE: audio observation extent")? as usize;
+                let channels=size[0].as_u64().filter(|n|(1..=2).contains(n)).ok_or("E_SHAPE: audio observation channels")? as usize;
+                let projection=if let Some(sources)=&recordings{
+                    let mut measured=sources.measure(index,width,channels,b)?;
+                    bands.push(measured.bands);levels.push(measured.spread);attacks.push(measured.attack);releases.push(measured.release);
+                    articulations.push(measured.articulation);measurements.push(measured.observation.take());
+                    tracks.push(std::mem::take(&mut measured.descriptors));
+                    let projection=std::mem::take(&mut measured.projection);
+                    if index==input.len()-2{control_track=Some(measured);}
+                    projection
+                }else{
+                    let bytes=audio_original(row)?;
+                    if !originals.insert(hash(&bytes)){return Err("E_CONFLICT: repeated recording".into())}
+                    let clip=crate::knowledge_audio::read(&bytes,b)?;
+                    levels.push(crate::knowledge_audio::dynamics(&clip.samples,clip.rate));
+                    bands.push(crate::knowledge_audio::measure(&clip.samples,clip.rate,b)?);
+                    (0..width*channels).map(|i|clip.samples[(i%width)*clip.samples.len()/width]).collect::<Vec<_>>()
+                };
+                let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":{"shape":[1,channels,width],"values":projection}}}),b,cancel.clone())?;
+                affinity.push(similarity(&intent,&mean_feature(&observed["result"]["outputs"]["context"],None,b)?)?);
+                continue
+            }
+            b.charge((N*128) as u64,0)?;
+            let root=nonempty(row,"sha256")?.to_string();
+            let _:Digest=root.parse()?;
+            let raw=crate::native_session::decode_hex::<{4*N}>(nonempty(row,"rgba")?)?.to_vec();
+            if profile!="K06"&&(!originals.insert(root.clone())||!projections.insert(hash(&raw))){
+                return Err("E_CONFLICT: repeated original or identical visual observation".into())
+            }
+            if !original_motion&&raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: colour fitting requires opaque originals".into())}
+            let observed=self.invoke_metered(&json!({"operation":feature,"inputs":{"media":project(&raw,h,w)?}}),b,cancel.clone())?;
+            let embedding=mean_feature(&observed["result"]["outputs"]["context"],None,b)?;
+            let alignment=similarity(&intent,&embedding)?;
+            // Motion consumes the exact byte projection directly. RGB
+            // floating-point colour-fit samples are not used in this role.
+            let pixels=if profile=="K06"{Vec::new()}else if profile=="K02"&&!parents.is_empty()&&rows.len()%2==0{
+                let tensor=crate::visual_transfer::apply(project(&raw,SIDE,SIDE)?,&q["parents"],b)?;
+                let values=tensor["values"].as_array().ok_or("E_TYPE: conditioned pixels")?;
+                (0..N).map(|i|std::array::from_fn(|c|(values[c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
+            }else{raw.chunks_exact(4).map(|rgb|std::array::from_fn(|c|rgb[c] as f64/255.)).collect()};
+            rows.push(Study{root,raw,pixels,feature:embedding,alignment});
+        }
+        let character=profile=="K01";
+        let (mut rule,mut report)=if character{
+            let identity=nonempty(q,"identity")?;
+            if identity.len()>512||q["predecessor"]["namespace"]!=target.to_string()||q["predecessor"]["profile"]!="K01"||
+                input[0]["canonicalResourceSha256"]!=input[0]["sha256"]{
+                return Err("E_IDENTITY: require existing K01 and its signed canonical illustration".into())
+            }
+            let _:Digest=nonempty(&q["predecessor"],"revision")?.parse()?;
+            let images=rows.iter().map(|r|r.pixels.clone()).collect::<Vec<_>>();
+            let (model,mut report)=crate::knowledge_appearance::construct(identity,&images,b)?;
+            if let Some(source)=input[0].get("canonicalSource"){
+                let size=crate::native_program::value_bytes(source,8192,0)?;
+                b.charge(size,0)?;
+                report["canonicalSource"]=source.clone();
+            }
+            report["briefAffinity"]=json!(rows.iter().map(|r|r.alignment).collect::<Vec<_>>());
+            (json!({"op":"record","fields":{"model":{"op":"const","value":model},"strength":{"op":"input","path":"/strength"}}}),report)
+        }else if artist{
+            let pairs=bands.chunks_exact(2).map(|pair|std::array::from_fn(|c|pair[1][c]-pair[0][c])).collect::<Vec<[f64;4]>>();
+            let contrasts=levels.chunks_exact(2).map(|pair|[pair[0],pair[1]]).collect::<Vec<_>>();
+            let (model,assessment)=if let Some(sources)=&recordings{
+                let control=control_track.take().ok_or("E_EVIDENCE: Artist control missing")?;
+                let rises=attacks.chunks_exact(2).map(|p|[p[0],p[1]]).collect::<Vec<_>>();
+                let tails=releases.chunks_exact(2).map(|p|[p[0],p[1]]).collect::<Vec<_>>();
+                let (model,mut report,demo)=sources.select(&control,&pairs,&contrasts,&rises,&tails,&articulations,bands[bands.len()-1],&q["predecessor"]["model"],b)?;
+                report["recordings"]=Value::Array(measurements);
+                audition=Some(demo);
+                (model,report)
+            }else{
+                let control=crate::knowledge_audio::read(&audio_original(&input[input.len()-2])?,b)?;
+                crate::knowledge_audio::select(&pairs,&contrasts,&control,bands[bands.len()-1],&q["predecessor"]["model"],b)?
+            };
+            (json!({"op":"record","fields":{"model":{"op":"const","value":model},
+                "strength":{"op":"input","path":"/strength"}}}),
+             json!({"artist":assessment,"comparisons":pairs,"briefAffinity":affinity,"independentQuality":"unevaluated"}))
+        }else if profile=="K06"{
+            let fps=q["fps"].as_u64().filter(|n|(1..=240).contains(n)).ok_or("E_RANGE: original frame rate")? as u32;
+            let regions=match q.get("motionRegions"){
+                None=>u16::MAX,
+                Some(v)=>v.as_u64().and_then(|v|u16::try_from(v).ok()).filter(|v|*v!=0)
+                    .ok_or("E_RANGE: choose at least one of sixteen Motion regions")?,
+            };
+            let endpoint_identity=rows.first().zip(rows.last()).is_some_and(|(first,last)|first.root==last.root);
+            let (law,report)=if original_motion{
+                let descriptors=q["motionOriginalRasters"].as_array().ok_or("E_TYPE: held original Motion raster roster")?;
+                let source=self.source.reader.restart_path().ok_or("E_PERMISSION: physically held Creator Motion scope required")?;
+                crate::knowledge_media::observe_original_rasters(input,descriptors,source,&q["motionOriginalStage"],fps,regions,b)?
+            }else{crate::knowledge_media::observe(&rows,fps,endpoint_identity,regions,b)?};
+            (json!({"op":"record","fields":{"model":{"op":"const","value":law},"strength":{"op":"input","path":"/strength"}}}),report)
+        }else{
+        let (model,mut report)=fit(profile,&rows,b)?;
+        // Legacy projections can participate in a revision at their actual
+        // resolution. Never upsample them and claim additional evidence.
+        let side=if input.iter().all(|v|v.get("detailRgba").is_some()){64}else{SIDE};
+        let mut images=Vec::new();
+        for (i,row) in input.iter().enumerate(){
+            if side==SIDE{images.push(rows[i].pixels.clone());continue}
+            b.charge((side*side*96)as u64,0)?;
+            let raw=crate::native_session::decode_hex::<16384>(nonempty(row,"detailRgba")?)?;
+            if raw.chunks_exact(4).any(|p|p[3]!=255){return Err("E_UNSUPPORTED: opaque detail study required".into())}
+            let pixels=if profile=="K02"&&!parents.is_empty()&&i%2==0{
+                let values=(0..4).flat_map(|c|raw.chunks_exact(4).map(move|p|p[c]as f64/127.5-1.)).collect::<Vec<_>>();
+                let t=crate::visual_transfer::apply(json!({"shape":[1,4,side,side],"values":values}),&q["parents"],b)?;
+                (0..side*side).map(|j|std::array::from_fn(|c|(t["values"][c*side*side+j].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect()
+            }else{raw.chunks_exact(4).map(|p|std::array::from_fn(|c|p[c]as f64/255.)).collect()};
+            images.push(pixels);
+        }
+        let (mut structure,mut assessment)=if profile=="K02"{
+            let mut x=Vec::new();let mut y=Vec::new();let mut baseline=Vec::new();
+            for pair in images.chunks_exact(2){
+                x.push(pair[0].clone());y.push(pair[1].clone());
+                baseline.push(pair[0].iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect());
+            }
+            let (structure,assessment)=crate::visual_structure::paired(&x,&y,&baseline,side,b)?;
+            let index=x.len()-1;
+            let source=&x[index];
+            let truth=&y[index];
+            let mut prediction=baseline[index].clone();
+            crate::visual_structure::render(source,&mut prediction,side,side,&[(structure.clone(),1.)],b)?;
+            let error=distance(&prediction,truth);
+            let unchanged=distance(source,truth);
+            if (0..3).any(|c|error[c]>unchanged[c]+1./255.)||!(0..3).any(|c|error[c]+1./255. < unchanged[c]){
+                return Err("E_INCONCLUSIVE: no transferable paired correction improved the selection pair without channel regression".into())
+            }
+            report["composedChannelMAE"]=json!(error);
+            report["unmodifiedChannelMAE"]=json!(unchanged);
+            if !q["predecessor"].is_null(){
+                let old=&q["predecessor"];
+                let prior:Transfer=serde_json::from_value(old["model"].clone())?;
+                prior.validate()?;
+                let mut control=source.iter().map(|p|prior.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>();
+                if let Some(raw)=old.get("structure"){
+                    let prior:crate::visual_structure::Structure=serde_json::from_value(raw.clone())?;
+                    prior.check("K02")?;
+                    crate::visual_structure::render(source,&mut control,side,side,&[(prior,1.)],b)?;
+                }
+                report["previousComposedChannelMAE"]=json!(distance(&control,truth));
+            }
+            (structure,assessment)
+        }else{crate::visual_structure::observe(profile,&images,side,b)?};
+        let previous=&q["predecessor"];
+        if !previous.is_null(){
+            if previous["profile"]!=profile||previous["namespace"]!=target.to_string(){return Err("E_STALE: visual predecessor identity".into())}
+            let prior:Transfer=serde_json::from_value(previous["model"].clone())?;
+            prior.validate()?;
+            if prior.profile()!=profile{return Err("E_CONFLICT: incompatible predecessor operator".into())}
+            crate::visual_structure::reconcile(&mut structure,&previous["structure"],&mut assessment)?;
+            let baseline=if profile=="K02"{
+                let before=&rows[rows.len()-2].pixels;
+                distance(&before.iter().map(|p|prior.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>(),
+                    &rows[rows.len()-1].pixels)
+            }else{
+                let target=signature(&rows[rows.len()-1].pixels,profile,if profile=="K04"{33}else{8});
+                let predicted=(0..target.len()).map(|i|prior.predict([0.;3],((i%8)as f64+0.5)/8.,
+                    ((i/8)as f64+0.5)/8.,[i as f64/32.;3])).collect::<Vec<_>>();
+                distance(&predicted,&target)
+            };
+            report["previousChannelMAE"]=json!(baseline);
+        }
+        if let Some(bank)=q.get("surveys"){
+            let (field,study)=crate::visual_field::fit(bank,profile,&q["predecessor"],b)?;
+            report["survey"]=study;
+            structure.field=field;
+            if profile=="K02"{
+                let source=&images[images.len()-2];let truth=&images[images.len()-1];
+                let mut enhanced=source.iter().map(|p|model.predict(*p,0.,0.,[0.;3]).map(|v|v.clamp(0.,1.))).collect::<Vec<_>>();
+                crate::visual_structure::render(source,&mut enhanced,side,side,&[(structure.clone(),1.)],b)?;
+                let error=distance(&enhanced,truth);
+                if (0..3).any(|c|error[c]>report["composedChannelMAE"][c].as_f64().unwrap_or(0.)+1./255.){
+                    structure.field=None;
+                    report["survey"]["rejectedOnPreservation"]=json!(true);
+                }else{report["composedChannelMAE"]=json!(error);}
+            }
+        }
+        structure.check(profile)?;
+        // A style inherits a theme's layout in its actual rendering program.
+        // Measure the composed result on the selection example as well.
+        if profile=="K04"&&!parents.is_empty(){
+            let mut chain=parents.clone();
+            chain.push(json!({"model":model,"structure":structure,"strength":1.}));
+            let sample=&rows[rows.len()-1];
+            let out=crate::visual_transfer::apply(project(&sample.raw,SIDE,SIDE)?,&Value::Array(chain),b)?;
+            let pixels=(0..N).map(|i|std::array::from_fn(|c|(out["values"][c*N+i].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
+            report["jointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&sample.pixels,profile,33)));
+        }
+        report["structure"]=assessment;
+        report["detailExtent"]=json!(side);
+        report["scope"]=json!("visual relationships only");
+        drop(images);
+        (json!({"op":"record","fields":{"structure":{"op":"const","value":structure},"model":{"op":"const","value":model},
+            "strength":{"op":"input","path":"/strength"}}}),report)
+        };
+
+        // A rebind is an explicit new candidate. Re-evaluate the *old*
+        // complete chain on the same incoming original, not the output of
+        // the replacement parents. The writer also checks the previous pins.
+        if let Some(old)=q.get("previousParents"){
+            let original=old.as_array().filter(|v|!v.is_empty()&&v.len()==parents.len())
+                .ok_or("E_CONFLICT: dependency arity changed")?;
+            if !matches!(profile,"K02"|"K04")||q["predecessor"].is_null(){
+                return Err("E_TYPE: dependent visual study required".into())
+            }
+            let mut changes=Vec::new();
+            for (prior,next) in original.iter().zip(parents){
+                if prior["profile"]!=next["profile"]||prior["namespace"]!=next["namespace"]||
+                    prior["strength"].as_f64()!=Some(1.0){
+                    return Err("E_CONFLICT: preserve parent roles and namespaces".into())
+                }
+                if prior["revision"]!=next["revision"]{
+                    changes.push(json!({"profile":next["profile"],"namespace":next["namespace"],
+                        "from":prior["revision"],"to":next["revision"],"previousSha":prior["sha256"],
+                        "previousManifest":prior["manifestChunk"],"sha256":next["sha256"],"manifestChunk":next["manifestChunk"]}));
+                }else if prior!=next{return Err("E_CONFLICT: unchanged pin has different program".into())}
+            }
+            if changes.is_empty(){return Err("E_STALE: no changed parent revisions".into())}
+            let mut chain=original.clone();
+            chain.push(q["predecessor"].clone());
+            let i=if profile=="K02"{input.len()-2}else{input.len()-1};
+            let side=if profile=="K02"&&report["detailExtent"]==64{64}else{SIDE};
+            let decode=|i:usize|->Result<Vec<u8>>{
+                if side==SIDE{Ok(rows[i].raw.clone())}
+                else{Ok(crate::native_session::decode_hex::<16384>(nonempty(&input[i],"detailRgba")?)?.to_vec())}
+            };
+            let raw=decode(i)?;
+            let values=(0..4).flat_map(|c|raw.chunks_exact(4).map(move|p|p[c]as f64/127.5-1.)).collect::<Vec<_>>();
+            let t=crate::visual_transfer::apply(json!({"shape":[1,4,side,side],"values":values}),&Value::Array(chain),b)?;
+            let pixels=(0..side*side).map(|j|std::array::from_fn(|c|(t["values"][c*side*side+j].as_f64().unwrap_or(f64::NAN)+1.)*0.5)).collect::<Vec<Rgb>>();
+            if profile=="K02"{
+                let target=decode(i+1)?.chunks_exact(4).map(|p|std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>();
+                report["previousComposedChannelMAE"]=json!(distance(&pixels,&target));
+                report.as_object_mut().ok_or("E_TYPE: comparison")?.remove("previousChannelMAE");
+            }else{
+                report["previousJointToneDeviation"]=json!(distance(&signature(&pixels,profile,33),&signature(&rows[i].pixels,profile,33)));
+            }
+            report["dependencyChanges"]=Value::Array(changes);
+        }
+        if let Some(raw)=q.get("meshes"){
+            if profile!="K02"{return Err("E_TYPE: paired rest shapes require Methodology".into())}
+            if !q["meshSelectorOrdinal"].is_null()&&q["predecessor"].is_null(){
+                return Err("E_EVIDENCE: only a retained study can pin a prior comparison pair".into())
+            }
+            let (law,assessment)=crate::knowledge_proportions::discover(raw,&q["meshSelectorOrdinal"],b)?;
+            report["proportions"]=assessment;
+            rule["fields"]["proportions"]=json!({"op":"const","value":law});
+        }
+        report["contextWindows"]=json!(coverage);
+        let mut relations=crate::knowledge_relations::discover(&q["written"],brief,b)?;
+        if !relations.is_null()&&!matches!(profile,"K01"|"K02"|"K03"){
+            return Err("E_TYPE: unsupported written study role".into())
+        }
+        // Never feed a reserved comparison image to the construction search.
+        // Study raw projections, before any inherited visual transfer.
+        let train=match profile{"K02"=>rows.len()-2,"K03"|"K04"=>rows.len()-1,_=>rows.len()};
+        let mut links=Vec::new();
+        let mut survey=written_context::Survey::default();
+        let spatial=if !artist&&profile!="K06"{
+            let images=rows[..train].iter().map(|row|row.raw.chunks_exact(4).map(|p|
+                std::array::from_fn(|c|p[c]as f64/255.)).collect::<Vec<Rgb>>()).collect::<Vec<_>>();
+            // Directly compare observed writing against the same E09 space
+            // as these projections. Exclude authored directives and record
+            // the runner-up. A positive margin conveys no identity authority.
+            for document in q["written"].as_array().into_iter().flatten(){
+                let link=survey.compare(document,&rows[..train],limit,b,|part,b|{
+                    let goal=self.invoke_metered(&json!({"operation":context,"inputs":{"text":part}}),b,cancel.clone())?;
+                    let tokens=goal["result"]["tokenCount"].as_u64().ok_or("E_INTEGRITY: written observation tokens")?;
+                    mean_feature(&goal["result"]["context"],Some(usize::try_from(tokens)?),b)
+                })?;
+                if let Some(link)=link{links.push(link);}
+            }
+            crate::knowledge_appearance::spatial_observations(&images,b)?
+        }else{Value::Null};
+        crate::knowledge_grounding::attach(&mut relations,q,profile,&spatial,&bands,&report,&links,b)?;
+        if q["written"].as_array().is_some_and(|rows|!rows.is_empty())&&relations["grounding"].is_object(){
+            relations["grounding"]["contextCoverage"]=survey.coverage();
+        }
+        if character{
+            if let Some(bank)=q.get("surveys"){
+                let (model,assessment)=crate::knowledge_appearance::learn_regions(bank,b)?;
+                rule["fields"]["regional"]=json!({"op":"const","value":model});
+                report["survey"]=assessment;
+            }
+        }
+        if !relations.is_null(){
+            report["relations"]=relations.clone();
+            rule["fields"]["relations"]=json!({"op":"const","value":relations});
+        }
+        let mut bytes=Vec::new();
+        let mut sink=|block:&[u8]|->Result<()>{bytes.extend_from_slice(block);Ok(())};
+        let registry=Value::Null;
+        let pack=if profile=="K06"{(workspace/4).min(b.limits.output_bytes.saturating_sub(b.output_bytes))}else{1<<20};
+        let mut em=new_emitter(target,&registry,pack,&mut sink,b)?;
+        let mut chain=parents.iter().map(|r|json!({"op":"const","value":r})).collect::<Vec<_>>();
+        chain.push(rule.clone());
+        let (condition,apply,operator)=if character{("character.appearance","character.compare","appearance.compare")}
+            else if artist{("artist.condition","artist.apply","artist.transfer")}
+            else if profile=="K06"{("motion.condition","motion.apply","animation.transfer")}
+            else{("visual.condition","visual.apply","image.transfer")};
+        for (name,mut inputs,out,mut expression) in [
+            (condition,vec!["strength"],"condition",rule.clone()),
+            (apply,vec!["strength","media"],"media",json!({"op":operator,
+                "models":{"op":"array","items":chain},"tensor":{"op":"input","path":"/media"}}))
+        ]{
+            if character&&name==apply{
+                // Comparison output is evidence, never a recognized identity.
+                expression["models"]["items"][0]["fields"]["namespace"]=json!({"op":"const","value":target.to_string()});
+            }
+            if artist&&name==apply{
+                inputs.push("sampleRate");
+                expression["rate"]=json!({"op":"input","path":"/sampleRate"});
+            }
+            let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "body":{"op":"record","fields":{(out):expression}}});
+            let contract=finish::contract("visual",name,&inputs,&[out]);
+            em.mechanism(name,program,"native.program",contract,true,b)?;
+        }
+        let evidence=if character{
+            let mut data=json!({"schema":"asterion.character-regions/1","instruction":brief,"creator":self.source.namespace(),
+                "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
+                "parents":[],"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+            if let Some(surveys)=q.get("surveys"){data["surveys"]=surveys.clone();}
+        if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
+        if let Some(written)=q["written"].as_array(){data["written"]=json!(written);}
+            em.mechanism("character.observations",json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "body":{"op":"record","fields":{"observations":{"op":"const","value":data}}}}),"native.program",
+                finish::contract("character","character.observations",&[],&["observations"]),true,b)?;
+            let mut roots=BTreeSet::new();
+            for row in &rows{
+                let bytes=crate::owned_codec::png(&row.raw,SIDE,SIDE)?;
+                let chunk=em.chunk(&bytes,b)?;
+                roots.insert(nonempty(&chunk,"chunk")?.to_owned());
+            }
+            roots
+        }else{
+        let mechanism=nonempty(&em.ops,apply)?.to_owned();
+        let (content,mut data,evidence)=if artist{artist_content(&mut em,input,brief,&report,&mechanism,&tracks,audition,b)?}
+            else{image_content(&mut em,profile,brief,&rows,&report,&mechanism,b)?};
+        data["visualStudy"]=json!({"schema":if artist{"asterion.artist-contrast/1"}else if original_motion{crate::knowledge_media::MOTION_RASTER_TRANSPORT}
+            else if profile=="K06"{"asterion.motion-phase/1"}else{"asterion.visual-transfer/1"},"instruction":brief,"creator":self.source.namespace(),
+             "revision":self.source.revision(),"feature":feature,"context":context,"originals":input,
+             "parents":parents,"previousRevision":q["predecessor"]["revision"],"evaluation":report,"accepted":false});
+        if let Some(surveys)=q.get("surveys"){data["visualStudy"]["surveys"]=surveys.clone();}
+        if let Some(meshes)=q.get("meshes"){data["visualStudy"]["meshes"]=meshes.clone();}
+        if let Some(written)=q["written"].as_array(){
+            data["visualStudy"]["written"]=json!(written);
+        }
+        let profile_object=em.object("asterion.profile","asterion:profile",json!({"data":data,"operations":em.ops,"content":content}),b)?;
+        em.exports["asterion.profile"]=json!({"object":profile_object,"contract":finish::contract("visual","profile",&[],&[]),
+            "policy":{"scope":"private","publication":false},"closureRoots":[{"table":"objects","id":profile_object}]});
+        evidence
+        };
+        let mut chunks=em.chunks;
+        let mut result=json!({"derivative":profile,"namespace":target.to_string(),"records":em.records,"exports":em.exports,
+            "ownedRoots":em.roots,"evidenceRoots":evidence,"dependencies":dependencies,"comparison":report});
+        for chunk in &mut chunks{
+            let i=chunk["offset"].as_u64().ok_or("E_INTEGRITY: pack offset")? as usize;
+            let n=chunk["length"].as_u64().ok_or("E_INTEGRITY: pack length")? as usize;
+            b.charge(n as u64*4,0)?;
+            let raw=bytes.get(i..i+n).ok_or("E_INTEGRITY: emitted visual pack")?;
+            let mut descriptor=json!({"kind":6,"expectedDigest":chunk["expectedDigest"],"expectedSha256":chunk["expectedSha256"]});
+            if compact_motion{
+                // Stay in the existing authenticated inline route. Convert
+                // pages directly to ASCII, not one heap Value per octet.
+                let digits=b"0123456789abcdef";
+                let mut text=String::new();text.try_reserve_exact(n.checked_mul(2).ok_or("E_LIMIT: compact Motion bytes")?)?;
+                for page in raw.chunks(65536){
+                    b.charge(page.len()as u64*4,0)?;
+                    for &v in page{text.push(digits[(v>>4)as usize]as char);text.push(digits[(v&15)as usize]as char);}
+                }
+                descriptor["motionHex"]=Value::String(text);
+            }else{descriptor["bytes"]=json!(raw);}
+            *chunk=descriptor;
+        }
+        chunks.extend(tracks.into_iter().flatten());
+        result["chunks"]=Value::Array(chunks);
+        b.output(&result)?;Ok(result)
+    }
+}

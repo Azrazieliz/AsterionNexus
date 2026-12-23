@@ -1,0 +1,15 @@
+# A first reusable, pinned standard library for safe-integer computation.
+# This source compiles once at distribution time; documents import its snapshot.
+asterion 2;
+package AsterionCore knowledge;
+data interface : core:data = {"name":"AsterionCore","version":1,"numeric":"safe-int-v1"};
+export fn minimum(a:int,b:int) -> int = if a < b then a else b;
+export fn maximum(a:int,b:int) -> int = if a < b then b else a;
+export fn absolute(x:int) -> int = if x < 0 then 0 - x else x;
+export fn clamp(x:int,lo:int,hi:int) -> int
+ requires not(hi < lo)
+ ensures not(result < lo)
+ ensures not(hi < result)
+ = if x < lo then lo else if hi < x then hi else x;
+export fn dot2(ax:int,ay:int,bx:int,by:int) -> int = ax * bx + ay * by;
+export fn countBelow(values:list,limit:int) -> int = length(filter(values,v => v < limit));

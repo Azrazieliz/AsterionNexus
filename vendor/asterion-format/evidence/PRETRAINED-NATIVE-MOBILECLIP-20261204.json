@@ -1,0 +1,471 @@
+{
+  "schema": "asterion/pretrained-native-model-qualification/v1",
+  "classification": "observed native storage, optional backend execution and independent package composition",
+  "platform": {
+    "system": "Windows",
+    "release": "10",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "logicalCpus": 4,
+    "python": "3.11.9"
+  },
+  "runtime": {
+    "sha256": "153b1df23c50e903f87adcfa336a0fb3bef74128641939f446b645ae30566ed3",
+    "sourceRevision": "a4de42fd29d9058f21538fe8439fa0e391205212",
+    "sourceDirty": false,
+    "releaseReceiptSha256": "f975dd08799769522009febeed68478b1bfa2bfb7ad99afc07f4ab7c6c195a8b"
+  },
+  "qualificationSources": {
+    "mobileclip_qualification.py": "d941e1c50953fbbe48cec49896093ad3f7fa91479814a193e478ee66765402f5",
+    "native_model.py": "396932e78156df828569bec73d81fec591cd0d3147d3a791eda22fc5822c5ac3",
+    "external_onnx.py": "fd1648a647aea4b96244e85a8c3eff32700c6f121db9113e317d9ed258913258"
+  },
+  "original": {
+    "sha256": "13d20ebfa8a8f63890eb2727fe4dc63009ff970f43e0f7d9d2ed999659f70c8a",
+    "bytes": 45555784,
+    "sourceRevision": "99ca0cde6c76c0c56fcfeace07eb3a340ba17fc0",
+    "preserved": true,
+    "nodes": 559,
+    "operators": {
+      "Add": 54,
+      "BatchNormalization": 2,
+      "Cast": 4,
+      "Concat": 8,
+      "Constant": 147,
+      "Conv": 95,
+      "Div": 32,
+      "Erf": 30,
+      "Flatten": 1,
+      "Gather": 8,
+      "Gemm": 1,
+      "GlobalAveragePool": 1,
+      "MatMul": 8,
+      "Mul": 91,
+      "ReduceMean": 3,
+      "Relu": 3,
+      "Reshape": 8,
+      "Shape": 12,
+      "Sigmoid": 3,
+      "Slice": 4,
+      "Softmax": 2,
+      "Split": 2,
+      "Sqrt": 6,
+      "Squeeze": 6,
+      "Transpose": 10,
+      "Unsqueeze": 18
+    },
+    "irVersion": 8,
+    "opsets": [
+      {
+        "domain": "",
+        "version": 18
+      }
+    ]
+  },
+  "packages": {
+    "model": {
+      "file": "MobileClip2.astmodel",
+      "sha256": "06defd14ea9fc1fec93b46a9c86c2c1294619cee853fd1739fb49ccea8b0d4e4",
+      "bytes": 42438656,
+      "id": "MobileClip2",
+      "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72"
+    },
+    "result": {
+      "file": "MobileClipQualification.asterion",
+      "sha256": "1e4ac4d69df9ac7a5b71f7cf811183f2e28a7f21fb178f2580ab2b9d9359b229",
+      "bytes": 344064,
+      "id": "MobileClipQualification",
+      "revision": "bf492e58dacc33366ac1af868d494446e16cf29c509099b946c00dcb37f6da30"
+    }
+  },
+  "optionalBackend": {
+    "onnxVersion": "1.19.1",
+    "onnxruntimeVersion": "1.23.2",
+    "numpyVersion": "2.4.6",
+    "provider": "CPUExecutionProvider",
+    "threads": 1
+  },
+  "inputGenerator": "numpy.linspace(-1,1,3*256*256,dtype=numpy.float32).reshape(1,3,256,256)",
+  "first": {
+    "classification": "observed-external-backend-execution",
+    "backend": "onnxruntime/onnx-v1",
+    "backendVersion": "1.23.2",
+    "provider": "CPUExecutionProvider",
+    "model": {
+      "address": "MobileClip2/Model",
+      "backend": "onnxruntime/onnx-v1",
+      "binary": {
+        "address": "MobileClip2/Weights",
+        "byteLength": 45555784,
+        "contract": {
+          "schema": "onnx/1"
+        },
+        "interface": "onnx/model-v1",
+        "layoutValidation": "opaque structured contract",
+        "objectHash": "2b77e10869e524ac63ebb0997e66ec8890b67f089d2f667f4a8a9deebab8e782",
+        "offset": 0,
+        "qualification": "storage contract only; no reconstruction, generalization, or quality claim",
+        "resource": "model",
+        "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72",
+        "sha256": "13d20ebfa8a8f63890eb2727fe4dc63009ff970f43e0f7d9d2ed999659f70c8a",
+        "wholeSpanDigestVerified": false
+      },
+      "declaration": {
+        "backend": "onnxruntime/onnx-v1",
+        "inputs": {
+          "pixel_values": {
+            "dtype": "f32le",
+            "interface": "vision/mobileclip2-pixel-values-v1",
+            "shape": [
+              "batch",
+              3,
+              256,
+              256
+            ]
+          }
+        },
+        "model": "MobileClip2/Weights",
+        "outputs": {
+          "image_embeds": {
+            "dtype": "f32le",
+            "interface": "vision/mobileclip2-features-v1",
+            "shape": [
+              "batch",
+              512
+            ]
+          }
+        },
+        "version": 1
+      },
+      "execution": {
+        "native": false,
+        "optionalBackend": "ONNX Runtime",
+        "requiresExplicitProvider": true,
+        "requiresValidatedModelSignature": true
+      },
+      "inputs": {
+        "pixel_values": {
+          "dtype": "f32le",
+          "interface": "vision/mobileclip2-pixel-values-v1",
+          "shape": [
+            "batch",
+            3,
+            256,
+            256
+          ]
+        }
+      },
+      "objectHash": "61d80be0069f6c5ee409e409b32390c12ba2fba30500432bbe1000c06bb1213a",
+      "outputs": {
+        "image_embeds": {
+          "dtype": "f32le",
+          "interface": "vision/mobileclip2-features-v1",
+          "shape": [
+            "batch",
+            512
+          ]
+        }
+      },
+      "qualification": "portable architecture and storage contract; backend execution is a separate observed gate",
+      "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72"
+    },
+    "inputs": {
+      "pixel_values": {
+        "interface": "vision/mobileclip2-pixel-values-v1",
+        "shape": [
+          1,
+          3,
+          256,
+          256
+        ],
+        "dtype": "f32le",
+        "sha256": "d43d78fa651e040b22296697fa078d934c570bc619b394375f89b552f6c882c5"
+      }
+    },
+    "outputs": {
+      "image_embeds": {
+        "interface": "vision/mobileclip2-features-v1",
+        "shape": [
+          1,
+          512
+        ],
+        "dtype": "f32le",
+        "sha256": "98ca5bb18562fce189c70c47e12eb472a02335a04fc7087a6e5cd74e062b9fb8"
+      }
+    },
+    "elapsedNs": 191909400,
+    "preprocessing": "supplied typed tensor; no image preprocessing inferred",
+    "ownerAcceptance": "not-established"
+  },
+  "repeated": {
+    "classification": "observed-external-backend-execution",
+    "backend": "onnxruntime/onnx-v1",
+    "backendVersion": "1.23.2",
+    "provider": "CPUExecutionProvider",
+    "model": {
+      "address": "MobileClip2/Model",
+      "backend": "onnxruntime/onnx-v1",
+      "binary": {
+        "address": "MobileClip2/Weights",
+        "byteLength": 45555784,
+        "contract": {
+          "schema": "onnx/1"
+        },
+        "interface": "onnx/model-v1",
+        "layoutValidation": "opaque structured contract",
+        "objectHash": "2b77e10869e524ac63ebb0997e66ec8890b67f089d2f667f4a8a9deebab8e782",
+        "offset": 0,
+        "qualification": "storage contract only; no reconstruction, generalization, or quality claim",
+        "resource": "model",
+        "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72",
+        "sha256": "13d20ebfa8a8f63890eb2727fe4dc63009ff970f43e0f7d9d2ed999659f70c8a",
+        "wholeSpanDigestVerified": false
+      },
+      "declaration": {
+        "backend": "onnxruntime/onnx-v1",
+        "inputs": {
+          "pixel_values": {
+            "dtype": "f32le",
+            "interface": "vision/mobileclip2-pixel-values-v1",
+            "shape": [
+              "batch",
+              3,
+              256,
+              256
+            ]
+          }
+        },
+        "model": "MobileClip2/Weights",
+        "outputs": {
+          "image_embeds": {
+            "dtype": "f32le",
+            "interface": "vision/mobileclip2-features-v1",
+            "shape": [
+              "batch",
+              512
+            ]
+          }
+        },
+        "version": 1
+      },
+      "execution": {
+        "native": false,
+        "optionalBackend": "ONNX Runtime",
+        "requiresExplicitProvider": true,
+        "requiresValidatedModelSignature": true
+      },
+      "inputs": {
+        "pixel_values": {
+          "dtype": "f32le",
+          "interface": "vision/mobileclip2-pixel-values-v1",
+          "shape": [
+            "batch",
+            3,
+            256,
+            256
+          ]
+        }
+      },
+      "objectHash": "61d80be0069f6c5ee409e409b32390c12ba2fba30500432bbe1000c06bb1213a",
+      "outputs": {
+        "image_embeds": {
+          "dtype": "f32le",
+          "interface": "vision/mobileclip2-features-v1",
+          "shape": [
+            "batch",
+            512
+          ]
+        }
+      },
+      "qualification": "portable architecture and storage contract; backend execution is a separate observed gate",
+      "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72"
+    },
+    "inputs": {
+      "pixel_values": {
+        "interface": "vision/mobileclip2-pixel-values-v1",
+        "shape": [
+          1,
+          3,
+          256,
+          256
+        ],
+        "dtype": "f32le",
+        "sha256": "d43d78fa651e040b22296697fa078d934c570bc619b394375f89b552f6c882c5"
+      }
+    },
+    "outputs": {
+      "image_embeds": {
+        "interface": "vision/mobileclip2-features-v1",
+        "shape": [
+          1,
+          512
+        ],
+        "dtype": "f32le",
+        "sha256": "98ca5bb18562fce189c70c47e12eb472a02335a04fc7087a6e5cd74e062b9fb8"
+      }
+    },
+    "elapsedNs": 198710200,
+    "preprocessing": "supplied typed tensor; no image preprocessing inferred",
+    "ownerAcceptance": "not-established"
+  },
+  "reopened": {
+    "classification": "observed-external-backend-execution",
+    "backend": "onnxruntime/onnx-v1",
+    "backendVersion": "1.23.2",
+    "provider": "CPUExecutionProvider",
+    "model": {
+      "address": "MobileClip2/Model",
+      "backend": "onnxruntime/onnx-v1",
+      "binary": {
+        "address": "MobileClip2/Weights",
+        "byteLength": 45555784,
+        "contract": {
+          "schema": "onnx/1"
+        },
+        "interface": "onnx/model-v1",
+        "layoutValidation": "opaque structured contract",
+        "objectHash": "2b77e10869e524ac63ebb0997e66ec8890b67f089d2f667f4a8a9deebab8e782",
+        "offset": 0,
+        "qualification": "storage contract only; no reconstruction, generalization, or quality claim",
+        "resource": "model",
+        "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72",
+        "sha256": "13d20ebfa8a8f63890eb2727fe4dc63009ff970f43e0f7d9d2ed999659f70c8a",
+        "wholeSpanDigestVerified": false
+      },
+      "declaration": {
+        "backend": "onnxruntime/onnx-v1",
+        "inputs": {
+          "pixel_values": {
+            "dtype": "f32le",
+            "interface": "vision/mobileclip2-pixel-values-v1",
+            "shape": [
+              "batch",
+              3,
+              256,
+              256
+            ]
+          }
+        },
+        "model": "MobileClip2/Weights",
+        "outputs": {
+          "image_embeds": {
+            "dtype": "f32le",
+            "interface": "vision/mobileclip2-features-v1",
+            "shape": [
+              "batch",
+              512
+            ]
+          }
+        },
+        "version": 1
+      },
+      "execution": {
+        "native": false,
+        "optionalBackend": "ONNX Runtime",
+        "requiresExplicitProvider": true,
+        "requiresValidatedModelSignature": true
+      },
+      "inputs": {
+        "pixel_values": {
+          "dtype": "f32le",
+          "interface": "vision/mobileclip2-pixel-values-v1",
+          "shape": [
+            "batch",
+            3,
+            256,
+            256
+          ]
+        }
+      },
+      "objectHash": "61d80be0069f6c5ee409e409b32390c12ba2fba30500432bbe1000c06bb1213a",
+      "outputs": {
+        "image_embeds": {
+          "dtype": "f32le",
+          "interface": "vision/mobileclip2-features-v1",
+          "shape": [
+            "batch",
+            512
+          ]
+        }
+      },
+      "qualification": "portable architecture and storage contract; backend execution is a separate observed gate",
+      "revision": "ba149692d8a75bb0e504940aa9f2951091504f48d14ca70539e0f3247e1a0f72"
+    },
+    "inputs": {
+      "pixel_values": {
+        "interface": "vision/mobileclip2-pixel-values-v1",
+        "shape": [
+          1,
+          3,
+          256,
+          256
+        ],
+        "dtype": "f32le",
+        "sha256": "d43d78fa651e040b22296697fa078d934c570bc619b394375f89b552f6c882c5"
+      }
+    },
+    "outputs": {
+      "image_embeds": {
+        "interface": "vision/mobileclip2-features-v1",
+        "shape": [
+          1,
+          512
+        ],
+        "dtype": "f32le",
+        "sha256": "98ca5bb18562fce189c70c47e12eb472a02335a04fc7087a6e5cd74e062b9fb8"
+      }
+    },
+    "elapsedNs": 318833800,
+    "preprocessing": "supplied typed tensor; no image preprocessing inferred",
+    "ownerAcceptance": "not-established"
+  },
+  "variation": {
+    "operation": "horizontal tensor flip",
+    "maxAbsoluteOutputDifference": 52.565528869628906,
+    "inputs": {
+      "pixel_values": {
+        "interface": "vision/mobileclip2-pixel-values-v1",
+        "shape": [
+          1,
+          3,
+          256,
+          256
+        ],
+        "dtype": "f32le",
+        "sha256": "fdbae996660532c3325a35f2a122dd03f7d42fdb92ed786bdd2a507c273a1ac5"
+      }
+    },
+    "outputs": {
+      "image_embeds": {
+        "interface": "vision/mobileclip2-features-v1",
+        "shape": [
+          1,
+          512
+        ],
+        "dtype": "f32le",
+        "sha256": "a8faa36b005088ce32a12e5d50d2cb687c0ab7c68cee669c44544059e305107b"
+      }
+    }
+  },
+  "checks": {
+    "nativeInspectionBeforeBackendImport": true,
+    "independentExactRevisionComposition": true,
+    "originalOutputBitwiseEqual": true,
+    "sameSessionReplayBitwiseEqual": true,
+    "reopenReplayBitwiseEqual": true,
+    "persistedResultReopenedBitwiseEqual": true,
+    "sourcePackageUnchanged": true,
+    "incompatibleConditioningRejected": true,
+    "inspectionWithoutDependency": true,
+    "missingDependencyError": "E_DEP: missing package",
+    "modelEmbeddedOnlyOnce": true
+  },
+  "limitations": [
+    "No corpus or reference-image input used",
+    "No visual reconstruction or semantic fidelity evaluated",
+    "Model is an existing compatibility specimen, not an approved Astra inventory",
+    "Optional CPU backend execution does not imply native execution of arbitrary ONNX graphs",
+    "No inference of diffusion, video, complete transformer model or model-training support"
+  ],
+  "ownerAcceptance": "not-established"
+}

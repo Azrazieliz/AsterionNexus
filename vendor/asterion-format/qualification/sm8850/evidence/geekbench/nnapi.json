@@ -1,0 +1,1042 @@
+{
+  "document_type": 1,
+  "document_version": 1,
+  "version": "Geekbench AI 1.8.0",
+  "build": 101985,
+  "branch": "banff-main-build",
+  "commit": "937b404dcb",
+  "browser": {
+    "url": "https://browser.geekbench.com/ai/v1/667713"
+  },
+  "platform": {
+    "os": "Android",
+    "architecture": "aarch64",
+    "bits": 64
+  },
+  "date": "2026-12-07 21:37:42 +0000",
+  "runtime": 369.07679475500004,
+  "score": 0,
+  "f32_score": 708,
+  "f16_score": 689,
+  "i8_score": 1539,
+  "framework_id": 1,
+  "framework_name": "TensorFlow Lite",
+  "backend_id": 3,
+  "backend_name": "NNAPI",
+  "device_name": "Qualcomm ARMv8",
+  "sections": [
+    {
+      "name": "AI",
+      "id": 1,
+      "score": 0,
+      "f32_score": 708,
+      "f16_score": 689,
+      "i8_score": 1539,
+      "workloads": [
+        {
+          "name": "Image Classification (SP)",
+          "id": 1111,
+          "unit": 1,
+          "score": 479,
+          "graph_width": 3,
+          "factory_clock": 242.78558318900002,
+          "factory_runtime": 0.045708646000000006,
+          "workload_clock": 242.831309959,
+          "workload_runtime": 4.002669217,
+          "runtime": 0.7858475,
+          "rate": 89.07580669277436,
+          "rate_string": "89.1 IPS",
+          "runtimes": [
+            0.7858475,
+            0.793019687,
+            0.80072151,
+            0.8065525,
+            0.8130478120000001
+          ],
+          "work": [
+            70,
+            70,
+            70,
+            70,
+            70
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Image Classification (HP)",
+          "id": 1112,
+          "unit": 1,
+          "score": 478,
+          "graph_width": 3,
+          "factory_clock": 247.83936053000002,
+          "factory_runtime": 0.034041303,
+          "workload_clock": 247.873414176,
+          "workload_runtime": 4.01761854,
+          "runtime": 0.787332812,
+          "rate": 88.90776420480238,
+          "rate_string": "88.9 IPS",
+          "runtimes": [
+            0.787332812,
+            0.7970425520000001,
+            0.8057278130000001,
+            0.8104428640000001,
+            0.8137354160000001
+          ],
+          "work": [
+            70,
+            70,
+            70,
+            70,
+            70
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Image Classification (Q)",
+          "id": 1113,
+          "unit": 1,
+          "score": 1204,
+          "graph_width": 8,
+          "factory_clock": 252.89911672600002,
+          "factory_runtime": 0.028520989,
+          "workload_clock": 252.92765375800002,
+          "workload_runtime": 1.5748384370000001,
+          "runtime": 0.31179729100000003,
+          "rate": 224.50483702246146,
+          "rate_string": "224.5 IPS",
+          "runtimes": [
+            0.31179729100000003,
+            0.31193390600000004,
+            0.31436411400000003,
+            0.31683500000000003,
+            0.318381146
+          ],
+          "work": [
+            70,
+            70,
+            70,
+            70,
+            70
+          ],
+          "accuracy": [
+            0.9857142857142858
+          ],
+          "adjustment": 0.9970663543662381,
+          "fallback": 0
+        },
+        {
+          "name": "Image Segmentation (SP)",
+          "id": 1121,
+          "unit": 1,
+          "score": 619,
+          "graph_width": 4,
+          "factory_clock": 255.50687724600002,
+          "factory_runtime": 0.020510469,
+          "workload_clock": 255.52740328800002,
+          "workload_runtime": 2.6150514580000004,
+          "runtime": 0.497889114,
+          "rate": 10.042396709239961,
+          "rate_string": "10.0 IPS",
+          "runtimes": [
+            0.533421198,
+            0.497889114,
+            0.505597968,
+            0.5060687500000001,
+            0.511020573
+          ],
+          "work": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Image Segmentation (HP)",
+          "id": 1122,
+          "unit": 1,
+          "score": 623,
+          "graph_width": 4,
+          "factory_clock": 259.163075787,
+          "factory_runtime": 0.017802448000000002,
+          "workload_clock": 259.180897141,
+          "workload_runtime": 2.612994686,
+          "runtime": 0.49515005100000004,
+          "rate": 10.097949076046849,
+          "rate_string": "10.1 IPS",
+          "runtimes": [
+            0.5467583850000001,
+            0.49515005100000004,
+            0.49868869800000004,
+            0.502376927,
+            0.506814271
+          ],
+          "work": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "accuracy": [
+            0.9990966796875
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Image Segmentation (Q)",
+          "id": 1123,
+          "unit": 1,
+          "score": 1169,
+          "graph_width": 7,
+          "factory_clock": 262.81263943100004,
+          "factory_runtime": 0.012899531,
+          "workload_clock": 262.825559275,
+          "workload_runtime": 1.385877239,
+          "runtime": 0.262942448,
+          "rate": 19.01556799988414,
+          "rate_string": "19.0 IPS",
+          "runtimes": [
+            0.27679437500000004,
+            0.262942448,
+            0.263568541,
+            0.26447703100000003,
+            0.26482046800000003
+          ],
+          "work": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "accuracy": [
+            0.9817437065972222
+          ],
+          "adjustment": 0.9969236319702828,
+          "fallback": 0
+        },
+        {
+          "name": "Pose Estimation (SP)",
+          "id": 1131,
+          "unit": 1,
+          "score": 761,
+          "graph_width": 5,
+          "factory_clock": 265.219451774,
+          "factory_runtime": 0.030339792,
+          "workload_clock": 265.249801097,
+          "workload_runtime": 61.629606383,
+          "runtime": 11.255623798,
+          "rate": 0.888444761433559,
+          "rate_string": "0.89 IPS",
+          "runtimes": [
+            11.255623798,
+            11.79870661,
+            12.602233276000002,
+            12.68707786,
+            13.274931558
+          ],
+          "work": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Pose Estimation (HP)",
+          "id": 1132,
+          "unit": 1,
+          "score": 656,
+          "graph_width": 4,
+          "factory_clock": 327.93351893700003,
+          "factory_runtime": 0.023734583,
+          "workload_clock": 327.957264614,
+          "workload_runtime": 66.548962474,
+          "runtime": 13.063105151,
+          "rate": 0.7655147749640893,
+          "rate_string": "0.77 IPS",
+          "runtimes": [
+            13.850736817000001,
+            13.117621714,
+            13.256933120000001,
+            13.24047687,
+            13.063105151
+          ],
+          "work": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Pose Estimation (Q)",
+          "id": 1133,
+          "unit": 1,
+          "score": 2616,
+          "graph_width": 17,
+          "factory_clock": 395.56607136,
+          "factory_runtime": 0.038407709000000005,
+          "workload_clock": 395.60448964100004,
+          "workload_runtime": 16.723039108000002,
+          "runtime": 3.2652460920000004,
+          "rate": 3.0625563030304055,
+          "rate_string": "3.06 IPS",
+          "runtimes": [
+            3.309314322,
+            3.4380443730000003,
+            3.2663783320000004,
+            3.4334746340000004,
+            3.2652460920000004
+          ],
+          "work": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "accuracy": [
+            0.9757353067398071
+          ],
+          "adjustment": 0.996694391688862,
+          "fallback": 0
+        },
+        {
+          "name": "Object Detection (SP)",
+          "id": 1141,
+          "unit": 1,
+          "score": 381,
+          "graph_width": 2,
+          "factory_clock": 413.340887811,
+          "factory_runtime": 0.044875469,
+          "workload_clock": 413.385775415,
+          "workload_runtime": 7.025023227,
+          "runtime": 1.357335156,
+          "rate": 30.206246275109372,
+          "rate_string": "30.2 IPS",
+          "runtimes": [
+            1.374562604,
+            1.357335156,
+            1.3583412490000002,
+            1.4448091140000001,
+            1.440786197
+          ],
+          "work": [
+            41,
+            41,
+            41,
+            41,
+            41
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Object Detection (HP)",
+          "id": 1142,
+          "unit": 1,
+          "score": 381,
+          "graph_width": 2,
+          "factory_clock": 421.422563798,
+          "factory_runtime": 0.042952709000000006,
+          "workload_clock": 421.46552937,
+          "workload_runtime": 6.891123070000001,
+          "runtime": 1.356275469,
+          "rate": 30.22984706066375,
+          "rate_string": "30.2 IPS",
+          "runtimes": [
+            1.381662917,
+            1.3564131240000001,
+            1.356275469,
+            1.3583741660000002,
+            1.3855010410000002
+          ],
+          "work": [
+            41,
+            41,
+            41,
+            41,
+            41
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Object Detection (Q)",
+          "id": 1143,
+          "unit": 1,
+          "score": 1035,
+          "graph_width": 6,
+          "factory_clock": 429.37039629500003,
+          "factory_runtime": 0.04501099,
+          "workload_clock": 429.415420982,
+          "workload_runtime": 2.600724478,
+          "runtime": 0.49402104100000005,
+          "rate": 82.99241651126353,
+          "rate_string": "83.0 IPS",
+          "runtimes": [
+            0.5602967710000001,
+            0.507912031,
+            0.494306458,
+            0.49750760400000005,
+            0.49402104100000005
+          ],
+          "work": [
+            41,
+            41,
+            41,
+            41,
+            41
+          ],
+          "accuracy": [
+            0.8747968077659607
+          ],
+          "adjustment": 0.9889865305510155,
+          "fallback": 0
+        },
+        {
+          "name": "Face Detection (SP)",
+          "id": 1151,
+          "unit": 1,
+          "score": 1026,
+          "graph_width": 6,
+          "factory_clock": 433.021551293,
+          "factory_runtime": 0.059936302000000004,
+          "workload_clock": 433.08150650100004,
+          "workload_runtime": 4.9825802580000005,
+          "runtime": 0.984206353,
+          "rate": 12.192565068719892,
+          "rate_string": "12.2 IPS",
+          "runtimes": [
+            1.042607396,
+            0.9860037490000001,
+            0.9847383850000001,
+            0.9844179160000001,
+            0.984206353
+          ],
+          "work": [
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Face Detection (HP)",
+          "id": 1152,
+          "unit": 1,
+          "score": 1026,
+          "graph_width": 6,
+          "factory_clock": 439.092465718,
+          "factory_runtime": 0.06388703200000001,
+          "workload_clock": 439.156377124,
+          "workload_runtime": 5.079253123,
+          "runtime": 0.9840425,
+          "rate": 12.194595253761905,
+          "rate_string": "12.2 IPS",
+          "runtimes": [
+            1.135480312,
+            0.984770468,
+            0.9843081250000001,
+            0.9840425,
+            0.9900915100000001
+          ],
+          "work": [
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Face Detection (Q)",
+          "id": 1153,
+          "unit": 1,
+          "score": 2409,
+          "graph_width": 16,
+          "factory_clock": 445.26562790300005,
+          "factory_runtime": 0.043177812,
+          "workload_clock": 445.30882764300003,
+          "workload_runtime": 2.177626301,
+          "runtime": 0.417774531,
+          "rate": 28.723627482212407,
+          "rate_string": "28.7 IPS",
+          "runtimes": [
+            0.470471562,
+            0.453035573,
+            0.41795265600000003,
+            0.41784067700000005,
+            0.417774531
+          ],
+          "work": [
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "accuracy": [
+            0.9678362011909485
+          ],
+          "adjustment": 0.9963669185677512,
+          "fallback": 0
+        },
+        {
+          "name": "Depth Estimation (SP)",
+          "id": 1161,
+          "unit": 1,
+          "score": 872,
+          "graph_width": 5,
+          "factory_clock": 448.49280826600005,
+          "factory_runtime": 0.04788599,
+          "workload_clock": 448.54070696400004,
+          "workload_runtime": 13.249345359000001,
+          "runtime": 2.5308255720000004,
+          "rate": 6.717175686890838,
+          "rate_string": "6.72 IPS",
+          "runtimes": [
+            2.6213771350000004,
+            2.5308255720000004,
+            2.7245249470000004,
+            2.700081093,
+            2.6586995300000003
+          ],
+          "work": [
+            17,
+            17,
+            17,
+            17,
+            17
+          ],
+          "accuracy": [
+            0.9998324853019235
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Depth Estimation (HP)",
+          "id": 1162,
+          "unit": 1,
+          "score": 833,
+          "graph_width": 5,
+          "factory_clock": 462.818959667,
+          "factory_runtime": 0.044333646000000004,
+          "workload_clock": 462.863308053,
+          "workload_runtime": 13.630062078000002,
+          "runtime": 2.6492631760000003,
+          "rate": 6.416878532116055,
+          "rate_string": "6.42 IPS",
+          "runtimes": [
+            2.77972354,
+            2.699474999,
+            2.777469999,
+            2.6492631760000003,
+            2.7043065090000002
+          ],
+          "work": [
+            17,
+            17,
+            17,
+            17,
+            17
+          ],
+          "accuracy": [
+            0.994130400901472
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Depth Estimation (Q)",
+          "id": 1163,
+          "unit": 1,
+          "score": 1965,
+          "graph_width": 13,
+          "factory_clock": 477.52542434900005,
+          "factory_runtime": 0.025158698,
+          "workload_clock": 477.55059466200004,
+          "workload_runtime": 4.8963782270000005,
+          "runtime": 0.9534816660000001,
+          "rate": 17.829393690722522,
+          "rate_string": "17.8 IPS",
+          "runtimes": [
+            1.065504583,
+            0.9534816660000001,
+            0.954390104,
+            0.9540087490000001,
+            0.9542975
+          ],
+          "work": [
+            17,
+            17,
+            17,
+            17,
+            17
+          ],
+          "accuracy": [
+            0.6438904603902967
+          ],
+          "adjustment": 0.8489879713589485,
+          "fallback": 0
+        },
+        {
+          "name": "Style Transfer (SP)",
+          "id": 1171,
+          "unit": 1,
+          "score": 1369,
+          "graph_width": 9,
+          "factory_clock": 483.456364763,
+          "factory_runtime": 0.14734849,
+          "workload_clock": 483.603732211,
+          "workload_runtime": 29.013218270000003,
+          "runtime": 5.681880831,
+          "rate": 1.7599805940034154,
+          "rate_string": "1.76 IPS",
+          "runtimes": [
+            6.069339737,
+            5.690064998,
+            5.681880831,
+            5.683011717,
+            5.682976404000001
+          ],
+          "work": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Style Transfer (HP)",
+          "id": 1172,
+          "unit": 1,
+          "score": 1371,
+          "graph_width": 9,
+          "factory_clock": 513.7257265750001,
+          "factory_runtime": 0.167754531,
+          "workload_clock": 513.893496419,
+          "workload_runtime": 29.149768478000002,
+          "runtime": 5.674531040000001,
+          "rate": 1.7622601637932003,
+          "rate_string": "1.76 IPS",
+          "runtimes": [
+            6.191358226,
+            5.674531040000001,
+            5.692094217,
+            5.692632341,
+            5.690575883
+          ],
+          "work": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "accuracy": [
+            0.9999963045120239
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Style Transfer (Q)",
+          "id": 1173,
+          "unit": 1,
+          "score": 3937,
+          "graph_width": 26,
+          "factory_clock": 544.154622917,
+          "factory_runtime": 0.046110521,
+          "workload_clock": 544.200751042,
+          "workload_runtime": 10.302224631000001,
+          "runtime": 1.9696988540000002,
+          "rate": 5.076918220108788,
+          "rate_string": "5.08 IPS",
+          "runtimes": [
+            2.105147134,
+            1.976589635,
+            2.068297863,
+            1.9696988540000002,
+            1.998311093
+          ],
+          "work": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "accuracy": [
+            0.9816506505012512
+          ],
+          "adjustment": 0.9969202053398535,
+          "fallback": 0
+        },
+        {
+          "name": "Image Super-Resolution (SP)",
+          "id": 1181,
+          "unit": 1,
+          "score": 450,
+          "graph_width": 3,
+          "factory_clock": 555.533037601,
+          "factory_runtime": 0.017123542000000002,
+          "workload_clock": 555.550181663,
+          "workload_runtime": 9.846799111000001,
+          "runtime": 1.8044203120000002,
+          "rate": 16.625838115703942,
+          "rate_string": "16.6 IPS",
+          "runtimes": [
+            1.8228310410000002,
+            1.8044203120000002,
+            1.972299113,
+            1.966823436,
+            1.9679377080000002
+          ],
+          "work": [
+            30,
+            30,
+            30,
+            30,
+            30
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Image Super-Resolution (HP)",
+          "id": 1182,
+          "unit": 1,
+          "score": 450,
+          "graph_width": 3,
+          "factory_clock": 566.4048758260001,
+          "factory_runtime": 0.011146302,
+          "workload_clock": 566.4160478570001,
+          "workload_runtime": 9.643726507,
+          "runtime": 1.804912968,
+          "rate": 16.62130004708349,
+          "rate_string": "16.6 IPS",
+          "runtimes": [
+            1.904866562,
+            1.804912968,
+            1.8437076030000001,
+            1.9318704160000002,
+            1.824205051
+          ],
+          "work": [
+            30,
+            30,
+            30,
+            30,
+            30
+          ],
+          "accuracy": [
+            0.9999974370002747
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Image Super-Resolution (Q)",
+          "id": 1183,
+          "unit": 1,
+          "score": 1579,
+          "graph_width": 10,
+          "factory_clock": 577.0675774360001,
+          "factory_runtime": 0.009094323000000001,
+          "workload_clock": 577.076699832,
+          "workload_runtime": 2.91440401,
+          "runtime": 0.5127077600000001,
+          "rate": 58.512865106625256,
+          "rate_string": "58.5 IPS",
+          "runtimes": [
+            0.556835156,
+            0.514488854,
+            0.512905625,
+            0.514609062,
+            0.5127077600000001
+          ],
+          "work": [
+            30,
+            30,
+            30,
+            30,
+            30
+          ],
+          "accuracy": [
+            0.9711006879806519
+          ],
+          "adjustment": 0.9965060010681134,
+          "fallback": 0
+        },
+        {
+          "name": "Text Classification (SP)",
+          "id": 1211,
+          "unit": 1,
+          "score": 571,
+          "graph_width": 3,
+          "factory_clock": 580.99539207,
+          "factory_runtime": 0.019650989,
+          "workload_clock": 581.015049362,
+          "workload_runtime": 1.190424583,
+          "runtime": 0.196969791,
+          "rate": 761.5380979918895,
+          "rate_string": "761.5 IPS",
+          "runtimes": [
+            0.20116875,
+            0.197244427,
+            0.19704812500000002,
+            0.19907723900000002,
+            0.196969791,
+            0.19808135400000002
+          ],
+          "work": [
+            150,
+            150,
+            150,
+            150,
+            150,
+            150
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Text Classification (HP)",
+          "id": 1212,
+          "unit": 1,
+          "score": 571,
+          "graph_width": 3,
+          "factory_clock": 583.2112552460001,
+          "factory_runtime": 0.017863281,
+          "workload_clock": 583.2291256110001,
+          "workload_runtime": 1.1898092710000001,
+          "runtime": 0.19676442700000002,
+          "rate": 762.3329190494377,
+          "rate_string": "762.3 IPS",
+          "runtimes": [
+            0.20180640600000002,
+            0.19678645800000003,
+            0.196812604,
+            0.199900886,
+            0.196898125,
+            0.19676442700000002
+          ],
+          "work": [
+            150,
+            150,
+            150,
+            150,
+            150,
+            150
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Text Classification (Q)",
+          "id": 1213,
+          "unit": 1,
+          "score": 991,
+          "graph_width": 6,
+          "factory_clock": 585.425132745,
+          "factory_runtime": 0.015823438000000002,
+          "workload_clock": 585.440962902,
+          "workload_runtime": 1.029263698,
+          "runtime": 0.112599792,
+          "rate": 1332.1516615234955,
+          "rate_string": "1.33 KIPS",
+          "runtimes": [
+            0.12347427000000001,
+            0.11643312500000001,
+            0.11272583300000001,
+            0.112599792,
+            0.112614635,
+            0.112671145,
+            0.112638281,
+            0.11269166700000001,
+            0.112618541
+          ],
+          "work": [
+            150,
+            150,
+            150,
+            150,
+            150,
+            150,
+            150,
+            150,
+            150
+          ],
+          "accuracy": [
+            0.9133333333333333
+          ],
+          "adjustment": 0.993035910822238,
+          "fallback": 0
+        },
+        {
+          "name": "Machine Translation (SP)",
+          "id": 1221,
+          "unit": 1,
+          "score": 1184,
+          "graph_width": 7,
+          "factory_clock": 587.474479568,
+          "factory_runtime": 0.042423854000000004,
+          "workload_clock": 587.516910036,
+          "workload_runtime": 6.389206769,
+          "runtime": 1.2260422910000002,
+          "rate": 20.390813745592073,
+          "rate_string": "20.4 IPS",
+          "runtimes": [
+            1.2260422910000002,
+            1.237393645,
+            1.247232552,
+            1.298771198,
+            1.330833801
+          ],
+          "work": [
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Machine Translation (HP)",
+          "id": 1222,
+          "unit": 1,
+          "score": 1088,
+          "graph_width": 7,
+          "factory_clock": 594.914476752,
+          "factory_runtime": 0.039188281000000005,
+          "workload_clock": 594.953671961,
+          "workload_runtime": 6.910372758,
+          "runtime": 1.334109427,
+          "rate": 18.739092531725284,
+          "rate_string": "18.7 IPS",
+          "runtimes": [
+            1.37120703,
+            1.334109427,
+            1.3641801550000001,
+            1.3817108850000002,
+            1.404285728
+          ],
+          "work": [
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "accuracy": [
+            1
+          ],
+          "adjustment": 1,
+          "fallback": 0
+        },
+        {
+          "name": "Machine Translation (Q)",
+          "id": 1223,
+          "unit": 1,
+          "score": 675,
+          "graph_width": 4,
+          "factory_clock": 602.8771202390001,
+          "factory_runtime": 0.035068281,
+          "workload_clock": 602.91219576,
+          "workload_runtime": 7.936393018,
+          "runtime": 1.514764479,
+          "rate": 16.504215900615925,
+          "rate_string": "16.5 IPS",
+          "runtimes": [
+            1.5460584370000001,
+            1.514764479,
+            1.6028344790000002,
+            1.604600156,
+            1.6150695830000001
+          ],
+          "work": [
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "accuracy": [
+            0.5725386828015377
+          ],
+          "adjustment": 0.7048422778536272,
+          "fallback": 0
+        }
+      ]
+    }
+  ],
+  "provenance": "User-supplied Geekbench AI export; sanitized top-level metadata (UUIDs, opaque checksum, system metrics and clock excluded); complete workload sections retained. Not an Asterion training measurement."
+}

@@ -1,0 +1,393 @@
+{
+  "schema": "asterion.wp09.nexus-partner-dependencies/1",
+  "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+  "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
+  "partnerRepository": "Azrazieliz/AsterionNexus",
+  "partnerBranch": "work/nexus-production-correction-20261206",
+  "partnerObservedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+  "status": "wp09-final-source-ready-for-nexus-handoff; partner-pin-not-applied; no operational qualification",
+  "required": [
+    {
+      "id": "NXP-01",
+      "owner": "Nexus",
+      "state": "final-source-checkpoint-ready; authorized-partner-adoption-pending",
+      "requirement": "Pin vendor/asterion-format to final verified WP09 source only after all specialist merges; package same-APK runtime, no second intelligence engine or external canonical delegation.",
+      "source": [
+        "scripts/build_asterion_runtime.sh",
+        "app/build.gradle.kts",
+        "app/src/main/java/com/asterion/nexus/NexusNativeHost.kt"
+      ],
+      "asterion": [
+        "native/android/src/org/asterion/runtime/NativePackage.java",
+        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+        "native/android/build.sh",
+        "native/android/package_qairt.py",
+        "native/qa/physical_device.py",
+        "implementation/checkpoint19_wp09_current_native_contract.json"
+      ],
+      "evidence": "Exact gitlink, merged AAR/manifest, installed build identity; all host openings use inherited full read-only Library with owner-authorized compute separately.",
+      "latestStaticObservation": "The observed partner source still uses provisional vendor/asterion-format ebb84bf9d9830455f5f4ec3054606c775cc53f84. No Nexus repository change or build was made.",
+      "protectedRuntimeReceiptContract": "The Asterion submodule reads the committed Nexus vendor/asterion-format gitlink and checks it against any ASTERION_EXPECTED_SOURCE_REVISION. Final handoff requires a separately verified final pin. Preserve the AAR receipt and all native/DSP bytes. For protected Samsung preflight use --require-d29-build-receipt and --runtime-receipt-sha256 with the independent receiptSha256 from nexus.native-runtime-handoff/1, not a value copied from the installed APK. No unbound export, fixture-mode build or store-only preflight qualifies."
+    },
+    {
+      "id": "NXP-02",
+      "owner": "Nexus",
+      "state": "source-present-unqualified",
+      "requirement": "Library enumeration, original bytes, metadata, actual owner ratings, immutable snapshot/change cursors and stable identity; never substitute preview or converted bytes; inherited read-only Library permission has no extra per-file approval.",
+      "source": [
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedCorpus.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt"
+      ],
+      "asterion": [
+        "native/android/nexus-corpus-contract-v1.json",
+        "native/src/native_library_port.rs",
+        "native/src/native_corpus_acquisition.rs",
+        "native/android/src/org/asterion/runtime/NexusLibraryPort.java"
+      ],
+      "evidence": "Exact source pins, original length and SHA-256, resumed inventory/delta, revocation and stable ID observations.",
+      "latestStaticObservation": "NexusEmbeddedCorpus exposes libraryChildren, libraryMetadata, openLibraryOriginal, openObserved and captureOriginal. Both contracts name asterion.nexus-corpus/1; public operation sets and native embedded/lifecycle roles remain distinct. Partner source declaration is not device or exact-final-consumer evidence."
+    },
+    {
+      "id": "NXP-03",
+      "owner": "Nexus and owner",
+      "state": "open-owner-input-and-partner",
+      "requirement": "Supply owner-approved complete Fusion archive, exact roster/corrections, CH/SE historical exceptions, taxonomy semantics and counters. Native K07 exclusively owns canonical admission; no Nexus parallel taxonomy writer.",
+      "source": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigration.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusWriteback.kt"
+      ],
+      "asterion": [
+        "native/src/canonical_legacy_evidence.rs",
+        "native/src/canonical_catalog.rs",
+        "native/src/canonical_series_external.rs"
+      ],
+      "evidence": "Owner-signed mapping, exact independent population census and authority transitions; Character associations require admitted independent K01 files."
+    },
+    {
+      "id": "NXP-04",
+      "owner": "Nexus",
+      "state": "partner-source-present-final-adoption-and-evidence-open",
+      "requirement": "Adopt actual final WP07 E09 research, roster, separate original-source and score-free calibration/reviewer grants, owner-authorized canonical admission and bounded population continuation. Embedded inherited Library access remains read-only and cannot delegate canonical operations; optional external single-authority exchange requires exact authenticated committed revision and matching canonical entry/effect, never retry a committed transaction as a new effect or substitute latest. Preserve original bytes, exact grants, idempotent terminal receipts and independent producer/reviewer scopes.",
+      "source": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeTaskOptions.kt"
+      ],
+      "asterion": [
+        "native/src/native_collection.rs",
+        "native/src/native_creator.rs",
+        "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+        "native/src/native_research.rs",
+        "native/src/native_research_admission.rs",
+        "native/src/native_research_capture.rs",
+        "native/src/native_collection_external.rs",
+        "native/src/native_creator_specialists.rs",
+        "native/android/src/org/asterion/runtime/NexusResearch.java",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+        "native/android/src/org/asterion/runtime/PortraitReferenceWorkspace.java",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java"
+      ],
+      "evidence": "Exact owner-granted E09 producer and separate reviewer opening, complete original SHA-256 and live rights, actual independent prediction and score-free review sinks, stable census, durable idempotency and terminal receipt, exact committed snapshot recovery, separately authorized file effects, cancellation and restart replay with unchanged source pins. If exact committed snapshot is absent, retain pending/rebase block and never resend the committed action.",
+      "latestStaticObservation": "Partner contract declares researchBegin and researchCheck; acquisition source checks nonblank rightsReceipt and declared preparations. Exact independent producer/reviewer and eventual final consumer replay remain unqualified."
+    },
+    {
+      "id": "NXP-05",
+      "owner": "Nexus",
+      "state": "phone-build-route-source-present-unqualified",
+      "requirement": "Adopt final verified phone-native route preserving ARM64/Bionic, local Android SDK and locally licensed QAIRT prerequisites, target SDK and installed signer. Retain the distinct NDK fallback and do not package proprietary material in Git.",
+      "source": [
+        "scripts/build_asterion_runtime.sh",
+        "app/build.gradle.kts"
+      ],
+      "asterion": [
+        "native/android/build.sh",
+        "native/android/package_qairt.py"
+      ],
+      "evidence": "Actual on-phone Bionic toolchain, locked dependency graph and ELF closure, local licensed archive and signed APK after build authorization.",
+      "latestStaticObservation": "Wrapper now explicitly selects phone (ARM64/Bionic, arm64-v8a only, local QAIRT archive and license acknowledgment) or NDK (arm64-v8a and x86_64). Dual-ABI NDK is not mandatory for the phone profile. No toolchain or packaging check ran."
+    },
+    {
+      "id": "NXP-06",
+      "owner": "Nexus",
+      "state": "native-manifest-and-thermal-source-present-unqualified",
+      "requirement": "Preserve and verify the optional public FastRPC libraries in the merged APK, native extraction, supported linker namespace and actual thermal/acceleration initialization.",
+      "source": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusNativeHost.kt"
+      ],
+      "asterion": [
+        "native/android/AndroidManifest.xml",
+        "native/android/src/org/asterion/runtime/NativeAcceleration.java"
+      ],
+      "evidence": "Actual merged manifest, ABI, asset digests, installed signer and actual QNN/Vulkan receipts.",
+      "latestStaticObservation": "Partner app AndroidManifest.xml now declares libcdsprpc.so and libadsprpc.so optional. NexusNativeHost initializes NativeAcceleration and forwards thermal status. Final merged APK linkage, ABI and numerical dispatch remain unqualified."
+    },
+    {
+      "id": "NXP-07",
+      "owner": "Nexus",
+      "state": "trusted-compute-wiring-source-present-unqualified",
+      "requirement": "Use NativeAcceleration.configureInferenceScratch for trusted compute opens with explicit private storage and cumulative write allowances; pass aggregate process/session memory, actual authority/grants, thermal notifications, cancellation, recovery and signed acceleration qualification receipts. No scratch path or resource grant controlled by file.",
+      "source": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeHost.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeTaskOptions.kt"
+      ],
+      "asterion": [
+        "native/android/src/org/asterion/runtime/NativeAcceleration.java",
+        "native/src/native_session.rs",
+        "native/src/native_acquisition_storage.rs",
+        "native/src/native_memory.rs"
+      ],
+      "evidence": "Resident/paged actual execution, interrupted recovery, revocation, complete original/evaluation receipts and independent thermal/numerical measurements on Samsung.",
+      "latestStaticObservation": "NexusNativeHost.configureTrustedCompute supplies allowed inference scratch where admitted and observes process memory. Verify actual process-wide/session resource enforcement, recovery, revocation and receipts on final approved runtime."
+    }
+  ],
+  "partnerEndpointsVerified": false,
+  "execution": false,
+  "latestStaticObservation": {
+    "partnerHead": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+    "partnerRuntimeGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "asterionIntegratedMerge": "94957bb53f19b34fa2ac50697e3940c51ebf835c",
+    "partnerContract": "spec/nexus-corpus-contract.v1.json",
+    "consumerContract": "native/android/nexus-corpus-contract-v1.json",
+    "observationKind": "read-only exact source, not endpoint execution, packaging or phone acceptance"
+  },
+  "approvedHostConsolidation": {
+    "state": "owner-approved separate host implementation; not yet implemented or authorized to modify hosts in WP09",
+    "wp09IsNotBlockedOnThisHostIntegration": true,
+    "destinationOrder": [
+      "Library",
+      "Organising",
+      "Downloading",
+      "Astra"
+    ],
+    "navigation": "four logical destinations in existing contextual floating navigation; content first, no permanent navigation bar or duplicate module directory",
+    "referenceReview": "Use Organising Review where available: actual attributable images, proposed identity, canonical series, continuity/transformation, and source. Batch approval, rejection, and replacement. Approval is not proof of all attributes, 3D completeness, or unrestricted reuse.",
+    "astraAuthority": {
+      "implementation": {
+        "repository": "Azrazieliz/AsterionArt",
+        "branch": "work/astra-unified-20261201",
+        "revision": "27bf07f996cb5c5031080c47415a1351d7e838f0"
+      },
+      "nativeFileReader": {
+        "branch": "implementation/asterion-v2-reader",
+        "revision": "fc6d952584d2776985d7118da264d9a4f029c733"
+      },
+      "preserve": [
+        "existing project semantics and durability",
+        "complete five-phase Artwork workflow where applicable",
+        "independent Originals workflows",
+        "actual typed native controls and outputs",
+        "raw output and independent best-valid refinement",
+        "no duplicate derivative UI"
+      ]
+    },
+    "derivativeMapping": {
+      "Art": [
+        "E01",
+        "E02",
+        "E04",
+        "K02"
+      ],
+      "Sound": [
+        "E05",
+        "E06"
+      ],
+      "Writer": [
+        "E07"
+      ],
+      "Foundry": [
+        "E03"
+      ]
+    },
+    "boundaries": {
+      "Nexus": "Single canonical Library authority; real provider access, download/stream/storage, organization/review, owner-approved effects, shared resources and durable job hosting.",
+      "Astra": "Production UX and project workflow; direct typed calls to canonical .asterion derivatives, no model/prompt handoff or mandatory third-party AI.",
+      "AsterionFiles": "One portable neutral format and native runtime; per-derivative authority, computation, native UI and independent portability, loaded only when needed.",
+      "Control": "Existing authorized shared browser/specialized tooling; remains separate. No browser duplication or Control-intelligence replacement."
+    },
+    "evidenceAndExecution": "WP09 immutable source exists independently. Do not delay its handoff for separate host consolidation. No host changes, build, provider activity, device operation, acquisition, training, deployment or acceptance was done here."
+  },
+  "connectedSourceCorrections20261211_1227": {
+    "sourceAnchor": "bb6037b4b85a8470a86301ed59ecb04c643896f3",
+    "partnerObservedCommit": "07bcf5a36bd5651c6e1d4da3a528854e245d3298",
+    "observedVendorGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "finalPin": null,
+    "mayAdvancePin": false,
+    "proof": "Exact Nexus gitlink read at observed commit. Neither repository nor partner runtime pin changed by this read."
+  },
+  "connectedSourceCorrections20261211_1232": {
+    "sourceAnchor": "3cd07b00cfce7fcbc2c110d9d431cbce3f4ef1e2",
+    "partnerObservedCommit": "07bcf5a36bd5651c6e1d4da3a528854e245d3298",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "acquisitionBatch": "SDK accepts separately opened exact E09 sessions for existing authorized job IDs; Nexus multi-selection/isolated-open integration and execution not observed."
+  },
+  "connectedSourceCorrections20261211_1301": {
+    "sourceAnchor": "efca7ea55fc3c270ee355404a88ee77660d7d2cf",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "acquisition": "Existing SDK can offer an exact still-live sibling original; partner caller still has to supply the separately authorized isolated sessions."
+  },
+  "connectedSourceCorrections20261211_1307": {
+    "sourceAnchor": "0564fe3025a3316e06c3e5083c6abac1f27f1ed7",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1313": {
+    "sourceAnchor": "b200cc9818cf77897734befbbdadf0775d1738f8",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "sourcePrerequisite": "Nexus can wire the ordinary granted population surface when the upstream final pin is genuinely ready; do not make a provisional pin from this batch."
+  },
+  "connectedSourceCorrections20261211_1320": {
+    "sourceAnchor": "84cc1a263f38529ce106519f35ddba205c63f718",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "sourcePrerequisite": "Nexus can wire the granted population and signed research-to-collection routes only from the genuinely closed upstream pin. No separate host integration performed."
+  },
+  "connectedSourceCorrections20261211_1324": {
+    "sourceAnchor": "48858b5f032aaa70806fc3a05a47ebb7505480fa",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1329": {
+    "sourceAnchor": "1603b8b5baa84d05bbf69905bdb1e42f3485b474",
+    "partnerObservedCommit": "9f97f616a0fed59e751b0e8929d1b72db29c4f9a",
+    "observedVendorGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+    "mayAdvancePin": false,
+    "finalPin": null,
+    "scope": "Read-only partner pin verification; provisional phone work is separate from WP09 closure."
+  },
+  "connectedSourceCorrections20261211_1333": {
+    "sourceAnchor": "bf0743bcc4ba02e65e0dab72441b818878dc9826",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1350": {
+    "sourceAnchor": "22a2fccdb0afb243a4c1f77b86557096b8ce4651",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1358": {
+    "sourceAnchor": "cbf87c40d113d862dc9a8bd3fbc1df4507af491a",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1405": {
+    "sourceAnchor": "268129936096f767b30f02e5dff10921f0ba586c",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1410": {
+    "sourceAnchor": "59a9bf67e77a2f01a72c6a70aa8e0dee474cc8cc",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1416": {
+    "sourceAnchor": "5ef504311414b8b5aebce6c1806645dc81585eb3",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1422": {
+    "sourceAnchor": "6f0c903e87e3aad51b2f11c5b6b393ee46123ee1",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1431": {
+    "sourceAnchor": "e4fe54e5a25c310108dc022daee6bbebe4fe16bb",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1437": {
+    "sourceAnchor": "5647553dc7432c3eb61fd7e1ef309e3e4cf29910",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1442": {
+    "sourceAnchor": "35c89880c18980b57cd567dad8a55aa9a68eb0de",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1447": {
+    "sourceAnchor": "cf089631397bd86a1bdf9b587c1688ae5003f4b8",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1454": {
+    "sourceAnchor": "8093c5fab78a4a07872fe53dcefa9807b487402d",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1502": {
+    "sourceAnchor": "7cdc2e5b904e8d4253af5cb0359289a1f2f2cb1d",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1509": {
+    "sourceAnchor": "0679465633218e2133adc7af339ae3aa03b1c238",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1516": {
+    "sourceAnchor": "6e8de59012f914fea3614ce78ded8929d941ba45",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1523": {
+    "sourceAnchor": "2a4876bdf9f8c06330364d15157fd949c1062d7e",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1529": {
+    "sourceAnchor": "f943b9bdbc7c48a0cc6647a5ce77e17980eea760",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1532": {
+    "sourceAnchor": "9a85ebc910d88c9c55fb7c933164012a7388ac57",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1537": {
+    "sourceAnchor": "f1e7bd8b6189892f9d18f417b3b569eb1bf1fd62",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1540": {
+    "sourceAnchor": "aab8310204178392634897ff35f1a85f9e941820",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_1543": {
+    "sourceAnchor": "250f0f12a0ec4b5b92816ed5685adacf80f42504",
+    "mayAdvancePin": false,
+    "finalPin": null
+  },
+  "connectedSourceCorrections20261211_2101Z": {
+    "sourceAnchor": "1e2b233a9418de41347b471cf380f6fd152413f1",
+    "finalPinIssued": false,
+    "productExecuted": false,
+    "status": "Asterion exact future same-APK provenance contract implemented; final Nexus pin still blocked by remaining source obligations."
+  },
+  "statementAtSourceHandoff": {
+    "requiredArtifact": "nexus-runtime-source.json",
+    "requiredIdentityFields": [
+      "sourceRevision",
+      "aarSha256",
+      "receiptSha256"
+    ],
+    "pairing": "same-APK ARM64 package under the independent preflight; bind receiptSha256 taken from the exact handoff, not from observed APK. Verify sourceTree in the build receipt embedded in the exact APK against the immutable Asterion commit tree.",
+    "phonePreflightFlags": [
+      "--require-d29-build-receipt",
+      "--runtime-receipt-sha256"
+    ],
+    "mustNot": "No qualification fixtures, second engine, source-only substitute APK or separate host-consolidation prerequisite.",
+    "status": "Read the Git commit containing this record as the immutable WP09 source checkpoint; no gitlink/build/device action applied."
+  },
+  "finalSourceComplete": true,
+  "sourceCheckpoint": "Use the full Git commit ID of the revision containing this source-closure record, not the moving branch or earlier verification anchor. The exact tree matches its own Git commit object.",
+  "mayAdvancePinWithSeparatePartnerAuthorization": true,
+  "finalGitlinkApplied": false
+}

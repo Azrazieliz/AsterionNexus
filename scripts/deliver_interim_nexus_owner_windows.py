@@ -102,11 +102,15 @@ def main():
     assert git(root, "rev-parse", "HEAD") == head
     assert not git(root, "diff", "--name-only", "HEAD")
     assert git(root, "rev-parse", "HEAD:vendor/asterion-format") == runtime
-    assert git(root / "vendor/asterion-format", "rev-parse", "HEAD") == runtime
+    if git(root, "cat-file", "-t", runtime) == "tree":
+        assert git(root / "vendor/asterion-format", "rev-parse", "--show-prefix") == "vendor/asterion-format/"
+        assert not git(root, "status", "--porcelain", "--untracked-files=all", "--", "vendor/asterion-format")
+    else:
+        assert git(root / "vendor/asterion-format", "rev-parse", "HEAD") == runtime
+        assert not git(root / "vendor/asterion-format", "diff", "--name-only", "HEAD")
     astra = git(root, "rev-parse", "HEAD:vendor/astra")
     assert git(root / "vendor/astra", "rev-parse", "HEAD") == astra
-    for submodule in ("vendor/asterion-format", "vendor/astra"):
-        assert not git(root / submodule, "diff", "--name-only", "HEAD")
+    assert not git(root / "vendor/astra", "diff", "--name-only", "HEAD")
     correction = BRANCH == delivery.PHYSICAL_CORRECTION_BRANCH
     if correction:
         correction_source(root, head)

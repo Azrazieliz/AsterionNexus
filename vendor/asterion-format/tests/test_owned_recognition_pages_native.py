@@ -1,0 +1,136 @@
+"""Future native reduction and actual retained recognition-page counterexamples.
+
+No product/library is loaded while authoring this source. Mathematical ranking
+fixtures exercise the real portable runtime without claiming recognition
+competence. Actual-file inspection requires separately acquired retained results.
+"""
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+import json
+import os
+import unittest
+import uuid
+
+import pytest
+
+from asterion.knowledge_providers import Assembly, Program, ordinary_contract
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import Budget, OwnedFault
+from asterion.owned.creator import WorkItem
+from asterion.owned.identification_native import candidate_priority_functions
+from asterion.owned.identification_pages_native import page_functions, empty_scan
+from asterion.owned.resolver_native import call, const, record
+import test_owned_document_continuation_native as _document_fixture
+
+
+class NativeRecognitionReductionTests(unittest.TestCase):
+    # Reuse only source-built library setup; these are numerical policy cases.
+    setUp = _document_fixture.NativeDocumentContinuationTests.setUp
+    def invoke(self, expression, limits=None, extra_functions=None):
+        item = WorkItem("authored-ranking-regression", "E08", "original", None, (), self.namespace,
+            "local-test-fixture", ("numeric-ranking-only",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
+        assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
+        policy = {"minimum_identity_probability": 0.9, "minimum_margin": 0.1, "maximum_unknown_probability": 0.2, "revision": "numeric-policy-only"}
+        functions = page_functions(self.namespace, {"identity_calibration": policy}, {"recognition_page_encode": "unused-by-the-pure-ranking-case"})
+        functions.pop("evidence.page")
+        functions.update(extra_functions or {})
+        assembly.program("numeric-ranking", Program(record(value=expression), functions), ordinary_contract("numeric-ranking", "scalar-policy", [], ["value"]))
+        native = assembly.finish()
+        path = self.root / (str(uuid.uuid4()) + ".asterion")
+        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace, "profile": "E08",
+            "signingKeyFile": str(self.key), "trustedKeys": self.trust, "records": native["records"], "chunks": native["chunks"],
+            "exports": native["exports"], "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+        with self.library.open(path, trustedKeys=self.trust, compute=True) as session:
+            return session.request({"method": "nativeInvoke", "operation": "numeric-ranking", "inputs": {}})["result"]["value"]
+
+    def test_decision_reduction_is_invariant_to_page_boundaries_and_retains_exact_best_evidence(self):
+        values = [0.31, None, 0.95, 0.12, 0.72, 0.94, None]
+        candidates = [{"identity": f"numeric-case-{index}", "probability": value, "status": "numeric-only", "graph": {"largeActualWitness": [index] * 100}}
+            for index, value in enumerate(values)]
+        for width in (1, 2, 4, len(candidates)):
+            result = const(empty_scan()["summary"])
+            for start in range(0, len(candidates), width):
+                result = call("candidate.reduce-page", result, const(candidates[start:start + width]), const({"resource": f"actual-page-{start}"}))
+            actual = self.invoke(result)
+            order = sorted((index for index, p in enumerate(values) if p is not None), key=lambda index: -values[index])
+            self.assertEqual((actual["count"], actual["scored"], actual["missing"]), (7, 5, 2))
+            self.assertEqual([actual[key]["identity"] for key in ("best", "runner")], [f"numeric-case-{i}" for i in order[:2]])
+            self.assertNotIn("graph", actual["best"])
+            for key, index in zip(("best", "runner"), order):
+                self.assertEqual(actual[key]["evidence"], {"resource": f"actual-page-{index // width * width}", "row": index % width, "field": "candidates"})
+
+    def test_only_supported_subject_terms_prioritize_and_exact_fallback_keeps_unknowns(self):
+        def observation(family, term, subject="observed-person", visibility="visible"):
+            return {"family": family, "subject": subject, "status": "accepted", "visibility": visibility,
+                    "applicability": "applicable", "calibration": "fixture-only", "values": [term]}
+        taxonomy = {"canonicalIndex": {"namespaces": {"CH": {"state": "active"}}},
+                    "subjectOrder": ["EX", "ET", "HC", "HL"],
+                    "families": {"EX": {"scope": "image"}, "ET": {"scope": "subject"},
+                                 "HC": {"scope": "subject"}, "HL": {"scope": "subject"}},
+                    "terms": {"EX001": {"family": "EX"}, "ET001": {"family": "ET"}, "HC001": {"family": "HC"},
+                              "HL001": {"family": "HL"}, "HL002": {"family": "HL", "lifecycle": "retired"}}}
+        person = {"identity": "observed-person", "observations": {
+            "EX": observation("EX", "EX001"), "ET": observation("ET", "ET001", "other-person"),
+            "HC": observation("HC", "HC001", visibility="occluded"), "HL": observation("HL", "HL001")}}
+        image_only = {**person, "observations": {"EX": person["observations"]["EX"]}}
+        retired_only = {**person, "observations": {"HL": observation("HL", "HL002")}}
+        first = {"identity": "CH000017", "character": {"revision": "independent-pin"}}
+        legacy_unknown = {"identity": "CH000042", "character": None}
+        unavailable = {"identity": "CH000021", "character": {"revision": "not-currently-admitted"}}
+        expressions = record(
+            term=call("candidate.priority-term", const(person), const(taxonomy)),
+            imageOnly=call("candidate.priority-term", const(image_only), const(taxonomy)),
+            retiredOnly=call("candidate.priority-term", const(retired_only), const(taxonomy)),
+            fallback=call("candidate.unvisited", const([first, legacy_unknown, unavailable]), const(["CH000017"])))
+        actual = self.invoke(expressions, extra_functions=candidate_priority_functions())
+        self.assertEqual(actual, {"term": "HL001", "imageOnly": None, "retiredOnly": None,
+                                  "fallback": [legacy_unknown, unavailable]})
+
+    def test_missing_comparison_prevents_an_identity_even_with_a_high_leading_score(self):
+        scan = empty_scan()
+        scan.update(complete=True, pages=[{"resource": "actual-retained-page"}], summary={"count": 2, "scored": 1, "missing": 1,
+            "best": {"identity": "numeric-case", "probability": 0.999}, "runner": None})
+        subject = {"identity": "actual-observed-subject", "knownness": {"permitsIdentity": True, "openSetUnknown": False}}
+        actual = self.invoke(call("identity.paged-decision", const(scan), const(subject), const({"revision": "actual-taxonomy-pin"})))
+        self.assertIsNone(actual["identity"])
+        self.assertFalse(actual["complete"])
+        self.assertEqual(actual["status"], "unresolved")
+        self.assertEqual(actual["missing_comparison_knowledge"], {"count": 1, "pages": scan["pages"]})
+
+
+@pytest.fixture
+def actual_recognition_result():
+    location = os.environ.get("ASTERION_RECOGNITION_PAGE_CASE")
+    if not location:
+        raise OwnedFault("unacquired_acceptance_case", "Future page inspection needs actual acquired E08 results and independent expected records")
+    case = json.loads(Path(location).read_text("utf-8"))
+    if case.get("schema") != "asterion.recognition-page-acceptance/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied", "Actual native recognition inspection is not authorized")
+    digest = sha256()
+    with Path(case["file"]).open("rb") as source:
+        for block in iter(lambda: source.read(65536), b""):
+            digest.update(block)
+    assert digest.hexdigest() == case["sha256"]
+    with NativeLibrary(case["nativeLibrary"]).open(case["file"], **case["options"]) as session:
+        yield case, session
+
+
+def test_actual_retained_page_can_be_read_selected_and_reopened_without_training(actual_recognition_result):
+    case, session = actual_recognition_result
+    pin = session.request({"method": "capabilities"})
+    for expected in case["pages"]:
+        query = {"method": "viewRecognitionEvidence", "object": case["object"], "operation": "read", "pagePath": expected["path"],
+            "pointer": expected["pointer"], "namespace": pin["namespace"], "revision": pin["revision"], "expected": pin["revision"]}
+        before = session.request({"method": "viewState"})
+        actual = session.request(query)
+        assert actual["value"] == expected["value"]
+        assert actual["page"]["sha256"] == expected["sha256"]
+        assert session.request({"method": "viewState"}) == before
+        selected = session.request({**query, "operation": "open"})["selection"]
+        assert selected["evidenceResource"] == {"object": actual["page"]["resource"], "sha256": expected["sha256"], "pointer": expected["pointer"]}
+        wrong = deepcopy(query)
+        wrong["pagePath"] = "/source"
+        with pytest.raises(Exception):
+            session.request(wrong)
+        assert session.request(query)["value"] == actual["value"]

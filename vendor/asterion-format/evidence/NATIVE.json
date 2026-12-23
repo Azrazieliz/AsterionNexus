@@ -1,0 +1,56 @@
+{
+  "display": "Linux X11, Xvfb 21.1.16, native minifb window",
+  "fixture": "Waves.asterion",
+  "sampledFrames": {
+    "step": [
+      1,
+      2
+    ],
+    "playing": 15,
+    "paused": 17
+  },
+  "plotCrop": {
+    "x": 240,
+    "y": 200,
+    "width": 620,
+    "height": 220,
+    "pixelFormat": "rgb8",
+    "sha256": {
+      "frame-1": "2ed9be30c35b29f0db8e26aa60c374527c3bc24c24b10f12f253568abb99ce35",
+      "frame-2": "fa29501bc69f1ae2f0c75f3d608ae1dec077117465662d2190521fc33a5e8ee7",
+      "paused": "46ccb2268a5b5a6943de32785c7d20cd9be0c240503b708195bc0afc20b18480"
+    }
+  },
+  "desktopJvmReceipt": {
+    "configuration": {
+      "grants": [],
+      "maxBytes": 8388608,
+      "maxSteps": 10000
+    },
+    "dependencies": {
+      "Echo": "5f09f2b0888b85eb912ddee5e9d13105972f49a3f0587fd417fd649d0f610fe2"
+    },
+    "entrypoint": "Echo/sampleTime",
+    "inputs": {
+      "seconds": 2
+    },
+    "numeric": "safe-int-v1",
+    "result": 16000,
+    "seed": 0,
+    "steps": 4,
+    "trace": [
+      {
+        "enter": "Echo/sampleTime"
+      },
+      {
+        "exit": "Echo/sampleTime"
+      }
+    ],
+    "version": 2
+  },
+  "androidCrossCompiled": [
+    "arm64-v8a",
+    "x86_64"
+  ],
+  "physicalDevices": []
+}

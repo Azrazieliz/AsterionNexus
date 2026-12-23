@@ -1,0 +1,1 @@
+{"runtime": "1.32.0", "provider": "CPUExecutionProvider", "input": [2, 1], "initial": [2.0, 1.0], "fitted": [4.0, 5.960464477539063e-08], "checkpoints": 2, "casesPerCheckpoint": 4, "opset": 17}

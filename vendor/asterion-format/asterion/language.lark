@@ -1,0 +1,49 @@
+start: "asterion" "2" ";" "package" NAME NAME ";" decl*
+?decl: "use" NAME "at" STRING ";" -> dependency
+     | "data" NAME ":" TYPE "=" literal ";" -> data
+     | "gap" NAME STRING ";" -> gap_decl
+     | "relate" NAME NAME ADDRESS ":" TYPE ";" -> edge
+     | "export" "fn" NAME "(" params ")" "->" NAME contract* "=" expr ";" -> function
+params: [param ("," param)*]
+param: NAME ":" NAME
+contract: "requires" expr -> requires
+        | "ensures" expr -> ensures
+?expr: "if" expr "then" expr "else" expr -> conditional
+     | logic
+?logic: compare | logic "and" compare -> and_ | logic "or" compare -> or_
+?compare: sum | sum "<" sum -> lt | sum "==" sum -> eq
+?sum: product | sum "+" product -> add | sum "-" product -> sub
+?product: atom | product "*" atom -> mul | product "%" atom -> mod
+?atom: literal -> lit
+     | NAME -> input
+     | "not" "(" expr ")" -> not_
+     | "random32" "(" ")" -> random32
+     | "length" "(" expr ")" -> length
+     | "at" "(" expr "," expr ")" -> at
+     | "quot" "(" expr "," expr ")" -> quot
+     | "struct" "(" [binding ("," binding)*] ")" -> structure
+     | "vector" "(" [expr ("," expr)*] ")" -> vector
+     | "read" "(" ADDRESS path* ")" -> read
+     | "field" "(" expr path+ ")" -> field
+     | "call" "(" ADDRESS ("," binding)* ")" -> call
+     | "map" "(" expr "," NAME "=>" expr ")" -> map_
+     | "filter" "(" expr "," NAME "=>" expr ")" -> filter_
+     | "(" expr ")"
+path: "," (STRING|INT)
+binding: NAME "=" expr
+?literal: STRING -> string
+        | INT -> integer
+        | "true" -> true
+        | "false" -> false
+        | "null" -> null
+        | "[" [literal ("," literal)*] "]" -> array_literal
+        | "{" [pair ("," pair)*] "}" -> record_literal
+pair: STRING ":" literal
+TYPE: /[a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*/
+ADDRESS: /[A-Za-z][A-Za-z0-9._-]*\/[A-Za-z][A-Za-z0-9._-]*/
+NAME: /[A-Za-z][A-Za-z_0-9]*/
+INT: /-?(?:0|[1-9][0-9]*)/
+%import common.ESCAPED_STRING -> STRING
+%import common.WS
+%ignore WS
+%ignore /#[^\n]*/
