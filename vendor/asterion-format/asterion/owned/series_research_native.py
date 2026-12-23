@@ -12,7 +12,8 @@ from .construction_native import and_
 ROLES = ("title", "alias", "franchise", "parent", "sequel", "prequel",
          "adaptation", "spinOff", "continuity", "roster", "affiliation",
          "classification", "transformation", "identity")
-OPTIONAL_ROLES = ("portraitAttribution",)
+OPTIONAL_ROLES = ("portraitAttribution", "biography", "personality",
+                  "species", "occupation", "ability", "relationship")
 PHRASES = {
     "title": "official title and alternate titles", "alias": "alternate names",
     "franchise": "franchise and connected entries", "parent": "parent series",
@@ -24,6 +25,12 @@ PHRASES = {
     "identity": "identity aliases same character evidence",
     "portrait": "official character portrait identity reference",
     "portraitAttribution": "source publication explicitly identifying character and original image reference",
+    "biography": "official character profile biography narrative history",
+    "personality": "official character characterization personality",
+    "species": "official character species or ancestry",
+    "occupation": "official character occupation and roles",
+    "ability": "official character abilities and powers",
+    "relationship": "official character relationships and interactions",
 }
 
 def research_policy(value=None, portrait_calibration=None):
@@ -57,7 +64,7 @@ def research_policy(value=None, portrait_calibration=None):
     ):
         raise OwnedFault("invalid_research_policy", "Every missing evidence role requires a bounded search strategy")
     if any(row["role"] in OPTIONAL_ROLES and row["role"] not in policy["queryPhrases"] for row in relations.values()):
-        raise OwnedFault("invalid_research_policy", "An enrolled portrait attribution predicate requires an actual search strategy")
+        raise OwnedFault("invalid_research_policy", "An enrolled optional research predicate requires an actual search strategy")
     if not isinstance(policy["classValues"],dict) or set(policy["classValues"].values())!={"Major","Supporting","Minor"}:
         raise OwnedFault("invalid_research_policy", "Classification semantics must cover all three owner review categories")
     if portrait_calibration is not None:

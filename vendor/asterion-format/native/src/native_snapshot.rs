@@ -573,6 +573,29 @@ impl NativeSession {
                     ("entryObject",&source["entryObject"]),("entryRevision",&source["entryRevision"]),("entryDigest",&source["entryDigest"])]{
                     if !value.is_null(){let copied=p.copy(value)?;p.reserve(ENTRY+field.len()as u64)?;identity.insert(field.into(),copied);}
                 }
+                // Project the exact original evidence identities retained inside
+                // this signed K01 revision. These are provenance locators, not
+                // live resource leases, generated substitutes or source grants.
+                // Keep the content digest and record identity even if the
+                // original is not currently connected to this session.
+                let mut originals=Vec::new();
+                for evidence in source["evidencePins"].as_array().into_iter().flatten(){
+                    p.budget.charge(1,0)?;
+                    let mut row=serde_json::Map::new();let original=&evidence["source"];
+                    for (field,value) in [("root",&evidence["root"]),("sourceDigest",&evidence["digest"]),
+                        ("kind",&original["kind"]),("sha256",&original["sha256"]),("bytes",&original["bytes"]),
+                        ("mime",&original["mime"]),("modality",&original["modality"]),
+                        ("namespace",&original["resource"]["namespace"]),("revision",&original["resource"]["revision"]),
+                        ("object",&original["resource"]["object"])]{
+                        if !value.is_null(){let copied=p.copy(value)?;p.reserve(ENTRY+field.len()as u64)?;row.insert(field.into(),copied);}
+                    }
+                    p.reserve(ENTRY)?;originals.push(Value::Object(row));
+                }
+                if !originals.is_empty(){p.reserve(ENTRY)?;identity.insert("retainedOriginalEvidence".into(),Value::Array(originals));}
+                if facts["researchProvenance"]["identityFacts"].is_array(){
+                    let copied=p.copy(&facts["researchProvenance"]["identityFacts"])?;
+                    p.reserve(ENTRY)?;identity.insert("attributedIdentityFacts".into(),copied);
+                }
                 p.reserve(ENTRY)?;p.snapshot["data"]["collectionIdentity"]=Value::Object(identity);
             }
             let mut features = serde_json::Map::new();

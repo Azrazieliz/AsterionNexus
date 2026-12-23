@@ -466,6 +466,12 @@ final class NativeResearchPane implements AutoCloseable {
             case "transformation":return "Transformation";
             case "affiliation":return "Affiliation";
             case "continuity":return "Continuity";
+            case "biography":return "Biography";
+            case "personality":return "Personality";
+            case "species":return "Species or ancestry";
+            case "occupation":return "Occupation";
+            case "ability":return "Ability";
+            case "relationship":return "Character relationship";
             default:return role;
         }
     }
@@ -483,8 +489,8 @@ final class NativeResearchPane implements AutoCloseable {
         });
     }
     private void inspectCandidateEvidence(JSONObject candidate){
-        String[] keys={"evidence","unresolved","unboundIdentityEvidence","portraitAttributions","portraitAttributionConflicts"};
-        String[] titles={"Attributed assertions","Conflicting assertions","Unbound identity claims (not applied)","Original attributions","Conflicting original attributions"};
+        String[] keys={"identityFacts","evidence","unresolved","unboundIdentityEvidence","portraitAttributions","portraitAttributionConflicts"};
+        String[] titles={"Character biography and identity facts","Attributed assertions","Conflicting assertions","Unbound identity claims (not applied)","Original attributions","Conflicting original attributions"};
         ArrayList<String> labels=new ArrayList<>();ArrayList<Integer> available=new ArrayList<>();
         for(int i=0;i<keys.length;i++){
             int count=rows(candidate,keys[i]).length();if(count==0)continue;

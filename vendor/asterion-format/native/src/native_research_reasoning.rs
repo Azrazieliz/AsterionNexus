@@ -7,7 +7,9 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
-const ROLES:[&str;15]=["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster","affiliation","classification","transformation","identity","portraitAttribution"];
+const ROLES:[&str;21]=["title","alias","franchise","parent","sequel","prequel","adaptation","spinOff","continuity","roster","affiliation","classification","transformation","identity","portraitAttribution",
+    "biography","personality","species","occupation","ability","relationship"];
+const CHARACTER_FACTS:[&str;6]=["biography","personality","species","occupation","ability","relationship"];
 fn label(v:&Value)->Option<&str>{v.as_str().filter(|s|!s.trim().is_empty()&&s.len()<=2048&&!s.chars().any(char::is_control))}
 fn normalize(s:&str)->String{s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")}
 fn bounded(v:&Value,key:&str,max:u64)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|n|*n>0&&*n<=max).ok_or("E_RESOURCE: research policy extent")?)?)}
@@ -548,6 +550,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         let mut evidence=members.iter().map(|e|graph_evidence(e)).collect::<Vec<_>>();
         let mut source_pins=members.iter().map(|e|e.source.to_owned()).collect::<BTreeSet<_>>();
         let mut lineages=BTreeSet::new();let mut pinned_ids=BTreeSet::new();let mut conflicts=Vec::new();let mut transforms=Vec::new();let mut unbound_claims=Vec::new();
+        let mut identity_facts=Vec::new();
         for m in &members{
             if let Some(id)=identity(m.right){
                 pinned_ids.insert(id);
@@ -585,7 +588,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 }
                 continue;
             }
-            if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity"){continue;}
+            if !matches!(e.role,"alias"|"affiliation"|"classification"|"continuity"|"transformation"|"identity")&&!CHARACTER_FACTS.contains(&e.role){continue;}
             // Names discover candidate relations, but do not establish which
             // person owns them. Preserve unmatched claims for further study
             // instead of silently turning another character's alias, series
@@ -600,13 +603,25 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             {let value=e.right_label;match e.role{
                 "alias"=>{aliases.insert(value.to_owned());},"affiliation"=>{affiliations.insert(value.to_owned());},"continuity"=>{continuities.insert(value.to_owned());},
                 "classification"=>{if let Some(class)=known_class(policy,value){classes.insert(class);}},
-                "transformation"|"identity"=>transforms.push(graph_evidence(e)),_=>{}
+                "transformation"|"identity"=>transforms.push(graph_evidence(e)),
+                role if CHARACTER_FACTS.contains(&role)=>identity_facts.push(graph_evidence(e)),_=>{}
             }}
             source_pins.insert(e.source.to_owned());evidence.push(graph_evidence(e));
         }
         for (role,missing) in [("alias",aliases.is_empty()),("affiliation",affiliations.is_empty()),("classification",classes.len()!=1),
             ("continuity",continuities.is_empty()),("transformation",transforms.is_empty()),("identity",pinned_ids.len()!=1)]{
             if missing||conflicts.iter().any(|r|r["role"]==role){add_goal(&mut goals,&mut seen_goals,&query_subject,role,"text",policy,b)?;}
+        }
+        // The signed E09 policy decides which additional text predicates
+        // exist. Old policies retain their existing behavior. New identities
+        // can acquire independently attributed narrative facts, not merely
+        // visual references or a name string.
+        for role in CHARACTER_FACTS{
+            if policy["queryPhrases"].get(role).is_some()&&
+                policy["relations"].as_object().is_some_and(|relations|relations.values().any(|rule|rule["role"]==role))&&
+                (!identity_facts.iter().any(|fact|fact["role"]==role)||conflicts.iter().any(|fact|fact["role"]==role)){
+                add_goal(&mut goals,&mut seen_goals,&query_subject,role,"text",policy,b)?;
+            }
         }
         if (portrait_attributions.is_empty()||!portrait_conflicts.is_empty())&&policy["queryPhrases"].get("portraitAttribution").is_some(){
             add_goal(&mut goals,&mut seen_goals,&query_subject,"portraitAttribution","text",policy,b)?;
@@ -642,7 +657,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
             "identityAlternatives":pinned_ids,"identityGrouping":"exact-pins-or-original-mentions/1","visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
             "portraitAttributions":portrait_attributions,"portraitAttributionConflicts":portrait_conflicts,
-            "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"unboundIdentityEvidence":unbound_claims,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
+            "evidence":evidence,"identityFacts":identity_facts,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"unboundIdentityEvidence":unbound_claims,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
             "decision":"undecided","ownerAuthorized":false});
         candidate["recommendation"]=if previously_excluded{json!({"suggestion":"exclude","reason":"prior-owner-exclusion","ownerAuthorized":false})}else if possible_exclusion{json!({"suggestion":"undecided","reason":"possible-prior-owner-exclusion-review-required","ownerAuthorized":false})}else{preference(&candidate,preferences)};
         candidates.push(candidate);
@@ -927,16 +942,20 @@ mod future_research_exact_shared_portrait{
         let series=original("Horizon",10);let unrelated=original("Horizon",80);
         let policy=json!({"maximumClaims":64,"maximumCandidates":16,"maximumGoals":64,"maximumHits":16,"classValues":{},
             "relations":{"member":{"role":"roster","direction":"forward"},"name":{"role":"alias","direction":"forward"},
-                "sequel":{"role":"sequel","direction":"forward"}},
+                "sequel":{"role":"sequel","direction":"forward"},"bio":{"role":"biography","direction":"forward"},
+                "ability":{"role":"ability","direction":"forward"}},
             "queryPhrases":{"roster":"roster","alias":"alias","identity":"identity","affiliation":"affiliation","classification":"classification",
-                "continuity":"continuity","transformation":"transformation","portraitAttribution":"reference","portrait":"portrait"}});
+                "continuity":"continuity","transformation":"transformation","portraitAttribution":"reference","portrait":"portrait",
+                "biography":"biography","ability":"ability"}});
         let input=json!({"operation":"plan","objective":{"mode":"character-subject","reference":"Alex","seriesHint":"Horizon","seriesScope":"scope","locale":"en"},
             "reconciliation":{"schema":"asterion.factual-reconciliation/1","authorityChanged":false,"externalTruthAsserted":false,"compared":[],"assertions":[
                 assertion("member",&series,&original("Alex",30),20),
                 assertion("name",&unrelated,&literal("Unrelated Alias"),100),
                 assertion("sequel",&unrelated,&literal("Unrelated Sequel"),120),
                 assertion("name",&series,&literal("Grounded Alias"),140),
-                assertion("sequel",&series,&literal("Grounded Sequel"),160)
+                assertion("sequel",&series,&literal("Grounded Sequel"),160),
+                assertion("bio",&original("Alex",30),&literal("Grounded biography"),180),
+                assertion("bio",&original("Alex",90),&literal("Different namesake biography"),200)
             ]},"history":[],"acquired":[],"discoveries":[],"canonicalMatches":{},"portraits":{},"priorExclusions":{},"preferences":{"counts":{}}});
         let result=reason(&policy,&input,&mut b)?;
         assert_eq!(result["candidates"].as_array().unwrap().len(),1);
@@ -946,6 +965,13 @@ mod future_research_exact_shared_portrait{
         assert_eq!(relationships[0]["object"]["value"],"Grounded Sequel");
         let unresolved=result["unresolved"].as_array().unwrap();
         assert_eq!(unresolved.iter().filter(|row|row["seriesBinding"]=="unresolved-title-only").count(),2);
+        let candidate=&result["candidates"][0];
+        assert_eq!(candidate["identityFacts"].as_array().unwrap().len(),1);
+        assert_eq!(candidate["identityFacts"][0]["object"]["value"],"Grounded biography");
+        assert!(candidate["unboundIdentityEvidence"].as_array().unwrap().iter().any(|row|row["object"]["value"]=="Different namesake biography"));
+        let goals=result["goals"].as_array().unwrap();
+        assert!(goals.iter().any(|row|row["role"]=="ability"&&row["kind"]=="text"));
+        assert!(!goals.iter().any(|row|row["role"]=="biography"&&row["kind"]=="text"));
         Ok(())
     }
     #[test]fn subject_alias_pairs_require_whole_attributed_labels_and_one_identity(){

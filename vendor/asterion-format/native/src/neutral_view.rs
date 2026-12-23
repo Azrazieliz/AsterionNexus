@@ -629,7 +629,7 @@ fn content_text(value:&Value)->Option<&str>{value.as_str().or_else(||value["text
 fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<()>{
     let v=&card["native"];let canonical=&card["canonicalIdentity"];let mut y=r[1];
     let fields=[(&canonical["name"],"Canonical name"),(&canonical["seriesCode"],"Series ID"),(&canonical["canonicalId"],"Character ID"),(&canonical["aliases"],"Aliases"),
-        (&v["name"],"Name"),(&v["species"],"Species"),(&v["transformation"],"Identity"),(&v["series"],"Series"),(&v["taxonomyIds"],"Canonical identifiers"),
+        (&v["name"],"Name"),(&v["canonicalForm"],"Native identity"),(&v["species"],"Species"),(&v["transformation"],"Identity"),(&v["series"],"Series"),(&v["taxonomyIds"],"Canonical identifiers"),
         (&v["personality"],"Personality"),(&v["lore"],"Lore"),(&v["powers"],"Powers"),(&v["status"],"Status")];
     for (value,title) in fields{
         if value.is_null(){continue;}if y+38.>r[1]+r[3]{break;}
