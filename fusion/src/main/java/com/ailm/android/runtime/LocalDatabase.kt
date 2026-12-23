@@ -216,6 +216,10 @@ class LocalDatabase @JvmOverloads constructor(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_pending_page ON review_items(status,last_updated_ms DESC,review_id DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_review_image_type ON review_items(image_id,review_type)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_images_active_import_order ON images(active, imported_order)")
+        // One SQLite key index over the local rows, maintained incrementally;
+        // never enumerate folders or regenerate previews to read favorites.
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_images_active_favorites ON images(image_id DESC) WHERE active=1 AND favorite=1")
+
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_images_rename_probe ON images(folder_uri, size_bytes, modified_at_ms, scanned_at_ms)")
         createAutomationRoutingCacheTables(db)
         createArtworkThumbnailState(db)
