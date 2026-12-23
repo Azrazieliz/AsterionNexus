@@ -23,6 +23,14 @@ internal object CoreOwnerArtworkEvidence {
             )
         """.trimIndent())
         db.execSQL("""
+            CREATE TABLE IF NOT EXISTS fusion_native_recognition_evidence (
+                image_id INTEGER NOT NULL REFERENCES images(image_id) ON DELETE CASCADE,
+                source_revision TEXT NOT NULL, edition TEXT NOT NULL, authority INTEGER NOT NULL,
+                proof TEXT NOT NULL, evidence TEXT NOT NULL,
+                PRIMARY KEY(image_id,source_revision,edition,authority)
+            )
+        """.trimIndent())
+        db.execSQL("""
             CREATE TABLE IF NOT EXISTS fusion_owner_analysis_review_receipt (
                 slot INTEGER PRIMARY KEY CHECK(slot=1),
                 pass_owner INTEGER NOT NULL,
@@ -34,6 +42,35 @@ internal object CoreOwnerArtworkEvidence {
                 after_independent_order INTEGER NOT NULL, after_independent_id INTEGER NOT NULL
             )
         """.trimIndent())
+    }
+
+    /** Human review projection only. Never combine one subject's attributes
+     * with another subject or turn a candidate into a canonical tag. */
+    fun nativeSuggestions(raw:String):List<String>{
+        val evidence=JSONObject(raw)
+        val result=mutableListOf<String>()
+        fun rows(label:String,value:JSONObject?){
+            val list=value?.optJSONArray("rows")?:return
+            for(i in 0 until list.length()){
+                val row=list.getJSONObject(i)
+                val observed=row.getJSONObject("observation")
+                if(observed.optString("status")!="accepted")continue
+                val terms=observed.optJSONArray("values")?:continue
+                if(terms.length()==0)continue
+                result.add(label+" · "+row.getString("family")+": "+(0 until terms.length()).joinToString(", "){terms.getString(it)})
+            }
+        }
+        val subjects=evidence.getJSONArray("subjects")
+        for(i in 0 until subjects.length()){
+            val subject=subjects.getJSONObject(i)
+            val label="Subject "+(i+1)
+            if(!subject.isNull("identity")&&subject.optString("status")=="identified-inferred")
+                result.add(label+" · Identity candidate: "+subject.getString("identity"))
+            val members=subject.optJSONArray("members")?:continue
+            for(j in 0 until members.length())rows(label+" · Region "+(j+1),members.getJSONObject(j).optJSONObject("characterization"))
+        }
+        rows("Illustration",evidence.optJSONObject("scene"))
+        return result
     }
 
     private fun upsert(db: SQLiteDatabase, table: String, values: ContentValues) {
@@ -54,6 +91,15 @@ internal object CoreOwnerArtworkEvidence {
             put("proof", result.receiptSha); put("score", result.aesthetic)
             put("suggestions", JSONArray(suggestions).toString()); put("abstained", if (result.abstained) 1 else 0)
         })
+        result.nativeRecognition?.let { raw ->
+            val evidence=JSONObject(raw)
+            require(evidence.getString("schema")=="nexus.core-native-recognition/1"&&
+                evidence.getJSONObject("original").getString("sha256")==result.sourceSha)
+            upsert(db,"fusion_native_recognition_evidence",ContentValues().apply {
+                put("image_id",imageId);put("source_revision",sourceRevision);put("edition",ref.edition)
+                put("authority",ref.authority);put("proof",result.receiptSha);put("evidence",raw)
+            })
+        }
         if (passOwner == null || step == null) return
         require(step.imageId == imageId)
         upsert(db, "fusion_owner_analysis_review_receipt", ContentValues().apply {

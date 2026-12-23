@@ -300,6 +300,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             if(ownerAnalysisHeld)Text("Waiting for the exact approved Analysis edition. Your progress is kept.",
                 style=MaterialTheme.typography.bodySmall)
             else if(ready) when(recognitionMode){
+                "native_e08"->Text("Asterion Identification · E08",style=MaterialTheme.typography.bodySmall)
                 "owner_core_analysis"->Text("Your approved Asterion Analysis is selected",style=MaterialTheme.typography.bodySmall)
                 "wd_vit_fallback"->Text("Using Core’s WD ViT artwork classifier.",
                     style=MaterialTheme.typography.bodySmall)

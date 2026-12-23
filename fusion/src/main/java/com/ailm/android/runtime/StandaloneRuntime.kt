@@ -390,15 +390,6 @@ object StandaloneRuntime {
                     initialized = true
                     runtimeScope.launch(Dispatchers.IO) {
                         localAiManager.modelSetup.collect { state ->
-                            if(state=="ready"){
-                                val hold=AutomationStartPolicy.modelHold(automationProgress())
-                                if(hold!=null)try{
-                                    restoreDonorWdForPass(hold.generation)
-                                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-                                catch(failed:Exception){
-                                    Log.w("AsterionAutomation","Core model restoration deferred: "+failed.javaClass.simpleName)
-                                }
-                            }
                             if (state == "idle" || state == "ready") signalCoreModelDependency()
                         }
                     }
@@ -3688,15 +3679,42 @@ object StandaloneRuntime {
             // The retained decision was taken on this exact prior observation.
             // A fresh abstention cannot dispatch that decision. Cloud I/O is
             // outside the SQLite transaction and the generation lock.
-            val deferred = if (generation != null && completionStep != null && !output.abstained &&
+            val mayFile = generation != null && completionStep != null && !output.abstained &&
                 output.sourceSha == sha && output.edition == ref.edition && output.receiptSha.matches(Regex("[0-9a-f]{64}")) &&
-                !hasCompletedFiling(database.readableDatabase,imageId,input)) readyOwnerRoute(imageId) else null
-            val plan = deferred?.plan()
+                !hasCompletedFiling(database.readableDatabase,imageId,input)
+            val deferred = if(mayFile)readyOwnerRoute(imageId)else null
+            val nativeRoute = output.nativeRoute?.takeIf{mayFile&&deferred==null&&port.routeCurrent(ref,it)}
+            val nativePlan = nativeRoute?.let{ route->
+                AutomationPathPolicy.plan(route.subjects.mapIndexed{index,subject->
+                    ResolvedCharacterPathInput(index,subject.prominence,subject.name,subject.seriesCode,subject.seriesName)
+                })
+            }
+            // Persist the native source-bound evidence before cloud mutation,
+            // but never advance the image cursor until the mover has verified
+            // the destination and reconciled the original.
+            if(nativePlan!=null){
+                val retained=withOwnerArtworkAnalysis(ref,generation){
+                    database.writableDatabase.transaction(exclusive=false){
+                        if(input!=nexusRatingSource(imageId)||nexusArtworkCatalogStore().hasSourceConflict(imageId))
+                            return@transaction false
+                        val revision=ReviewProcessing.revision(imageId,input)?:return@transaction false
+                        CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,
+                            CoreOwnerArtworkEvidence.nativeSuggestions(checkNotNull(output.nativeRecognition)),null,null)
+                        true
+                    }
+                }
+                if(retained!=true)return interruptedAutomationResult()
+            }
+            val plan = deferred?.plan() ?: nativePlan
             val move = if (plan != null && generation != null && record.uri == input.uri) {
                 val prefix = plan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - ")
                 current()
                 hostArtworkMove(record,plan.folderSegments,prefix,record.filename.substringAfterLast('.',""),generation,
-                    input) { scopeCurrent() && nexusRatingSource(imageId) == input && readyOwnerRoute(imageId) == deferred }
+                    input) {
+                    scopeCurrent()&&nexusRatingSource(imageId)==input&&
+                        (if(deferred!=null)readyOwnerRoute(imageId)==deferred
+                        else nativeRoute!=null&&port.routeCurrent(ref,nativeRoute))
+                }
             } else null
             val committed = move != null && FusionOrganizationReceipt.committed(move) &&
                 !move["move_id"]?.toString().isNullOrBlank()
@@ -3718,7 +3736,10 @@ object StandaloneRuntime {
                     if (retryReview != null &&
                         (retryNotice?.get("payload") as? Map<*, *>)?.get("processing_revision") != revision)
                         return@transaction false
-                    val labels = output.tags.filter { it.confidence.isFinite() && it.confidence in 0.65..1.0 }
+                    // Native E08 has already evaluated the actual K07 families.
+                    // Keep the subject-local evidence separate rather than
+                    // remapping its canonical IDs through the legacy Fusion table.
+                    val labels = if(output.nativeRecognition!=null) CoreOwnerArtworkEvidence.nativeSuggestions(output.nativeRecognition) else output.tags.filter { it.confidence.isFinite() && it.confidence in 0.65..1.0 }
                         .mapNotNull { fusionTaxonomy.tagById(it.id)?.takeUnless { tag -> tag.family == "RT" }?.name }
                         .distinct().take(64)
                     CoreOwnerArtworkEvidence.save(this,imageId,revision,ref,output,labels,pass,completionStep)
@@ -3738,7 +3759,8 @@ object StandaloneRuntime {
                                 else "Check identity and required tags before filing. Analysis suggestions are unconfirmed.",
                                 mapOf("processing_revision" to revision,
                                     "analysis_key" to analysisReviewKey(revision, ref, output.receiptSha),
-                                    "suggestions" to if (output.abstained) emptyList() else labels))
+                                    "suggestions" to if (output.abstained) emptyList() else labels,
+                                    "native_recognition" to output.nativeRecognition.orEmpty()))
                             resolutionStore.markAutomationState(imageId,"review_pending",false,false,true)
                         } else if (retryReview != null && retryNotice != null) {
                             val retained = (retryNotice["correction"] as? Map<*, *>)?.entries.orEmpty()
@@ -3753,7 +3775,7 @@ object StandaloneRuntime {
             if (committed && move != null) return mapOf(
                 "ok" to true, "status" to "owner_analysis_filed", "automation_state" to "complete",
                 "organization" to move, "workflow" to mapOf("queued_for_review" to false),
-                "message" to "Reviewed artwork filed and verified on TeraBox.")
+                "message" to if(nativeRoute!=null)"Identified artwork filed and verified on TeraBox." else "Reviewed artwork filed and verified on TeraBox.")
             if (alreadyFiled || (generation == null && retryReview == null)) return mapOf(
                 "ok" to true, "status" to "owner_analysis_retained",
                 "automation_state" to if (alreadyFiled) "complete" else "observation_saved",
@@ -4671,39 +4693,12 @@ object StandaloneRuntime {
     internal fun coreArtworkAuthorityCurrent(ticket: CoreArtworkFallbackPolicy.Ticket): Boolean =
         withCoreArtworkAuthority(ticket) { true } == true
 
-    private fun donorWdChoiceEligible():Boolean{
-        val state=coreModelPrefs().all
-        return CoreArtworkFallbackPolicy.canRestoreDonorChoice(
-            state[CORE_WD_REV],state[CORE_WD_APPROVED],state[CORE_WD_RUN],
-            ownerArtworkAnalysisSelection(includeHeldPass=true) is CoreOwnerArtworkAnalysis.Selection.Unselected)
-    }
-
-    /** Called only by a worker that owns a persisted, current Core pass.
-     * The owner chose the original WD ViT engine for ordinary Core use.
-     * Prepare it off the launch/UI path without changing the saved scope. */
-    internal fun beginDonorWdPreparation(generation:Long) {
-        if(automationRunIsCurrent(generation)&&donorWdChoiceEligible()&&
-            CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())==null)
-            localAiManager.requestBundledArtworkTaggerInstallation()
-    }
-
-    private val donorWdRestore = kotlinx.coroutines.sync.Mutex()
-    internal suspend fun restoreDonorWdForPass(generation:Long) {
-        donorWdRestore.withLock{
-            if(!automationRunIsCurrent(generation)||!donorWdChoiceEligible())return@withLock
-            setCoreWdFallback(generation,0L,true,restoringDonor=true)
-        }
-    }
-
-    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean,
-                                            restoringDonor:Boolean=false): String {
+    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
         ensureInitialized()
         val prefs = coreModelPrefs()
         val values = prefs.all
         val observed = values[CORE_WD_APPROVED]
-        fun currentRestoration()=!restoringDonor||
-            (enable&&automationRunIsCurrent(expectedGeneration)&&donorWdChoiceEligible())
-        if (!currentRestoration()||expectedAuthority != ((values[CORE_WD_REV] as? Long) ?: 0L) ||
+        if (expectedAuthority != ((values[CORE_WD_REV] as? Long) ?: 0L) ||
             automationGeneration() != expectedGeneration) return "Core’s model choice changed. No action was taken."
         if (enable == (observed != null)) return "Core's fallback choice is unchanged."
         val selected = if (enable) {
@@ -4738,7 +4733,7 @@ object StandaloneRuntime {
         var committed = false
         finishAutomationControl(expectedGeneration) {
             val live = prefs.all
-            if (!currentRestoration()||expectedAuthority != ((live[CORE_WD_REV] as? Long) ?: 0L) ||
+            if (expectedAuthority != ((live[CORE_WD_REV] as? Long) ?: 0L) ||
                 !CoreArtworkFallbackPolicy.approvalChange(observed, live[CORE_WD_APPROVED], selected))
                 return@finishAutomationControl
             val change = prefs.edit().putLong(CORE_WD_REV, nextAuthority)
@@ -4921,7 +4916,11 @@ object StandaloneRuntime {
     private fun computeAutomationReadiness(includeHeldPass: Boolean): Map<String, Any> {
         ensureInitialized()
         val migrationProblem = fusionMigrationProblem
-        if (migrationProblem != null && (migrationProblem == "preparing" || fusionTaxonomy.allTags().isEmpty())) {
+        val primary = ownerArtworkAnalysisSelection(includeHeldPass)
+        val nativeRecognition = primary is CoreOwnerArtworkAnalysis.Selection.Selected &&
+            ownerArtworkAnalysis?.usesNativeRecognition(primary.ref)==true
+        if (migrationProblem != null && (migrationProblem == "preparing" ||
+                (!nativeRecognition&&fusionTaxonomy.allTags().isEmpty()))) {
             return mapOf(
                 "ready" to false,
                 "state" to if (migrationProblem == "preparing") "initializing" else "blocked",
@@ -4938,16 +4937,17 @@ object StandaloneRuntime {
             )
         }
         val hasCharacterKnowledge = fusionMigrationProblem == null && fusionKnowledge.hasCharacters()
-        when (ownerArtworkAnalysisSelection(includeHeldPass)) {
+        when (primary) {
             CoreOwnerArtworkAnalysis.Selection.Unselected -> Unit
             CoreOwnerArtworkAnalysis.Selection.Held -> return holdForSelectedOwnerAnalysis() + mapOf(
                 "ready" to false, "state" to "blocked", "character_knowledge_ready" to hasCharacterKnowledge,
             )
             is CoreOwnerArtworkAnalysis.Selection.Selected -> return mapOf(
                 "ready" to true, "state" to "ready", "stages" to listOf("owner_core_analysis"),
-                "missing_stages" to emptyList<String>(), "recognition_mode" to "owner_core_analysis",
-                "character_knowledge_ready" to hasCharacterKnowledge,
-                "message" to "Using your selected Asterion Analysis edition; its verified observations are kept for Review.",
+                "missing_stages" to emptyList<String>(), "recognition_mode" to if(nativeRecognition)"native_e08" else "owner_core_analysis",
+                "character_knowledge_ready" to if(nativeRecognition)false else hasCharacterKnowledge,
+                "message" to if(nativeRecognition)"Using the current E08 Identification edition and its signed Knowledge. Native evidence is checked before filing."
+                    else "Using your selected Asterion Analysis edition; its verified observations are kept for Review.",
             )
         }
         val stages = resolvedAutonomousImageStages()
@@ -4963,19 +4963,10 @@ object StandaloneRuntime {
             missingStages += "content_rating_classifier"
         }
         if (!nativeAvailable) missingStages += "native_visual_tagger"
-        if (!nativeAvailable) {
-            val mayPrepareDonor = donorWdChoiceEligible()&&localAiManager.bundledArtworkTaggerState()!="unavailable"
-            return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
-                "ready" to false, "state" to if(mayPrepareDonor)"initializing" else "blocked",
-                "deferred_model_installation" to mayPrepareDonor, "stages" to stages,
-                "character_knowledge_ready" to hasCharacterKnowledge,
-                "message" to when {
-                    mayPrepareDonor -> "Core will verify its bundled WD ViT model before processing the saved artwork."
-                    donorWdChoiceEligible() -> localAiManager.modelSetupProblem.ifBlank{"The bundled Core model is unavailable."}
-                    else -> holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))["message"].toString()
-                },
-            )
-        }
+        if (!nativeAvailable) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
+            "ready" to false, "state" to "blocked", "stages" to stages,
+            "character_knowledge_ready" to hasCharacterKnowledge,
+        )
 
         return when {
             stages.isEmpty() && missingStages.isNotEmpty() -> mapOf(

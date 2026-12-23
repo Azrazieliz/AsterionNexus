@@ -80,6 +80,13 @@ internal object NexusKnowledgeFiles {
         return pin
     }
 
+    fun currentExact(c:Context,pin:com.ailm.android.runtime.CoreOwnerArtworkAnalysis.KnowledgePin):Boolean =
+        runCatching{
+            val row=selected(c,folder(c,pin.namespace))?:return@runCatching false
+            val exact=binding(row)
+            exact.namespace==pin.namespace&&exact.revision==pin.revision&&exact.sha==pin.sha&&extent(c,exact).isFile
+        }.getOrDefault(false)
+
     fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
         root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
             signal.throwIfCanceled()

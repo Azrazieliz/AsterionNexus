@@ -19,13 +19,26 @@ interface CoreOwnerArtworkAnalysis {
     }
     data class Original(val file: File, val sha: String, val bytes: Long, val mime: String)
     data class Tag(val id: String, val confidence: Double)
+    data class KnowledgePin(val namespace:String,val revision:String,val sha:String)
+    data class RecognizedSubject(val identity:String,val name:String,val seriesCode:String,val seriesName:String,
+                                 val prominence:Double,val knowledge:KnowledgePin)
+    data class NativeRoute(val taxonomy:KnowledgePin,val subjects:List<RecognizedSubject>)
+
     data class Result(
         val edition: String, val sourceSha: String, val receiptSha: String,
         val tags: List<Tag>, val aesthetic: Double?, val abstained: Boolean,
+        val nativeRecognition: String? = null,
+        val nativeRoute: NativeRoute? = null,
     )
 
     /** Never equate an unreadable retained selection with no selection. */
     fun selected(): Selection
+
+    /** Validate the exact Knowledge revisions used for native automatic filing.
+     * Legacy analysis and mere observation do not grant this route. */
+    fun routeCurrent(ref:Ref,route:NativeRoute):Boolean = false
+    fun usesNativeRecognition(ref:Ref):Boolean = false
+
 
     /** Checks the exact signed package, limits, and native role. Returns the
      * verified original-byte grant for this revision, without opening art. */

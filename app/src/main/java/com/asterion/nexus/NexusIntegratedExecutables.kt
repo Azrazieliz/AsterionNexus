@@ -1734,6 +1734,20 @@ internal object NexusIntegratedExecutables {
 
     /** Ordinary Create may recover an already signed source previously
      * approved on this phone, not lower pending learning into a new edition. */
+    /** Metadata-only current general edition for Core's background engine.
+     * It never installs a candidate or promotes a measured-only trial. */
+    internal fun coreRecognitionPin(c:Context):NexusPrivateReviewSource.Binding?=locked(c,"E08"){dir->
+        val current=routing(dir,state(dir,"E08"),"E08")?.general?.takeUnless{it.candidate}?.binding
+        if(current!=null)return@locked current
+        val available=NexusExecutablePack.installed(c).flatMap{edition->edition.files.filter{it.profile=="E08"}.map{entry->
+            NexusPrivateReviewSource.Binding("integrated",entry.sha256,entry.namespace,"E08",entry.revision,entry.sha256,entry.bytes)
+        }}+NexusFirstFiles.entries(c).filter{!it.optBoolean("incomplete")&&it.optString("profile")=="E08"}.map{row->
+            val source=NexusFirstFiles.binding(row)
+            NexusPrivateReviewSource.Binding("integrated",source.sha,source.namespace,"E08",source.revision,source.sha,source.bytes)
+        }
+        available.distinct().singleOrNull()
+    }
+
     internal fun reopenSavedGeneralEdition(c:Context,profile:String,signal:CancellationSignal):Revision? {
         require(profile in profiles)
         signal.throwIfCanceled()
