@@ -93,6 +93,15 @@ final class NativeResearchPane implements AutoCloseable {
             !state.optBoolean("recoveryRequiresReplan")&&!pendingOriginalRecovery(state);
     }
     void open(){open(null);}
+    void reopen(String run){
+        if(closed||busy)return;
+        if(!ResearchRunPointers.validRun(run)){error(new IOException("E_IDENTITY: exact retained research run required"));return;}
+        busy=true;
+        worker.execute(()->{try{
+            JSONObject actual=capability();
+            view.post(()->{busy=false;if(closed)return;scope=actual;start(null,null,null,run);});
+        }catch(Exception e){view.post(()->{busy=false;error(e);});}});
+    }
     void open(JSONObject requested){
         if(closed||busy)return;busy=true;
         worker.execute(()->{try{
@@ -615,12 +624,13 @@ final class NativeResearchPane implements AutoCloseable {
             else {
                 for(int i=0;i<matches.length();i++){JSONObject m=matches.getJSONObject(i);if("retired".equals(m.optString("lifecycle")))continue;
                     labels.add("Existing "+m.getString("canonicalId")+" · "+m.optString("canonicalName"));choices.add(new JSONObject().put("mode","existing").put("canonicalId",m.getString("canonicalId")));}
-                if("add-series".equals(objective.optString("mode")))for(int i=0;i<names.length();i++){String name=names.getString(i);
+                if("add-series".equals(objective.optString("mode"))||"character-subject".equals(objective.optString("mode")))
+                    for(int i=0;i<names.length();i++){String name=names.getString(i);
                     labels.add("New distinct franchise root: "+name);choices.add(new JSONObject().put("mode","new-root").put("name",name).put("aliases",new JSONArray()).put("distinctFromMatches",matches.length()>0));
                     labels.add("New child series: "+name);choices.add(new JSONObject().put("mode","new-child").put("name",name).put("aliases",new JSONArray()).put("distinctFromMatches",matches.length()>0));}
             }
             if("character-subject".equals(objective.optString("mode"))&&labels.isEmpty())throw new IOException(
-                "No existing canonical series matches the subject’s attributed source evidence. No Character can be issued from this proposal.");
+                "No supported series was found for this Character. Continue evidence research before choosing a placement.");
             choose("Canonical series placement",labels,i->{JSONObject c=choices.get(i);if("new-child".equals(c.optString("mode")))childPlacement(c,proposal);else if("new-root".equals(c.optString("mode")))reviewAliases(c,proposal);else confirm("Confirm placement",labels.get(i),()->place(c));});
         }catch(Exception e){error(e);}
     }

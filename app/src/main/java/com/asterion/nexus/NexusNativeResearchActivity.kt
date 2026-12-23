@@ -3,8 +3,6 @@ package com.asterion.nexus
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.Context
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.widget.EditText
 import android.widget.RadioGroup
 import android.widget.RadioButton
@@ -438,11 +436,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
         if(job!=null){
             text(root,"Exact retained run: "+job.getString("job"))
             atOpening?.let{text(root,it)}
-            button(root,"Copy run ID and open native review"){
-                checkNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Research run ID",job.getString("job")))
-                view.openResearch()
+            button(root,"Open Character research review"){
+                view.openResearchRun(job.getString("job"))
             }
-            text(root,"Paste the copied ID into Existing research run ID, then choose Reopen run. The native pane owns original inspection and selection.")
         }else button(root,"Open series and character research"){view.openResearch()}
         button(root,"Close native workspace"){
             closeNative();showForm("Workspace closed. Native research journal retained.")

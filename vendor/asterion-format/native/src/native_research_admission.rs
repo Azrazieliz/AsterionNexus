@@ -588,7 +588,9 @@ impl NativeSession{
                 json!({"mode":mode,"canonicalId":id,"entryDigest":row["entryDigest"],"object":row["object"],"name":row["canonicalName"]})
             },
             "new-root"|"new-child"=>{
-                if s["objective"]["mode"]!="add-series"{return Err("E_PERMISSION: this investigation can only use an existing reviewed SE".into());}
+                if !matches!(s["objective"]["mode"].as_str(),Some("add-series"|"character-subject")){
+                    return Err("E_PERMISSION: an update must use its existing reviewed SE".into());
+                }
                 let name=label(choice,"name",2048)?;
                 if !proposal["names"].as_array().is_some_and(|a|a.iter().any(|v|v==&name)){return Err("E_SCOPE: owner must select an actual investigated series name".into());}
                 let pins=evidence(&s["proposal"]["sourceAssertions"],b)?;
@@ -656,28 +658,42 @@ impl NativeSession{
             }
             let mut identity=if decision=="include"{
                 if subject{
-                    if subject_selected||s["placementDecision"]["mode"]!="existing"{
-                        return Err("E_SCOPE: one researched Character and its reviewed existing series are required".into());
-                    }
-                    let id=label(&s["placementDecision"],"canonicalId",128)?;
-                    let catalog=self.research_catalog(c,"SE","get",&id,b)?;
-                    let series=array(&catalog,"entries",1)?.first().ok_or("E_UNAVAILABLE: actual subject series")?;
-                    if series["lifecycle"]!="active"||series["entryDigest"]!=s["placementDecision"]["entryDigest"]||
-                        series["object"]!=s["placementDecision"]["object"]{
-                        return Err("E_STALE: reviewed subject series changed".into());
-                    }
+                    if subject_selected{return Err("E_SCOPE: one researched Character is required".into());}
+                    let placement=&s["placementDecision"];
+                    let series=match placement["mode"].as_str(){
+                        Some("existing")=>{
+                            let id=label(placement,"canonicalId",128)?;
+                            let catalog=self.research_catalog(c,"SE","get",&id,b)?;
+                            let row=array(&catalog,"entries",1)?.first().ok_or("E_UNAVAILABLE: actual subject series")?;
+                            if row["lifecycle"]!="active"||row["entryDigest"]!=placement["entryDigest"]||row["object"]!=placement["object"]{
+                                return Err("E_STALE: reviewed subject series changed".into());
+                            }
+                            subject_series=Some(id);
+                            row.clone()
+                        },
+                        Some("new-root"|"new-child")=>{
+                            // This is a proposed series only, not a locally
+                            // minted canonical ID. Membership must be grounded
+                            // in a literal original assertion before admission.
+                            json!({"canonicalName":label(placement,"name",2048)?,"aliases":placement["aliases"]})
+                        },
+                        _=>return Err("E_SCOPE: one researched Character and its reviewed series are required".into()),
+                    };
                     let mut member=false;
                     for claim in array(row,"evidence",4096)?{
                         b.branch()?;
-                        if claim["role"]=="roster"&&endpoint_matches(&claim["subject"],series,&c["taxonomy"])?{member=true;break;}
+                        if claim["role"]=="roster"&&claim["contested"]!=true&&endpoint_matches(&claim["subject"],&series,&c["taxonomy"])?{member=true;break;}
                     }
-                    if !member{return Err("E_EVIDENCE: selected Character has no attributed membership in that exact reviewed series".into());}
-                    subject_selected=true;subject_series=Some(id);
+                    if !member{return Err("E_EVIDENCE: selected Character has no supported membership in that exact reviewed series".into());}
+                    subject_selected=true;
                 }
                 let default=json!({"mode":"new"});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
                 let mut actual=approved_entry(row,choice,&s["objective"])?;
                 if actual["mode"]=="existing"{
+                    if subject&&subject_series.is_none(){
+                        return Err("E_SCOPE: an existing Character cannot be moved into a newly proposed series by first-file creation".into());
+                    }
                     if let Some(id)=subject_series.as_deref(){
                         let canonical_id=entry_id(&actual)?;
                         let rows=array(&row["canonicalMatches"],"entries",4096)?;
@@ -707,6 +723,7 @@ impl NativeSession{
             }
             decisions.push(json!({"key":key,"candidate":row,"decision":decision,"identityChoice":identity}));
         }
+        if subject&&!subject_selected{return Err("E_SCOPE: select the one researched Character before publishing its series or identity".into());}
         Ok(decisions)
     }
     pub(super) fn research_admit(&self,c:&Value,_work:&Work,s:&mut Value,b:&mut Budget<'_>,_cancel:&Arc<AtomicBool>)->Result<()>{

@@ -173,6 +173,7 @@ public final class PackageView extends View implements AutoCloseable {
     }
     /** Existing owner research pane; no implicit grant is created by UI. */
     public void openResearch(){researchPane.open();}
+    public void openResearchRun(String retainedRun){researchPane.reopen(retainedRun);}
     public void openPortraitReference(){if(portraitReferencePane!=null)portraitReferencePane.open();}
     /** The embedding host supplies an existing authorized job selection, not an
      * owner-entered locator, JSON request or signing key. Opening only inspects. */
