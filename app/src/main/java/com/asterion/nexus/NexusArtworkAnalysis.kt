@@ -58,7 +58,10 @@ internal object NexusArtworkAnalysis {
         ensureActive()
         val remote=if(cloud)NexusCloudIdentity.selected(context,uri,requireChecksum=false) else null
         val stored=remote?.let{NexusCloudIdentity.boundArtwork(context,uri,it)}
-        val coreUri=stored?.uri?:uri.toString()
+        // The catalogue uses the stable scoped document ID. A versioned
+        // viewer URI is an admission pin, not a second Core image identity.
+        val canonical=remote?.let{FgTeraboxDocumentsProvider.uriForAccount(it.account,it.path,it.bytes).toString()}
+        var coreUri=stored?.uri?:canonical?:uri.toString()
         val (folder, length) = if (cloud) {
             val file = FgTeraboxDocumentsProvider.scopedFile(uri)
             val client = FgTeraboxClient.forScope(context, file.scope)
@@ -96,13 +99,21 @@ internal object NexusArtworkAnalysis {
         // and Review location pinned to this account's exact original URI.
         ensureActive()
         val locationSelected=uri.authority==activity.packageName+".library"&&uri.getQueryParameter("location")!=null
-        val existing=stored?.imageId?:StandaloneRuntime.nexusArtworkId(uri.toString(),lookupSha(sha,cloud,locationSelected))
+        val existing=if(stored!=null)stored.imageId else if(remote!=null){
+            val stable=StandaloneRuntime.nexusArtworkId(coreUri,null)
+            val provisional=if(coreUri!=uri.toString())StandaloneRuntime.nexusArtworkId(uri.toString(),null)else stable
+            check(stable==null||provisional==null||stable==provisional){"Multiple Core identities require review"}
+            // Preserve a previously saved provisional row rather than
+            // creating a second alias. The importer can adopt its identity.
+            if(stable==null&&provisional!=null)coreUri=uri.toString()
+            stable?:provisional
+        }else StandaloneRuntime.nexusArtworkId(coreUri,lookupSha(sha,cloud,locationSelected))
         // An open metadata pane is pinned to one catalogue item. Do not
         // register a replacement or adopt its rating after a changed lookup.
         check(expected==null||(existing==expected.id&&remote==expected.remote&&locationSelected==expected.locationSelected)){
             "Artwork selection changed. Reopen metadata."
         }
-        val id=existing?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
+        val id=existing?:StandaloneRuntime.nexusRegisterSelectedArtwork(coreUri,folder,name,mime,length)
         ensureActive()
         val localSource=if(remote==null)checkNotNull(StandaloneRuntime.nexusLocalRatingSource(id,coreUri,sha)){
             "Original changed or is outside the active Library. Reopen metadata."

@@ -1810,6 +1810,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** Exact provider checksum + byte length candidates. This is not a
+     * claim of SHA-256 equality or permission to delete either original. */
+    public java.util.List<HomeMedia> exactImageCandidates(String path,String checksum,long size)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(checksum==null||!checksum.matches("[0-9a-f]{32}")||size<=0)return java.util.Collections.emptyList();
+        State state=state(getReadableDatabase(),scope);
+        int gen=state.active>0?state.active:state.building;
+        if(gen<=0)return java.util.Collections.emptyList();
+        java.util.ArrayList<HomeMedia> results=new java.util.ArrayList<>();
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects o "+
+            "WHERE scope=? AND generation=? AND checksum=? AND size=? AND folder=0 AND kind='image' AND fs_id>0 AND path<>? "+
+            "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) "+
+            "ORDER BY path",new String[]{scope,Integer.toString(gen),checksum,Long.toString(size),path})){
+            while(row.moveToNext())results.add(new HomeMedia(scope,row));
+        }
+        cloud.requireScope(scope);return results;
+    }
     /** Positive book ownership evidence from the existing retained catalogue.
      * Prefix is the actual series caption, never a private external query.
      * Absence does not mean the provider listing is exhaustive. */

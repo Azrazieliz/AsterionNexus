@@ -796,7 +796,9 @@ object NexusFileDetails {
                             if(source.sha256==null)null else id to source
                         }
                         if(!active() || (identity!=null && target!==identity))return@launch
-                        if(result==null){
+                        if(result==null&&exact&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+                            NexusCloudDuplicateCandidates.show(activity,uri,title?:"Artwork",type)
+                        }else if(result==null){
                             AlertDialog.Builder(activity).setTitle("Recognition pending")
                                 .setMessage("Automation has not retained a verified fingerprint for this original yet.")
                                 .setPositiveButton("Close",null).show()
@@ -804,9 +806,13 @@ object NexusFileDetails {
                         else showNexusVisualComparison(activity,result.first,result.second)
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){
-                        if(active())AlertDialog.Builder(activity)
-                            .setMessage("Could not verify this original. Check access or reopen the selected file.")
-                            .setPositiveButton("Close",null).show()
+                        if(active()){
+                            if(exact&&uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+                                NexusCloudDuplicateCandidates.show(activity,uri,title?:"Artwork",type)
+                            else AlertDialog.Builder(activity)
+                                .setMessage("Could not verify this original. Check access or reopen the selected file.")
+                                .setPositiveButton("Close",null).show()
+                        }
                     }finally{
                         if(observer.isAlive)observer.removeOnWindowFocusChangeListener(cancel)
                         copies.text="Find exact copies";copies.isEnabled=true
