@@ -35,6 +35,13 @@ def reconstruction_policy(value, derivative):
     if not isinstance(value, dict):
         fail("unacquired_reconstruction", "Actual native Knowledge fitting requires its acquired numerical and evidence policy", derivative=derivative)
     policy = deepcopy(value)
+    if derivative=="K03":
+        # Theme uses actual observed context distributions, not a reused
+        # Style regression calibration or invented aesthetic thresholds.
+        for field in ("maximumSources","maximumObservations","maximumSystems"):
+            if type(policy.get(field)) is not int or policy[field]<=0:
+                fail("invalid_reconstruction_policy","Theme observation uses an existing positive work grant",field=field)
+        return policy
     for field in ("maximumSources", "maximumObservations", "maximumSystems", "maximumDimensions", "maximumBasis",
             "maximumIterations", "maximumCoordinateSweeps", "minimumFitWorks", "minimumSelectionWorks"):
         if type(policy.get(field)) is not int or policy[field] <= 0:
@@ -278,7 +285,10 @@ def compile_reconstruction(namespace, plan, operations):
     derivative=plan["derivative"]
     policy=reconstruction_policy(plan["reconstruction_policy"],derivative)
     functions=common_functions(policy,derivative)
-    if derivative == "K04":
+    if derivative == "K03":
+        from ..knowledge_theme_native_fit import theme_functions
+        functions.update(theme_functions(policy))
+    elif derivative == "K04":
         from ..knowledge_style_native_fit import style_functions
         from ..knowledge_style_native_evidence import style_source_functions
         functions.update(style_functions(policy))
@@ -312,4 +322,13 @@ def compile_reconstruction(namespace, plan, operations):
                 T(Q("eq",Len(V("systems")),C(0)),List(Call("fit.missing",C(derivative),C("No actual supported native reconstruction observations are available"))),C([]))),
             state=T(Q("gt",Len(V("successful")),C(0)),C("fitted-unaccepted-native-knowledge"),C("missing-independent-native-evidence")),
             sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False)))
+    if derivative=="K05" and plan.get("vocal_policy") is not None:
+        from .character_reconstruction_native import compile_character_reconstruction
+        voice=compile_character_reconstruction(namespace,plan,operations)
+        functions.update(voice["functions"])
+        body=L([("musical",body),("vocal",voice["body"]),
+            ("fits",Merge(G(V("musical"),"/fittedKnowledge"),G(V("vocal"),"/fittedKnowledge")))],
+            Merge(V("musical"),R(fittedKnowledge=V("fits"),
+                uncertainty=Concat(G(V("musical"),"/uncertainty"),G(V("vocal"),"/uncertainty")),
+                state=T(Q("gt",Len(Entries(V("fits"))),C(0)),C("fitted-unaccepted-native-knowledge"),G(V("musical"),"/state")))))
     return Program(body,functions)

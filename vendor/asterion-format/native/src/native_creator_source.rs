@@ -1201,10 +1201,11 @@ impl NativeSession{
         }
         if result["state"]=="missing-independent-native-evidence"{
             state["fitting"]=result.clone();state["fittingReceipt"]=output["receipt"].clone();
-            if request["mode"]=="original"&&!portrait_fit{
-                // Original design may exercise owned general competence. A
-                // missing empirical fit stays explicit in its actual profile
-                // and independent review; it cannot masquerade as extraction.
+            if (request["mode"]=="original"||derivative=="K03")&&!portrait_fit{
+                // Theme may still construct from semantic scene evidence
+                // when no independently measured relationship was available.
+                // Keep missing empirical fit explicit and retain the existing
+                // independent review; this cannot masquerade as extraction.
                 state["phase"]=json!("assembly");
             }else{
                 state["pending"]=json!({"reason":"actual derivative-specific reconstruction requires additional independent evidence","uncertainty":result["uncertainty"]});

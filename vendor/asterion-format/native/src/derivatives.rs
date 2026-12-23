@@ -63,6 +63,7 @@ const THEME: &[Section] = &[
     ] },
     Section { id: "relations", title: "Relations", slots: &[
         slot("theme.relations", "Relationships", "relations", true, true),
+        slot("theme.observed", "Observed contextual relationships", "knowledge", false, true),
     ] },
     Section { id: "versions", title: "Versions", slots: &[
         slot("theme.versions", "Versions", "theme-version", true, true),

@@ -366,6 +366,14 @@ def full_file_program(namespace, plan, operations):
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
     proposal = var("proposal")
     finite_motion_setup=[]
+    artist_voice_setup=[]
+    observed_fit_setup=[]
+    if derivative in ("K03","K04"):
+        from .observed_knowledge_profile import observed_fit_setup as install_observations
+        observed_fit_setup=install_observations(derivative)
+    if derivative=="K05":
+        from .artist_reconstruction_profile import artist_voice_setup as install_artist_voice
+        artist_voice_setup=install_artist_voice()
     if derivative=="K06":
         from ..knowledge_motion_native_finite import (FIT_KIND as FINITE_MOTION_FIT,OPERATION as FINITE_MOTION_OPERATION,
             PROGRAM_ROLE as FINITE_MOTION_ROLE,contract as finite_motion_contract,program as finite_motion_program)
@@ -876,6 +884,8 @@ def full_file_program(namespace, plan, operations):
                 concat(array(get(var("source"),"/root")),get(var("source"),"/provenance/sources",[]))))))))),
             const(True),"actual-sourced-native-fit-envelopes")),
         *finite_motion_setup,
+        *artist_voice_setup,
+        *observed_fit_setup,
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
             fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
                 branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeInduction"])),const([]),

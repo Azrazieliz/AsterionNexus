@@ -22,6 +22,8 @@ def style_functions(policy):
     f=regression_functions(policy)
     from .knowledge_style_native_palette import palette_functions
     f.update(palette_functions(policy))
+    from .knowledge_style_fitted_program import style_prediction_functions,style_prediction_contract
+    f.update(style_prediction_functions(policy))
     def define(name,args,body): f[name]={"parameters":args,"body":body}
     row=V("row")
     supported=["morphometry","stroke-width","material-palette","color-response","hierarchy","composition","rule-applicability"]
@@ -96,9 +98,19 @@ def style_functions(policy):
             T(Q("eq",V("kind"),C("rule-applicability")),rulefit,
                 T(Q("eq",V("kind"),C("material-palette")),Call("style.palette.fit",V("rows")),regression)),"independent-native-style-evidence-required")))
     define("style.controls",["row"],source_binding)
-    fitted=L([("value",Call("style.compute",V("prepared")))],Call("fit.envelope",V("prepared"),
-            G(At(V("prepared"),C(0)),"/kind"),V("value"),List(R(scope=C("native Style reconstruction"),
-                status=C("independent-artistic-acceptance-required"),preservedSourceUncertainty=Map(V("prepared"),G(V("item"),"/uncertainty",[]))))))
+    fitted=L([("fitted",Call("style.compute",V("prepared"))),
+        ("roles",Unique(Map(V("prepared"),G(V("item"),"/role")))),
+        ("examples",Map(V("roles"),L([("observed",At(Filter(V("prepared"),Q("eq",G(V("item"),"/role"),V("role"))),C(0)))],
+            R(role=V("role"),features=G(V("observed"),"/neutral",None),arclength=G(V("observed"),"/arclength",None),
+                scale=G(V("observed"),"/scale",None),curvature=G(V("observed"),"/curvature",None),
+                depth=G(V("observed"),"/depth",None),band=G(V("observed"),"/band",None))),"role")),
+        ("value",Merge(V("fitted"),R(exampleInputs=V("examples")))),
+        ("model",R(kind=G(At(V("prepared"),C(0)),"/kind"),value=V("value"),
+            roles=V("roles"),scope=Call("fit.scope",V("prepared"))))],
+        Merge(Call("fit.envelope",V("prepared"),G(At(V("prepared"),C(0)),"/kind"),V("value"),
+            List(R(scope=C("native Style reconstruction"),status=C("independent-artistic-acceptance-required"),
+                preservedSourceUncertainty=Map(V("prepared"),G(V("item"),"/uncertainty",[]))))),
+            R(program=Call("style.predict.program",V("model")),contract=C(style_prediction_contract()))))
     # Only pure source admission and pure numerical fitting are recoverable
     # attempts. Native source measurement executes outside both; its real
     # resource and authority failures must propagate without reinterpretation.
