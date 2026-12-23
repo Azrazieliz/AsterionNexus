@@ -638,7 +638,7 @@ impl NativeSession{
             Some(q["view"].as_str().filter(|v|matches!(*v,"fit"|"heldout"))
                 .ok_or("E_TYPE: select an available original calibrated clinical perspective")?)
         };
-        let instruction=if view.is_some(){
+        let instruction="Construct an editable clinical full-body character study using the selected Character Knowledge, measured morphology and available calibrated perspective.";
         if q["seed"].as_i64().is_none(){return Err("E_TYPE: exact private clinical drawing seed required".into());}
         let attachment=&q["attachment"];
         if attachment.as_object().is_none_or(|fields|fields.len()!=5)||
