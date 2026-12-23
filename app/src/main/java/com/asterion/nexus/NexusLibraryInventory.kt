@@ -368,6 +368,10 @@ internal object NexusLibraryInventory {
                     FgTeraboxSearchIndex(c,client,source.account,null).use{index->
                         index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}
                     }.also{slice->
+                        // Reuse a successful live scan under the existing
+                        // read scope; no upload grant or new probe is needed.
+                        if(slice.sessionVerified&&!stop()&&!Thread.currentThread().isInterrupted)
+                            runCatching{NexusBookCloudReplay.afterVerifiedRead(c,source.account)}
                         row.put("cloudDiscovery",JSONObject().put("generation",slice.generation).put("revision",slice.revision)
                             .put("complete",slice.complete).put("reason",slice.reason).put("continuationReady",slice.continuationReady)
                             .put("retryAt",slice.retryAtMs))

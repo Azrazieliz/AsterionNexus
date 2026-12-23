@@ -414,6 +414,16 @@ internal fun NexusCloudMediaPane(
                                 clients.computeIfAbsent(id) { FgTeraboxClient.forScope(context, id) }
                             }
                             val savedCursor=directory.indexed[id]
+                            fun resumePendingBooks() {
+                                // Only an accepted live first page proves
+                                // browsing has returned, not a local cache hit.
+                                if(page==1&&!Thread.currentThread().isInterrupted)
+                                    scope.launch {
+                                        runInterruptible(Dispatchers.IO){
+                                            runCatching{NexusBookCloudReplay.afterVerifiedRead(context,id)}
+                                        }
+                                    }
+                            }
                             fun confirmLiveFolder(){
                                 if(folderId!=null)check(client.directoryIdentity(id,path)==folderId){
                                     "Folder changed. Choose it again from its parent."
@@ -455,6 +465,7 @@ internal fun NexusCloudMediaPane(
                                     client.requireScope(id)
                                     confirmLiveFolder()
                                     if(savedCursor!=null)queueReconciliation()
+                                    resumePendingBooks()
                                     pages
                                 }
                                 directory.replaceProvider(id,replacement)
@@ -496,7 +507,9 @@ internal fun NexusCloudMediaPane(
                                         }
                                         cached
                                     }else client.browseDirectoryPage(path,page).also{confirmLiveFolder()}
-                                    directory.prepareProviderPage(id,path,page,raw)
+                                    directory.prepareProviderPage(id,path,page,raw).also{
+                                        if(cached==null)resumePendingBooks()
+                                    }
                                 }
                                 directory.update(id,page,result,refresh)
                             }
@@ -511,7 +524,7 @@ internal fun NexusCloudMediaPane(
                                     val rows=client.browseDirectoryPage(path,1)
                                     confirmLiveFolder()
                                     if(retained!=null)queueReconciliation()
-                                    directory.prepareProviderPage(id,path,1,rows)
+                                    directory.prepareProviderPage(id,path,1,rows).also{resumePendingBooks()}
                                 }
                                 directory.replaceProvider(id,listOf(fresh))
                             }
