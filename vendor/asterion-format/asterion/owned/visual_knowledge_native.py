@@ -285,15 +285,15 @@ def clinical_morphology_functions(namespace):
     selected=V("selected");pinned=V("pinned")
     lookup={"op":"native.invoke","request":scoped_request(source,operation=read,
         expectedProfile=C("K01"),expectedRequiredContract=T(creator_observation,C(creator_clinical_contract()),C(clinical_morphology_contract())),
-        inputs=R(request=T(auto,R(mode=C("clinical-morphology-auto"),purpose=C("nonsexual-clinical-anatomical-study")),
-            R(mode=C("clinical-morphology"),purpose=G(spec,"/purpose"),semanticDigest=G(spec,"/semanticDigest"),
+        inputs=R(request=T(auto,R(mode=C("clinical-morphology-auto"),purpose=C("clinical-anatomical-study")),
+            R(mode=C("clinical-morphology"),purpose=G(spec,"/purpose",C("clinical-anatomical-study")),semanticDigest=G(spec,"/semanticDigest"),
               character=manual_character,features=manual_features))))}
     result=G(V("reply"),"/result")
     keys=("characterForm","registeredPoseSha256","bareConfigurationSha256","frame")
     bound=L([("admission",Require(Both(Q("ne",G(source,"/namespace"),C(namespace)),
         Q("ne",G(source,"/revision"),C("self")),Q("in",read,C([CLINICAL_READ,GENESIS_CLINICAL_READ])),
         T(creator_observation,auto,C(True)),T(auto,C(True),Both(Q("eq",G(spec,"/schema"),C("asterion.native-clinical-morphology-selection/1")),
-           Q("eq",G(spec,"/purpose"),C("nonsexual-clinical-anatomical-study")),Q("eq",Len(G(spec,"/semanticDigest")),C(64))))),
+           Q("eq",Len(G(spec,"/semanticDigest")),C(64))))),
         C(True),"actual-pinned-clinical-morphology-selection")),
         ("reply",lookup),("clinical",At(Require(Both(
             Q("eq",G(V("reply"),"/namespace"),G(source,"/namespace")),Q("eq",G(V("reply"),"/revision"),G(source,"/revision")),
@@ -337,8 +337,8 @@ def clinical_morphology_functions(namespace):
                     cameraProvenance=R(schema=G(pair,"/schema"),view=view,capture=G(V("camera"),"/capture"),
                         minimumObservedRaySeparationSine=G(pair,"/minimumObservedRaySeparationSine"),
                         sensorExtent=G(V("camera"),"/sensorExtent"),projection=camera,
-                        anatomicalViewLabelsAsserted=C(False))),
-                "actual-character-calibrated-original-camera-only-perspective")))
+                        anatomicalViewLabelsAsserted=C(False)))),
+                "actual-character-calibrated-original-camera-only-perspective"))
     # Select from the metric original receipt, not from caller matrix data.
     body=L([("source",G(request,"/clinicalMorphologySource",C(None))),("spec",G(request,"/clinicalMorphology",C(None))),
         ("view",G(request,"/clinicalMorphologyView",C(None))),

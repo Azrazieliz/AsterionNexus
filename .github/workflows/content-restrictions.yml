@@ -1,0 +1,30 @@
+name: Owner content restriction regression check
+
+on:
+  pull_request:
+  push:
+    branches: [main, dot/nexus-monorepo-20261223]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  content-restrictions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check production source for known imposed content conditions
+        run: python3 scripts/check_content_restrictions.py
+      - name: Exercise restriction detection
+        run: python3 scripts/test_content_restrictions.py
+      - name: Exercise Character study admission and source binding
+        env:
+          PYTHONPATH: vendor/asterion-format
+        run: python3 -m unittest discover -s vendor/asterion-format/tests -p test_character_study_admission.py -v

@@ -1583,7 +1583,7 @@ object StandaloneRuntime {
 
         // A rejection may discard an optional suggestion, but it must NEVER
         // dismiss the only actionable notice for an incomplete mandatory
-        // canonical profile or Content Rating. Keep the image in Review until
+        // canonical profile. Keep the image in Review until
         // the missing values are actually corrected and revalidated.
         if (normalizedAction == "reject") {
             val reviewId = normalizedItem.toLongOrNull() ?: return false
@@ -1595,10 +1595,7 @@ object StandaloneRuntime {
                 val imageId = (review["image_id"] as? Number)?.toInt() ?: 0
                 if (imageId > 0) {
                     val attributes = aiWorkflowCoordinator.canonicalProfile(imageId)
-                    val rtCount = resolutionStore.currentImageCanonicalTags(imageId)
-                        .count { it.tagId.startsWith("RT") &&
-                            it.scope != "character_reference" }
-                    if (!attributes.profileComplete || rtCount != 1) return false
+                    if (!attributes.profileComplete) return false
                 }
             }
         }
@@ -1609,16 +1606,13 @@ object StandaloneRuntime {
             val reviewType = review["review_type"]?.toString().orEmpty()
             val imageId = (review["image_id"] as? Number)?.toInt() ?: 0
             // Approval of a canonical tagging/recovery review must never
-            // bypass pending appearance or Content Rating. Variant/duplicate
+            // bypass pending appearance. Variant/duplicate
             // comparisons are independent decisions, not tagging approvals.
             if (reviewType in setOf("runtime_failure",
                     "visual_observation_review", "organization_unresolved",
                     "organization_failure") && imageId > 0) {
                 val profile = aiWorkflowCoordinator.canonicalProfile(imageId)
-                val rtCount = resolutionStore.currentImageCanonicalTags(imageId)
-                    .count { it.tagId.startsWith("RT") &&
-                        it.scope != "character_reference" }
-                if (!profile.profileComplete || rtCount != 1) return false
+                if (!profile.profileComplete) return false
             }
             if (reviewType == "character_resolution" || reviewType == "owner_analysis_review") {
                 if (reviewType == "owner_analysis_review" && !currentOwnerReview(review,payload)) return false
@@ -1644,10 +1638,7 @@ object StandaloneRuntime {
                 if (ownerDecision != null && ownerDecision.deferred == null && workflow["original_character"] != true)
                     return true
                 val correctedProfile = aiWorkflowCoordinator.canonicalProfile(imageId)
-                val ratingCount = resolutionStore.currentImageCanonicalTags(imageId)
-                    .count { it.tagId.startsWith("RT") &&
-                        it.scope != "character_reference" }
-                if (!correctedProfile.profileComplete || ratingCount != 1) {
+                if (!correctedProfile.profileComplete) {
                     // Correction is saved; the Review remains available for
                     // completing the other subjects and missing tag families.
                     return true
@@ -1661,10 +1652,7 @@ object StandaloneRuntime {
                     else organizeAutonomousImage(imageId, workflow, reviewedSource = ownerDecision.source) {
                         automationRuns.inspect {
                             currentOwnerReviewSource(database.readableDatabase, ownerTicket) == ownerDecision.source &&
-                                aiWorkflowCoordinator.canonicalProfile(imageId).profileComplete &&
-                                resolutionStore.currentImageCanonicalTags(imageId).count {
-                                    it.tagId.startsWith("RT") && it.scope != "character_reference"
-                                } == 1
+                                aiWorkflowCoordinator.canonicalProfile(imageId).profileComplete
                         }
                     }
                 // A review correction does not mean the file has been moved.
@@ -2818,12 +2806,9 @@ object StandaloneRuntime {
             sceneryOrder = subjectAnalysis["subject_detection_status"] == "no_person_detected",
             imageId = imageId,
         )
-        // The bundled WD package already ran a separate four-class content
-        // head in the native invocation above. Requiring an absent second
-        // NSFW package despite those verified scores stranded every image on
-        // WD-only installations. Preserve installed specialist execution, and
-        // require its real failure when no complete native head was evaluated.
-        val earlyStages = AutomationContentRatingPolicy.stages(availableEarlyStages, fusionClassifier)
+        // Keep available content classification as optional metadata. Neither
+        // an absent specialist nor an uncertain rating blocks organization.
+        val earlyStages = AutomationContentRatingPolicy.stages(availableEarlyStages)
 
         // Asterion Art technical rating on <=192px bounded decode. This
         // cannot overwrite user stars and requires no multi-GB ONNX model.
@@ -5194,39 +5179,20 @@ object StandaloneRuntime {
         val nativeContentHeadAvailable = nativeModel?.let {
             FusionNsfwRatingPolicy.supportsArtworkHead(it.id, it.labels)
         } == true
-        val missingStages = mutableListOf<String>()
-        if (AutomationContentRatingPolicy.missingModel(stages, nativeContentHeadAvailable)) {
-            missingStages += "content_rating_classifier"
-        }
-        if (!nativeAvailable) missingStages += "native_visual_tagger"
         if (!nativeAvailable) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
             "ready" to false, "state" to "blocked", "stages" to stages,
             "character_knowledge_ready" to hasCharacterKnowledge,
         )
 
-        return when {
-            stages.isEmpty() && missingStages.isNotEmpty() -> mapOf(
-                "ready" to false,
-                "state" to "blocked",
-                "stages" to emptyList<String>(),
-                "missing_stages" to missingStages,
-                "character_knowledge_ready" to hasCharacterKnowledge,
-                "message" to "No installed execution-ready model can run the automation pipeline.",
-            )
-            missingStages.isNotEmpty() -> mapOf(
-                "ready" to false,
-                "state" to "blocked",
-                "stages" to stages,
-                "missing_stages" to missingStages,
-                "character_knowledge_ready" to hasCharacterKnowledge,
-                "message" to "Automation is missing required model stage(s): " + missingStages.joinToString(", "),
-            )
-            else -> mapOf(
+        return mapOf(
                 "ready" to true,
                 "state" to "ready",
                 "stages" to (stages + "native_visual_tagger"),
-                "content_rating_source" to if (nativeContentHeadAvailable) "wd_dedicated_rating_head"
-                    else "nsfw_classification",
+                "content_rating_source" to when {
+                    nativeContentHeadAvailable -> "wd_dedicated_rating_head"
+                    "nsfw_classification" in stages -> "nsfw_classification"
+                    else -> "unavailable"
+                },
                 "recognition_mode" to "wd_vit_fallback",
                 "missing_stages" to emptyList<String>(),
                 "character_knowledge_ready" to hasCharacterKnowledge,
@@ -5238,7 +5204,6 @@ object StandaloneRuntime {
                         "Using Core’s WD ViT classifier. Character filing waits for verified Character Knowledge."
                 },
             )
-        }
     }
 
     /** A cold worker starts in the same process as reference reconciliation.

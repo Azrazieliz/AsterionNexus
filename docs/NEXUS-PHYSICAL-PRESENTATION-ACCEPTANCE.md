@@ -120,7 +120,7 @@ For **every E** visit Laboratory, Intelligence and Evolution. Compare untrained,
 
 | Contract | Specialist evidence rather than generic filename or JSON controls |
 |---|---|
-| UI-FILES-K01 | Character atlas, Identity, canonical and age-appropriate nonsexual clinical illustrations, Details, clothing/equipment and Voice within Identity. Verify linked views identify the same subject and revision. |
+| UI-FILES-K01 | Character atlas, Identity, canonical and anatomical clinical illustrations, Details, clothing/equipment and Voice within Identity. Verify linked views identify the same subject and revision. |
 | UI-FILES-K02 | Purpose & rules, Taxonomy, Laboratory. Exercise ordering, repeatable branches and edits against retained rule identities. |
 | UI-FILES-K03 | Overview, Systems, Relations, Versions. Traverse a relation and return to the exact historical theme. |
 | UI-FILES-K04 | Overview, Grammar, Studies, Variation. Compare actual style examples and vary one property. |

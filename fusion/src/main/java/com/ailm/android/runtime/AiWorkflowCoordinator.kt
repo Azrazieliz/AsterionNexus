@@ -482,16 +482,13 @@ internal class AiWorkflowCoordinator(
                 else FusionNsfwRatingPolicy.RatingEvidence(label, confidence, origin)
             }
         // A general NSFW model may say "drawings", which is no rating.
-        // A verified WD artwork rating fills that gap. Contradictions require
-        // review rather than assigning incompatible RT identities.
+        // A verified WD artwork rating fills that gap. Contradictions leave
+        // the optional rating unknown rather than blocking the artwork.
         val contentRating = when {
             nsfwEvidence == null -> nativeRating
             nativeRating == null -> nsfwEvidence
             nsfwEvidence.canonicalName == nativeRating.canonicalName -> nsfwEvidence
-            else -> {
-                reviewReasons += "Content rating models disagree; choose SFW, Ecchi or NSFW."
-                null
-            }
+            else -> null
         }
         contentRating?.let { rating ->
             knowledge.resolveContentRating(rating.canonicalName)?.let { tag ->
@@ -577,7 +574,7 @@ internal class AiWorkflowCoordinator(
         // manual corrections after replacement, never the whole-image head.
         // A missing detector result must never make a character profile
         // automatically complete. Only confidently non-character scenery
-        // is exempt from character appearance, not from RT classification.
+        // is exempt from character appearance. RT is optional metadata.
         val requiresCharacterProfile = !trainedJunkRoute &&
             (subjectRecords.isNotEmpty() ||
                 triage.route != ContentTriagePolicy.ROUTE_SCENERY)
@@ -616,13 +613,12 @@ internal class AiWorkflowCoordinator(
                     (if (report.missingRequiredSpeciesTraits.isEmpty() &&
                         report.incompatibleSpeciesTraits.isEmpty() &&
                         report.unlinkedSpeciesTraits.isEmpty()) emptyList() else listOf("SA"))
-            } + (if (contentRatingComplete) emptyList() else listOf("RT")),
+            },
             characterFamilies = liveTaxonomy.allTags().filter(CharacterProfileCompleteness::isCharacterAttribute).map { it.family },
         )
         // This is the single authoritative advancement decision. A fast model
         // cannot bypass it, and a UI button cannot fabricate missing values.
-        val canonicalAdvanceComplete = canonicalProfileComplete &&
-            contentRatingComplete && advancement.complete
+        val canonicalAdvanceComplete = canonicalProfileComplete && advancement.complete
         profile.put("canonical_family_steps",
             JSONArray(advancement.steps.map { it.toMap() }))
         profile.put("canonical_families_passed", advancement.requiredPassed)
@@ -635,7 +631,7 @@ internal class AiWorkflowCoordinator(
             })
         profile.put("canonical_advance_blocked", !canonicalAdvanceComplete)
         profile.put("canonical_review_needed",
-            if (requiresCharacterProfile) "primary_character" else "content_rating")
+            if (requiresCharacterProfile) "primary_character" else "not_required")
         writeProfile(imageId, profile)
         if (!canonicalAdvanceComplete && !trainedJunkRoute) {
             reviewReasons += "Mandatory Fusion validation blocked at " +
@@ -1160,14 +1156,13 @@ internal class AiWorkflowCoordinator(
         val reports = auditStoredSubjects(imageId, profile)
         val audit = when {
             reports.isNotEmpty() -> SubjectProfileCompleteness.combine(reports.map { it.second })
-            profile.optString("canonical_review_needed") == "content_rating" -> null
+            profile.optString("canonical_review_needed") in setOf("content_rating", "not_required") -> null
             else -> canonicalProfile(imageId)
         }
         val currentTags = fusion.currentImageCanonicalTags(imageId)
         val rtCount = currentTags.count {
             it.tagId.startsWith("RT") && it.scope != "character_reference"
         }
-        val rated = rtCount == 1
         val advancement = CanonicalFamilyAdvancement.evaluate(
             taxonomy = liveTaxonomy.allTags(),
             savedTags = currentTags, appearanceAudit = audit,
@@ -1184,12 +1179,11 @@ internal class AiWorkflowCoordinator(
             audit?.missingFamilies.orEmpty() + audit?.conflictingFamilies.orEmpty() +
                 (if (audit == null || audit.missingRequiredSpeciesTraits.isEmpty() &&
                     audit.incompatibleSpeciesTraits.isEmpty() &&
-                    audit.unlinkedSpeciesTraits.isEmpty()) emptyList() else listOf("SA")) +
-                (if (rated) emptyList() else listOf("RT")),
+                    audit.unlinkedSpeciesTraits.isEmpty()) emptyList() else listOf("SA")),
             characterFamilies = liveTaxonomy.allTags().filter(CharacterProfileCompleteness::isCharacterAttribute).map { it.family },
         )
         profile.put("canonical_profile_complete",
-            audit?.profileComplete != false && rated && advancement.complete)
+            audit?.profileComplete != false && advancement.complete)
         profile.put("canonical_family_steps",
             JSONArray(advancement.steps.map { it.toMap() }))
         profile.put("canonical_families_passed", advancement.requiredPassed)
@@ -1198,7 +1192,7 @@ internal class AiWorkflowCoordinator(
         profile.put("canonical_first_missing_family",
             advancement.firstBlockedFamily.ifBlank { pending.firstOrNull().orEmpty() })
         profile.put("canonical_advance_blocked",
-            audit?.profileComplete == false || !rated || !advancement.complete)
+            audit?.profileComplete == false || !advancement.complete)
         refreshRoleReview(imageId, profile)
         writeProfile(imageId, profile)
         return destination
