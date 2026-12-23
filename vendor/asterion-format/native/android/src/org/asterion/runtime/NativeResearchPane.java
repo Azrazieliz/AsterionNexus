@@ -39,7 +39,7 @@ final class NativeResearchPane implements AutoCloseable {
     private Bitmap displayed;
     private ImageView image;
     private String viewedHash,viewedReceipt;
-    private Button includeChoice;
+    private Button includeChoice,supportChoice;
     private boolean previewPending;
     NativeResearchPane(View view,NativePackage file,ExecutorService worker,Consumer<Exception> failure){
         this.view=view;this.file=file;this.worker=worker;this.failure=failure;
@@ -189,7 +189,7 @@ final class NativeResearchPane implements AutoCloseable {
         final AlertDialog current=dialog;
         current.setOnDismissListener(d->{if(dialog==current){displayGeneration++;retireChoices();clearImage();dialog=null;body=null;}});current.show();render();
     }
-    private void clearImage(){viewedHash=null;viewedReceipt=null;includeChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
+    private void clearImage(){viewedHash=null;viewedReceipt=null;includeChoice=null;supportChoice=null;previewPending=false;if(image!=null)image.setImageDrawable(null);image=null;if(displayed!=null){displayed=null;ForeignMemory.collect();}}
     // A native checkpoint may already have advanced before the host transport
     // or its response failed. Read back once; never replay a mutating request.
     private JSONObject readBack(JSONObject checkpoint,int generation,boolean freezeProposal,Exception failure){
@@ -341,6 +341,21 @@ final class NativeResearchPane implements AutoCloseable {
                 if(reviewAllowed()){
                     includeChoice=action("Include — choose identity",()->chooseIdentity(candidate,portrait));
                     includeChoice.setEnabled(!busy&&!previewPending);
+                    JSONObject chosen=obj(obj(state,"identityChoices"),candidate.optString("key"));
+                    if("include".equals(obj(state,"decisions").optString(candidate.optString("key")))){
+                        JSONArray supporting=rows(chosen,"supportingPortraits");
+                        text(body,"Reviewed construction references: "+(chosen.has("portraitInspection")?1:0)+" primary · "+supporting.length()+" additional");
+                        if(portrait!=null){
+                            String receipt=portrait.optString("receipt"),hash=obj(portrait,"source").optString("sha256");
+                            boolean remove=hasSupportingReceipt(supporting,receipt);
+                            boolean primary=hash.equals(chosen.optString("portraitSha256"));
+                            if(!primary){
+                                supportChoice=action(remove?"Remove this supporting original":"Add this original to Character evidence",
+                                    ()->changeSupportingPortrait(candidate,portrait,chosen,remove));
+                                supportChoice.setEnabled(!busy&&(remove||(!previewPending&&compatiblePortrait(candidate,portrait,chosen))));
+                            }
+                        }
+                    }
                     action("Exclude",()->confirm("Exclude Character",candidate.optString("name"),()->select(candidate,"exclude",null)));
                     action("Undecided",()->select(candidate,"undecided",null));
                 }
@@ -521,6 +536,51 @@ final class NativeResearchPane implements AutoCloseable {
             anchor.optString("entryDigest").equals(entry.optString("entryDigest"))&&
             anchor.optString("object").equals(entry.optString("object"));
     }
+    private boolean compatiblePortrait(JSONObject candidate,JSONObject portrait,JSONObject choice){
+        if(portrait==null)return false;
+        JSONObject witness=obj(portrait,"nativeIdentityWitness"),source=obj(portrait,"source");
+        boolean seen=source.optString("sha256").equals(viewedHash)&&portrait.optString("receipt").equals(viewedReceipt);
+        boolean provisional="provisional-independent-reference".equals(witness.optString("verificationKind"))&&
+            candidate.optString("key").equals(witness.optString("provisionalCandidate"))&&!witness.optBoolean("canonicalCharacterUsed",true)&&witness.isNull("identity");
+        boolean existing="existing".equals(choice.optString("mode"));
+        return seen&&portrait.optBoolean("identityVerified")&&witness.optBoolean("identityVerified")&&
+            (existing?("independent-canonical-Character".equals(witness.optString("verificationKind"))&&
+                choice.optString("canonicalId").equals(witness.optString("identity")))||(provisional&&exactBootstrap(candidate,witness,choice)):
+                "new".equals(choice.optString("mode"))&&provisional&&witness.isNull("canonicalBootstrap"));
+    }
+    private static boolean hasSupportingReceipt(JSONArray supporting,String receipt){
+        for(int i=0;i<supporting.length();i++){
+            JSONObject row=supporting.optJSONObject(i);
+            if(row!=null&&receipt.equals(row.optString("portraitReceipt")))return true;
+        }
+        return false;
+    }
+    private JSONObject portraitSelection(JSONObject portrait)throws Exception{
+        JSONObject source=portrait.getJSONObject("source");
+        return new JSONObject().put("portraitSha256",source.getString("sha256")).put("portraitReceipt",portrait.get("receipt"))
+            .put("portraitInspection",new JSONObject().put("state","owner-attested-original-preview")
+                .put("sha256",source.getString("sha256")).put("receipt",portrait.get("receipt")).put("resource",source.getJSONObject("resource")));
+    }
+    private void changeSupportingPortrait(JSONObject candidate,JSONObject portrait,JSONObject retained,boolean remove){
+        try{
+            JSONObject choice=copy(retained),source=portrait.getJSONObject("source");
+            String receipt=portrait.getString("receipt"),hash=source.getString("sha256");
+            JSONArray previous=rows(choice,"supportingPortraits"),next=new JSONArray();
+            for(int i=0;i<previous.length();i++){
+                JSONObject row=previous.getJSONObject(i);
+                if(receipt.equals(row.optString("portraitReceipt"))){if(remove)continue;else return;}
+                if(!remove&&hash.equals(row.optString("portraitSha256")))throw new IOException("This original's bytes are already in the reviewed evidence set.");
+                next.put(row);
+            }
+            if(!remove){
+                if(!compatiblePortrait(candidate,portrait,choice)||hash.equals(choice.optString("portraitSha256")))
+                    throw new IOException("Inspect a distinct original independently verified for this exact Character first.");
+                next.put(portraitSelection(portrait));
+            }
+            choice.put("supportingPortraits",next);
+            select(candidate,"include",choice);
+        }catch(Exception e){error(e);}
+    }
     private void chooseIdentity(JSONObject candidate,JSONObject portrait){
         JSONArray matches=rows(obj(candidate,"canonicalMatches"),"entries");ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> choices=new ArrayList<>();
         try{
@@ -535,15 +595,9 @@ final class NativeResearchPane implements AutoCloseable {
             if(overlapping)create.put("distinctRoster",candidate.getString("rosterNameOverlap"));
             choices.add(create);
             choose("Select exact identity",labels,index->{try{
-                JSONObject choice=choices.get(index);JSONObject witness=obj(portrait,"nativeIdentityWitness");JSONObject source=obj(portrait,"source");
+                JSONObject choice=choices.get(index);JSONObject source=obj(portrait,"source");
                 boolean seen=portrait!=null&&source.optString("sha256").equals(viewedHash)&&portrait.optString("receipt").equals(viewedReceipt);
-                boolean provisional="provisional-independent-reference".equals(witness.optString("verificationKind"))&&
-                    candidate.optString("key").equals(witness.optString("provisionalCandidate"))&&!witness.optBoolean("canonicalCharacterUsed",true)&&witness.isNull("identity");
-                boolean existing="existing".equals(choice.optString("mode"));
-                boolean compatible=seen&&portrait.optBoolean("identityVerified")&&witness.optBoolean("identityVerified")&&
-                    (existing?("independent-canonical-Character".equals(witness.optString("verificationKind"))&&
-                        choice.optString("canonicalId").equals(witness.optString("identity")))||(provisional&&exactBootstrap(candidate,witness,choice)):
-                        provisional&&witness.isNull("canonicalBootstrap"));
+                boolean compatible=compatiblePortrait(candidate,portrait,choice);
                 if(portrait!=null)choice.put("portraitSha256",source.getString("sha256")).put("portraitReceipt",portrait.get("receipt"));
                 if(seen)choice.put("portraitInspection",new JSONObject().put("state","owner-attested-original-preview")
                     .put("sha256",source.getString("sha256")).put("receipt",portrait.get("receipt")).put("resource",source.getJSONObject("resource")));
@@ -663,7 +717,16 @@ final class NativeResearchPane implements AutoCloseable {
             view.post(()->{if(closed||generation!=displayGeneration||dialog==null||!dialog.isShowing()){if(result!=null)result.recycle();return;}
                 previewPending=false;if(includeChoice!=null)includeChoice.setEnabled(!busy);
                 if(result!=null){displayed=result;target.setImageBitmap(result);viewedHash=actualHash;viewedReceipt=portrait.optString("receipt");status.setText("Actual original · "+actualHash);}
-                else status.setText("Original unavailable for preview: "+reason);});
+                else status.setText("Original unavailable for preview: "+reason);
+                if(supportChoice!=null){
+                    JSONArray candidates=rows(obj(state,"proposal"),"candidates");
+                    JSONObject candidate=candidates.optJSONObject(candidateIndex);
+                    if(candidate!=null){
+                        JSONObject selected=obj(obj(state,"identityChoices"),candidate.optString("key"));
+                        supportChoice.setEnabled(!busy&&(hasSupportingReceipt(rows(selected,"supportingPortraits"),portrait.optString("receipt"))||
+                            compatiblePortrait(candidate,portrait,selected)));
+                    }
+                }});
         });
     }
     @Override public void close(){closed=true;displayGeneration++;retireChoices();if(launch!=null)launch.dismiss();if(dialog!=null)dialog.dismiss();

@@ -76,10 +76,11 @@ fn approved_original(s:&Value,plan:&Value)->bool{
     let Some(decisions)=owner["decisions"].as_array()else{return false;};
     if media=="image"{
         return decisions.iter().any(|row|{
-            let portrait=&row["identityChoice"]["portraitReview"];
-            row["decision"]=="include"&&portrait["state"]=="native-identity-verified"&&
-                portrait["sha256"]==hash&&portrait["receipt"]==*receipt&&
-                same_resource(&portrait["ownerInspection"]["resource"],&source["resource"])
+            let choice=&row["identityChoice"];
+            row["decision"]=="include"&&std::iter::once(&choice["portraitReview"])
+                .chain(choice["supportingPortraitReviews"].as_array().into_iter().flatten()).any(|portrait|
+                    portrait["state"]=="native-identity-verified"&&portrait["sha256"]==hash&&portrait["receipt"]==*receipt&&
+                    same_resource(&portrait["ownerInspection"]["resource"],&source["resource"]))
         });
     }
     if media!="text"{return false;}
@@ -741,6 +742,17 @@ mod future_capture_fixtures{
             "receipt":"one-exact-occurrence","ownerInspection":{"resource":resource}}}}]}}});
         assert!(restoring(&state,&plan));assert!(!construction_authorized(&configuration,&state,&plan));
         state["phase"]=json!("approved");assert!(construction_authorized(&configuration,&state,&plan));
+        let mut additional=plan.clone();
+        additional["source"]["sha256"]=json!("another-original");
+        additional["source"]["resource"]["object"]=json!("another-portrait");
+        additional["acceptedReceipt"]=json!("additional-exact-occurrence");
+        assert!(!construction_authorized(&configuration,&state,&additional));
+        state["submission"]["body"]["decisions"][0]["identityChoice"]["supportingPortraitReviews"]=json!([{
+            "state":"native-identity-verified","sha256":"another-original","receipt":"additional-exact-occurrence",
+            "ownerInspection":{"resource":additional["source"]["resource"]}}]);
+        assert!(construction_authorized(&configuration,&state,&additional));
+        additional["acceptedReceipt"]=json!("different-additional-occurrence");
+        assert!(!construction_authorized(&configuration,&state,&additional));
         plan["acceptedReceipt"]=json!("different-same-byte-original");
         assert!(!construction_authorized(&configuration,&state,&plan));
         plan["acceptedReceipt"]=json!("one-exact-occurrence");plan["source"]["resource"]["lease"]=json!("renewed-research");

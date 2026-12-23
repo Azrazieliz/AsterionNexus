@@ -335,6 +335,35 @@ fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<V
         "sha256":selected.map(|p|p["source"]["sha256"].clone()),"ownerAcknowledged":true,
         "witnessDigest":null,"ownerInspection":if inspected{inspection.clone()}else{Value::Null},"independentlyAdmitted":false}))
 }
+/// Supporting images each carry an owner-reviewed exact preview. They must
+/// independently match the same identity and are not new canonical assertions.
+fn reviewed_supporting_portraits(row:&Value,choice:&Value,identity:&Value,primary:&Value,now:u64,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    let Some(selection)=choice.get("supportingPortraits") else{return Ok(Vec::new());};
+    let selected=selection.as_array().ok_or("E_TYPE: individually reviewed supporting originals")?;
+    let portraits=array(row,"portraits",4096)?;
+    if selected.len()>portraits.len(){return Err("E_SCOPE: supporting images exceed retained proposal".into());}
+    let mut roots=BTreeSet::new();
+    if let Some(hash)=primary["sha256"].as_str(){roots.insert(hash.to_owned());}
+    let mut out=Vec::new();
+    let mut retained=0u64;
+    for pick in selected{
+        b.branch()?;
+        if pick.as_object().is_none_or(|fields|fields.len()!=3||
+            !fields.contains_key("portraitSha256")||!fields.contains_key("portraitReceipt")||!fields.contains_key("portraitInspection")){
+            return Err("E_TYPE: exact inspected supporting portrait selection".into());
+        }
+        let reviewed=reviewed_portrait(row,pick,identity,now)?;
+        if reviewed["state"]!="native-identity-verified"{return Err("E_EVIDENCE: supporting original must independently match the chosen identity".into());}
+        let hash=pin(&reviewed,"sha256")?;
+        if !roots.insert(hash){return Err("E_EVIDENCE: duplicate original bytes are not additional Character evidence".into());}
+        let bytes=crate::native_program::value_bytes(&reviewed,b.limits.memory_bytes,0)?;
+        retained=retained.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/16)
+            .ok_or("E_RESOURCE_EXHAUSTED: reviewed supporting Character evidence")?;
+        out.push(reviewed);
+    }
+    Ok(out)
+}
+
 fn external_receipt_body(s:&Value,receipt:&Value)->Result<Value>{
     let pending=&s["admission"]["pending"];
     let request=&pending["externalRequest"];
@@ -671,7 +700,10 @@ impl NativeSession{
                 let default=json!({});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
                 let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
-                identity["portraitReview"]=reviewed_portrait(row,choice,&identity,now)?;
+                let primary=reviewed_portrait(row,choice,&identity,now)?;
+                let supporting=reviewed_supporting_portraits(row,choice,&identity,&primary,now,b)?;
+                identity["portraitReview"]=primary;
+                if !supporting.is_empty(){identity["supportingPortraitReviews"]=json!(supporting);}
             }
             decisions.push(json!({"key":key,"candidate":row,"decision":decision,"identityChoice":identity}));
         }
@@ -912,15 +944,20 @@ impl NativeSession{
             // turn an unavailable historical citation into required media.
             let mut roots=BTreeSet::new();
             let visual=&choice["portraitReview"];
+            let supplemental=choice["supportingPortraitReviews"].as_array();
+            let visuals=std::iter::once(visual).chain(supplemental.into_iter().flatten()).collect::<Vec<_>>();
+            let visual_roots=visuals.iter().filter(|v|v["state"]=="native-identity-verified")
+                .filter_map(|v|v["sha256"].as_str()).collect::<BTreeSet<_>>();
             for root in evidence(&candidate["evidence"],b)?{
                 b.branch()?;
-                if visual["state"]=="native-identity-verified"&&visual["sha256"]==root{continue;}
+                if visual_roots.contains(root.as_str()){continue;}
                 if let Some(Some(original))=originals.get(root.as_str()){
                     bind_original(&root,original,b)?;
                     roots.insert(root);
                 }
             }
-            if visual["state"]=="native-identity-verified"{
+            for visual in visuals.iter().copied().filter(|v|v["state"]=="native-identity-verified"){
+                b.branch()?;
                 let hash=pin(visual,"sha256")?;
                 let portrait=array(candidate,"portraits",4096)?.iter().find(|p|p["source"]["sha256"]==hash&&p["receipt"]==visual["receipt"])
                     .ok_or("E_INTEGRITY: reviewed original absent from frozen candidate")?;
@@ -1134,6 +1171,40 @@ mod tests{
         assert!(reviewed_portrait(&row,&choice,&identity,10).unwrap_err().to_string().contains("E_STALE"));
         let hash_only=json!({"portraitSha256":hash,"acknowledgeUnverifiedPortrait":true});
         assert!(reviewed_portrait(&row,&hash_only,&identity,10).unwrap_err().to_string().contains("E_AMBIGUOUS"));
+    }
+    #[test]
+    fn independently_reviewed_character_sources_survive_as_distinct_originals(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{branches:200,..Default::default()},&cancel);
+        let make=|byte:&str,receipt:&str,candidate:&str|{
+            let hash=byte.repeat(32);let id=receipt.repeat(32);
+            let source=json!({"sha256":hash,"resource":{"object":byte,"revision":"exact","namespace":"native"},
+                "notBefore":1,"expires":20,"purposes":["research"]});
+            let portrait=json!({"receipt":id,"source":source,"identityVerified":true,"nativeIdentityWitness":{
+                "identityVerified":true,"canonicalWrite":false,"originalSha256":hash,"source":source["resource"],
+                "verificationKind":"provisional-independent-reference","provisionalCandidate":candidate,"canonicalCharacterUsed":false}});
+            let selection=json!({"portraitSha256":hash,"portraitReceipt":id,"portraitInspection":{
+                "state":"owner-attested-original-preview","sha256":hash,"receipt":id,"resource":source["resource"]}});
+            (portrait,selection)
+        };
+        let (first,primary)=make("ab","a1","character");
+        let (second,extra)=make("cd","b2","character");
+        let (foreign,wrong)=make("ef","c3","different-character");
+        let row=json!({"key":"character","portraits":[first,second,foreign]});
+        let identity=json!({"mode":"new"});
+        let main=reviewed_portrait(&row,&primary,&identity,10).unwrap();
+        let choice=json!({"supportingPortraits":[extra.clone()]});
+        let checked=reviewed_supporting_portraits(&row,&choice,&identity,&main,10,&mut b).unwrap();
+        assert_eq!(checked.len(),1);
+        assert_eq!(checked[0]["sha256"],"cd".repeat(32));
+        for invalid in [json!({"supportingPortraits":[extra.clone(),extra.clone()]}),
+            json!({"supportingPortraits":[primary]}),json!({"supportingPortraits":[wrong]})]{
+            assert!(reviewed_supporting_portraits(&row,&invalid,&identity,&main,10,&mut b).is_err());
+        }
+        let mut substituted=extra.clone();
+        substituted["portraitInspection"]["resource"]["object"]=json!("foreign");
+        assert!(reviewed_supporting_portraits(&row,&json!({"supportingPortraits":[substituted]}),&identity,&main,10,&mut b).is_err());
+        assert!(reviewed_supporting_portraits(&row,&choice,&identity,&main,21,&mut b).is_err());
     }
     fn pending_external()->Value{
         json!({"phase":"admitting","id":"research-1","scope":"scope","owner":"owner","baseline":"revision",
