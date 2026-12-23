@@ -1454,6 +1454,9 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
         check(area==requestedArea&&source==item.origin&&item.filename==offer.name){
             "Publisher selection changed. Refresh the catalogue and choose the file again."
         }
+        val ownership=runInterruptible(Dispatchers.IO){NexusLibraryOwnership.state(activity.applicationContext,
+            NexusLibraryOwnership.Request(area,url,offer.name,item.title))}
+        if(ownership==NexusLibraryOwnership.State.OWNED)return "This edition is already in Library"
         val queued=withContext(Dispatchers.IO){
             SourceIndex.submitPublisherBook(activity.applicationContext,IndexedItem(url,item.title,item.preview,source,
                 area,item.kind,offer.discoveredAt,false,filename=offer.name,publisherBook=offer))
@@ -1466,6 +1469,12 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
         return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued,
         recordedOrigin=source,indexedPublisher=item.indexedPublisher)
+    if(plan in setOf(NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL)||
+        plan==NexusProviderDispatch.Route.WEB_VIDEO&&TeraBoxRemoteOriginals.verifiedPublicFileLink(url)){
+        val ownership=runInterruptible(Dispatchers.IO){NexusLibraryOwnership.state(activity.applicationContext,
+            NexusLibraryOwnership.Request(area,url,item.filename.orEmpty(),item.title))}
+        if(ownership==NexusLibraryOwnership.State.OWNED)return "Already in Library"
+    }
     // A public image/video may already be imported in the selected TeraBox
     // account. Never start the parallel Android/provider path on reselection.
     val genericMedia=when{
@@ -1512,7 +1521,7 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
                 check(withContext(Dispatchers.Main){SelectedVideoRouter.request(activity,url,item.title,area)}){"Selected series is unavailable"}
                 return "Choose an episode from this series"
             }
-            return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
+            return runInterruptible(Dispatchers.IO){SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)}
         }
         NexusProviderDispatch.Route.WEB_VIDEO->{
             if(area=="VIDEOS"&&item.indexedPublisher==null){
@@ -1520,7 +1529,7 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
                     activity.applicationContext,url,item.title,item.origin,item.filename)
                 if(shared!=null)return "Selected video is tracked in Downloads"
             }
-            return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
+            return runInterruptible(Dispatchers.IO){SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)}
         }
         NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL->{
             val suggested=com.azrael.pixivdumpsync.SelectedOriginalDestination.filenameForSelection(

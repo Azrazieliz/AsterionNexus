@@ -296,8 +296,12 @@ object AsterionContentSuggestions {
         // Optional preference donors may be busy. A reduced pass still uses
         // explicit feedback and interests, and must never omit dismissal,
         // queue, retirement or registration checks.
-        val evidence=if(localOnly)Evidence(emptyList(),emptyList(),libraryEvidence(a),choices(a),interestTerms(interests(a).text))
-            else preferenceEvidence(a)
+        val evidence=if(localOnly){
+            // The rescue path omits only expensive catalogue/favorite
+            // donors, not the owner's trained preference snapshot.
+            val learned=learnedCoreTopics(a)
+            Evidence(emptyList(),learned.prefer,libraryEvidence(a),choices(a),interestTerms(interests(a).text),learned.avoid)
+        }else preferenceEvidence(a)
         signal?.throwIfCanceled()
         val terms=after?.terms?:catalogueTerms(evidence)
         val candidates=ArrayList<IndexedItem>(pageSize)
@@ -353,23 +357,57 @@ object AsterionContentSuggestions {
     }
     private data class CoreTopics(val prefer:List<String> = emptyList(),val avoid:List<String> = emptyList())
     private var coreCache=CoreTopics()
+    private data class LearnedSnapshot(val revision:Long,val topics:CoreTopics)
+    @Volatile private var learnedSnapshot=LearnedSnapshot(-1L,CoreTopics())
+    /** This snapshot does not wait on coreLock, never starts the runtime,
+     * and cannot trigger the expensive favorite/collection query. */
+    private fun learnedCoreTopics(a:Context):CoreTopics{
+        // A cold startup can use the labels retained by the last rating
+        // change without starting Core, touching the image catalogue, or
+        // waiting for an unrelated donor read.
+        val disk=a.getSharedPreferences("asterion_personal_topics_v1",Context.MODE_PRIVATE).all
+        val revision=disk["revision"] as? Long?:-1L
+        if(revision>learnedSnapshot.revision){
+            fun labels(key:String)=runCatching{
+                val array=org.json.JSONArray(disk[key] as? String?:"[]")
+                List(array.length()){array.getString(it)}
+            }.getOrDefault(emptyList())
+            learnedSnapshot=LearnedSnapshot(revision,CoreTopics(labels("prefer"),labels("avoid")))
+        }
+        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return learnedSnapshot.topics
+        return runCatching{
+            val runtime=com.ailm.android.runtime.StandaloneRuntime
+            val revision=runtime.nexusLearnedRecommendationRevision()
+            val old=learnedSnapshot
+            if(old.revision==revision)return@runCatching old.topics
+            val raw=runtime.nexusLearnedRecommendationPreferences()
+            val topics=CoreTopics(raw["prefer"].orEmpty(),raw["avoid"].orEmpty())
+            if(runtime.nexusLearnedRecommendationRevision()==revision){
+                learnedSnapshot=LearnedSnapshot(revision,topics)
+                topics
+            }else learnedSnapshot.topics
+        }.getOrElse{
+            if(it is InterruptedException)throw it
+            learnedSnapshot.topics
+        }
+    }
     private var coreCacheAt = -1L
     private var coreCacheRevision:String?=null
 
     // Never hold the owner preference monitor during optional Core I/O.
     private val coreLock=Any()
-    private fun coreTerms():CoreTopics = synchronized(coreLock){
+    private fun coreTerms(a:Context):CoreTopics = synchronized(coreLock){
         // Core already has a managed startup. Do not initialize the neural
         // runtime concurrently from a catalogue page or trigger model loading.
-        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return@synchronized CoreTopics()
+        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return@synchronized learnedCoreTopics(a)
         val now=android.os.SystemClock.elapsedRealtime()
         runCatching{
             val runtime=com.ailm.android.runtime.StandaloneRuntime
             val revision=runtime.nexusRecommendationRevision()
             if(coreCacheRevision==revision&&coreCacheAt>=0L&&now-coreCacheAt<120_000L)return@synchronized coreCache
-            val learned=runtime.nexusLearnedRecommendationPreferences()
-            val terms=CoreTopics((learned["prefer"].orEmpty()+runtime.nexusRecommendationTerms()).distinct(),
-                learned["avoid"].orEmpty())
+            val learned=learnedCoreTopics(a)
+            val terms=CoreTopics((learned.prefer+runtime.nexusRecommendationTerms()).distinct(),
+                learned.avoid)
             check(revision==runtime.nexusRecommendationRevision())
             coreCache=terms
             coreCacheAt=now
@@ -391,7 +429,7 @@ object AsterionContentSuggestions {
         }.getOrDefault(emptyList())+
         runCatching{com.asterion.nexus.NexusBookOwnership.recentSeries(a)}.getOrDefault(emptyList())
     private fun preferenceEvidence(a:Context):Evidence{
-        val topics=coreTerms()
+        val topics=coreTerms(a)
         return Evidence(following(a),topics.prefer,libraryEvidence(a),choices(a),interestTerms(interests(a).text),topics.avoid)
     }
 

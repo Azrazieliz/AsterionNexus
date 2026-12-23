@@ -44,7 +44,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val publisherBook:PublisherBookOffer?=null,val reviewCurrentPost:Boolean=false)
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,19) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,20) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -68,11 +68,13 @@ class SourceIndexDb(context:Context):
             discovery_only INTEGER NOT NULL DEFAULT 0,
             discovery_filename TEXT,discovery_referer TEXT,discovery_provider TEXT,
             discovery_query TEXT,discovery_creators TEXT,
-            adaptive_recipe TEXT,adaptive_recipe_epoch INTEGER,publisher_file TEXT,publisher_post TEXT)""")
+            adaptive_recipe TEXT,adaptive_recipe_epoch INTEGER,publisher_file TEXT,publisher_post TEXT,
+            continuation_key TEXT)""")
         createDiscoverySeeds(db)
         createAdaptiveHistory(db)
         createAdaptiveAcquisition(db)
         createDispatchIndexes(db)
+        createContinuationIndexes(db)
         db.execSQL("CREATE INDEX entries_source ON entries(source,discovered_at)")
         db.execSQL("CREATE INDEX entries_area ON entries(area,discovered_at)")
         db.execSQL("CREATE INDEX entries_detail_queue ON entries(detail_checked,detail_retry_after,discovered_at)")
@@ -167,6 +169,15 @@ class SourceIndexDb(context:Context):
         // The post and registration are different. Never invent a post
         // from an earlier display title or watch referrer.
         if(a<19)db.execSQL("ALTER TABLE entries ADD COLUMN publisher_post TEXT")
+        if(a<20){
+            db.execSQL("ALTER TABLE entries ADD COLUMN continuation_key TEXT")
+            createContinuationIndexes(db)
+        }
+    }
+    private fun createContinuationIndexes(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS continuation_claim ON entries(continuation_key,queued,dispatch_until) WHERE continuation_key IS NOT NULL")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_library_continuation ON entries(source,retry_after,dispatch_until,discovered_at,url)
+            WHERE discovery_only=0 AND queued=0 AND detail_checked<>2""")
     }
     private fun createDispatchIndexes(db:SQLiteDatabase){
         db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_detail ON entries(source,detail_retry_after,discovered_at,url)
@@ -1372,14 +1383,17 @@ class SourceIndexDb(context:Context):
         AND area IN ('BOOKS','COMICS','GAMES','ASSETS','VIDEOS','ADULT','HENTAI','CREATORS',
             'COSPLAY','ARTWORK','STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE')
         AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio','pdf')"""
-    // Generic artwork originals are the only automatic file route. The
-    // gallery engine owns Cosplay, other modules require explicit selection.
-    // Manual Backfill retains its native adapters and separate pending ledger.
-    private val directEligible="""discovery_only=0 AND queued=0 AND area='ARTWORK' AND kind='original'"""
+    // Ordinary selected-only media remain selected-only. A separate
+    // narrowly authorized continuation can acquire a missing numbered
+    // original when an earlier compatible release is already in Library.
+    // The agents reconcile each candidate, then defer unowned series.
+    private val continuationAreas="'BOOKS','COMICS','GAMES','ASSETS','STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE','VIDEOS'"
+    private val directEligible="""discovery_only=0 AND queued=0 AND detail_checked<>2 AND
+        ((area='ARTWORK' AND kind='original') OR (area IN ($continuationAreas)
+        AND publisher_file IS NULL AND kind IN ('epub','archive','apk','model','creative','mod','audio','original','video')))"""
     private fun sourceWindows(details:Boolean,area:String?,visit:(List<String>)->Unit){
-        if(!details&&area!=null&&area!="ARTWORK")return
         val query="SELECT url,area FROM sources WHERE enabled=1 AND "+
-            (if(details)"adapter='generic'" else "area='ARTWORK' AND adapter IN ('generic','native')")+
+            (if(details)"adapter='generic'" else "area IN ('ARTWORK',"+continuationAreas+") AND adapter IN ('generic','native')")+
             (if(area!=null)" AND area=?" else "")+" ORDER BY url"
         val batch=ArrayList<String>(48)
         readableDatabase.rawQuery(query,area?.let{arrayOf(it)}).use{c->
@@ -1420,7 +1434,6 @@ class SourceIndexDb(context:Context):
     }
     fun pendingDetails(limit:Int=12,area:String?=null):List<IndexedItem> = pendingWindow(true,area,limit)
     fun pendingDirect(limit:Int=30,area:String?=null):List<IndexedItem> = pendingWindow(false,area,limit)
-        .filter{SourceIndex.originalRequested(signalContext,it)}
     fun hasPendingDetails()=pendingDetails(1).isNotEmpty()
     fun hasPendingDirect()=pendingDirect(1).isNotEmpty()
     private fun later(details:Boolean):Long?{
@@ -1479,13 +1492,36 @@ class SourceIndexDb(context:Context):
             identity(item)+arrayOf(now.toString(),now.toString()))
         return claim.takeIf{changed==1}
     }
-    internal fun owns(claim:Dispatch,manual:Boolean):Boolean{
-        if(!manual&&!SourceIndex.originalRequested(signalContext,claim.item))return false
+    internal fun owns(claim:Dispatch,manual:Boolean,continuation:Boolean=false):Boolean{
+        if(!manual&&!SourceIndex.originalRequested(signalContext,claim.item)&&
+            !(continuation&&SourceIndex.continuationCandidate(signalContext,claim.item)))return false
         val check=if(manual)"" else " AND s.enabled=1"
         return readableDatabase.rawQuery("""SELECT 1 FROM entries WHERE $directIdentity AND dispatch_claim=?
             AND queued=0 AND dispatch_until>? AND EXISTS (SELECT 1 FROM sources s
                 WHERE s.url=entries.source AND s.area=entries.area $check)""",
             identity(claim.item)+arrayOf(claim.token,System.currentTimeMillis().toString())).use{it.moveToFirst()}
+    }
+    /** One admitted continuation per exact series/part. Other URLs must
+     * not start a parallel acquisition merely because the first original
+     * has not reached Library yet. Preserve uncertain scheduler handoffs. */
+    internal fun reserveContinuation(claim:Dispatch,key:String):Boolean{
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val db=writableDatabase
+        val other=db.rawQuery("SELECT url FROM entries WHERE continuation_key=? AND url<>?",
+            arrayOf(key,claim.item.url)).use{r->buildList{while(r.moveToNext())add(r.getString(0))}}
+        if(other.isNotEmpty()&&CrossSourceDedup(signalContext).use{history->
+                other.any{url->runCatching{history.alreadyHandled(url)}.getOrDefault(true)}})return false
+        db.beginTransactionNonExclusive()
+        try{
+            val now=System.currentTimeMillis()
+            if(db.rawQuery("SELECT 1 FROM entries WHERE continuation_key=? AND url<>? AND (queued=1 OR dispatch_until>?) LIMIT 1",
+                    arrayOf(key,claim.item.url,now.toString())).use{it.moveToFirst()})return false
+            val accepted=db.update("entries",ContentValues().apply{put("continuation_key",key)},
+                "$directIdentity AND dispatch_claim=? AND queued=0 AND dispatch_until>?",
+                identity(claim.item)+arrayOf(claim.token,now.toString()))==1
+            if(accepted)db.setTransactionSuccessful()
+            return accepted
+        }finally{db.endTransaction()}
     }
     private fun finish(claim:Dispatch,values:ContentValues):Boolean{
         values.put("dispatch_until",0L);values.putNull("dispatch_claim")
@@ -3102,14 +3138,12 @@ object SourceIndex {
                 if(stop() || !AppPower.enabled(context))return
                 val ownership=library[libraryRequest(item)]
                 if(ownership in setOf(com.asterion.nexus.NexusLibraryOwnership.State.OWNED,
-                        com.asterion.nexus.NexusLibraryOwnership.State.NAME_MATCH,
                         com.asterion.nexus.NexusLibraryOwnership.State.UNKNOWN)){
                     // Ownership or incomplete evidence is not a download
                     // receipt. Reconsider normally as the Library advances.
                     val owned=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
                     try{SourceIndexDb(context).use{it.deferLibraryOwnership(owned,
-                        ownership==com.asterion.nexus.NexusLibraryOwnership.State.OWNED||
-                            ownership==com.asterion.nexus.NexusLibraryOwnership.State.NAME_MATCH)}}
+                        ownership==com.asterion.nexus.NexusLibraryOwnership.State.OWNED)}}
                     finally{SourceIndexDb(context).use{it.releaseDirect(owned)}}
                     continue
                 }
@@ -3272,6 +3306,15 @@ object SourceIndex {
             SiteControls.explicitlyEnabled(context,item.source)) &&
         SourceIndexParser.autoOriginal(item)
 
+    /** Registering a site is not permission to download its catalogue.
+     * Only explicitly enabled sources and independently named direct file
+     * originals can be considered for the owner's existing release series.
+     * The agent must establish matching prior Library ownership separately. */
+    internal fun continuationCandidate(context:Context,item:IndexedItem):Boolean=
+        item.area in setOf("BOOKS","COMICS","GAMES","ASSETS","STUDIO","MMD","LIVE2D","ANIMATION","MODS","VOICE","VIDEOS")&&
+            item.publisherBook==null&&SiteControls.explicitlyEnabled(context,item.source)&&
+            SourceIndexParser.autoOriginal(item)&&TeraBoxRemoteOriginals.verifiedPublicFileLink(item.url)
+
     /** A tap on a registered opaque publisher control is the same
      * dispatch as a manual backfill, not a series or a fresh web lookup. */
     internal fun submitPublisherBook(context:Context,item:IndexedItem):Boolean{
@@ -3297,7 +3340,7 @@ object SourceIndex {
         }
     }
 
-    internal fun submitOriginal(context:Context,item:IndexedItem,
+    internal fun submitOriginal(context:Context,item:IndexedItem,continuation:Boolean=false,
                                  onDirectEnqueued:(Long)->Unit={}):Boolean=runCatching{
         if(!SourceIndexParser.safe(item.url)||RegistrationMedia.removedGallerySource(item.source,item.url,item.referer))return false
         if(item.area=="COSPLAY"){
@@ -3315,9 +3358,9 @@ object SourceIndex {
             return ApprovedCosplayActions.enqueueExactOriginal(
                 context,item.source,parent,item.title)
         }
-        if(item.kind=="video"){
-            // No automatic video transfers. Explicit user-tapped video cards
-            // are queued by their own UI action, not by catalog traversal.
+        if(item.kind=="video"&&!(continuation&&continuationCandidate(context,item))){
+            // An unselected video page is never a direct original. Only
+            // an explicitly enabled, exact direct continuation can dispatch.
             return false
         }
         if(!SourceIndexParser.autoOriginal(item))return false

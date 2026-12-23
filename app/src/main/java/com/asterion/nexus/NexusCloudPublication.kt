@@ -687,7 +687,9 @@ object NexusCloudPublication {
                 val receipt=NduCloudQueue(context).use{queue->queue.receiptForPublication(uri,scope,category,item.displayName,
                     route?.destination,route?.folderObject,route?.folderObject?.let{item.locationId})}
                 if(publicationProven(receipt,item.sha256,item.length)){
-                    val ownership=NexusLibraryOwnership.state(context,NexusLibraryOwnership.Request(category,source,name,name))
+                    val browser=NduSettings.browserForReceipt(context,scope)
+                    val ownership=if(browser==null)NexusLibraryOwnership.State.UNKNOWN else
+                        NexusLibraryOwnership.retainedRemote(context,browser,checkNotNull(receipt))
                     if(ownership==NexusLibraryOwnership.State.OWNED){
                         if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
                         // Keep the source's grant/history in sync without
@@ -695,7 +697,7 @@ object NexusCloudPublication {
                         publicationGate(item){}
                         return@withArtworkIntakeLock item
                     }
-                    if(ownership in setOf(NexusLibraryOwnership.State.UNKNOWN,NexusLibraryOwnership.State.NAME_MATCH))
+                    if(ownership==NexusLibraryOwnership.State.UNKNOWN)
                         throw ArtworkIngressDeferred("Waiting for the Library to reconcile the previously published original",true)
                 }
             }

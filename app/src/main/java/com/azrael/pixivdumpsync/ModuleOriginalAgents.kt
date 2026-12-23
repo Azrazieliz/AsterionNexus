@@ -229,6 +229,9 @@ internal object ModuleOriginalAgents {
                         // changing offset or stop after 24,000 ineligible rows.
                         val due=SourceIndexDb(app).use{db->db.pendingDirect(60,area)}
                         if(due.isEmpty())break
+                        fun libraryRequest(item:IndexedItem)=com.asterion.nexus.NexusLibraryOwnership.Request(item.area,item.url,
+                            runCatching{SourceIndexParser.stagingFilename(item)}.getOrDefault(""),item.title)
+                        val ownership=com.asterion.nexus.NexusLibraryOwnership.states(app,due.map(::libraryRequest))
                         var acquired=false
                         for(item in due){
                             if(!AppPower.enabled(app))break
@@ -238,6 +241,28 @@ internal object ModuleOriginalAgents {
                             var downloadId:Long?=null
                             var accepted=false
                             try {
+                                val state=ownership[libraryRequest(item)]
+                                // A matching filename alone is not ownership.
+                                // Distinct publisher URLs can legitimately
+                                // return different bytes under the same name.
+                                if(state in setOf(com.asterion.nexus.NexusLibraryOwnership.State.OWNED,
+                                        com.asterion.nexus.NexusLibraryOwnership.State.UNKNOWN)){
+                                    SourceIndexDb(app).use{it.deferLibraryOwnership(claim,
+                                        state!=com.asterion.nexus.NexusLibraryOwnership.State.UNKNOWN)}
+                                    continue
+                                }
+                                val ordinary=SourceIndex.originalRequested(app,item)
+                                val eligible=SourceIndex.continuationCandidate(app,item)
+                                val continuation=if(!ordinary&&eligible)
+                                    com.asterion.nexus.NexusLibraryOwnership.releaseState(app,libraryRequest(item))
+                                    else com.asterion.nexus.NexusLibraryOwnership.ReleaseState.UNRELATED
+                                if(!ordinary&&continuation!=com.asterion.nexus.NexusLibraryOwnership.ReleaseState.MISSING_CONTINUATION){
+                                    // Unrelated series and uncertain evidence are
+                                    // not failures or permission to bulk download.
+                                    SourceIndexDb(app).use{it.deferLibraryOwnership(claim,
+                                        continuation!=com.asterion.nexus.NexusLibraryOwnership.ReleaseState.UNKNOWN)}
+                                    continue
+                                }
                                 // Enforce at most two active DownloadManager
                                 // HTTP transfers per module. The media SDK may
                                 // use its own scheduler; we do not overfill it.
@@ -247,10 +272,17 @@ internal object ModuleOriginalAgents {
                                 // original agents and is not a DownloadManager job.
                                 synchronized(globalDirectAdmission){
                                     if(!AppPower.enabled(app)||Thread.currentThread().isInterrupted||
-                                        !SourceIndexDb(app).use{it.owns(claim,manual=false)})return@synchronized
+                                        !SourceIndexDb(app).use{it.owns(claim,manual=false,continuation=!ordinary)})return@synchronized
                                     if(activeDirect(app,area)<AGENTS_PER_MODULE&&
                                          activeDirectGlobal(app)<MAX_GLOBAL_DIRECT_DOWNLOADS){
-                                        accepted=SourceIndex.submitOriginal(app,item){id->
+                                        if(!ordinary){
+                                            val key=com.asterion.nexus.NexusLibraryOwnership.continuationKey(libraryRequest(item))
+                                            if(key==null||!SourceIndexDb(app).use{it.reserveContinuation(claim,key)}){
+                                                SourceIndexDb(app).use{it.deferLibraryOwnership(claim,true)}
+                                                return@synchronized
+                                            }
+                                        }
+                                        accepted=SourceIndex.submitOriginal(app,item,continuation=!ordinary){id->
                                             downloadId=id
                                         }
                                         if(accepted)SourceIndexDb(app).use{

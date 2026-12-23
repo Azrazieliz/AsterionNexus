@@ -1877,6 +1877,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * Prefix is the actual series caption, never a private external query.
      * Absence does not mean the provider listing is exhaustive. */
     public java.util.List<String> retainedBookNames(String prefix)throws java.io.IOException{
+        return retainedSeriesNames(prefix,true);
+    }
+    /** The same indexed prefix range for independently named releases
+     * across video, audio, archives, games and model files. */
+    public java.util.List<String> retainedSeriesNames(String prefix,boolean booksOnly)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(prefix==null||prefix.length()<2)return java.util.Collections.emptyList();
         State state=state(getReadableDatabase(),scope);
@@ -1886,7 +1891,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         java.util.ArrayList<String> names=new java.util.ArrayList<>();
         try(Cursor row=getReadableDatabase().rawQuery(
             "SELECT name FROM objects o WHERE scope=? AND generation=? AND needle>=? AND needle<? "+
-            "AND folder=0 AND size>0 AND fs_id>0 AND kind IN ('book','comic','archive','pdf','document') "+
+            "AND folder=0 AND size>0 AND fs_id>0 "+
+            (booksOnly?"AND kind IN ('book','comic','archive','pdf','document') ":"")+
             "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path) "+
             "ORDER BY needle,path",new String[]{scope,Integer.toString(gen),key,key+"\uffff"})){
             while(row.moveToNext())names.add(row.getString(0));

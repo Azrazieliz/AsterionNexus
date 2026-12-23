@@ -393,6 +393,14 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         return uriValue.takeIf{valid}
     }
 
+    internal fun completedForUrl(url:String):Video?{
+        val normalized=WebDiscovery.normalize(url)?:return null
+        return readableDatabase.rawQuery("""SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated,lease
+            FROM videos WHERE url=? AND state='done' LIMIT 1""",arrayOf(normalized)).use{c->
+            if(!c.moveToFirst())null else Video(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),
+                c.getInt(4),c.getString(5),c.getString(6),c.getLong(7),c.getLong(8),c.getLong(9))
+        }
+    }
     fun stateForUrl(url:String):String? {
         val normalized=WebDiscovery.normalize(url)?:return null
         return readableDatabase.rawQuery(

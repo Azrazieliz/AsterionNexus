@@ -97,7 +97,19 @@ internal object SelectedVideoRouter {
     fun enqueueOriginal(context:Context,url:String,title:String):String{
         require(SourceIndexParser.safe(url)){"Invalid video source"}
         val (accepted,state)=VideoDb(context).use{db->
-            db.addVideo(url,title,origin="user") to db.stateForUrl(url)
+            val old=db.completedForUrl(url)
+            if(old!=null){
+                // A history flag is not Library custody. Reuse an actual
+                // saved original; a genuinely missing original can be
+                // selected again, but an unavailable connection cannot
+                // authorize a duplicate acquisition.
+                when(db.savedEvidence(old)){
+                    com.asterion.videoflow.SavedVideoEvidence.ON_DEVICE,
+                    com.asterion.videoflow.SavedVideoEvidence.CLOUD_RECEIPT->return "The exact original is already in Library"
+                    com.asterion.videoflow.SavedVideoEvidence.MISSING->db.retryMissingSaved(old) to db.stateForUrl(url)
+                    else->return "The saved original is still awaiting Library access verification"
+                }
+            }else db.addVideo(url,title,origin="user") to db.stateForUrl(url)
         }
         if(accepted){
             val started=VideoEngine.launch(context,false)

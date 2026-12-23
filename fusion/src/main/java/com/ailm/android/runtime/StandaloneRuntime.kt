@@ -954,14 +954,29 @@ object StandaloneRuntime {
     /** Actual learned preference associations, not a list of manually
      * declared interests. Both high and low ratings can change ranking.
      * Only confirmed repeated observations are admitted; topics stay local. */
+    fun nexusLearnedRecommendationRevision():Long {
+        ensureInitialized()
+        return personalLearner(appContext).revision()
+    }
+
     fun nexusLearnedRecommendationPreferences():Map<String,List<String>> {
         ensureInitialized()
-        val established=personalLearner(appContext).establishedFeatures()
+        val learner=personalLearner(appContext)
+        val revision=learner.revision()
+        val established=learner.establishedFeatures()
         fun topics(positive:Boolean)=established.asSequence().filter{
             if(positive)it.meanDifference>=10.0 else it.meanDifference<=-10.0
         }.mapNotNull{fusionTaxonomy.tagById(it.id)?.name?.trim()?.takeIf(String::isNotBlank)}
             .distinct().take(100).toList()
-        return mapOf("prefer" to topics(true),"avoid" to topics(false))
+        val result=mapOf("prefer" to topics(true),"avoid" to topics(false))
+        val snapshot=appContext.getSharedPreferences("asterion_personal_topics_v1",Context.MODE_PRIVATE)
+        if(learner.revision()==revision&&snapshot.getLong("revision",-1L)!=revision){
+            check(snapshot.edit().putLong("revision",revision)
+                .putString("prefer",org.json.JSONArray(result.getValue("prefer")).toString())
+                .putString("avoid",org.json.JSONArray(result.getValue("avoid")).toString())
+                .commit()){"Personal recommendation profile could not be retained"}
+        }
+        return result
     }
 
     /** Bound the number of positive examples, not the number of rows inspected:
@@ -7200,6 +7215,9 @@ object StandaloneRuntime {
                 if(!legacyCurrent()||readNexusRatingSource(this,imageId)!=original)return@transaction
                 ArtworkPreferenceTraining.teach(learning,imageId,label,revision,features,artworkVisualFeatures(metadata))
             }
+            val personalRevision=personalLearner(appContext).revision()
+            if(appContext.getSharedPreferences("asterion_personal_topics_v1",Context.MODE_PRIVATE)
+                    .getLong("revision",-1L)!=personalRevision)nexusLearnedRecommendationPreferences()
         } catch(failure:Exception) {
             // The original, manual score and new automation receipt are
             // already retained even if this optional model update is deferred.
