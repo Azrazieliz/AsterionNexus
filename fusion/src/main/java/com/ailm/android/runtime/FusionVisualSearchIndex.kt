@@ -46,7 +46,7 @@ data class NexusVisualItem(val id:Int,val name:String,val mime:String,
                            val source:StandaloneRuntime.NexusRatingSource,val score:Double?)
 data class NexusVisualPage(val reference:NexusVisualItem?,val items:List<NexusVisualItem>,
                            val compared:Int?,val first:Int,val previous:NexusVisualCursor?,
-                           val next:NexusVisualCursor?,val stamp:String)
+                           val next:NexusVisualCursor?,val stamp:String,val basis:String="native")
 
 internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     data class Match(val imageId: Int, val score: Double)
@@ -188,11 +188,72 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         return result
     }
 
+    /** Real pixel-layout proximity before the selected native encoder has
+     * produced an embedding. This is a conservative near-variant result,
+     * not semantic recognition or authority to remove an image. */
+    private fun fingerprintPage(imageId:Int,cursor:NexusVisualCursor?,
+                                expected:StandaloneRuntime.NexusRatingSource?):NexusVisualPage{
+        val stamp=FusionCollectionRevision.stamp(db)
+        val key="fingerprint:"+imageId
+        val changed="Artwork or access changed. Refresh this search."
+        require(cursor==null||cursor.stamp==stamp&&cursor.key==key){changed}
+        val scope="""FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
+                AND ${NexusArtworkCatalogStore.VISUAL_BINDING} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}"""
+        data class Fingerprint(val hash:String,val width:Int,val height:Int,val sha:String)
+        val reference=db.rawQuery("SELECT f.perceptual_hash,f.pixel_width,f.pixel_height,f.sha256 "+scope+
+            " AND i.image_id=?",arrayOf(imageId.toString())).use{row->
+            check(row.moveToFirst()){"Automation has not yet verified this original."}
+            Fingerprint(row.getString(0).orEmpty(),row.getInt(1),row.getInt(2),row.getString(3))
+        }
+        check(reference.hash.isNotBlank()&&reference.width>0&&reference.height>0)
+        val source=checkNotNull(StandaloneRuntime.nexusRatingSource(imageId)){changed}
+        check(source.sha256==reference.sha&&(expected==null||source==expected)){changed}
+        fun item(id:Int,score:Double?):NexusVisualItem{
+            val selected=checkNotNull(StandaloneRuntime.nexusRatingSource(id)){changed}
+            return db.rawQuery("SELECT i.filename,i.mime_type,f.sha256 "+scope+" AND i.image_id=?",arrayOf(id.toString())).use{row->
+                check(row.moveToFirst()&&row.getString(2)==selected.sha256){changed}
+                NexusVisualItem(id,row.getString(0),row.getString(1).orEmpty().ifBlank{"image/*"},selected,score)
+            }
+        }
+        val limit=30
+        val first=cursor?.start?:0
+        val window=Window(limit,cursor)
+        var matches=0
+        // The existing dimension index restricts the scan. Native semantic
+        // vectors, exact copies and unrelated size classes are not mixed.
+        db.rawQuery("SELECT i.image_id,f.perceptual_hash "+scope+
+            " AND i.image_id<>? AND f.sha256<>? AND f.pixel_width=? AND f.pixel_height=? AND length(f.perceptual_hash)>0",
+            arrayOf(imageId.toString(),reference.sha,reference.width.toString(),reference.height.toString())).use{r->
+            while(r.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual comparison interrupted")
+                val distance=ImageFingerprinting.perceptualHashDistance(reference.hash,r.getString(1))
+                if(distance<=4){
+                    matches++
+                    window.offer(Match(r.getInt(0),1.0-distance.toDouble()/(reference.hash.length*4)))
+                }
+            }
+        }
+        val items=window.rows().map{item(it.imageId,it.score)}
+        val chosen=item(imageId,null)
+        check(stamp==FusionCollectionRevision.stamp(db)&&StandaloneRuntime.nexusRatingSource(imageId)==source){changed}
+        fun anchor(row:NexusVisualItem,reverse:Boolean)=NexusVisualCursor(stamp,key,row.id,row.score,reverse,
+            if(reverse)(first-limit).coerceAtLeast(0) else Math.addExact(first,items.size))
+        return NexusVisualPage(chosen,items,matches,first,
+            if(first>0&&items.isNotEmpty())anchor(items.first(),true) else null,
+            if(first+items.size<matches&&items.isNotEmpty())anchor(items.last(),false) else null,stamp,"fingerprint")
+    }
+
     fun page(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
              expected:StandaloneRuntime.NexusRatingSource?):NexusVisualPage {
         require(filename.length<=180 && (imageId==null || filename.isEmpty()))
         val key=if(imageId==null)"filename:"+filename else "image:"+imageId
-        if(cursor==null)recoverCached()
+        if(cursor==null&&imageId==null)recoverCached()
+        if(imageId!=null){
+            fun nativeReady()=db.rawQuery("SELECT 1 "+eligible+" AND i.image_id=?",arrayOf(imageId.toString())).use{it.moveToFirst()}
+            if(cursor==null&&!nativeReady())recoverCachedPage((imageId-1).coerceAtLeast(0))
+            if(cursor?.key?.startsWith("fingerprint:")==true||!nativeReady())return fingerprintPage(imageId,cursor,expected)
+        }
         if(Thread.currentThread().isInterrupted)throw InterruptedException()
         val stamp=FusionCollectionRevision.stamp(db)
         val changed="Artwork, analysis or access changed. Refresh this search."

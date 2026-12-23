@@ -28,7 +28,8 @@ internal fun NexusEpisodeSuggestionCard(context:android.content.Context,refresh:
     Card(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp)){
         Column(Modifier.padding(12.dp)){
             Text(current.title,style=MaterialTheme.typography.titleMedium)
-            Text("Assemble ${current.sources.size} episodes in number order",style=MaterialTheme.typography.bodyMedium)
+            Text(if(current.extending)"Extend to ${current.episodeCount} episodes in number order"
+                else "Assemble ${current.episodeCount} episodes in number order",style=MaterialTheme.typography.bodyMedium)
             Text(current.parent,style=MaterialTheme.typography.bodySmall)
             if(problem.isNotBlank())Text(problem,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
             Row{

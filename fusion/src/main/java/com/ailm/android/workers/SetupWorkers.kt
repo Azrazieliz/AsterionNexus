@@ -517,6 +517,27 @@ class LibraryAutomationWorker(
             val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
             if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
+                // User-authorized Core can still verify originals and find
+                // exact copies while the native semantic Analysis is absent.
+                // Keep its normal recognition cursor untouched.
+                val status=StandaloneRuntime.automationProgress()
+                val processed=(status["automation_processed"] as? Number)?.toInt()?:0
+                val total=(status["automation_total"] as? Number)?.toInt()?:0
+                if(safeForeground(processed,total,"Verifying originals before Analysis",generation)){
+                    val independent=runInterruptible(Dispatchers.IO){
+                        StandaloneRuntime.prepareIndependentFingerprints(generation,
+                            !coolingDown&&catalogueHold.isEmpty(),checkedAccounts){
+                            isStopped||!StandaloneRuntime.automationRunIsCurrent(generation)
+                        }
+                    }
+                    if(!StandaloneRuntime.automationRunIsCurrent(generation)||isStopped)return Result.success()
+                    if(independent.more){
+                        val wait=if(independent.retryAt>0L)
+                            (independent.retryAt-System.currentTimeMillis()).coerceAtLeast(30_000L) else 0L
+                        return continuePass(generation,forceAll,
+                            "Verified fingerprints and duplicate evidence retained; Analysis still pending.",delayMs=wait)
+                    }
+                }
                 if ((catalogueContinuation||catalogueRetryAt>0L) &&
                     imageDecision != AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
                     return continuePass(generation, forceAll,

@@ -22,6 +22,22 @@ internal object NexusEpisodeMembership {
         return AtomicFile(File(root,"${output.sha256}-${output.locationId}.json"))
     }
 
+    /** A published TeraBox copy may be a different Registry location but
+     * has the same verified bytes. Only identical saved memberships can
+     * authorize interpreting those bytes as an assembled sequence. */
+    fun forSource(context:Context,item:NexusRegistry.Item):Assembly?{
+        if(item.sourceKind in setOf("nexus-assembly","nexus-video-edit"))return read(context,item)
+        if(item.sourceKind!="cloud-verified")return null
+        val registry=NexusRegistry(context)
+        val locations=registry.retainedResultIndex().use{helper->
+            helper.readableDatabase.rawQuery("""SELECT id FROM locations
+                WHERE sha256=? AND account_key='device' AND source_kind IN ('nexus-assembly','nexus-video-edit')""",
+                arrayOf(item.sha256)).use{r->buildList{while(r.moveToNext())add(r.getLong(0))}}
+        }
+        return locations.mapNotNull{location->registry.findLocation(location,item.sha256)?.let{read(context,it)}}
+            .distinct().singleOrNull()
+    }
+
     /** Legacy or deliberately non-numeric selections retain their renderer
      * journal without inventing episode numbers. */
     fun record(context:Context,output:NexusRegistry.Item,title:String,sources:List<NexusRegistry.Item>,
@@ -30,8 +46,7 @@ internal object NexusEpisodeMembership {
         // an unnumbered single clip. Flatten its exact retained membership.
         val members=ArrayList<Member>()
         for(source in sources){
-            val assembled=source.takeIf{it.sourceKind in setOf("nexus-assembly","nexus-video-edit")}
-                ?.let{read(context,it)}
+            val assembled=forSource(context,source)
             val spans=ranges[source.sha256].orEmpty()
             if(assembled!=null){
                 val previousEnd=assembled.members.flatMap{it.outputRangesUs}.maxOfOrNull{it.second}
@@ -67,9 +82,32 @@ internal object NexusEpisodeMembership {
         check(read(context,output)==Assembly(series,resolved))
     }
 
+    private fun recoverExact(context:Context,output:NexusRegistry.Item):Assembly?{
+        if(output.sourceKind!="nexus-assembly")return null
+        return runCatching{
+            val journal=NexusEpisodeOutput.journal(NexusRegistry(context),output,null)
+            val proof=JSONObject(String(AtomicFile(File(context.filesDir,"nexus-assemblies/"+journal+".json")).readFully(),Charsets.UTF_8))
+            check(proof.getString("state")=="INDEXED"&&proof.getString("output_sha256")==output.sha256)
+            val rows=proof.getJSONArray("sources")
+            val pins=proof.getJSONArray("source_locations")
+            check(rows.length()==pins.length()&&rows.length()>=2)
+            val members=(0 until rows.length()).map{i->
+                val row=rows.getJSONObject(i);val pin=pins.getJSONObject(i)
+                val sha=row.getString("sha256");val name=row.getString("name")
+                check(pin.getString("sha256")==sha&&NexusAssemblyRequest.HEX.matches(sha)&&pin.getLong("location")>0)
+                val ep=checkNotNull(NexusEpisodeOrder.episode(name))
+                val start=row.getLong("start_us");val end=row.getLong("end_us");check(start>=0&&end>start)
+                Member(ep.season,ep.number,sha,pin.getLong("location"),name,listOf(start to end))
+            }
+            val plan=NexusEpisodeOrder.plan(members.map{it.name})
+            check(plan.recognized)
+            Assembly(checkNotNull(plan.outputTitle),members)
+        }.getOrNull()
+    }
+
     fun read(context:Context,output:NexusRegistry.Item):Assembly? {
         val target=file(context,output)
-        if(!target.baseFile.isFile)return null
+        if(!target.baseFile.isFile)return recoverExact(context,output)
         val data=JSONObject(String(target.readFully(),Charsets.UTF_8))
         check(data.getString("schema")=="nexus-episode-membership/1"&&data.getString("output")==output.sha256&&
             data.getLong("location")==output.locationId)

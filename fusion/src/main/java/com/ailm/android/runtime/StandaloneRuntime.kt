@@ -3280,6 +3280,83 @@ object StandaloneRuntime {
         }
     }
 
+    /** Exact byte fingerprints, geometry and conservative duplicate review
+     * do not need a semantic model. Keep this durable work separate from
+     * the inference cursor and never certify completed recognition. */
+    internal data class IndependentFingerprintSlice(val completed:Int,val more:Boolean,val retryAt:Long=0L)
+    internal fun prepareIndependentFingerprints(generation:Long,allowCloud:Boolean,accounts:Set<String>?,
+                                               stop:()->Boolean):IndependentFingerprintSlice{
+        ensureInitialized()
+        if(!automationRunIsCurrent(generation)||stop())return IndependentFingerprintSlice(0,false)
+        val prefs=appContext.getSharedPreferences("core_independent_fingerprints",Context.MODE_PRIVATE)
+        val cursor=prefs.getInt("after",0)
+        val cloud="i.uri LIKE 'content://com.asterion.nexus.terabox.documents/%'"
+        val args=ArrayList<String>()
+        args.add(cursor.toString())
+        val scope=when{
+            !allowCloud||accounts?.isEmpty()==true->" AND NOT ($cloud)"
+            accounts!=null->{
+                args.addAll(accounts.sorted())
+                " AND (NOT ($cloud) OR EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings nb "+
+                    "WHERE nb.image_id=i.image_id AND nb.account IN ("+accounts.joinToString(","){"?"}+")))"
+            }
+            else->""
+        }
+        val candidates=database.readableDatabase.rawQuery("""SELECT i.image_id FROM images i
+            WHERE i.image_id>? AND i.active=1 AND i.size_bytes>0 AND i.mime_type LIKE 'image/%'
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE} AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
+              AND NOT EXISTS(SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=i.image_id
+                  AND ${FusionArtworkOrder.currentFingerprint})"""+scope+" ORDER BY i.image_id LIMIT 8",
+            args.toTypedArray()).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
+        fun current()=!stop()&&!Thread.currentThread().isInterrupted&&automationRunIsCurrent(generation)
+        fun advance(id:Int)=commitAutomationResult(generation){check(prefs.edit().putInt("after",id).commit())}!=null
+        if(candidates.isEmpty()){
+            advance(0)
+            return IndependentFingerprintSlice(0,false)
+        }
+        val deadline=SystemClock.elapsedRealtime()+45_000L
+        var completed=0
+        for(id in candidates){
+            if(!current())return IndependentFingerprintSlice(completed,false)
+            if(completed>0&&SystemClock.elapsedRealtime()>=deadline)return IndependentFingerprintSlice(completed,true)
+            autonomousImageGate.lockInterruptibly()
+            var staged:File?=null
+            try{
+                if(!current())return IndependentFingerprintSlice(completed,false)
+                val selected=nexusRatingSource(id)
+                val record=repository.getImageRecordsByIds(listOf(id)).firstOrNull()
+                if(selected==null||record==null||nexusArtworkCatalogStore().hasSourceConflict(id)){
+                    if(!advance(id))return IndependentFingerprintSlice(completed,false)
+                    continue
+                }
+                val source=if(requiresAiStaging(record.uri))stageAiImageSource(id,record.uri,record.filename,
+                    record.sizeBytes?:0L,exactReview=true)else null
+                staged=source?.file
+                if(source!=null&&staged==null){
+                    if(AutomationSourcePolicy.unavailable(source.errorCode)||source.errorCode==AutomationSourcePolicy.STAGING_STORAGE)
+                        return IndependentFingerprintSlice(completed,true,source.retryAtMs.takeIf{it>0L}?:System.currentTimeMillis()+60_000L)
+                    if(!advance(id))return IndependentFingerprintSlice(completed,false)
+                    continue
+                }
+                if(!current())return IndependentFingerprintSlice(completed,false)
+                // No model, tags, identity or organization approval are
+                // invented here. The same verified original preflight used
+                // by Core owns SHA, dimensions and duplicate referrals.
+                val result=automationImagePreflight(id,selected,staged,source?.sha256,null){publish->
+                    if(!current())null else commitAutomationResult(generation,publish)
+                }
+                val fresh=nexusRatingSource(id)
+                if(current()&&fresh!=null&&selected.matchesRevision(fresh)&&fresh.sha256!=null)completed++
+                if(!advance(id))return IndependentFingerprintSlice(completed,false)
+            }finally{
+                staged?.delete()
+                autonomousImageGate.unlock()
+            }
+        }
+        if(candidates.size<8){advance(0);return IndependentFingerprintSlice(completed,false)}
+        return IndependentFingerprintSlice(completed,true)
+    }
+
     private sealed interface AutomationImagePreflight {
         data class Ready(val original: NexusRatingSource) : AutomationImagePreflight
         data class Terminal(val outcome: Map<String, Any>) : AutomationImagePreflight

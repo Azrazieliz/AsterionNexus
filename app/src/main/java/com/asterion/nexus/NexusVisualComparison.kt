@@ -373,16 +373,19 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,use:NexusVisu
                 VisualArt(chosen,Modifier.size(64.dp))
                 Column(Modifier.weight(1f)){
                     Text(chosen.name,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(result.compared.toString()+" comparable images",
+                    Text(result.compared.toString()+if(result.basis=="fingerprint")" close visual variants" else " comparable images",
+                        style=MaterialTheme.typography.bodySmall)
+                    if(result.basis=="fingerprint")Text("Pixel fingerprint comparison. Broader recognition is still pending.",
                         style=MaterialTheme.typography.bodySmall)
                 }
             }
         }
         if(result.items.isEmpty()){
             Text(when {
+                result.reference!=null&&result.basis=="fingerprint"->"No other verified image has a close pixel fingerprint."
                 result.reference!=null->"No other available image has compatible saved appearance analysis."
                 filename.isNotBlank()->"No analysed filename matches. Clear the name to browse."
-                else->"No eligible descriptors yet. Open an image and choose Analyse artwork first."
+                else->"No eligible descriptors yet. Automation will prepare the originals."
             })
         } else {
             key(result.first,reference,filename){
