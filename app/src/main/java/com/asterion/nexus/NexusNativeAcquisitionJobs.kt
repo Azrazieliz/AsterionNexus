@@ -302,8 +302,30 @@ internal object NexusNativeAcquisitionJobs {
     data class ResearchOpening(val file:File,val grant:NexusNativeResearch.Grant,val grantUri:Uri,
         val packageKey:Uri,val hostKey:Uri,val dependencies:List<Uri>,val calibrationUri:Uri?,val calibration:JSONArray?,
         val objective:NexusNativeResearchContinuation.Objective,val run:String)
+    data class ResearchSetup(val file:File,val grant:NexusNativeResearch.Grant,val grantUri:Uri,
+        val packageKey:Uri,val hostKey:Uri,val dependencies:List<Uri>,val calibrationUri:Uri?,val calibration:JSONArray?)
+    fun saveResearchSetup(c:Context,file:File,g:NexusNativeResearch.Grant,grantUri:Uri,
+        packageKey:Uri,hostKey:Uri,dependencies:List<Uri>,calibrationUri:Uri?,calibration:JSONArray?,signal:CancellationSignal):String{
+        require((calibrationUri==null)==(calibration==null)&&dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
+        val actual=NexusNativeResearch.parse(NexusNativeMigration.readText(c,grantUri,signal))
+        require(actual.identity==g.identity&&actual.namespace==g.namespace&&actual.revision==g.revision){"Selected research grant changed"}
+        val row=JSONObject().put("kind","research-setup").put("workingName",file.name).put("namespace",g.namespace)
+            .put("revision",g.revision).put("grantUri",grantUri.toString()).put("grantPin",g.identity)
+            .put("keyUri",packageKey.toString()).put("researchHostKeyUri",hostKey.toString())
+            .put("dependencies",JSONArray(dependencies.map{it.toString()}))
+        NexusNativeWorkingSource.pin(c,file,g.namespace,g.revision)?.let{row.put("workingSourcePin",it)}
+        require(file.name==NexusNativeMigration.exactWorkingName("E09",g.revision)&&workingFile(c,row)==file.canonicalFile)
+        if(calibrationUri!=null){
+            val selected=JSONArray(NexusNativeMigration.readText(c,calibrationUri,signal,2*1024*1024))
+            require(P.canonical(selected)==P.canonical(checkNotNull(calibration))){"Calibration rights changed"}
+            row.put("researchCalibrationUri",calibrationUri.toString()).put("researchCalibrationPin",P.digest(P.canonical(selected)))
+        }
+        references(row).forEach{signal.throwIfCanceled();retain(c,it)}
+        signal.throwIfCanceled()
+        return NexusNativeResearchSetups.save(c,row)
+    }
     private fun researchGrant(c:Context,j:JSONObject,signal:CancellationSignal):Pair<Uri,NexusNativeResearch.Grant>{
-        require(j.optString("kind")=="research")
+        require(j.optString("kind") in setOf("research","research-setup"))
         requirePermissions(c,j)
         val grantUri=Uri.parse(j.getString("grantUri"))
         val g=NexusNativeResearch.parse(NexusNativeMigration.readText(c,grantUri,signal))
@@ -335,11 +357,21 @@ internal object NexusNativeAcquisitionJobs {
         }
     }
 
-    fun researchOpening(c:Context,j:JSONObject,signal:CancellationSignal):ResearchOpening{
-        val (grantUri,g)=researchGrant(c,j,signal)
+    private fun researchRunIdentity(j:JSONObject,g:NexusNativeResearch.Grant):String{
         val run=j.getString("job")
         require(run.matches(Regex("research-[a-f0-9-]{36}"))&&j.getString("family")==P.digest("research:"+g.identity)&&
             j.getString("id")==P.digest(j.getString("family")+":"+run)){"Retained research identity changed"}
+        return run
+    }
+    fun researchSetupOpening(c:Context,j:JSONObject,signal:CancellationSignal):ResearchSetup{
+        val (grantUri,g)=researchGrant(c,j,signal)
+        if(j.optString("kind")=="research"){
+            researchRunIdentity(j,g)
+            val objective=NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective"))
+            if(objective.usesCharacterSubject)require(NexusNativeResearchContinuation.characterWebOnly(g.sources.isEmpty(),g.research)){
+                "The exact Character research opening lacks HTTPS-only provider authority."
+            }
+        }
         val rows=j.getJSONArray("dependencies")
         val deps=(0 until rows.length()).map{Uri.parse(rows.getString(it))}
         require(deps.size<=256&&deps.distinct().size==deps.size)
@@ -351,12 +383,18 @@ internal object NexusNativeAcquisitionJobs {
         }
         val file=workingFile(c,j)
         require(file.name==NexusNativeMigration.exactWorkingName("E09",g.revision))
+        return ResearchSetup(file,g,grantUri,Uri.parse(j.getString("keyUri")),Uri.parse(j.getString("researchHostKeyUri")),deps,calibrationUri,calibration)
+    }
+    fun researchOpening(c:Context,j:JSONObject,signal:CancellationSignal):ResearchOpening{
+        require(j.optString("kind")=="research")
+        val setup=researchSetupOpening(c,j,signal)
+        val g=setup.grant;val run=researchRunIdentity(j,g)
         val objective=NexusNativeResearchContinuation.Objective.parse(j.getJSONObject("researchObjective"))
         if(objective.usesCharacterSubject)require(NexusNativeResearchContinuation.characterWebOnly(g.sources.isEmpty(),g.research)){
             "The exact Character research opening lacks HTTPS-only provider authority."
         }
-        return ResearchOpening(file,g,grantUri,Uri.parse(j.getString("keyUri")),Uri.parse(j.getString("researchHostKeyUri")),
-            deps,calibrationUri,calibration,objective,run)
+        return ResearchOpening(setup.file,g,setup.grantUri,setup.packageKey,setup.hostKey,
+            setup.dependencies,setup.calibrationUri,setup.calibration,objective,run)
     }
     @Synchronized fun continueReviewedResearch(c:Context,choice:NexusNativeResearchContinuation.ReviewedRequest){
         val row=read(c,choice.id)?:error("Retained investigation unavailable")

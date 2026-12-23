@@ -152,15 +152,15 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }
         }
     }
-    private fun applySetup(opening:NexusNativeAcquisitionJobs.ResearchOpening){
+    private fun applySetup(opening:NexusNativeAcquisitionJobs.ResearchSetup){
         grant=opening.grant;grantUri=opening.grantUri;target=opening.file
         packageKey=opening.packageKey;hostKey=opening.hostKey;dependencies=opening.dependencies
         calibration=opening.calibration;calibrationUri=opening.calibrationUri
     }
     private fun restoreSetup(id:String,enterCharacter:Boolean=false){
         runOwner("Recover previously authorized research setup",{signal->
-            val row=checkNotNull(NexusNativeAcquisitionJobs.read(this,id)){"Retained research setup unavailable"}
-            NexusNativeAcquisitionJobs.researchOpening(this,row,signal).also{
+            val row=checkNotNull(NexusNativeResearchSetups.read(this,id)?:NexusNativeAcquisitionJobs.read(this,id)){"Retained research setup unavailable"}
+            NexusNativeAcquisitionJobs.researchSetupOpening(this,row,signal).also{
                 if(isCharacterEntry)require(characterAuthority(it.grant)){"This setup is not approved for HTTPS-only Character research."}
             }
         }){opening->
@@ -172,7 +172,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
     }
     private fun chooseSetup(automatic:Boolean=false){
         runOwner("Find retained research setups",{signal->
-            val rows=NexusNativeResearchSetups.distinct(NexusNativeAcquisitionJobs.records(this))
+            val rows=NexusNativeResearchSetups.distinct(NexusNativeResearchSetups.records(this)+NexusNativeAcquisitionJobs.records(this))
             // Do not probe all large native files or access their key contents.
             // Reopen only the chosen exact authorization.
             signal.throwIfCanceled()
@@ -185,7 +185,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
             }else{
                 showForm("Choose a previously authorized setup.")
                 if(!automatic){
-                    val labels=rows.map{it.optString("targetNamespace")+" · E09 "+it.optString("revision").take(12)+" · "+it.getString("id").take(12)}.toTypedArray()
+                    val labels=rows.map{it.optString("targetNamespace").ifBlank{"Saved source opening"}+" · E09 "+it.optString("revision").take(12)+" · "+it.getString("id").take(12)}.toTypedArray()
                     AlertDialog.Builder(this).setTitle("Choose retained research setup")
                         .setItems(labels){_,index->restoreSetup(rows[index].getString("id"),enterCharacter=isCharacterEntry)}
                         .setNegativeButton("Cancel",null).show()
@@ -309,6 +309,14 @@ class NexusNativeResearchActivity:ComponentActivity(){
                 text(root,evidence(g))
                 if(isCharacterEntry&&!characterAuthority(g))text(root,"Choose an HTTPS-only research approval. This lookup will not browse your Library.")
                 button(root,if(isCharacterEntry)"Enter name and series" else "Start",ready&&(!isCharacterEntry||characterAuthority(g))){startInvestigation()}
+                if(ready&&setupId==null)button(root,"Save this setup for future Characters"){
+                    val file=checkNotNull(target);val uri=checkNotNull(grantUri)
+                    val packageSigner=checkNotNull(packageKey);val hostSigner=checkNotNull(hostKey)
+                    val deps=dependencies.toList();val cal=calibration?.let{JSONArray(it.toString())};val calUri=calibrationUri
+                    runOwner("Save the exact existing research opening",{signal->
+                        NexusNativeAcquisitionJobs.saveResearchSetup(this,file,g,uri,packageSigner,hostSigner,deps,calUri,cal,signal)
+                    }){id->setupId=id;advancedSetup=false;showForm("Setup saved. No research or construction has started.")}
+                }
                 button(root,if(advancedSetup)"Hide setup details" else "Setup details"){
                     advancedSetup=!advancedSetup;showForm()
                 }
