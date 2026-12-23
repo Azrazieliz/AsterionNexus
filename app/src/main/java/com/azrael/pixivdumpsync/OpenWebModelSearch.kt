@@ -77,6 +77,39 @@ internal object OpenWebModelSearch {
      * The federated endpoint reports per-provider download eligibility;
      * only free directly downloadable declared model formats are offered.
      */
+    private val federatedFormats=listOf("glb","gltf","blend","fbx","usd","obj","zip")
+    private fun federatedEligible(entry:JSONObject,term:String):Boolean =
+        entry.optBoolean("downloadable")&&entry.optJSONObject("price")?.optBoolean("free").orFalse()&&
+            entry.optString("id").matches(Regex("[A-Za-z0-9_-]{2,45}:[A-Za-z0-9._-]{3,180}"))&&
+            SearchExactness.matches(term,entry.optString("title")+" "+tags(entry).joinToString(" "))
+
+    /** Search summaries may omit formats despite explicitly advertising an
+     * original. The actual details response supplies formats/files for these
+     * same IDs; do not silently drop them or guess a GLB. */
+    internal fun unresolvedFederatedIds(json:String,term:String):List<String>{
+        val rows=JSONObject(json).optJSONArray("results")?:error("Model index response omitted results")
+        return (0 until rows.length()).mapNotNull{rows.optJSONObject(it)}.filter{entry->
+            federatedEligible(entry,term)&&federatedFormats.none{format->
+                entry.optJSONArray("formats")?.let{a->(0 until a.length()).any{a.optString(it).equals(format,true)}}==true
+            }
+        }.map{it.optString("id")}.distinct()
+    }
+
+    internal fun parseFederatedDetail(json:String,expectedId:String,term:String):Candidate?{
+        val detail=JSONObject(json)
+        if(detail.optString("id")!=expectedId||!federatedEligible(detail,term))return null
+        val files=detail.optJSONArray("files")?:return null
+        val modes=(0 until files.length()).mapNotNull{files.optJSONObject(it)}.mapNotNull{
+            val format=it.optString("format").lowercase(Locale.ROOT)
+            val url=it.optString("url")
+            format.takeIf{candidate->candidate in federatedFormats&&SearchRanking.validUrl(url)}
+        }.distinct()
+        if(modes.isEmpty())return null
+        // Details confirm actual files, not just declared formats in a summary.
+        detail.put("formats",org.json.JSONArray(modes))
+        return parseFederatedModels(JSONObject().put("results",org.json.JSONArray().put(detail)).toString(),term).singleOrNull()
+    }
+
     internal fun parseFederatedModels(json:String,term:String):List<Candidate>{
         val array=JSONObject(json).optJSONArray("results")?:error("Model index returned no results array")
         val out=LinkedHashMap<String,Candidate>()
@@ -89,7 +122,7 @@ internal object OpenWebModelSearch {
             val declared=(0 until formats.length()).map{formats.optString(it).lowercase(Locale.ROOT)}.toSet()
             // The documented API returns glTF/FBX/Blend/USD as well as GLB.
             // Never fabricate a GLB variant from an asset which has none.
-            val selected=listOf("glb","gltf","blend","fbx","usd","obj","zip").firstOrNull{it in declared}?:continue
+            val selected=federatedFormats.firstOrNull{it in declared}?:continue
             val title=entry.optString("title").trim().take(160)
             val id=entry.optString("id")
             val keywords=tags(entry)
@@ -174,7 +207,34 @@ internal object OpenWebModelSearch {
             val status=row.optString("status")
             if(status in setOf("error","timeout","link"))row.optString("name",row.optString("provider"))+": "+status else null
         }
-        return IndexPage(parseFederatedModels(body,term),observed,observed.isNotEmpty(),failures)
+        val candidates=parseFederatedModels(body,term).toMutableList()
+        val unresolved=unresolvedFederatedIds(body,term)
+        val detailsFailures=ArrayList<String>()
+        if(unresolved.isNotEmpty()){
+            val pool=Executors.newFixedThreadPool(minOf(4,unresolved.size))
+            val completion=java.util.concurrent.ExecutorCompletionService<Pair<String,Result<Candidate?>>>(pool)
+            val pending=unresolved.toMutableSet()
+            try{
+                for(id in unresolved)completion.submit(java.util.concurrent.Callable{
+                    id to runCatching{
+                        val encoded=URLEncoder.encode(id,"UTF-8")
+                        parseFederatedDetail(publicJson("https://3d.shep.bot/v1/assets/"+encoded,1_000_000),id,term)
+                    }
+                })
+                val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(11)
+                while(pending.isNotEmpty()){
+                    val left=deadline-System.nanoTime()
+                    if(left<=0)break
+                    val (id,result)=completion.poll(left,TimeUnit.NANOSECONDS)?.get()?:break
+                    pending.remove(id)
+                    result.onSuccess{if(it!=null)candidates.add(it)else detailsFailures.add("Original files not declared for "+id)}
+                        .onFailure{detailsFailures.add("Original details unavailable for "+id)}
+                }
+                if(pending.isNotEmpty())detailsFailures.add("${pending.size} original detail requests remain unavailable")
+            }finally{pool.shutdownNow()}
+        }
+        return IndexPage(candidates.distinctBy{SearchRanking.discoveryKey(it.url)},observed,
+            observed.isNotEmpty(),failures+detailsFailures)
     }
 
     // Stream the static publisher catalogue. Its documented collection has

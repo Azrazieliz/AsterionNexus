@@ -663,8 +663,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         activeSearch=scope.launch{
             try{
                 if(!current())return@launch
-                val result=NexusSearchTasks.publicWeb.await(30_000L){
-                    KeywordSources.generalWeb(ctx,request.query,request.first)
+                val result=NexusSearchTasks.publicWeb.await(35_000L){
+                    KeywordSources.generalWeb(ctx,request.query,request.first,request.provider)
                 }?:throw java.util.concurrent.TimeoutException("Public web page deadline")
                 if(!current())return@launch
                 val before=hits.size
@@ -1219,7 +1219,8 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                     Card(modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=C_CARD)){
                         Column(Modifier.padding(12.dp)){
                             Text(item.title,color=C_TEXT,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
-                            Text(Uri.parse(item.web.orEmpty()).host.orEmpty(),color=C_SILVER,fontSize=11.sp)
+                            Text(if(item.source=="Brave Web")"Brave Web · public result" else Uri.parse(item.web.orEmpty()).host.orEmpty(),
+                                color=C_SILVER,fontSize=11.sp)
                             Text(item.detail,color=C_MUTED,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
                             val linked=remember(item){NexusPublicWebAction.linkedFile(item)}
                             if(linked!=null)TextButton(enabled=!admission.pending,onClick={
@@ -1231,11 +1232,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                             }){Text("Save "+linked.filename,maxLines=1,overflow=TextOverflow.Ellipsis)}
                             Row{
                                 TextButton(onClick={
-                                    val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
+                                    val destination=com.azrael.pixivdumpsync.KeywordSources.publicWebBrowserDestination(item.web.orEmpty(),item.source)
                                     if(destination!=null)runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(destination)))}
                                         .onFailure{status="No application can open this webpage"}
                                 }){Text("Open webpage")}
-                                if(ctx is NexusPremiumHomeActivity)TextButton(onClick={
+                                if(ctx is NexusPremiumHomeActivity&&KeywordSources.generalPublisherUrl(item.web.orEmpty())!=null)TextButton(onClick={
                                     val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
                                     if(destination==null||destination.toByteArray(Charsets.UTF_8).size>=4096)
                                         status="This complete link cannot be retained. Open the publisher page instead."

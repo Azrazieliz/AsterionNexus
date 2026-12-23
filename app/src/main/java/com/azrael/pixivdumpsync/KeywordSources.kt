@@ -554,7 +554,7 @@ object KeywordSources {
             domain.endsWith(".internal")||domain.endsWith(".home.arpa")||
             domain.matches(Regex("[0-9.]+"))||
             domain in setOf("bing.com","google.com","duckduckgo.com","yahoo.com","brave.com")||
-            domain.endsWith(".bing.com")||!eligibleDiscoveryUrl(candidate))return null
+            (domain.endsWith(".bing.com")||domain.endsWith(".brave.com"))||!eligibleDiscoveryUrl(candidate))return null
         return candidate
     }
 
@@ -644,7 +644,8 @@ object KeywordSources {
     }
 
     internal data class GeneralWebPage(val hits:List<RankedHit>,val nextFirst:Long?,
-                                       val incomplete:Boolean=false,val noMatch:Boolean=false){
+                                       val incomplete:Boolean=false,val noMatch:Boolean=false,
+                                       val provider:String="bing"){
         init { require(!noMatch||(hits.isEmpty()&&nextFirst==null&&!incomplete)) }
     }
 
@@ -715,7 +716,7 @@ object KeywordSources {
         return GeneralWebPage(rss,null,incomplete=true)
     }
 
-    internal fun generalWeb(context:Context,query:String,first:Long):GeneralWebPage =
+    private fun bingGeneralWeb(context:Context,query:String,first:Long):GeneralWebPage =
         readGeneralWeb(query,first){ address,rss->
             // The body is bounded and parsed only as the known HTML or RSS
             // shape. Some valid feeds are labelled application/octet-stream;
@@ -738,6 +739,45 @@ object KeywordSources {
                 throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
             response.body()
         }
+
+    private fun braveGeneralWeb(query:String,first:Long):GeneralWebPage {
+        require(AsterionSearchHub.publicWebQuery(query))
+        val response=Jsoup.connect(PublicBraveSearch.address(query,first))
+            .userAgent("Asterion Nexus").header("Accept","text/html, application/xhtml+xml")
+            .followRedirects(false).ignoreHttpErrors(true).ignoreContentType(true)
+            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(9000).execute()
+        val status=response.statusCode()
+        if(status!=200)throw PublicWebFailure(when(status){
+            401->PublicWebProblem.SIGN_IN
+            403->PublicWebProblem.ACCESS
+            429->PublicWebProblem.RATE_LIMIT
+            else->PublicWebProblem.HTTP
+        })
+        if(!DiscoveryPageBody.complete(status,response.header("Content-Range"),
+                response.header("Content-Length"),response.header("Content-Encoding"),
+                response.bodyAsBytes().size,DiscoveryPageBody.INDEX))
+            throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
+        val page=PublicBraveSearch.parse(response.body(),query,first,::generalPublisherUrl)
+        return GeneralWebPage(page.hits.map{RankedHit(it.title,it.url,"Brave Web",it.snippet)},
+            page.next,provider="brave")
+    }
+
+    /** The independent index is admitted only after the first Bing page
+     * is genuinely unreadable. Never switch past an access challenge,
+     * rate limit or a failed continuation, and never replay earlier pages. */
+    internal fun generalWeb(context:Context,query:String,first:Long,provider:String="bing"):GeneralWebPage {
+        require(provider in setOf("bing","brave"))
+        if(provider=="brave")return braveGeneralWeb(query,first)
+        return try{bingGeneralWeb(context,query,first)}
+        catch(failure:PublicWebFailure){
+            if(first!=1L||failure.problem!=PublicWebProblem.UNREADABLE_FIRST||Thread.currentThread().isInterrupted)
+                throw failure
+            braveGeneralWeb(query,first)
+        }
+    }
+
+    internal fun publicWebBrowserDestination(raw:String,source:String):String?=
+        generalPublisherUrl(raw)?:if(source=="Brave Web")PublicBraveSearch.browserClick(raw) else null
 
     /** Bing organic web index, paged and never mistaken for original media. */
     internal fun webIndexUrl(keyword:String,area:VideoSearchArea,page:Int):String{

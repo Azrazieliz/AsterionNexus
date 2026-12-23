@@ -6,7 +6,8 @@ import com.azrael.pixivdumpsync.KeywordSources
 import com.azrael.pixivdumpsync.PublicWebProblem
 
 internal data class NexusPublicWebAction(
-    val query:String,val generation:Int,val first:Long=1L,val retry:Boolean=false
+    val query:String,val generation:Int,val first:Long=1L,val retry:Boolean=false,
+    val provider:String="bing"
 ){
     fun matches(draft:String,mode:Int,currentGeneration:Int)=
         mode==8&&generation==currentGeneration&&draft.trim()==query
@@ -40,9 +41,9 @@ internal data class NexusPublicWebAction(
     fun after(page:KeywordSources.GeneralWebPage):NexusPublicWebAction? {
         val next=page.nextFirst
         return when{
-            page.incomplete->copy(retry=true)
+            page.incomplete->copy(retry=true,provider=page.provider)
             next==null->null
-            else->copy(first=next,retry=false)
+            else->copy(first=next,retry=false,provider=page.provider)
         }
     }
 
