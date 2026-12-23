@@ -31,16 +31,15 @@ final class FgDirectoryEvidence {
     }
 
     interface ScopedSession { String current()throws Exception; }
-    interface FileRead { JSONObject read(String credential)throws Exception; }
+    interface ScopedRead<T> { T read(String credential)throws Exception; }
 
-    /** A rejection or success belongs to the credential that made the read.
-     * Retry the same metadata request once only after the already bound slot
-     * proves a renewal. Losing the scope, rate limits and connection errors
-     * remain terminal for this attempt; never select a different account. */
-    static JSONObject currentSelectedFile(String path,ScopedSession authority,FileRead request)throws Exception {
+    /** Response status and bytes belong to the credential that made the
+     * request. Retry one exact metadata read when that slot proves renewal,
+     * but never reinterpret network or account errors as fresh authority. */
+    static <T> T currentScopedRead(ScopedSession authority,ScopedRead<T> request)throws Exception {
         String credential=authority.current();
         for(int attempt=0;attempt<2;attempt++){
-            JSONObject response;
+            T response;
             try{response=request.read(credential);}
             catch(FgTeraboxClient.MetadataFailure rejected){
                 String current=authority.current();
@@ -50,10 +49,14 @@ final class FgDirectoryEvidence {
                 continue;
             }
             String current=authority.current();
-            if(credential.equals(current))return selectedFileRow(response,path);
+            if(credential.equals(current))return response;
             credential=current;
         }
-        throw new IOException("Saved account renewed while opening this original; try again");
+        throw new IOException("Saved account renewed while opening this selection; try again");
+    }
+
+    static JSONObject currentSelectedFile(String path,ScopedSession authority,ScopedRead<JSONObject> request)throws Exception {
+        return selectedFileRow(currentScopedRead(authority,request),path);
     }
 
     interface PageRead { JSONArray read(int page)throws Exception; }

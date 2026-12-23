@@ -1273,8 +1273,17 @@ public final class FgTeraboxClient {
     }
 
     private JSONArray currentDirectoryRows(String scope,String folder,int page)throws Exception{
-        requireScope(scope);
-        return currentDirectoryRows(scope,folder,page,cookie());
+        // A single visible page or account root read may finish just
+        // after successful reconnect. Reject the old response and reopen
+        // the SAME page under the already verified replacement session.
+        // Multi-page playback below keeps its stricter single-session fence.
+        return FgDirectoryEvidence.currentScopedRead(()->{
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Folder read cancelled");
+            synchronized(SLOT_CHANGES){
+                requireScope(scope);
+                return cookie();
+            }
+        },session->directoryRows(folder,page,session));
     }
 
     private JSONArray currentDirectoryRows(String scope,String folder,int page,String session)throws Exception{
