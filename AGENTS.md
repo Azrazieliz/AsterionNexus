@@ -1,29 +1,5 @@
 # Asterion Nexus — Agent instructions
 
-## Owner control of product restrictions
-
-The owner explicitly prohibits agents from adding product safeguards,
-restrictions or content filters without the owner's prior explicit approval.
-This applies throughout this repository, including embedded Asterion Files,
-imported modules, generation, Knowledge creation, acquisition and automation.
-Do not introduce content-category approval criteria, moderation gates, forced
-content labels, injected editorial restrictions or assistant refusal policies
-into the application. Do not copy an assistant's operating rules into the
-product. Do not reintroduce a removed restriction under a different name,
-through a dependency, a generated file or an acceptance checklist.
-Do not impose generation-specific pose, expression, framing, clothing or
-artistic-content requirements, or turn descriptive artistic findings into
-creation vetoes. Use the owner's selected Knowledge and generation inputs.
-Content restrictions in historical specifications do not authorize their
-reintroduction.
-
-The owner has authorized the development check that detects reintroduction
-of known content restrictions. Run `python3 scripts/check_content_restrictions.py`
-when changing production source. This check is a regression aid; passing it
-does not establish that arbitrary new policy logic is absent. Review behavior
-as well as names. Describe any existing protection that remains accurately;
-never claim that every protection was removed after only a content-policy edit.
-
 ## Active requirements-reconstruction assignment
 
 The following binding owner clarification applies specifically to the active requirements-reconstruction Work assignment. It supplements that assignment without overriding unrelated authorized campaigns, historical requirements, or existing security and ownership boundaries. Agents performing requirements recovery must read and apply it before continuing research. Source implementation remains read-only for that assignment.

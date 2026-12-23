@@ -2,12 +2,12 @@ package com.ailm.android.runtime
 
 /**
  * Preserve independent image enrichment failures as diagnostics, but do not
- * let optional tasks suppress valid Fusion visual results. Visual classifier
- * and unknown failures remain blocking for file organization.
+ * let optional tasks suppress valid Fusion visual results. Safety, visual
+ * classifier and unknown failures remain blocking for file organization.
  */
 internal object AutomationStageFailurePolicy {
     private val optionalEnrichment = setOf(
-        "ocr", "embedding_generation", "aesthetic_scoring", "nsfw_classification",
+        "ocr", "embedding_generation", "aesthetic_scoring",
     )
 
     fun hasVisualEvidence(

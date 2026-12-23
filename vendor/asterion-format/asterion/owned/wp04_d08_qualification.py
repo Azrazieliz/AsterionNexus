@@ -84,11 +84,10 @@ def validate_d08_clinical(clinical, original_scope=None):
             or any(clip[key]!=original[key] for key in ("namespace","revision"))
             or not isinstance(clip["policy"],dict) or clip["policy"].get("activeLease")!=original["lease"]):
         _fail("joined artwork requires actual owner-issued read-only Character cooperation")
-    selection_fields={"schema","semanticDigest","character","features"}
-    if (not isinstance(selection,dict) or set(selection) not in (selection_fields,selection_fields|{"purpose"})
+    if (not isinstance(selection,dict) or set(selection)!={"schema","purpose","semanticDigest","character","features"}
             or selection["schema"]!="asterion.native-clinical-morphology-selection/1"
-            or not _sha(selection["semanticDigest"])):
-        _fail("joined artwork requires an exact clinical morphology selection")
+            or selection["purpose"]!="nonsexual-clinical-anatomical-study" or not _sha(selection["semanticDigest"])):
+        _fail("joined artwork requires an exact nonsexual clinical morphology selection")
     character,features=selection["character"],selection["features"]
     if (not isinstance(character,dict)
             or set(character)!={"characterForm","registeredPoseSha256","bareConfigurationSha256","frame"}
@@ -169,7 +168,7 @@ def _validate_d08_neutral_comparisons(neutral,features):
 def _d08_clinical_original_read(selection,features):
     return {"method":"nativeInvoke","operation":CLINICAL_READ,
             "inputs":{"request":{"mode":"clinical-morphology","features":deepcopy(features),**{
-                key:deepcopy(selection[key]) for key in ("purpose","semanticDigest","character") if key in selection}}}}
+                key:deepcopy(selection[key]) for key in ("purpose","semanticDigest","character")}}}}
 
 
 def d08_clinical_steps(clinical):

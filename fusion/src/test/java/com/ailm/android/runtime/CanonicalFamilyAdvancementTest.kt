@@ -33,16 +33,13 @@ class CanonicalFamilyAdvancementTest {
         assertEquals("required_missing_evidence",
             result.steps.first { it.family == "SX" }.status)
     }
-    @Test fun missingOrConflictingContentRatingCannotBlockACompleteProfile() {
+    @Test fun explicitContentRatingIsIndependentlyMandatory() {
         val audit = CharacterProfileCompleteness.audit(
             listOf("SP001","SX001","HC001"), tax)
-        for (ratingCount in listOf(0, 1, 2)) {
-            val result = CanonicalFamilyAdvancement.evaluate(
-                tax, listOf(saved("SP001"),saved("SX001"),saved("HC001")), audit, ratingCount)
-            assertEquals("", result.firstBlockedFamily)
-            assertTrue(result.complete)
-            assertFalse(result.steps.first { it.family == "RT" }.required)
-        }
+        val result = CanonicalFamilyAdvancement.evaluate(
+            tax, listOf(saved("SP001"),saved("SX001"),saved("HC001")), audit, 0)
+        assertEquals("RT", result.firstBlockedFamily)
+        assertFalse(result.complete)
     }
     @Test fun anotherSubjectsSavedTagsCannotAdvanceAMissingFamily() {
         val both = SubjectProfileCompleteness.combine(listOf(

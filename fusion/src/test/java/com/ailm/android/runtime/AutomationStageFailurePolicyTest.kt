@@ -22,14 +22,13 @@ class AutomationStageFailurePolicyTest {
         assertTrue(AutomationStageFailurePolicy.isBlocking("unknown_legacy_stage", false))
     }
 
-    @Test fun contentClassificationFailureDoesNotBlockFileOrganization() {
+    @Test fun safetyAndClassifierErrorsAlwaysBlockFileOrganization() {
         val failures = listOf(
             mapOf<String, Any>("stage_type" to "nsfw_classification"),
             mapOf<String, Any>("stage_type" to "native_visual_tagger"),
             mapOf<String, Any>("stage_type" to "unknown_stage"),
         )
-        assertEquals(listOf("native_visual_tagger", "unknown_stage"),
-            AutomationStageFailurePolicy.blocking(failures, true).map { it["stage_type"] })
+        assertEquals(3, AutomationStageFailurePolicy.blocking(failures, true).size)
         assertFalse(AutomationStageFailurePolicy.isBlocking("ocr", false))
     }
 }

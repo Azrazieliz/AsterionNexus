@@ -107,8 +107,8 @@ Only after real independent observePrivateClinicalPair with atlasArtifact,
 hold the exact signed annotation revision as a pinned E09 dependency.
 The report names the two independent registration objects per feature.
 Neither this report nor its display sample establishes whole-body quality.
-The retained report binds both illustrations, the calibrated evidence and
-the actual canonical model. Descriptive artistic assessments are optional.
+A separate expert must assess both illustrations, the retained calibrated
+evidence and the actual canonical model, not just the inferred body preview.
 
 The nativeCreator operation prepareClinicalCandidate takes job, assessment,
 reviewerProof and ownerProof. The signed assessment contains:
@@ -119,15 +119,12 @@ reviewerProof and ownerProof. The signed assessment contains:
   (clinicalPreparationOwner), model (actual character.model object).
 - clinicalPanel: exact six-field preview from clinicalCandidatePanel;
   report: unchanged protected paired measurement including its atlas.
-- findings: optional descriptive metadata. No content, composition, pose,
-  framing or artistic-quality finding is required to accept the candidate.
-
-Generation uses the selected Character Knowledge and attached generation
-inputs without imposing a pose, expression, framing, clothing or content
-category. Purpose labels are descriptive metadata, and earlier assessments
-may retain historical content findings without making them prerequisites.
-Character identity, geometry, source evidence and the signed assessment
-remain bound to the actual selected study.
+- findings: each of identityAndIntrinsicProportions,
+  neutralPoseIndependentOfCostume, ageAppropriateNonsexual,
+  fullBodyAndPerspectives, agreementWithActualModel,
+  paletteMaterialsAndLegends, artisticQualityAndIndependence and
+  provenanceAndUncertainty requires an individual nonempty rationale
+  and verdict accept-for-candidate. No producer generates these judgments.
 
 Both proofs are the ordinary publicKey/signature hex Ed25519 statements
 over the ASCII operative digest of the same assessment. The respective

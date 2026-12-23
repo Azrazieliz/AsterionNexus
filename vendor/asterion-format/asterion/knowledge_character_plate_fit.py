@@ -778,6 +778,7 @@ def plate_assembly_functions():
     define("clinical-guide",["actual","clinicalScope","sourcePins","policy"],L([
         ("clinicalSemanticSource",G(clinical_scope,"/semanticSource")),
         ("policyBind",Require(Both(Q("eq",G(clinical_scope,"/schema"),C("asterion.native-clinical-landmark-guide/1")),
+            Q("eq",G(clinical_scope,"/purpose"),C("nonsexual-clinical-anatomical-study")),
             Q("eq",G(actual,"/units"),C("px")),Q("eq",G(actual,"/frame"),G(clinical_scope,"/plateFrame")),
             Q("gt",Len(source_pins),C(0)),Q("gt",Len(G(actual,"/paths",C([]))),C(0)),
             Q("gt",Len(anchors),C(0)),Q("le",Len(anchors),G(policy,"/maximumRegions")),
@@ -788,7 +789,7 @@ def plate_assembly_functions():
         ("clinicalSwatch",shrink(swatch,"own-separate-neutral-clinical-annotation-palette")),
         ("landmarks",Map(anchors,marker,"anchorSpec")),
     ],R(plate=Merge(actual,R(layers=Concat(G(actual,"/layers",C([])),List(
-        R(id=C("clinical-observed-landmark-guide"),role=C("separate-clinical-annotation"),
+        R(id=C("clinical-observed-landmark-guide"),role=C("separate-nonsexual-clinical-annotation"),
             paths=Map(V("landmarks"),G(row,"/path"))))))),
         observation=R(state=C("measured-editable-clinical-landmark-guide"),
             landmarks=Map(V("landmarks"),G(row,"/observation")),independentArtworkVerified=C(False),

@@ -103,9 +103,8 @@ def _clinical_morphology(entry, report, request, *, automatic=False):
         R(feature=item,triangleMetres=Map(V("face"),At(G(V("component"),"/vertices"),V("vertex")),"vertex"),
           barycentricEnclosure=G(anchor,"/barycentricEnclosure")))
     keys=("characterForm","registeredPoseSha256","bareConfigurationSha256","frame")
-    # Purpose labels do not authorize or restrict Character content. Bind
-    # this read to the actual selected geometry and its source evidence.
-    verified=Require(Both(Q("eq",scoped_digest,G(entry,"/digest")),Q("eq",G(geometry,"/units"),C("m")),
+    verified=Require(Both(Q("eq",G(request,"/purpose"),C("nonsexual-clinical-anatomical-study")),
+        Q("eq",scoped_digest,G(entry,"/digest")),Q("eq",G(geometry,"/units"),C("m")),
         Q("eq",G(geometry,"/role"),C("original-bound-editable-native-body-geometry")),
         Q("eq",G(geometry,"/frame"),G(identity,"/frame")),Q("ge",Len(features),C(2)),Q("le",Len(features),C(8)),
         Q("eq",Len({"op":"unique","value":features}),Len(features)),

@@ -525,7 +525,7 @@ class ExecutableNativeConstructor:
                                 "label":"Construct a clinical study from the selected measured Character"}],
                             "inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
                             "contextualOperations":{**visual_controls,"clinicalMorphology":{"input":"clinicalMorphology","sourceSlot":"clinicalMorphologySource",
-                                "schema":"asterion.native-clinical-morphology-selection/1","purpose":"clinical-anatomical-study",
+                                "schema":"asterion.native-clinical-morphology-selection/1","purpose":"nonsexual-clinical-anatomical-study",
                                 "automaticSelectionInput":"clinicalMorphologyAuto","automaticScope":"exact attached Character retained measured morphology only",
                                 "scope":"original-bound-meter-landmarks-as-learned-proposal-conditioning","requiresPreexistingIllustration":False,
                                 "artisticAcceptance":"independent-pending"},

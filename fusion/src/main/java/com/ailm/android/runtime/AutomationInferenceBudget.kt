@@ -2,7 +2,7 @@ package com.ailm.android.runtime
 
 import android.database.sqlite.SQLiteException
 
-/** Bound enrichment time without turning content classification into admission. */
+/** File transfer time must not consume the required content-classifier budget. */
 internal object AutomationInferenceBudget {
     private const val REQUIRED_STAGE_MS = 8_000L
     fun order(stages: List<String>): List<String> =
@@ -42,7 +42,7 @@ internal object AutomationSubjectEmbeddingRequest {
 }
 
 /** Execute independent enrichment separately so a later OCR timeout cannot
- * erase an already observed result. This runs the actual supplied
+ * erase an already verified safety result. This runs the actual supplied
  * native pipeline; it never creates classification or recognition evidence. */
 internal object AutomationEnrichmentRunner {
     fun run(
