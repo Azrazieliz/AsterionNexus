@@ -795,9 +795,23 @@ impl NativeSession {
             let _:operative::tasks::Resources=serde_json::from_value(configuration["resources"].clone())?;
             Some(configuration.clone())
         }else{None};
+        // A saved Methodology can use its own durable Laboratory without
+        // ever opening its immutable Knowledge bytes for mutation. All other
+        // preserved-revision openings retain the original no-task rule.
+        let methodology_laboratory=options["preservedMethodologyLaboratory"]==true;
+        if methodology_laboratory{
+            let runtime=task_runtime.as_ref().ok_or("E_PERMISSION: explicit Methodology Laboratory journal required")?;
+            if inspect||options["compute"]!=true||options["edit"]!=false||options["construct"]==true||
+                !options["signingKeyFile"].is_null()||!options["publication"].is_null()||
+                !options["preservedBaselineSha256"].is_string()||runtime["taskGrant"]!=true||runtime["executionAuthorized"]!=true||
+                runtime.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
+                    "journal"|"worker"|"resources"|"schedulerPolicy"|"taskGrant"|"executionAuthorized"))){
+                return Err("E_PERMISSION: preserved Methodology Laboratory permits only trusted local production tasks".into());
+            }
+        }
         let preserved=options.get("preservedBaselineSha256").filter(|value|!value.is_null()).map(|value|->Result<Digest>{
             if inspect||options["revision"].as_str().is_none()||options["edit"]==true||options["construct"]==true||
-                !options["publication"].is_null()||!options["taskRuntime"].is_null(){
+                !options["publication"].is_null()||(!options["taskRuntime"].is_null()&&!methodology_laboratory){
                 return Err("E_PERMISSION: preserved baseline opens require an exact trusted read-only revision".into());
             }
             Ok(Digest::from_str(value.as_str().ok_or("E_TYPE: exact preserved baseline digest")?)?)
@@ -829,6 +843,9 @@ impl NativeSession {
             let limits=edit::read_limits(cap)?;
             opening.with_memory_cap(cap,|b|crate::native_open::reader_preserved(path,limits,revision,expected,&trust,b))?
         }else{memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?};
+        if methodology_laboratory&&reader.manifest().manifest.profile!=Some(Profile::Knowledge(2)){
+            return Err("E_SCOPE: the preserved Laboratory opening belongs to K02".into());
+        }
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}
             let journal=PathBuf::from(operative::field(&options["publication"],"journal")?);
@@ -883,7 +900,13 @@ impl NativeSession {
         if let Some(paths)=options["dependencies"].as_array(){
             for entry in paths {
                 let path=entry.as_str().or_else(||entry["path"].as_str()).ok_or("E_TYPE: dependency file path")?;
-                let mut r=memory::open_reader(Path::new(path),entry["revision"].as_str(),false,&trust,retained,opening)?;
+                let mut r=if methodology_laboratory&&entry["preservedSha256"].is_string(){
+                    let revision=Digest::from_str(operative::field(entry,"revision")?)?;
+                    let sha=Digest::from_str(operative::field(entry,"preservedSha256")?)?;
+                    let cap=opening.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: saved Laboratory dependency")?;
+                    let limits=edit::read_limits(cap)?;
+                    opening.with_memory_cap(cap,|b|crate::native_open::reader_preserved(Path::new(path),limits,revision,sha,&trust,b))?
+                }else{memory::open_reader(Path::new(path),entry["revision"].as_str(),false,&trust,retained,opening)?};
                 let namespace=r.manifest().manifest.namespace.to_string();
                 let published=publication.as_ref().and_then(|state|state.published(&namespace));
                 if publication.as_ref().and_then(|state|state.coherence.as_ref()).is_some()&&published.is_none()&&entry["revision"].as_str().is_none(){

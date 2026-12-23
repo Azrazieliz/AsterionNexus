@@ -4589,20 +4589,48 @@ class KnowledgeProvider:
             # a display-only modification disconnected from the evaluator.
             policy = method["writtenPolicy"]
             raw = policy["source"].encode("utf-8")
-            source_sha = sha256(raw).hexdigest()
+            from .knowledge_written_document import DocumentIndex
+            index = DocumentIndex(policy["source"], budget=budget)
+            source_sha = index.document["sourceSha256"]
             evidence_roots = [row["root"] for row in evidence if row.get("role") == "written-methodology"]
-            assembly.object("methodology/written-source", "methodology:written-source",
-                {"title": "Authored Methodology", "text": policy["source"], "sourceSha256": source_sha,
-                 "schema": policy["schema"], "ruleCount": len(policy["rules"]),
-                 "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
-                role="methodology.rules", evidence=evidence_roots)
+            # A large source can contain thousands of concepts. Only the
+            # authored document's root card belongs to the initial view;
+            # section and rule records are independently addressed on demand.
+            section_ids = {row["id"]: assembly.identity("methodology/written-section/" + row["id"])
+                           for row in index.sections}
+            child_links = {row["id"]: [] for row in index.sections}
+            rule_links = {row["id"]: [] for row in index.sections}
+            for section in index.sections:
+                if section["parent"] is not None:
+                    child_links[section["parent"]].append({"object": section_ids[section["id"]], "title": section["title"]})
             for rule in policy["rules"]:
                 span = rule["span"]
                 quote = raw[span["startByte"]:span["endByte"]].decode("utf-8")
-                assembly.object("methodology/written-rule/" + rule["id"], "methodology:written-rule",
+                section = index.at(span["startByte"])
+                label = "methodology/written-rule/" + rule["id"]
+                identity = assembly.object(label, "methodology:written-rule",
                     {"title": quote, "text": quote, "rule": rule, "sourceSha256": source_sha,
+                     "sourceSection": {"object": section_ids[section["id"]], "title": section["title"]},
                      "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
-                    role="methodology.rules", evidence=evidence_roots)
+                    evidence=evidence_roots)
+                rule_links[section["id"]].append({"object": identity,
+                    "title": ("Preference" if rule["kind"] == "preference" else "Requirement") + " · " + rule["id"]})
+            for section in index.sections:
+                key = section["id"]
+                span = section["content"]
+                parent = index.by_id.get(section["parent"])
+                payload = {"title": section["title"], "text": raw[span["startByte"]:span["endByte"]].decode("utf-8"),
+                           "section": section, "sourceSha256": source_sha, "children": child_links[key], "rules": rule_links[key]}
+                if parent is not None:
+                    payload["parentSection"] = {"object": section_ids[parent["id"]], "title": parent["title"]}
+                assembly.object("methodology/written-section/" + key, "methodology:written-section", payload,
+                    evidence=evidence_roots)
+            assembly.object("methodology/written-source", "methodology:written-source",
+                {"title": "Authored Methodology", "text": "The original writing is retained in this signed Methodology.",
+                 "sourceSha256": source_sha, "schema": policy["schema"], "ruleCount": len(policy["rules"]),
+                 "sectionCount": len(index.sections), "sourceSections": [{"object": section_ids["document"], "title": "Read the Methodology"}],
+                 "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
+                role="methodology.rules", evidence=evidence_roots)
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"],
             "calibrationChecks": control_calibration_rules(method["controls"]),
             "creativeInputPolicy": "asterion.methodology-creative-input/1", "actions": {"Apply controls": "methodology.controls"}},

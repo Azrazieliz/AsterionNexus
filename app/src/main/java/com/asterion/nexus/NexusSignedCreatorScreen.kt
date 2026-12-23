@@ -39,6 +39,9 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
     // Persist only the immutable result address, never its original grants,
     // a staged input, or a request to create.
     var saved by rememberSaveable(pin?.sha,project){mutableStateOf<String?>(null)}
+    var importSource by remember{mutableStateOf<Uri?>(null)}
+    var importTrust by remember{mutableStateOf<Uri?>(null)}
+    var imported by rememberSaveable{mutableStateOf<String?>(null)}
     var resumed by remember(owner){mutableStateOf(owner.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     fun foreground()=!activity.isFinishing&&!activity.isDestroyed&&owner.currentState.isAtLeast(Lifecycle.State.RESUMED)
     val running by rememberUpdatedState(active)
@@ -104,6 +107,35 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
             status=""
         }
     }
+    val externalPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){importSource=uri;imported=null;status=""}
+    }
+    val publicTrustPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){importTrust=uri;status=""}
+    }
+    fun importMethodology(){
+        val source=importSource?:return
+        val trust=importTrust
+        if(active!=null||picking||!foreground())return
+        val signal=CancellationSignal();active=signal;status="Verifying the signed Methodology…"
+        scope.launch{
+            try{
+                val row=withContext(Dispatchers.IO){
+                    val admission=if(trust!=null)NexusNativeTaskOptions.parse(NexusNativeMigration.readText(app,trust,signal))
+                    else{
+                        val producer=NexusApprovedCreateEdition.open(app,"E09",pin,signal)
+                        NexusIntegratedExecutables.retained(app,producer).admission
+                    }
+                    NexusKnowledgeFiles.importMethodology(app,source,admission,signal)
+                }
+                imported=JSONObject().put("namespace",row.getString("namespace")).put("sha256",row.getString("sha256")).toString()
+                status="Independent Methodology saved in Knowledge."
+            }catch(stop:CancellationException){signal.cancel();throw stop}
+            catch(_:OperationCanceledException){status="Import stopped. Existing Knowledge is unchanged."}
+            catch(failure:Exception){status=failure.message?:"Could not import the signed Methodology."}
+            finally{if(active===signal)active=null}
+        }
+    }
     val idle=active==null&&!picking&&resumed
 
     Surface(Modifier.fillMaxSize()){
@@ -120,6 +152,32 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                     .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_METHODOLOGY,true))
             }){Text("Create a Methodology")}
             Text("Use an authored Methodology document or independently approved comparative references. No existing K02 needed.")
+            OutlinedButton(enabled=idle,onClick={externalPicker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}){
+                Text("Import a finished Methodology")
+            }
+            importSource?.let{
+                Text("Signed K02 selected. Its own native operations will be preserved.")
+                TextButton(enabled=idle,onClick={publicTrustPicker.launch(arrayOf("application/json","text/plain"))}){
+                    Text(if(importTrust==null)"Choose publisher public trust (optional if already approved)" else "Change selected public trust")
+                }
+                Button(enabled=idle,onClick={importMethodology()}){Text("Verify and save Methodology")}
+            }
+            imported?.let{token->
+                TextButton(enabled=idle,onClick={
+                    scope.launch{
+                        try{
+                            val next=readResultWindow{
+                                val key=JSONObject(token)
+                                val row=NexusKnowledgeFiles.resolve(app,key.getString("namespace"),key.getString("sha256"))
+                                require(row.getString("profile")=="K02")
+                                NexusKnowledgeFiles.opening(activity,row)
+                            }
+                            if(foreground()&&imported==token)activity.startActivity(next)
+                        }catch(stop:CancellationException){throw stop}
+                        catch(_:Exception){status="Could not reopen the exact imported Methodology."}
+                    }
+                }){Text("Open imported Methodology")}
+            }
             Text(NexusSignedCreatorTask.outputs.filterNot{it=="K06"}.joinToString(" · "){
                 NexusInitialBaselines.profiles.getValue(it)
             },style=MaterialTheme.typography.bodyMedium)

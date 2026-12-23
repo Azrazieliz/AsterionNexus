@@ -39,6 +39,25 @@ public final class DocumentPackage implements Closeable {
         NativePackage.checkEmbeddedOptions(ownerOptions,library);
         return openBounded(context,selected,ownerOptions,library,maximumStagingBytes,cancelled);
     }
+    /** The embedding app has an exact persistent private Methodology file.
+     * Keep its physical restart path available to the local task journal,
+     * rather than using a short-lived descriptor alias. The Rust host
+     * independently checks the exact whole-file SHA and K02 scope. */
+    public static DocumentPackage openRetainedMethodology(File exact,String ownerOptions,NexusCorpusClient library,
+                                                          CancellationSignal cancelled)throws IOException{
+        NativePackage.checkEmbeddedOptions(ownerOptions,library);
+        try{
+            JSONObject owner=new JSONObject(ownerOptions);
+            NexusCorpusClient.require(owner.optBoolean("preservedMethodologyLaboratory")&&
+                owner.optBoolean("compute")&&!owner.optBoolean("edit")&&!owner.has("signingKeyFile")&&
+                owner.has("preservedBaselineSha256")&&exact.isFile()&&exact.equals(exact.getCanonicalFile()),
+                "E_PERMISSION: exact retained read-only Methodology Laboratory required");
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: retained Methodology options",error);}
+        if(cancelled!=null)cancelled.throwIfCanceled();
+        NativePackage runtime=NativePackage.openEmbedded(exact,ownerOptions,library);
+        try{if(cancelled!=null)cancelled.throwIfCanceled();return new DocumentPackage(runtime,null,null);}
+        catch(RuntimeException failure){runtime.close();throw failure;}
+    }
     private static DocumentPackage openBounded(Context context,Uri selected,String options,NexusCorpusClient library,
             long maximumStagingBytes,CancellationSignal cancelled)throws IOException{
         NexusCorpusClient.require(selected!=null&&"content".equals(selected.getScheme())&&maximumStagingBytes>0,

@@ -287,7 +287,7 @@ def _preference_literal(text, symbols):
     return matches[0] if len(matches) == 1 else None
 
 
-def _rule(text, symbols):
+def _rule(text, symbols, default_kind=None):
     tokens = list(_words(text))
     exception = [(start, end) for token, start, end in tokens if token in ("unless", "except when")]
     if len(exception) > 1:
@@ -311,7 +311,8 @@ def _rule(text, symbols):
     recommendation = preferred or re.search(r"\bshould\b", text, re.IGNORECASE)
     if recommendation and re.search(r"\b(?:must|shall|required|mandatory)\b", text, re.IGNORECASE):
         raise ValueError("Separate the preference from the requirement so neither loses its force.")
-    kind = "preference" if recommendation else "constraint"
+    explicit_required = re.search(r"\b(?:must|shall|required|mandatory)\b", text, re.IGNORECASE)
+    kind = "preference" if recommendation or (default_kind == "preference" and not explicit_required) else "constraint"
     if preferred:
         text = text[preferred.end():]
     try:
@@ -323,13 +324,13 @@ def _rule(text, symbols):
     return {"kind": kind, "condition": condition, **({"exceptions": exceptions} if exceptions else {})}
 
 
-def _spans(source):
+def _spans(source, document_index=None):
     # Source positions are measured in original bytes, not in normalized
     # token strings. Quoted punctuation and decimal points are not boundaries.
     offset = 0
     for line in source.splitlines(keepends=True):
         content = line.rstrip("\r\n")
-        if not content.strip() or _key(content.lstrip().lstrip("#").strip().rstrip(":")) in _HEADINGS:
+        if not content.strip() or (document_index is not None and offset in document_index.headings) or _key(content.lstrip().lstrip("#").strip().rstrip(":")) in _HEADINGS:
             offset += len(line.encode("utf-8"))
             continue
         line_start = _DOC_MARK.match(content).end()
@@ -361,20 +362,34 @@ def _spans(source):
         offset += len(line.encode("utf-8"))
 
 
-def induce_written_rules(source, bindings, *, budget=None):
+def review_written_rules(source, bindings, *, budget=None):
+    """Prepare a grounded review, not an accepted complete Methodology.
+
+    Heading hierarchy is author evidence. Unresolved prose retains its exact
+    section and byte span so acquisition can resolve it without rewriting or
+    silently discarding a complex document. Explicit obligations prevail over
+    the inherited section's default.
+    """
+    from .knowledge_written_document import DocumentIndex
     symbols = _symbols(bindings)
+    index = DocumentIndex(source, budget=budget)
     if budget is not None:
-        # Meter all input plus the upper bound on observation-name lookup and
-        # expression levels before deriving the policy.
         budget.charge(work=len(source) * 16 + sum(len(k) for k in symbols))
     rules, unresolved = [], []
-    for clause, span in _spans(source):
+    for clause, span in _spans(source, index):
+        section = index.at(span["startByte"])
         try:
-            rule = _rule(clause, symbols)
+            rule = _rule(clause, symbols, index.obligation(section))
         except ValueError as exc:
-            unresolved.append({"span": span, "reason": str(exc)})
+            unresolved.append({"span": span, "section": section["id"], "reason": str(exc)})
         else:
             rules.append({"id": "written-" + str(span["startByte"]), "span": span, **rule})
+    return {"document": index.document, "rules": rules, "unresolved": unresolved}
+
+
+def induce_written_rules(source, bindings, *, budget=None):
+    review = review_written_rules(source, bindings, budget=budget)
+    rules, unresolved = review["rules"], review["unresolved"]
     if unresolved or not rules:
         raise OwnedFault("unresolved_written_methodology", "Some writing cannot yet be turned into executable rules.",
                          unresolved=unresolved)

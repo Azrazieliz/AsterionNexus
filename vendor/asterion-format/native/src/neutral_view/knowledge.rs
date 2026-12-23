@@ -54,6 +54,19 @@ impl Layout<'_,'_>{
         let inset=depth as f32*10.;let r=[inset,self.y,(self.width-inset).max(16.),34.];
         if self.y+34.>=0.&&self.y<self.frame.pixels.height()as f32{self.button(r,&label,select_action(self.snapshot,id))?;}self.y+=42.;Ok(true)
     }
+    // Signed section links are addressed on demand. A selected document
+    // summary never needs to hold every section or clause in the viewport.
+    fn methodology_link(&mut self,value:&Value)->Result<()>{
+        let id=value["object"].as_str().ok_or("E_TYPE: authored Methodology section link")?;
+        let caption=value["title"].as_str().ok_or("E_TYPE: authored Methodology section title")?;
+        self.charge(caption.len())?;
+        let r=[0.,self.y,self.width,34.];
+        if r[1]+r[3]>=0.&&r[1]<self.frame.pixels.height()as f32{
+            let mut request=select_action(self.snapshot,id);request["pane"]=json!("knowledge");
+            self.button(r,caption,request)?;
+        }
+        self.y+=42.;Ok(())
+    }
     fn value(&mut self,value:&Value,depth:usize)->Result<()>{
         self.charge(0)?;if depth>20{return Err("E_LIMIT: contextual knowledge nesting".into());}
         match value{
@@ -103,7 +116,37 @@ pub(super) fn draw(snapshot:&Value,card:&Value,f:&mut Frame,width:f32,offset:f32
     let mut layout=Layout{snapshot,frame:f,cancel:c,y:-offset,width,items:0,characters:0,grant:grant.clone(),retained:Vec::new()};
     let native=&card["native"];
     if card["canonicalIdentity"].is_object(){layout.heading("Signed canonical identity",0)?;layout.value(&card["canonicalIdentity"],1)?;}
-    if native["native"].is_object(){
+    let authored=card["handle"]["type"].as_str().unwrap_or("");
+    if authored=="methodology:written-source"{
+        layout.heading("Original written Methodology",0)?;
+        if let Some(text)=native["text"].as_str(){layout.prose(text,0,INK)?;}
+        if let Some(count)=native["ruleCount"].as_u64(){
+            layout.prose(&format!("{count} operative authored clauses"),0,ACCENT)?;
+        }
+        if let Some(count)=native["sectionCount"].as_u64(){layout.prose(&format!("{count} source sections"),0,MUTED)?;}
+        if let Some(sections)=native["sourceSections"].as_array(){
+            for section in sections{layout.methodology_link(section)?;}
+        }
+        if let Some(sha)=native["sourceSha256"].as_str(){layout.heading("Original fingerprint",0)?;layout.prose(sha,0,MUTED)?;}
+    }else if authored=="methodology:written-section"{
+        if let Some(title)=native["title"].as_str(){layout.heading(title,0)?;}
+        if let Some(parent)=native.get("parentSection"){layout.methodology_link(parent)?;}
+        if let Some(text)=native["text"].as_str(){layout.prose(text,0,INK)?;}
+        if let Some(sections)=native["children"].as_array(){if !sections.is_empty(){layout.heading("Subsections",0)?;}
+            for section in sections{layout.methodology_link(section)?;}}
+        if let Some(rules)=native["rules"].as_array(){if !rules.is_empty(){layout.heading("Operative clauses",0)?;}
+            for rule in rules{layout.methodology_link(rule)?;}}
+    }else if authored=="methodology:written-rule"{
+        let rule=&native["rule"];
+        layout.heading(if rule["kind"]=="preference"{"Authored preference"}else{"Authored requirement"},0)?;
+        if let Some(text)=native["text"].as_str(){layout.prose(text,0,INK)?;}
+        layout.heading("Operative relationship",0)?;
+        layout.value(&rule["condition"],1)?;
+        if let Some(exceptions)=rule["exceptions"].as_array(){
+            if !exceptions.is_empty(){layout.heading("Authored exceptions",0)?;layout.value(&rule["exceptions"],1)?;}
+        }
+        if let Some(section)=native.get("sourceSection"){layout.heading("Original section",0)?;layout.methodology_link(section)?;}
+    }else if native["native"].is_object(){
         layout.value(&native["native"],0)?;
         for(key,value)in native.as_object().ok_or("E_TYPE: contextual native object")?{
             if key!="native"&&!value.is_null(){layout.heading_key(key,0)?;layout.value(value,1)?;}

@@ -63,9 +63,14 @@ internal class NexusSignedCarrierStage private constructor(private val stage:Fil
             stage(c,uri,receiver,setOf(expectedProfile),signal)
 
         fun stage(c:Context,uri:Uri,receiver:NexusPrivateReviewSource.Binding,profiles:Set<String>,
-                  signal:CancellationSignal):NexusSignedCarrierStage=NexusPhoneBudget.exclusive(c,signal){
+                  signal:CancellationSignal):NexusSignedCarrierStage=
+            stageWithAdmission(c,uri,NexusIntegratedExecutables.retained(c,receiver).also{require(!it.candidate)}.admission,profiles,signal)
+
+        /** External Knowledge import uses explicit public publisher authority,
+         * never an imported package's self-declared trust or an E09 result. */
+        fun stageWithAdmission(c:Context,uri:Uri,admission:NexusNativeTaskOptions.Admission,profiles:Set<String>,
+                               signal:CancellationSignal):NexusSignedCarrierStage=NexusPhoneBudget.exclusive(c,signal){
             require(profiles.isNotEmpty()&&profiles.all{it.matches(Regex("K0[1-6]"))})
-            val admission=NexusIntegratedExecutables.retained(c,receiver).also{require(!it.candidate)}.admission
             val read=NexusNativeTaskOptions.positiveInteger(admission.resources,"read_bytes")
             val scratch=c.cacheDir.canonicalFile
             val maximum=minOf(read,admission.maximumStoreBytes,NexusPhoneBudget.spendable(scratch))

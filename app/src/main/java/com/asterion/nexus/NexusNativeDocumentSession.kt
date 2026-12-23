@@ -38,17 +38,19 @@ internal class NexusNativeDocumentSession private constructor(
                  inspectionTrust:JSONObject?=null,productionProject:String?=null):NexusNativeDocumentSession{
             val integrated=if(uri.authority==context.packageName+".native-review")
                 NexusPrivateReviewSource.parse(context,uri).takeIf{it.kind in setOf("integrated","knowledge")} else null
+            val methodologyLab=durable&&integrated?.kind=="knowledge"&&integrated.profile=="K02"
             val owner=if(integrated!=null){
-                require(grant==null&&inspectionTrust==null&&!durable&&expectedRevision==integrated.revision)
+                require(grant==null&&inspectionTrust==null&&(!durable||methodologyLab)&&expectedRevision==integrated.revision)
                 if(integrated.kind=="knowledge")NexusKnowledgeFiles.admission(context,integrated)
                 else NexusIntegratedExecutables.retained(context,integrated).admission
             }else grant
             require(inspectionTrust==null||owner==null&&!durable&&dependencies.isEmpty()&&
                 uri.authority==context.packageName+".native-review"&&expectedRevision!=null){"Private review is inspection-only"}
-            require(!durable||grant!=null&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
+            require(!durable||(grant!=null||methodologyLab)&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
             val options=if(inspectionTrust!=null)validatedTrust(inspectionTrust.toString())
                 else if(owner==null)JSONObject().put("inspectUntrusted",true)
-                else JSONObject(owner.trust.toString()).put("compute",true)
+                else (if(methodologyLab)NexusMethodologyCooperators.trust(context,owner,dependencies)
+                    else JSONObject(owner.trust.toString())).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             if(uri.authority==context.packageName+".native-review"){
                 val b=NexusPrivateReviewSource.parse(context,uri)
@@ -72,12 +74,16 @@ internal class NexusNativeDocumentSession private constructor(
                 signal.throwIfCanceled()
                 client.capabilities()
                 if(owner!=null&&dependencies.isNotEmpty()){
-                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal)
+                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal,retainedMethodology=methodologyLab)
                     options.put("dependencies",pins.bindings)
                 }
                 if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
-                    checkNotNull(expectedRevision),checkNotNull(grant),productionProject))
-                val opened=DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
+                    checkNotNull(expectedRevision),checkNotNull(owner),productionProject))
+                val opened=if(methodologyLab){
+                    options.put("edit",false).put("preservedMethodologyLaboratory",true)
+                    DocumentPackage.openRetainedMethodology(NexusKnowledgeFiles.file(context,checkNotNull(integrated)),
+                        options.toString(),client,signal)
+                }else DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
                     client,STAGING_LIMIT,signal)
                 document=opened
                 val native=opened.runtime()
@@ -96,7 +102,7 @@ internal class NexusNativeDocumentSession private constructor(
                         throw IOException("Native runtime did not grant independently trusted computation")
                     if(options.has("preservedBaselineSha256"))require(
                         capabilities.get("preservedBaselineSha256")==options.get("preservedBaselineSha256")&&
-                        !capabilities.getBoolean("tasks")&&!capabilities.getBoolean("edit")
+                        capabilities.getBoolean("tasks")==methodologyLab&&!capabilities.getBoolean("edit")
                     ){"Preserved original was not opened read-only"}
                     if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
                         capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))

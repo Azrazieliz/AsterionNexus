@@ -280,6 +280,99 @@ internal object NexusKnowledgeFiles {
             .put("maximumScratchStorageBytes",minOf(standard,creator.maximumScratchStorageBytes))
             .put("maximumScratchWriteBytes",minOf(standard,creator.maximumScratchWriteBytes))
     }
+    /** A complete signed K02 may be authored externally. Verify the actual
+     * immutable Methods, original closure and publisher before placing it in
+     * the same Knowledge catalogue. It is not an E09 production receipt and
+     * does not claim independent empirical acceptance on import. */
+    fun importMethodology(c:Context,uri:android.net.Uri,admission:NexusNativeTaskOptions.Admission,
+                          signal:CancellationSignal):JSONObject=
+        NexusSignedCarrierStage.stageWithAdmission(c,uri,admission,setOf("K02"),signal).use{stage->
+            stage.requireCurrent(c)
+            val source=stage.file();val descriptor=stage.descriptor()
+            val namespace=descriptor.getString("namespace");val revision=descriptor.getString("revision")
+            val sha=descriptor.getString("sha256");val bytes=descriptor.getLong("bytes")
+            val manifest=descriptor.getString("manifestChunk")
+            val opening=knowledgeOpening(admission,admission.trust,bytes)
+                .put("maximumStoreBytes",admission.maximumStoreBytes)
+            val retainedAdmission=NexusNativeTaskOptions.parse(opening.toString())
+            val observed=NexusSignedCarrierStage.open(c,source,retainedAdmission,signal,revision,sha){native->
+                val valid=JSONObject(native.request("""{"method":"derivativeValidate"}"""))
+                require(valid.getString("state")=="structurally-admissible"){"The signed K02 structure is incomplete"}
+                fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                    .put("namespace",namespace).put("revision",revision)
+                val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
+                val report=closure.getJSONObject("report")
+                require(closure.getBoolean("complete")&&report.getString("signedManifestChunk")==manifest&&
+                    report.getString("namespace")==namespace&&report.getString("revision")==revision&&
+                    report.getString("profile")=="K02"&&report.getLong("physicalBytes")==bytes&&
+                    report.getLong("committedBytes")==bytes&&report.getLong("ignoredTailBytes")==0L)
+                val metadata=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",manifest).toString()))
+                require(metadata.getBoolean("complete")&&metadata.getString("profile")=="K02"&&
+                    metadata.getString("namespace")==namespace&&metadata.getString("revision")==revision&&metadata.getString("manifestChunk")==manifest)
+                val exports=metadata.getJSONObject("exports")
+                require(listOf("methodology.construct","methodology.validate","methodology.produce-task").all{exports.has(it)}){
+                    "This is not a complete operative Methodology. It can still be opened as its original study."
+                }
+                val root=exports.getJSONObject("asterion.profile").getString("object")
+                val result=JSONObject(native.request(query("get").put("kind","objects").put("id",root)
+                    .put("pointer","/payload/data/methodology/purpose").put("limit",1).toString()))
+                val rows=result.getJSONArray("records")
+                require(result.getBoolean("complete")&&rows.length()==1&&rows.getJSONObject(0).getString("id")==root&&rows.getJSONObject(0).getBoolean("present"))
+                val purpose=rows.getJSONObject(0).get("value")
+                val title=when(purpose){
+                    is JSONObject->purpose.optString("title").ifBlank{"Methodology"}
+                    is String->purpose.ifBlank{"Methodology"}
+                    else->"Methodology"
+                }
+                JSONObject().put("title",title).put("dependencies",metadata.getJSONArray("dependencies"))
+            }
+            stage.requireCurrent(c);signal.throwIfCanceled()
+            val directory=folder(c,namespace)
+            RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->
+                (handle.channel.tryLock()?:error("Knowledge is already being revised")).use{
+                    val pin=NexusPrivateReviewSource.Binding("knowledge",sha,namespace,"K02",revision,sha,bytes)
+                    val target=File(directory,sha+".asterion")
+                    val rowFile=File(directory,sha+".json")
+                    require(target.canonicalFile==target&&rowFile.canonicalFile==rowFile)
+                    val previous=selected(c,directory)
+                    require(previous==null||previous.getString("profile")=="K02")
+                    val existing=if(rowFile.exists())metadata(c,pin).also{
+                        require(it.getString("manifestChunk")==manifest)
+                    }else null
+                    var linked=false
+                    try{
+                        if(!target.exists()){
+                            java.nio.file.Files.createLink(target.toPath(),source.toPath());linked=true
+                        }
+                        // A recovered orphan must be the same original, not
+                        // a same-length leftover from another transfer.
+                        val digest=java.security.MessageDigest.getInstance("SHA-256")
+                        target.inputStream().buffered().use{input->
+                            val block=ByteArray(128*1024);var total=0L
+                            while(true){signal.throwIfCanceled();val n=input.read(block);if(n<0)break
+                                require(n>0&&n.toLong()<=bytes-total);digest.update(block,0,n);total+=n}
+                            require(total==bytes&&p.hex(digest.digest())==sha)
+                        }
+                        val row=existing?:JSONObject().put("schema","nexus.operational-knowledge/1").put("profile","K02")
+                            .put("namespace",namespace).put("revision",revision).put("sha256",sha).put("bytes",bytes)
+                            .put("opening",opening).put("manifestChunk",manifest).put("title",observed.getString("title"))
+                            .put("signedDependencies",observed.getJSONArray("dependencies")).put("project","")
+                            .put("externalMethodology",true).put("publisherNamespace",namespace)
+                            .put("qualityAccepted",false).put("previousRevision",previous?.optString("revision")?:JSONObject.NULL)
+                            .put("previousSha",previous?.optString("sha256")?:"").put("created",System.currentTimeMillis())
+                        signal.throwIfCanceled()
+                        if(existing==null)save(rowFile,row)
+                        if(previous==null)save(File(directory,"head.json"),row)
+                        NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
+                        row
+                    }catch(failure:Throwable){
+                        if(linked&&!rowFile.exists())target.delete()
+                        throw failure
+                    }
+                }
+            }
+        }
+
     /** The independent E09 Creator can publish K01 before any K07 entry
      * exists. Reopen the exact reviewed native file and retain it in the
      * ordinary Knowledge library. Identification registration is a separate
@@ -328,6 +421,7 @@ internal object NexusKnowledgeFiles {
                         require(total==bytes&&exact.length()==bytes&&p.hex(digest.digest())==sha)
                     }
                     val opening=knowledgeOpening(g.trust,g.trust.trust,bytes)
+                    if(derivative=="K02")opening.put("maximumStoreBytes",g.trust.maximumStoreBytes)
                     val options=p.copy(g.trust.trust).put("revision",revision).put("edit",false)
                         .put("preservedBaselineSha256",sha).put("compute",false)
                     NexusNativeTaskOptions.applyOpeningGrant(options,NexusNativeTaskOptions.parse(opening.toString()))

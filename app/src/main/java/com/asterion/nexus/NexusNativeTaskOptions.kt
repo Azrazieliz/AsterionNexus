@@ -213,7 +213,7 @@ internal object NexusNativeTaskOptions {
             failure?.let{throw it}
         }
         companion object{
-            fun open(context:Context,uris:List<Uri>,signal:CancellationSignal):DependencyPins{
+            fun open(context:Context,uris:List<Uri>,signal:CancellationSignal,retainedMethodology:Boolean=false):DependencyPins{
                 require(uris.size<=256&&uris.distinct().size==uris.size){"Select distinct compatible Knowledge or Executable files"}
                 val descriptors=ArrayList<ParcelFileDescriptor>()
                 val bindings=JSONArray()
@@ -221,6 +221,18 @@ internal object NexusNativeTaskOptions {
                     for(uri in uris){
                         signal.throwIfCanceled()
                         require(uri.scheme=="content"){"A granted Android file URI is required"}
+                        if(retainedMethodology&&uri.authority==context.packageName+".native-review"){
+                            val pin=NexusPrivateReviewSource.parse(context,uri)
+                            require(pin.kind in setOf("integrated","knowledge"))
+                            val original=NexusPrivateReviewSource.file(context,pin)
+                            require(original.isFile&&original.canonicalFile==original&&original.length()==pin.bytes)
+                            // The native preserved reader verifies whole bytes
+                            // and holds a physical read lock. Its path remains
+                            // valid after Android closes a transient descriptor.
+                            bindings.put(JSONObject().put("path",original.path).put("revision",pin.revision)
+                                .put("preservedSha256",pin.sha))
+                            continue
+                        }
                         val fd=context.contentResolver.openFileDescriptor(uri,"r",signal)
                             ?:throw IOException("Selected dependency is unavailable")
                         descriptors.add(fd)

@@ -199,6 +199,27 @@ class WrittenMethodologyLowering(unittest.TestCase):
                 [{"role":"written-methodology","text":text,"mime":"text/plain",
                   "bytes":len(raw),"sha256":sha256(raw).hexdigest()}])
 
+    def test_written_document_sections_ground_review_without_dropping_prose(self):
+        from asterion.knowledge_written_document import DocumentIndex
+        from asterion.knowledge_written_induction import review_written_rules, induce_written_rules
+        text = "# Methodology \u03b1\r\n## Preferences\r\nMaterial is oak.\r\n### Detail\r\nClearance must be at least 900 mm.\r\n## Explanation\r\nThis is a contextual statement."
+        bindings = [
+            {"name":"material","from":"native","path":"/material","type":"string"},
+            {"name":"clearance","from":"native","path":"/clearance","type":"integer","unit":"mm"},
+        ]
+        index=DocumentIndex(text)
+        rows=review_written_rules(text,bindings)
+        self.assertEqual(rows["document"],index.document)
+        self.assertEqual([r["kind"] for r in rows["rules"]],["preference","constraint"])
+        self.assertEqual(len(rows["unresolved"]),1)
+        span=rows["unresolved"][0]["span"]
+        self.assertEqual(text.encode()[span["startByte"]:span["endByte"]].decode(),"This is a contextual statement.")
+        self.assertEqual(index.at(span["startByte"])["title"],"Explanation")
+        self.assertEqual(index.document["sourceSha256"],sha256(text.encode()).hexdigest())
+        with self.assertRaises(OwnedFault):
+            induce_written_rules(text,bindings)
+        self.assertEqual(induce_written_rules(text.split("## Explanation")[0],bindings)["rules"][0]["kind"],"preference")
+
     def test_split_unicode_span_is_not_authored_evidence(self):
         policy = model()["writtenPolicy"]
         policy["rules"][0]["span"]["startByte"] = 11
