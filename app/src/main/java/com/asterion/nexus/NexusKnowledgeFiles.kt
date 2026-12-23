@@ -358,7 +358,7 @@ internal object NexusKnowledgeFiles {
                 }
                 val missing=receipt.optJSONArray("missingObligations")
                 val complete=receipt.optBoolean("obligationsComplete")&&receipt.optString("knowledgeStatus")=="independently_admitted"&&missing!=null&&missing.length()==0
-                val row=JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile","K01")
+                val row=NexusCharacterReceipt.withAdmission(JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile","K01")
                     .put("revision",revision).put("sha256",sha).put("bytes",bytes).put("opening",opening).put("manifestChunk",manifest)
                     .put("title",receipt.optString("canonicalName").takeIf{it.isNotBlank()&&it!="null"}?:identity)
                     .put("canonicalIdentity",identity).put("seriesCode",receipt.opt("seriesCode")?:JSONObject.NULL)
@@ -367,7 +367,7 @@ internal object NexusKnowledgeFiles {
                     .put("incomplete",!complete).put("knowledgeStatus",receipt.optString("knowledgeStatus","unverified"))
                     .put("missingObligations",missing?:JSONArray()).put("signedDependencies",nativeManifest.getJSONArray("dependencies"))
                     .put("project","").put("qualityAccepted",false).put("previousRevision",old?.optString("revision")?:JSONObject.NULL)
-                    .put("previousSha",old?.optString("sha256")?:"").put("created",System.currentTimeMillis())
+                    .put("previousSha",old?.optString("sha256")?:"").put("created",System.currentTimeMillis()),receipt)
                 if(candidate==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
                 save(rowFile,row)
                 // Keep an existing deliberately selected revision. New

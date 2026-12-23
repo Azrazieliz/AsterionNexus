@@ -300,7 +300,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             Text(if(project==null)"All retained projects" else projectTitle(project),style=MaterialTheme.typography.titleLarge)
                             if(viewingKnowledge&&knowledgeProfile=="K01"&&focus==null){
                                 OutlinedTextField(value=characterSearch,onValueChange={characterSearch=it},
-                                    modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Character name, series or exact ID")})
+                                    modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Character name, alias, series or ID")})
                             }
                             if(focus!=null)TextButton(enabled=!busy&&pending==null,onClick={focus=null;anchor=null}){
                                 Text("Browse other results")
@@ -348,6 +348,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         if(row.getString("profile")=="K01"){
                             NexusCharacterReceipt.series(row)?.let{Text("Series $it",style=MaterialTheme.typography.bodySmall)}
                             NexusCharacterReceipt.identity(row)?.let{Text("Identity $it",style=MaterialTheme.typography.bodySmall)}
+                            NexusCharacterReceipt.aliasPreview(row)?.let{Text(it,maxLines=2,style=MaterialTheme.typography.bodySmall)}
                             Text(NexusCharacterReceipt.status(row).description)
                             NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
                         }

@@ -17,6 +17,16 @@ internal object NexusCharacterReceipt {
     fun identity(row:JSONObject)=text(row,"canonicalIdentity")
     fun series(row:JSONObject)=text(row,"seriesCode")
     fun name(row:JSONObject)=text(row,"title")?:identity(row)?:"Character"
+    fun aliases(row:JSONObject):List<String>{
+        val values=row.optJSONArray("canonicalAliases")?:return emptyList()
+        return (0 until values.length()).mapNotNull{(values.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty)}.distinct()
+    }
+    fun aliasPreview(row:JSONObject):String?{
+        val aliases=aliases(row)
+        if(aliases.isEmpty())return null
+        val preview=aliases.take(3).joinToString(", ")
+        return "Aliases: "+preview+(if(aliases.size>3)" (+${aliases.size-3} more in identity)" else "")
+    }
     fun status(row:JSONObject):Status {
         if(row.opt("incomplete")==true || row.opt("knowledgeStatus")=="operationally_partial")return Status.PARTIAL
         val missing=row.optJSONArray("missingObligations")?:return Status.UNKNOWN
@@ -25,8 +35,8 @@ internal object NexusCharacterReceipt {
             row.opt("knowledgeStatus")=="independently_admitted")Status.ADMITTED else Status.UNKNOWN
     }
     fun missingCount(row:JSONObject):Int?=row.optJSONArray("missingObligations")?.length()
-    fun terms(row:JSONObject):String = listOfNotNull(name(row),identity(row),series(row),text(row,"namespace"),
-        text(row,"revision"),text(row,"sha256")).joinToString(" ").lowercase(Locale.ROOT)
+    fun terms(row:JSONObject):String = (listOfNotNull(name(row),identity(row),series(row),text(row,"namespace"),
+        text(row,"revision"),text(row,"sha256"))+aliases(row)).joinToString(" ").lowercase(Locale.ROOT)
     fun matches(row:JSONObject,query:String):Boolean {
         val terms=terms(row)
         return query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).all{it.isEmpty()||terms.contains(it)}
@@ -43,15 +53,32 @@ internal object NexusCharacterReceipt {
         val target=receipt.getJSONObject("targetFile")
         require(row.getString("namespace")==target.getString("namespace")&&row.getString("revision")==target.getString("revision")&&
             row.getString("manifestChunk")==target.getString("manifestChunk")&&receipt.getBoolean("independentlyAdmitted"))
-        val missing=receipt.optJSONArray("missingObligations")?:return row
-        val verdict=receipt.opt("obligationsComplete") as? Boolean?:return row
-        val status=receipt.opt("knowledgeStatus") as? String?:return row
-        if(status !in setOf("independently_admitted","operationally_partial"))return row
+        val result=JSONObject(row.toString())
+        val missing=receipt.optJSONArray("missingObligations")
+        val verdict=receipt.opt("obligationsComplete") as? Boolean
+        val status=receipt.opt("knowledgeStatus") as? String
         // Previously retained evidence is preserved even if later assessment
         // differs. A different outcome requires a separate review, not a row rewrite.
-        if(row.has("incomplete")||row.has("knowledgeStatus")||row.has("missingObligations"))return row
-        val complete=verdict&&status=="independently_admitted"&&missing.length()==0
-        return JSONObject(row.toString()).put("incomplete",!complete).put("knowledgeStatus",status)
-            .put("missingObligations",JSONArray(missing.toString()))
+        if(!row.has("incomplete")&&!row.has("knowledgeStatus")&&!row.has("missingObligations")&&
+            missing!=null&&verdict!=null&&status in setOf("independently_admitted","operationally_partial")){
+            val complete=verdict&&status=="independently_admitted"&&missing.length()==0
+            result.put("incomplete",!complete).put("knowledgeStatus",status).put("missingObligations",JSONArray(missing.toString()))
+        }
+        // Alias citations are bound to the exact canonical association. No
+        // name guesses, cross-series aliases or current mutable UI metadata
+        // become part of this historical revision's search index.
+        val association=receipt.optJSONObject("canonicalAssociation")
+        val aliases=receipt.optJSONArray("canonicalAliases")
+        if(!row.has("canonicalAssociation")&&!row.has("canonicalAliases")&&association!=null&&aliases!=null&&
+            listOf("taxonomyNamespace","taxonomyRevision","entryObject","entryRevision","sourceDigest").all{text(association,it)!=null}&&
+            (0 until aliases.length()).all{aliases.opt(it) is String}){
+            val enriched=JSONObject(result.toString()).put("canonicalAssociation",JSONObject(association.toString()))
+                .put("canonicalAliases",JSONArray(aliases.toString()))
+            // The original file and native view always retain the complete
+            // identity. Do not lose retention just because optional index
+            // metadata exceeds the ordinary AtomicFile receipt extent.
+            if(enriched.toString().toByteArray(Charsets.UTF_8).size<=1024*1024)return enriched
+        }
+        return if(result.toString()==row.toString())row else result
     }
 }

@@ -324,7 +324,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                             Text("Start with a name and series. Review the evidence before creating a Character file.")
                             if(savedCharacters.isNotEmpty()){
                                 OutlinedTextField(value=characterSearch,onValueChange={characterSearch=it},
-                                    modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Find saved Character by name, series or ID")})
+                                    modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Find by name, alias, series or ID")})
                                 Text("${matchingCharacters.size} of ${savedCharacters.size} saved Characters",style=MaterialTheme.typography.bodySmall)
                             }
                             TextButton(enabled=!busy,onClick={
@@ -361,6 +361,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 Text(NexusCharacterReceipt.name(row),style=MaterialTheme.typography.titleMedium)
                                 NexusCharacterReceipt.series(row)?.let{Text("Series $it",style=MaterialTheme.typography.bodySmall)}
                                 NexusCharacterReceipt.identity(row)?.let{Text("Identity $it",style=MaterialTheme.typography.bodySmall)}
+                                NexusCharacterReceipt.aliasPreview(row)?.let{Text(it,maxLines=2,style=MaterialTheme.typography.bodySmall)}
                                 Text(NexusCharacterReceipt.status(row).description)
                                 NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
                                 Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,pin.bytes)+" · revision "+pin.revision.take(16))

@@ -606,6 +606,9 @@ impl NativeSession{
         }
         let mut response=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"identity":identity,
             "targetFile":actual,"publishedView":view,"canonicalName":current["payload"]["canonicalName"],"seriesCode":current["payload"]["series_code"],
+            "canonicalAliases":current["payload"]["aliases"],"canonicalAssociation":{"taxonomyNamespace":result["taxonomyNamespace"],
+                "taxonomyRevision":result["taxonomyRevision"],"entryObject":result["entry"],"entryRevision":result["entryRevision"],
+                "sourceDigest":result["sourceDigest"]},
             "candidateSha256":result["candidateSha256"],"candidateBytes":result["candidateBytes"],"obligationsComplete":result["obligationsComplete"],
             "knowledgeStatus":result["maintenance"]["knowledgeStatus"],"missingObligations":result["missingObligations"],
             "independentlyAdmitted":true,"populationComplete":false});b.output(&response)?;response["budget"]=b.receipt();Ok(response)
