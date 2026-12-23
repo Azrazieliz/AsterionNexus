@@ -50,6 +50,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var installedVerification by remember{mutableStateOf<JSONObject?>(null)}
         var fieldPage by remember{mutableStateOf<JSONObject?>(null)}
         var auditMember by remember{mutableStateOf("")}
+        var characterIntake by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var intakePosition by remember{mutableIntStateOf(0)}
+        var verifiedIntake by remember{mutableStateOf<JSONObject?>(null)}
         val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
@@ -61,7 +64,14 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 finally{if(running===signal)running=null;busy=false}
             }
         }
-        fun refreshFiles(){run{_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
+        fun refreshFiles(){run{signal->
+            val result=withContext(Dispatchers.IO){
+                NexusNativeMigration.workingPackages(applicationContext) to
+                    NexusK01IdentificationIntake.pending(applicationContext,signal)
+            }
+            files=result.first;characterIntake=result.second
+            intakePosition=0;verifiedIntake=null
+        }}
         fun operation(action:(File,NexusNativeMigration.Grant,Uri,CancellationSignal)->JSONObject){
             val target=local?:return
             val admitted=grant?:return
@@ -169,6 +179,33 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             Text("Staging never transfers authority. Check the signed head before deciding whether to transfer or recover.")
+            Text("Character intake",style=MaterialTheme.typography.titleMedium)
+            Text(characterIntake.size.toString()+" independently created K01 files await Identification registration.")
+            // Creation no longer waits for this writer. Inspect the exact
+            // queued source before any future canonical association.
+            characterIntake.getOrNull(intakePosition)?.let{source->
+                Text(source.getString("title")+" · "+source.getString("localIdentity"))
+                Text("Revision "+source.getString("revision").take(16),style=MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    TextButton(enabled=!busy&&intakePosition>0,onClick={intakePosition--;verifiedIntake=null}){Text("Previous")}
+                    TextButton(enabled=!busy&&intakePosition+1<characterIntake.size,onClick={intakePosition++;verifiedIntake=null}){Text("Next")}
+                    TextButton(enabled=!busy,onClick={run{signal->
+                        verifiedIntake=withContext(Dispatchers.IO){NexusK01IdentificationIntake.read(applicationContext,source,signal)}
+                    }}){Text("Inspect source")}
+                }
+                verifiedIntake?.takeIf{it.optJSONObject("source")?.optString("sha256")==source.getString("sha256")}?.let{
+                    Text("Exact signed Character source verified. Awaiting canonical identity association.")
+                    TextButton(enabled=!busy,onClick={run{signal->
+                        val opening=withContext(Dispatchers.IO){
+                            signal.throwIfCanceled()
+                            val row=NexusKnowledgeFiles.resolve(applicationContext,source.getString("namespace"),source.getString("sha256"))
+                            NexusKnowledgeFiles.opening(applicationContext,row)
+                        }
+                        signal.throwIfCanceled();startActivity(opening)
+                    }}){Text("Open K01")}
+                }
+            }
+
             Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select owner migration grant")}
             grant?.let{selected->
                 Text("Declared canonical population: "+selected.source.getLong("entryCount"))

@@ -95,6 +95,23 @@ internal object NexusKnowledgeFiles {
             catch(stop:java.io.InterruptedIOException){throw stop}
             catch(_:Exception){unavailable();null}
         }
+    /** K07's downstream intake is a projection of actual independently
+     * saved K01 heads, not a second Character store or a canonical writer.
+     * Each row names exact native bytes; selecting a later revision naturally
+     * exposes that revision instead of duplicating an older identity. */
+    fun pendingIdentification(c:Context,signal:CancellationSignal):List<JSONObject> =
+        entries(c,signal).mapNotNull{row->
+            signal.throwIfCanceled()
+            val registration=row.optJSONObject("identificationRegistration")?:return@mapNotNull null
+            if(row.optString("profile")!="K01"||!row.optBoolean("independentCreatorAdmitted")||
+                registration.optString("state")!="pending-k07-association"||row.has("canonicalAssociation"))return@mapNotNull null
+            val pin=binding(row)
+            require(registration.getString("namespace")==pin.namespace&&registration.getString("revision")==pin.revision&&
+                registration.getString("sha256")==pin.sha&&registration.getString("manifestChunk")==row.getString("manifestChunk")&&
+                registration.getString("localIdentity")==NexusCharacterReceipt.identity(row))
+            p.copy(registration).put("title",NexusCharacterReceipt.name(row))
+        }.sortedBy{it.getString("localIdentity")}
+
     /** Each retained file owns its immutable row. Only the selection pointer
      * is mutable. Unselected successors survive cancellation and restart. */
     fun history(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{
