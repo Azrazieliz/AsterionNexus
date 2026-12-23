@@ -220,11 +220,25 @@ fn portrait_transport_candidate(s:&Value,action:&Value,b:&mut Budget<'_>)->Resul
     }
     Ok(matched)
 }
+// Retain historical signed approvals untouched. An unsubmitted proposal
+// from the spelling-only roster planner cannot be submitted as though its
+// provisional identities were separately reviewed. The old keys, portraits
+// and decisions remain in the journal; replanning creates new exact keys.
+fn legacy_identity_grouping(proposal:&Value,b:&mut Budget<'_>)->Result<bool>{
+    if proposal.is_null(){return Ok(false);}
+    for candidate in array(proposal,"candidates",4096)?{
+        b.branch()?;
+        if candidate["identityGrouping"]!="exact-pins-or-original-mentions/1"&&
+            candidate["identityAlternatives"].as_array().is_none_or(Vec::is_empty){return Ok(true);}
+    }
+    Ok(false)
+}
 fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"producer":s["owner"],"producerRevision":s["baseline"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
         "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"withdrawnSelections":s["withdrawnSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
         "sourceRecovery":s["sourceRecovery"],"constructionQueueRenewalRequired":s["constructionQueueRenewalRequired"].as_bool().unwrap_or(false),"recoveryRequiresReplan":s["recoveryRequiresReplan"].as_bool().unwrap_or(false),
+        "identityGroupingReviewRequired":s["identityGroupingReviewRequired"].as_bool().unwrap_or(false),
         "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"boundedStop":s["boundedStop"],"canonicalAuthority":"K07",
         "observedOperativeCollection":s["observedOperativeCollection"],
         "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"externalCanonicalWrite":s["admission"]["externalCanonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
@@ -425,6 +439,7 @@ impl NativeSession{
         let p=self.research_invoke("reason",json!({"request":request}),b,cancel)?["plan"].clone();
         if p["schema"]!="asterion.native-research-plan/1"||p["canonicalWrite"]!=false||p["ownerAuthorized"]!=false{return Err("E_INTEGRITY: actual E09 investigation result".into());}
         array(&p,"candidates",positive(c,"maximumCandidates",4096)?)?;
+        if legacy_identity_grouping(&p,b)?{return Err("E_INTEGRITY: current planner must preserve separate original Character identities".into());}
         // Each candidate and discovered series title is resolved through the
         // actual signed K07 indexes. These are alternatives, never decisions.
         let mut wanted=BTreeMap::<String,(String,String)>::new();
@@ -489,7 +504,7 @@ impl NativeSession{
             }
         }
         s["staleSelections"]=json!(stale);
-        s["proposalDigest"]=json!(digest);s["proposal"]=p;s["recoveryRequiresReplan"]=json!(false);
+        s["proposalDigest"]=json!(digest);s["proposal"]=p;s["recoveryRequiresReplan"]=json!(false);s["identityGroupingReviewRequired"]=json!(false);
         if s["proposal"]["next"].is_null()||array(s,"history",16384)?.len()as u64>=positive(c,"maximumActions",16384)?{
             s["phase"]=json!("review");s["frontierExhausted"]=json!(s["proposal"]["next"].is_null());
             s["boundedStop"]=if s["proposal"]["next"].is_null(){Value::Null}else{json!("maximumActions")};return Ok(());
@@ -700,6 +715,7 @@ impl NativeSession{
     fn current_review_sources(&self,s:&mut Value,b:&mut Budget<'_>)->Result<()>{
         // A live original may expire between display and the CAS. Recompute
         // from the captured occurrences, never the saved sourceRecovery hint.
+        if s["identityGroupingReviewRequired"]==true{return Err("E_PENDING: replan separate Character identities and review again".into());}
         if s["recoveryRequiresReplan"]==true{return Err("E_PENDING: original evidence requires replanning".into());}
         let required=self.research_capture_recovery_keys(s,b)?;
         if !required.as_array().ok_or("E_INTEGRITY: original review frontier")?.is_empty(){
@@ -708,6 +724,7 @@ impl NativeSession{
         s["sourceRecovery"]=required;Ok(())
     }
     fn research_advance(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if s["phase"]=="review"&&s["identityGroupingReviewRequired"]==true{s["phase"]=json!("investigating");}
         if matches!(s["phase"].as_str(),Some("awaiting-host"|"review"|"approved"|"admitting"|"admitted")){return Ok(());}
         if s["phase"]!="investigating"{return Err("E_STATE: research is not active".into());}
         let required=self.research_capture_recovery_keys(s,b)?;
@@ -769,6 +786,10 @@ impl NativeSession{
         };
         if s["decisionBindings"].is_null(){s["decisionBindings"]=json!({});}
         if s["staleSelections"].is_null(){s["staleSelections"]=json!([]);}
+        if matches!(s["phase"].as_str(),Some("investigating"|"review"))&&legacy_identity_grouping(&s["proposal"],b)?{
+            s["identityGroupingReviewRequired"]=json!(true);
+            s["recoveryRequiresReplan"]=json!(true);
+        }
         if op=="inspect"{
             if matches!(s["phase"].as_str(),Some("investigating"|"awaiting-host"|"review"|"submitted"|"approved"|"admitting"|"admitted")){
                 let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
@@ -1002,6 +1023,18 @@ mod future_research_effect_fixtures{
         assert!(verify_text_proofs(&response,&handles,&expected,&mut b).is_err());
         c["proofHandlesBySha256"][hash.as_str()][0]["lineage"]=json!("caller assertion");
         assert!(text_proof_frontier(&c,&s,&mut b).is_err());
+    }
+    #[test]fn prior_unpinned_roster_requires_replan_without_modifying_the_checkpoint(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let old=json!({"candidates":[{"key":"old-name-group","identityAlternatives":[],"portraits":[{"receipt":"historical-proof"}]}]});
+        let unchanged=old.clone();
+        assert!(legacy_identity_grouping(&old,&mut b).unwrap());
+        assert_eq!(old,unchanged);
+        let current=json!({"candidates":[{"key":"source-a","identityAlternatives":[],"identityGrouping":"exact-pins-or-original-mentions/1"},
+            {"key":"source-b","identityAlternatives":[],"identityGrouping":"exact-pins-or-original-mentions/1"}]});
+        assert!(!legacy_identity_grouping(&current,&mut b).unwrap());
+        assert!(!legacy_identity_grouping(&json!({"candidates":[{"key":"same-pinned-id","identityAlternatives":["CH:alex"]}]}),&mut b).unwrap());
     }
     #[test]fn same_name_portrait_handoff_keeps_the_exact_candidate(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);

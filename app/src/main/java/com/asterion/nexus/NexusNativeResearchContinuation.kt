@@ -138,7 +138,8 @@ internal object NexusNativeResearchContinuation {
             append("\n"+undecided+" of "+candidates.length()+" undecided · "+stale.length()+" stale choices")
             if(report.isNull("placementDecision"))append(" · placement pending")
             if(recovery.length()>0)append("\nRestore originals before review: "+recovery.length())
-            if(report.optBoolean("recoveryRequiresReplan"))append("\nOriginal evidence needs replanning.")
+            if(report.optBoolean("identityGroupingReviewRequired"))append("\nSeparate Character identities need a fresh review.")
+            else if(report.optBoolean("recoveryRequiresReplan"))append("\nOriginal evidence needs replanning.")
             if(!ownerSubmission)append("\nInspection only. Owner submission not granted.")
         }
     }

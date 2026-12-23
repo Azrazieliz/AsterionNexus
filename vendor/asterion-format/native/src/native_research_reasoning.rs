@@ -194,7 +194,20 @@ fn requested_subject_series(member:&Edge<'_>,titles:&[&Edge<'_>],wanted:&str,b:&
 }
 fn grounded_subject_key(member:&Edge<'_>,b:&mut Budget<'_>)->Result<String>{
     if let Some(exact)=identity(member.right){return Ok(format!("pinned:{exact}"));}
-    digest("research-exact-subject-mention",&json!({"source":member.source,"endpoint":member.right}),b)
+    // Only the same original mention establishes unpinned co-reference.
+    // For weaker endpoint kinds, retain the exact statement occurrence too.
+    let local=member.right["kind"]=="local-source-mention"&&member.right["anchor"].is_object();
+    let occurrence=if local{&member.right["anchor"]}else{&member.claim["anchor"]};
+    digest("research-exact-subject-mention",&json!({"source":member.source,"kind":member.right["kind"],
+        "occurrence":occurrence,"endpoint":if local{Value::Null}else{member.right.clone()}}),b)
+}
+fn roster_group_key(member:&Edge<'_>,subject:bool,b:&mut Budget<'_>)->Result<String>{
+    // Preserve all existing pinned identities/keys. Unpinned same-spelling
+    // members are distinct until E07 provides an actual common identity pin.
+    let member_key=match identity(member.right){Some(pin)=>pin,None=>format!("provisional:{}",grounded_subject_key(member,b)?)};
+    if !subject{return Ok(member_key);}
+    let series=identity(member.left).unwrap_or_else(||format!("provisional:{}",normalize(member.left_label)));
+    digest("research-subject-member-scope",&json!({"series":series,"member":member_key}),b)
 }
 fn unambiguous_subject_members(matches:&[(usize,SubjectMatch,String)])->BTreeSet<usize>{
     let unique=matches.iter().map(|(_,_,key)|key.as_str()).collect::<BTreeSet<_>>().len()==1;
@@ -445,14 +458,11 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             if e.contested{unresolved.push(graph_evidence(e));continue;}
             if matches!(e.role,"title"|"alias"){names.insert(e.right_label.to_owned());}
             if e.role=="roster"{
-                let name=e.right_label;
-                let member=identity(e.right).unwrap_or_else(||format!("provisional:{}",normalize(name)));
-                let key=if subject{
+                if subject{
                     if !matching_members.contains(&index){continue;}
                     names.insert(e.left_label.to_owned());
-                    let series=identity(e.left).unwrap_or_else(||format!("provisional:{}",normalize(e.left_label)));
-                    digest("research-subject-member-scope",&json!({"series":series,"member":member}),b)?
-                }else{member};
+                }
+                let key=roster_group_key(e,subject,b)?;
                 roster.entry(key).or_default().push(e);
             }else if matches!(e.role,"franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"continuity"){
                 let item=graph_evidence(e);let key=digest("research-series-relation",&item,b)?;related.insert(key,item);
@@ -570,9 +580,13 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 if old_key==&key{previously_excluded=true;continue;}
                 let prior=old.get("candidate").unwrap_or(old);
                 let same_series=old["seriesScope"]==objective["seriesScope"]||old["seriesReference"].as_str().is_some_and(|r|normalize(r)==normalize(reference));
-                let same_pin=prior["identityAlternatives"].as_array().is_some_and(|ids|ids.iter().any(|id|id.as_str().is_some_and(|id|pinned_ids.contains(id))));
+                let same_pin=prior["identityAlternatives"].as_array().is_some_and(|ids|ids.len()==1&&ids[0].as_str().is_some_and(|id|pinned_ids.contains(id)));
                 let same_anchor=prior["evidence"].as_array().is_some_and(|prior_rows|prior_rows.iter().any(|a|evidence.iter().any(|e|a["role"]=="roster"&&e["role"]=="roster"&&a["sourceSha256"]==e["sourceSha256"]&&a["anchor"]==e["anchor"])));
-                if same_pin||same_anchor{previously_excluded=true;}
+                if same_pin{previously_excluded=true;}
+                // An older spelling-only group may have contained several
+                // identities. Its exclusion must never be carried onto just
+                // one of the now-separated original mentions automatically.
+                else if same_anchor{possible_exclusion=true;}
                 else if same_series&&(prior["name"].as_str().is_some_and(|n|normalize(n)==normalize(name)||aliases.iter().any(|a|normalize(a)==normalize(n)))||
                     prior["aliases"].as_array().is_some_and(|rows|rows.iter().any(|a|a.as_str().is_some_and(|n|normalize(n)==normalize(name)||aliases.iter().any(|a|normalize(a)==normalize(n)))))){
                     possible_exclusion=true;
@@ -581,7 +595,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
         }
         let mut candidate=json!({"key":key,"name":name,"aliases":aliases,"affiliations":affiliations,"classification":if classes.len()==1{json!(classes.first())}else{Value::Null},
             "classificationAlternatives":classes,"continuity":continuities,"franchise":objective["seriesScope"],"transformations":transforms,"identityConfidence":identity_confidence,
-            "identityAlternatives":pinned_ids,"visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
+            "identityAlternatives":pinned_ids,"identityGrouping":"exact-pins-or-original-mentions/1","visualConfidence":visual,"portraits":portraits,"canonicalMatches":existing,
             "portraitAttributions":portrait_attributions,"portraitAttributionConflicts":portrait_conflicts,
             "evidence":evidence,"sourcePins":source_pins,"independentLineages":lineages,"unresolved":conflicts,"unboundIdentityEvidence":unbound_claims,"previouslyExcluded":previously_excluded,"possiblePriorExclusion":possible_exclusion,
             "decision":"undecided","ownerAuthorized":false});
@@ -748,6 +762,70 @@ mod future_research_exact_shared_portrait{
         assert!(requested_member(&member,&[&other_work],"knight alias",&mut b).unwrap().is_none());
         assert!(requested_member(&Edge{contested:true,..member.clone()},&[&alias],"knight alias",&mut b).unwrap().is_none());
         assert!(requested_member(&Edge{role:"title",..member},&[&alias],"knight alias",&mut b).unwrap().is_none());
+    }
+    #[test]fn exact_roster_groups_keep_same_series_namesakes_separate_and_preserve_pinned_keys()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let series=json!({"kind":"pinned-correspondence","namespace":"SE","id":"same-series"});
+        let one=json!({"kind":"local-source-mention","anchor":{"literal":"Alex","startScalar":10,"endScalar":14}});
+        let two=json!({"kind":"local-source-mention","anchor":{"literal":"Alex","startScalar":50,"endScalar":54}});
+        let pin=json!({"kind":"pinned-correspondence","namespace":"CH","id":"alex"});
+        let claim=json!({"anchor":{"startScalar":5,"endScalar":20}});
+        let first=Edge{role:"roster",left:&series,right:&one,left_label:"Series",right_label:"Alex",claim:&claim,source:"first work",contested:false};
+        let second=Edge{right:&two,..first.clone()};
+        let independent=Edge{source:"another work",..first.clone()};
+        for direct in [false,true]{
+            let a=roster_group_key(&first,direct,&mut b)?;
+            assert_eq!(a,roster_group_key(&first,direct,&mut b)?);
+            assert_ne!(a,roster_group_key(&second,direct,&mut b)?);
+            assert_ne!(a,roster_group_key(&independent,direct,&mut b)?);
+            let pinned=Edge{right:&pin,..first.clone()};
+            let repeated=Edge{source:"another work",..pinned.clone()};
+            let old=if direct{digest("research-subject-member-scope",&json!({"series":"SE:same-series","member":"CH:alex"}),&mut b)?}else{"CH:alex".to_owned()};
+            assert_eq!(roster_group_key(&pinned,direct,&mut b)?,old);
+            assert_eq!(roster_group_key(&repeated,direct,&mut b)?,old);
+        }
+        Ok(())
+    }
+    #[test]fn namesake_plan_reopens_only_exact_evidence_and_legacy_exclusion_is_uncertain()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:64<<20,work:64_000_000,..Default::default()},&cancel);
+        let hash="ab".repeat(32);
+        let person=|position|json!({"kind":"local-source-mention","anchor":{"literal":"Alex","startScalar":position,"endScalar":position+4}});
+        let series=json!({"kind":"exact-literal","value":"Series"});
+        let literal=|name|json!({"kind":"exact-literal","value":name});
+        let assertion=|property:&str,from:&Value,to:&Value,position:u64|json!({"origin":"parser-observation-not-world-fact","eligible":true,
+            "assertion":{"commitment":"asserted","polarity":"positive"},"predicate":{"property":property},"subject":from,"object":to,
+            "source":{"original":{"sha256":hash}},"anchor":{"sha256":hash,"startScalar":position,"endScalar":position+4}});
+        let one=person(10);let two=person(50);
+        let policy=json!({"maximumClaims":64,"maximumCandidates":16,"maximumGoals":64,"maximumHits":16,"classValues":{},
+            "relations":{"member":{"role":"roster","direction":"forward"},"name":{"role":"alias","direction":"forward"}},
+            "queryPhrases":{"roster":"roster","alias":"alias","identity":"identity","affiliation":"affiliation","classification":"classification",
+                "continuity":"continuity","transformation":"transformation","portraitAttribution":"reference","portrait":"portrait"}});
+        let mut input=json!({"operation":"plan","objective":{"mode":"character-subject","reference":"Alex","seriesHint":"Series","seriesScope":"scope","locale":"en"},
+            "reconciliation":{"schema":"asterion.factual-reconciliation/1","authorityChanged":false,"externalTruthAsserted":false,"compared":[],"assertions":[
+                assertion("member",&series,&one,10),assertion("member",&series,&two,50),
+                assertion("name",&one,&literal("Scout"),15),assertion("name",&two,&literal("Archivist"),55)]},
+            "history":[],"acquired":[],"discoveries":[],"canonicalMatches":{},"portraits":{},"priorExclusions":{},"preferences":{"counts":{}}});
+        let first=reason(&policy,&input,&mut b)?;
+        let candidates=first["candidates"].as_array().ok_or("E_INTEGRITY: fixture candidates")?;
+        assert_eq!(candidates.len(),2);
+        let a=candidates.iter().find(|r|r["aliases"]==json!(["Scout"])).ok_or("E_INTEGRITY: retained Scout")?.clone();
+        let z=candidates.iter().find(|r|r["aliases"]==json!(["Archivist"])).ok_or("E_INTEGRITY: retained Archivist")?.clone();
+        assert_ne!(a["key"],z["key"]);assert!(a["rosterNameOverlap"].is_string());assert!(z["rosterNameOverlap"].is_string());
+        let a_key=a["key"].as_str().unwrap();let z_key=z["key"].as_str().unwrap();
+        input["portraits"][a_key]=json!([{"receipt":"exact-portrait-a"}]);
+        let historical=vec![a["evidence"][0].clone(),z["evidence"][0].clone()];
+        input["priorExclusions"]["old-name-group"]=json!({"seriesScope":"scope","candidate":{"name":"Alex","identityAlternatives":[],"evidence":historical}});
+        // Serializing and reopening the exact retained inputs must keep the
+        // two keys, the portrait receipt and the old ambiguous decision apart.
+        let reopened:Value=serde_json::from_str(&serde_json::to_string(&input)?)?;
+        let next=reason(&policy,&reopened,&mut b)?;
+        let rows=next["candidates"].as_array().unwrap();
+        let a=rows.iter().find(|r|r["key"]==a_key).unwrap();let z=rows.iter().find(|r|r["key"]==z_key).unwrap();
+        assert_eq!(a["portraits"][0]["receipt"],"exact-portrait-a");assert_eq!(z["portraits"],json!([]));
+        for row in [a,z]{assert_eq!(row["previouslyExcluded"],false);assert_eq!(row["possiblePriorExclusion"],true);}
+        Ok(())
     }
     #[test]fn relation_binding_never_confuses_unpinned_names_across_sources(){
         let source_member=json!({"kind":"local-source-mention","anchor":{"literal":"Hero","startScalar":10,"endScalar":14}});

@@ -305,7 +305,8 @@ final class NativeResearchPane implements AutoCloseable {
         if(state.optBoolean("boundedFrontierExhausted"))text(body,"Bounded investigation frontier exhausted; this is not proof of complete research.");
         if(!state.isNull("boundedStop"))text(body,String.valueOf(state.opt("boundedStop")));
         if("awaiting-host".equals(phase))text(body,"Authenticated discovery/acquisition receipt is pending.");
-        if(state.optBoolean("recoveryRequiresReplan"))text(body,"Original source recovery requires replanning before owner review.");
+        if(state.optBoolean("identityGroupingReviewRequired"))text(body,"This older proposal requires a fresh identity review. Prior choices and originals are retained without moving them to a different Character.");
+        else if(state.optBoolean("recoveryRequiresReplan"))text(body,"Original source recovery requires replanning before owner review.");
         if(state.optBoolean("constructionQueueRenewalRequired"))text(body,"Construction queue source authority must be renewed.");
         if(rows(state,"sourceRecovery").length()>0)text(body,"Retained original source recovery: "+rows(state,"sourceRecovery"));
         if(rows(state,"withdrawnSelections").length()>0)text(body,"Withdrawn selections: "+rows(state,"withdrawnSelections"));
@@ -385,7 +386,8 @@ final class NativeResearchPane implements AutoCloseable {
             if(reviewAllowed())action("Choose canonical series placement",this::placement);
             action("Continue investigation",()->send("continueResearch",null));
             if(reviewAllowed()){Button submit=action("Submit reviewed roster",()->confirm("Submit owner selection","Freeze only the reviewed decisions and placement. Undecided identities are not included.",()->send("submit",null)));submit.setEnabled(!state.isNull("placementDecision")&&rows(state,"staleSelections").length()==0);}
-            if(state.optBoolean("recoveryRequiresReplan"))action("Restore original source evidence",()->send("advance",null));
+            if(state.optBoolean("identityGroupingReviewRequired"))action("Replan and review separate identities",()->send("advance",null));
+            else if(state.optBoolean("recoveryRequiresReplan"))action("Restore original source evidence",()->send("advance",null));
         }else if("admitted".equals(phase)||"complete".equals(phase)){
             text(body,"Admission: "+state.opt("admission"));
             JSONObject completed=state.optJSONObject("observedOperativeCollection");
