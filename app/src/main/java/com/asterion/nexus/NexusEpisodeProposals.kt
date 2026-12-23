@@ -72,6 +72,9 @@ internal object NexusEpisodeProposals {
                     val m=row.media
                     val ep=NexusEpisodeOrder.episode(m.name)
                     db.delete("episodes","scope=? AND path=?",arrayOf(scope,m.path))
+                    // Publication recovery names are not episode originals,
+                    // including during the window before a new remote receipt.
+                    if(m.name.matches(Regex("""\.nexus-(assembly|previous)-[a-f0-9]{64}\.mp4""")))continue
                     if(Output(m.path,m.objectId.toLongOrNull()?:-1L,m.size,m.checksum.orEmpty()) in outputs)continue
                     if(ep==null||ep.number<=0||ep.season==0)continue
                     val fields=ContentValues().apply{
@@ -156,6 +159,10 @@ internal object NexusEpisodeProposals {
                     }}
                     val generation=groups.getInt(3)
                     val previous=if(knownOutput)runCatching{prior(c,scope,parent,title,generation)}.getOrNull()else null
+                    // A known generated edition with an unresolved identity is
+                    // not a new unassembled series. Wait for its exact receipt
+                    // rather than offering the same complete merge again.
+                    if(knownOutput&&previous==null)continue
                     val proposal=if(previous!=null){
                         val members=previous.membership.members
                         val known=members.map{it.season to it.number}.toSet()

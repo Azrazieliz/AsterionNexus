@@ -190,7 +190,7 @@ class NexusExecutablePackActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("ASTERION   /   OFFLINE", style = type.labelSmall, color = colors.primary)
+                        Text("ASTERION", style = type.labelSmall, color = colors.primary)
                         Text("Executable packs", style = type.headlineSmall)
                     }
                     TextButton(onClick = { back() }) {

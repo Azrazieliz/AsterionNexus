@@ -182,7 +182,7 @@ internal object NexusKnowledgeSpeech {
             try {
                 if (withTimeoutOrNull(15_000L) { ready.await() } != TextToSpeech.SUCCESS) return@withContext null
                 val voice = choose(engine, locale, requested)
-                require(requested == null || voice != null) { "The selected offline voice is unavailable." }
+                require(requested == null || voice != null) { "The selected voice is unavailable." }
                 if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS) return@withContext null
                 require(engine.voice?.name == voice.name) { "The installed voice changed." }
                 val rate = knowledge.optDouble("rate", 1.0).toFloat()

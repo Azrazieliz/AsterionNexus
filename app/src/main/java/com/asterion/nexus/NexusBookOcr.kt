@@ -35,7 +35,7 @@ object NexusBookOcr {
                     if(n<0)break
                     if(n==0)throw IOException("OCR input stopped before the page ended")
                     total+=n
-                    if(total>NexusComicResources.PAGE_BYTES)throw IOException("Page exceeds offline OCR byte limit")
+                    if(total>NexusComicResources.PAGE_BYTES)throw IOException("Page exceeds the OCR byte limit")
                     if(NexusPhoneBudget.spendable(app.cacheDir)<n)throw StorageUnavailable()
                     output.write(buffer,0,n)
                 }
@@ -58,10 +58,10 @@ object NexusBookOcr {
     }
 
     private fun recognizeFile(app:Context,file:File,language:String?):Result {
-        if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified offline Korean OCR model unavailable")
+        if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified Korean OCR model unavailable")
         StandaloneRuntime.initialize(app)
         val bundled=StandaloneRuntime.ensureBundledBookOcr()
-        if(language=="zh"&&!bundled)throw EngineUnavailable("The verified offline Chinese recognizer is unavailable")
+        if(language=="zh"&&!bundled)throw EngineUnavailable("The verified Chinese recognizer is unavailable")
         val preferred=if(bundled)mapOf<String,Any>("model_id" to "asterion-ppocrv5-cjk","version" to "5.0.1") else emptyMap()
         val answer=StandaloneRuntime.runOcrPipeline(preferred+mapOf(
             "image_path" to file.absolutePath,

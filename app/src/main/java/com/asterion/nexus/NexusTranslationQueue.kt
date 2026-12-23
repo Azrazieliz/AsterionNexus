@@ -354,7 +354,7 @@ class NexusTranslationQueue(context:Context){
                 "queued"->"Waiting to translate"
                 "running"->"Translating on this phone"
                 "paused"->"Translation paused"
-                "blocked_engine"->"Offline translator unavailable"
+                "blocked_engine"->"Translator unavailable"
                 "blocked_layout"->"Unsupported book layout"
                 "waiting_remote"->"Waiting for the original"
                 "language_review"->"Confirm source language"
@@ -1076,8 +1076,8 @@ class NexusTranslationQueue(context:Context){
         catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
         catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
         catch(e:NexusMarianEngine.StoragePressure){update(job,"failed","Free device space and retry. The saved translation checkpoint is intact.");return hasPending()}
-        catch(e:OutOfMemoryError){update(job,"failed","Not enough memory to open the offline translator. Close other apps and retry.");return hasPending()}
-        catch(e:Exception){update(job,"blocked_engine","Pinned offline model unavailable or failed initialization");return hasPending()}
+        catch(e:OutOfMemoryError){update(job,"failed","Not enough memory to open the translator. Close other apps and retry.");return hasPending()}
+        catch(e:Exception){update(job,"blocked_engine","The selected model is unavailable or failed initialization");return hasPending()}
         catch(e:LinkageError){update(job,"blocked_engine","Native tokenizer unavailable");return hasPending()}
         try{
             val shouldStop={

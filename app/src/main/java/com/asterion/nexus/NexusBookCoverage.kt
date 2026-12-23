@@ -36,7 +36,7 @@ internal object NexusBookCoverage {
                 "missing"->"Original location unavailable"
                 "ambiguous"->"Choose an exact original in Library"
                 "waiting_remote"->"Waiting for original"
-                "blocked_ocr"->"Offline OCR unavailable"
+                "blocked_ocr"->"OCR unavailable"
                 "unsupported"->"Unsupported layout"
                 else->"Index needs attention"
             }

@@ -485,7 +485,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
             button("See context · "+proof.compared+" English alternatives compared"){
                 AlertDialog.Builder(activity).setTitle("Preceding passage in this draft")
                     .setMessage(proof.prior.original+"\n\n"+proof.prior.english+
-                        "\n\nThe offline translator compared possible wordings using this passage. This isn’t a quality check.")
+                        "\n\nThe translator compared possible wordings using this passage. This isn’t a quality check.")
                     .setPositiveButton("Close",null).show()
             }
         }

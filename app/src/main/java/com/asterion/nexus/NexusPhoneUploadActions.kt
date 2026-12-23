@@ -526,7 +526,7 @@ internal object NexusPhoneUploadActions {
         val detail=buildString{
             append(NexusCloudTreeActions.literal(folder.label)).append(" · ")
                 .append(NexusCloudTreeActions.literal(folder.path)).append("\n\n")
-            if(folder.deferred)append("Offline. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
+            if(folder.deferred)append("No connection. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
             append(if(files.all{it.libraryId!=null})"Nexus verifies the Library original in place before sending it. "
                 else "Nexus checks a private copy of each file before sending it. The original stays in place. ")
             if(files.any{it.edition&&it.mime in setOf("application/epub+zip",NexusDocxEdition.MIME)})

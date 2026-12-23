@@ -3089,7 +3089,7 @@ private fun NexusCloudContentTile(
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
         .background(if(entry.folder)C_CARD else NexusVisual.imageBackdrop)
-        .combinedClickable(onClick=onOpen,onLongClickLabel=when{entry.folder->null;entry.path==null->"File details";else->"File details and offline options"},
+        .combinedClickable(onClick=onOpen,onLongClickLabel=when{entry.folder->null;entry.path==null->"File details";else->"File details"},
             onLongClick=if(entry.folder)null else onDetails)){
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview.asImageBitmap(),entry.title,

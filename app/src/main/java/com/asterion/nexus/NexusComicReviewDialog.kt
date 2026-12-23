@@ -28,7 +28,7 @@ internal object NexusComicReviewDialog{
                              source:NexusRegistry.Item):NexusRegistry.Item {
         val state=queue.cursorState(source.sha256)
         if(state==null || state.state!="draft_verified" || state.model==null || state.output==null)
-            throw NoEdition("No completed English draft for this comic. Open Offline translation to start or check its progress.")
+            throw NoEdition("No completed English draft for this comic. Open Translation to start or check its progress.")
         val pair=queue.issued(source.sha256,state.model,state.output)
         if(pair==null || pair.source!=source.locationId || pair.source!=state.location)
             throw NoEdition("This draft belongs to another or an earlier Library copy. Open its saved edition to review it.")
@@ -134,12 +134,12 @@ internal object NexusComicReviewDialog{
         val receipt=queue.issued(source,revision,draft)
         if(fromOriginal)check(receipt?.source==opened.locationId && source==opened.sha256 &&
             issuedDraft(registry,queue,opened).locationId==item.locationId){"This translation changed. Reopen it from the original."}
-        check(receipt==null || receipt.draft==item.locationId){"Review the draft saved by Offline translation."}
+        check(receipt==null || receipt.draft==item.locationId){"Review the draft saved by Translation."}
         val bound=receipt?.source
         check(expectedSource==null || bound==null || expectedSource==bound){"The original for this draft changed."}
         val location=expectedSource?:bound
         val original=NexusTranslationCopies.resolve(registry,source,location?:0L)
-            ?:error("Open Offline translation on the exact original copy used for this draft.")
+            ?:error("Open Translation on the exact original copy used for this draft.")
         files.verifyPair(context,registry,original,item,false){stop.get()}
         if(stop.get())throw InterruptedIOException("Review closed")
         val report=book

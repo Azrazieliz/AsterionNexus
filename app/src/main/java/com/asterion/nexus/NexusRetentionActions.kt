@@ -30,7 +30,7 @@ object NexusRetentionActions{
                     if(page.rows.isEmpty()){
                         if(page.release)notice(a,"Local copy retained",
                             "There is no eligible cloud copy on a connected account. Pinned files and independent originals stay on this device.")
-                        else notice(a,"Offline copy unavailable",
+                        else notice(a,"Local copy unavailable",
                             "No matching verified location is connected. Reconnect TeraBox and check this original again.")
                         return@onSuccess
                     }
@@ -39,14 +39,14 @@ object NexusRetentionActions{
                     }
                     fun selected(index:Int){
                         val remote=page.rows[index]
-                        val title=if(page.release)"Verify cloud copy" else "Restore offline?"
+                        val title=if(page.release)"Verify cloud copy" else "Restore local copy?"
                         val size=Formatter.formatFileSize(a,item.length)
                         val details=if(page.release)
                             "Read back all $size from this location and compare SHA-256. No local bytes are removed during verification."
                         else "Verify and pin $size from this location on your device. The cloud original is not removed."
                         AlertDialog.Builder(a).setTitle(title)
                             .setMessage(item.displayName+"\n"+labels[index]+"\n\n"+details)
-                            .setPositiveButton(if(page.release)"Verify" else "Restore offline"){_,_->
+                            .setPositiveButton(if(page.release)"Verify" else "Restore local copy"){_,_->
                                 if(page.release)verify(a,item,remote) else restore(a,item,remote)
                             }.setNegativeButton("Cancel",null).show()
                     }
@@ -76,7 +76,7 @@ object NexusRetentionActions{
             a.runOnUiThread {
                 if(!alive(a) || stop.get())return@runOnUiThread
                 progress.dismiss()
-                notice(a,"Offline restoration",if(result.isSuccess)"Verified original restored and pinned."
+                notice(a,"Local copy restoration",if(result.isSuccess)"Verified original restored and pinned."
                     else "Restoration incomplete. The cloud copy was not removed.")
             }
         }

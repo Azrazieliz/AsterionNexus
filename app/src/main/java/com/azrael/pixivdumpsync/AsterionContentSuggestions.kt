@@ -409,9 +409,10 @@ object AsterionContentSuggestions {
                     (!RegistrationMedia.videoArea(mode)||RegistrationMedia.videoCatalogue(site))
             }.mapTo(hashSetOf()){it.url}
         }else emptySet()
-        val admissible=indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&eligible(it,mode,registered)}
-            .filterNot{it.area in setOf("BOOKS","COMICS")&&
-                com.asterion.nexus.NexusBookOwnership.owned(a,it.area,it.filename.orEmpty(),it.title)}
+        val eligibleRows=indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&eligible(it,mode,registered)}
+        fun bookRequest(row:IndexedItem)=com.asterion.nexus.NexusBookOwnership.Request(row.area,row.filename.orEmpty(),row.title)
+        val owned=com.asterion.nexus.NexusBookOwnership.ownedBatch(a,eligibleRows.map(::bookRequest),signal)
+        val admissible=eligibleRows.filterNot{bookRequest(it) in owned}
         if(admissible.isEmpty())return emptyList()
         val checked=SearchResultsDb(a).use{saved->
             val submitted=saved.queuedKeys(admissible.map{it.url},signal)

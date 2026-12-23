@@ -270,7 +270,7 @@ public final class NexusBookIndex {
                             com.openlocal.office.core.FgCloudTransportFault.interrupted(error)))){
                 mark(pending.sha,"waiting_remote","Waiting for the verified TeraBox original",-1,-1);
             }else if(error instanceof NexusBookOcr.EngineUnavailable){
-                mark(pending.sha,"blocked_ocr","Compatible native offline OCR model unavailable",-1,-1);
+                mark(pending.sha,"blocked_ocr","Compatible native OCR model unavailable",-1,-1);
             }else if(error instanceof NexusPlainCursor.Mismatch){
                 mark(pending.sha,"failed","The text index no longer matches the original. Verify the file and retry from the beginning.",0,0);
             }else if(error instanceof EOFException&&"text/plain".equalsIgnoreCase(source.mime)){
@@ -613,7 +613,7 @@ public final class NexusBookIndex {
     }
     private byte[] readDocx(NexusRegistry.Item item,int limit,AtomicBoolean stop)throws IOException {
         if(item.length<=0||item.length>limit)
-            throw new IOException("DOCX exceeds bounded offline text-index limit");
+            throw new IOException("DOCX exceeds the text-index capacity");
         try(InputStream in=openSource(item)){
             ByteArrayOutputStream out=new ByteArrayOutputStream((int)item.length);
             byte[] buf=new byte[32768];int n;
@@ -885,7 +885,7 @@ public final class NexusBookIndex {
             case "complete" -> "Native text indexed";
             case "partial" -> "Partial text coverage";
             case "waiting_remote" -> "Waiting for the verified original";
-            case "blocked_ocr" -> "Compatible offline OCR is unavailable";
+            case "blocked_ocr" -> "Compatible OCR is unavailable";
             case "unsupported" -> "No compatible reader";
             case "failed" -> "Indexing needs attention";
             default -> "Index status unrecognized";

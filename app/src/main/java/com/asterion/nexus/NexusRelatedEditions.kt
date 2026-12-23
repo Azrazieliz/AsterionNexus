@@ -47,7 +47,7 @@ internal class NexusRelatedEditions(private val activity:Activity,private val or
     private val app=activity.applicationContext
     private val design=com.azrael.pixivdumpsync.NocturneDesign
     private enum class Route(val label:String){
-        DEVICE("On phone"),PIN("Offline pin"),CLOUD("TeraBox"),STORAGE("Review storage"),MISSING("Copy unavailable")
+        DEVICE("On phone"),PIN("Local copy"),CLOUD("TeraBox"),STORAGE("Review storage"),MISSING("Copy unavailable")
     }
     private data class Choice(val item:NexusRegistry.Item,val route:Route,
                               val objectId:Long=0,val path:String="",val md5:String="",val verifiedAt:Long=0)

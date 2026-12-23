@@ -253,8 +253,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         body.removeAllViews()
         label(value.book.title,true)
         if(NexusLibraryProvider.retainedPin(app,uri)){
-            label("This pin is for offline reading. Book processing needs the registered original and can use TeraBox.")
-            readSelected(value,"Read offline")
+            label("Book processing uses the registered original.")
+            readSelected(value,"Read")
             action("Use the registered original",true){
                 observe(value,after={live->
                     dialog.dismiss()

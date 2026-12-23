@@ -1246,7 +1246,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 // This is a separate, owner-chosen opening. Never send
                 // an offline pin into a network-capable processing job.
                 new android.app.AlertDialog.Builder(NexusReaderActivity.this).setTitle("Use the registered original?")
-                    .setMessage("This pin is for offline reading. Preparing new pages from the registered original can use TeraBox.")
+                    .setMessage("Preparing new pages uses the registered original.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Open original",(d,w)->{
                         if(!active())return;
                         if(NexusFileOpen.openNative(NexusReaderActivity.this,

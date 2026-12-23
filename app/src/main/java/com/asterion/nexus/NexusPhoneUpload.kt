@@ -92,7 +92,7 @@ internal object NexusPhoneUpload {
         // authorize a path lookup by name. No failed online identity check
         // (including an expired account) falls back to cached evidence.
         val deferred=offline(c)
-        val id=if(deferred)expected?:throw Refused("Offline. Reopen this folder from a saved TeraBox listing, or reconnect.")
+        val id=if(deferred)expected?:throw Refused("No connection. Reopen this folder from a saved TeraBox listing, or reconnect.")
             else cloud.directoryIdentity(browser,path)
         if(expected!=null&&expected!=id)throw Refused("This folder was replaced. Refresh its parent and choose the folder again.")
         cloud.requireScope(browser)

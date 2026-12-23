@@ -243,7 +243,7 @@ internal object NexusTranslationBrowser {
                                     "draft_verified"->NexusTranslationQueue.reviewLabel(hit.decision)
                                     "deferred_language"->"Chinese · index only"
                                     "waiting_remote"->"Waiting for original"
-                                    "blocked_engine"->"Offline translator unavailable"
+                                    "blocked_engine"->"Translator unavailable"
                                     "blocked_layout"->"Unsupported layout"
                                     else->hit.state.replace('_',' ').replaceFirstChar{it.uppercase()}
                                 }

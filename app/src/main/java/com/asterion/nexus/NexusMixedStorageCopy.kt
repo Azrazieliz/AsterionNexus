@@ -420,7 +420,7 @@ internal object NexusMixedStorageActions {
     private val worker=Executors.newSingleThreadExecutor()
     private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,
                          changed:()->Unit={},retryChoice:(()->Unit)?=null,
-                         retryMessage:String="Reconnect the account or reopen the folder. Offline, only saved folder listings can be used."){
+                         retryMessage:String="Reconnect the account or reopen the folder. Without a connection, only saved folder listings can be used."){
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected source and destination")
             .setCancelable(false).setNegativeButton("Stop",null).show()
@@ -636,7 +636,7 @@ internal object NexusMixedStorageActions {
             val labels=controls.keys.toList()+folders.map{"Folder · "+NexusCloudTreeActions.literal(it.first.substringAfterLast('/'))}
             val title=buildString{
                 append(if(folder=="/")"Account folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
-                if(offline)append(" · Offline")
+                if(offline)append(" · No connection")
                 if(number>1||page.full)append(" · Page ").append(number)
                 if(page.missing)append(" · Contents not cached")
                 else if(folders.isEmpty()&&labels.isNotEmpty())append(" · No folders on this page")

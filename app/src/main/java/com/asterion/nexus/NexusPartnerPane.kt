@@ -125,7 +125,7 @@ object NexusPartnerActions{
     fun show(activity:Activity,uri:Uri,title:String,mime:String){
         if(NexusLibraryProvider.retainedPin(activity,uri)){
             NativeAlertDialog.Builder(activity).setTitle("Retained local copy selected")
-                .setMessage("Specialists need the connected original. Open it from the Library to review sharing; this offline selection will not request cloud access.")
+                .setMessage("Specialists need the connected original. Open it from the Library to review sharing; this selection will not request additional cloud access.")
                 .setPositiveButton("Close",null).show()
             return
         }

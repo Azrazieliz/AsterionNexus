@@ -42,7 +42,7 @@ internal object NexusReaderBooks {
             }.getOrNull()
             if(selected==null){unavailable(a,"Reopen this book from its current TeraBox folder.");return}
             AlertDialog.Builder(a).setTitle("Verify this TeraBox book?")
-                .setMessage(title+"\n\nVerification can read the entire selected file. It doesn’t pin an offline copy. "+notice)
+                .setMessage(title+"\n\nVerification can read the entire selected file. "+notice)
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Verify and index"){_,_->
                     if(active(a))NexusCloudActions.withVerifiedOriginal(a,selected,title,mime){item->
