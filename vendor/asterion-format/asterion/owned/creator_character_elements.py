@@ -470,10 +470,24 @@ def element_acquisition_function():
     record=V("observed")
     native=V("native")
     controlled=Q("eq",G(record,"/schema"),C("asterion.character-controlled-metric-element-acquisition/1"))
-    pick=T(controlled,G(record,"/native"),G(record,"/nativeEquipment"))
+    # A separately authored, enrolled standalone garment is an independent
+    # object in its own right. Reuse its exact native mesh without requiring
+    # a worn/bare Character reconstruction or pretending a fit was observed.
+    # The existing measured worn-element and detached correspondence paths
+    # below retain their original semantics.
+    standalone=Q("eq",G(record,"/schema"),C("asterion.character-detached-element-original/1"))
+    pick=T(standalone,G(record,"/nativeElement"),T(controlled,G(record,"/native"),G(record,"/nativeEquipment")))
     geometry={"op":"geometry.isolate-element","native":pick,"owner":owner}
     detached=Q("eq",G(record,"/schema"),C("asterion.character-detached-element-reuse/1"))
-    admitted=T(controlled,Both(Q("eq",G(record,"/state"),C("independently-measured-character-element")),
+    detached_or_original=T(standalone,C(True),detached)
+    original_admission=Both(
+        Q("eq",G(grant,"/role"),C("clothing")),Q("eq",G(record,"/elementIdentity"),owner),
+        Q("eq",G(record,"/evidenceRoot"),G(grant,"/evidenceRoot")),
+        Q("eq",G(record,"/nativeElementSha256"),{"op":"digest","domain":"K01-detached-element-native/1","value":pick}),
+        Q("eq",G(pick,"/frame"),G(scope,"/frame")),Q("eq",G(pick,"/units"),C("m")),
+        Q("eq",G(pick,"/space"),C("world")),Q("eq",G(pick,"/deformation"),C("final")),
+        Q("eq",optional_get(pick,"/transform",None),C(None)))
+    admitted=T(standalone,original_admission,T(controlled,Both(Q("eq",G(record,"/state"),C("independently-measured-character-element")),
         Q("eq",G(record,"/elementIdentity"),owner),Q("eq",G(record,"/elementRole"),G(grant,"/role")),
         Q("eq",G(record,"/exactNativeElementIsolationReopened"),C(True)),
         Q("eq",G(record,"/wholeElementCoverageCertified"),C(False)),Q("eq",G(record,"/unobservedCapsAdded"),C(False))),
@@ -482,17 +496,18 @@ def element_acquisition_function():
         Both(Q("eq",G(record,"/schema"),C("asterion.character-independent-equipment-representation/1")),
             Q("eq",G(record,"/state"),C("independently-verified-observed-element-geometry")),
             Q("eq",G(record,"/existingEquipmentIdentity"),owner),Q("eq",G(record,"/exactNativeElementIsolationReopened"),C(True)),
-            Q("eq",G(record,"/unobservedCapsAdded"),C(False)))))
+            Q("eq",G(record,"/unobservedCapsAdded"),C(False))))))
+    original_faces=T(Q("eq",optional_get(pick,"/faces",None),C(None)),G(pick,"/triangles"),G(pick,"/faces"))
     return {"parameters":["grant","scope"],"body":L([
         ("page",_query_pinned_element(grant)),
         ("observed",_single_element_record(V("page"),"one-actual-independently-retained-element-extraction")),
-        ("native",Require(Both(admitted,Q("eq",G(record,"/canonicalMutation"),C(False)),
+        ("native",Require(Both(admitted,Q("eq",T(standalone,optional_get(record,"/canonicalMutation",False),G(record,"/canonicalMutation")),C(False)),
             Q("eq",G(record,"/characterForm"),G(scope,"/canonicalForm")),
             Q("eq",G(record,"/registeredPoseSha256"),G(scope,"/registeredPose")),
             Q("eq",G(grant,"/candidateDigest"),{"op":"digest","domain":"K01-retained-independent-element/v1","value":record})),
             geometry,"exact-independent-element-result-identity-form-and-rest-pose")),
         ("same",Require(Both(Q("eq",G(native,"/vertices"),G(pick,"/vertices")),
-            Q("eq",G(native,"/faces"),G(pick,"/faces")),
+            Q("eq",G(native,"/faces"),T(standalone,original_faces,G(pick,"/faces"))),
             Q("eq",G(native,"/faceOwnership"),G(pick,"/faceOwnership")),
             Q("eq",optional_get(native,"/sourceFaces",None),optional_get(pick,"/sourceFaces",None)),
             Q("eq",optional_get(native,"/sourceVertexWeights",None),optional_get(pick,"/sourceVertexWeights",None)),
@@ -505,7 +520,9 @@ def element_acquisition_function():
         R(element=owner,role=G(grant,"/role"),native=native,source=handle,evidenceRoot=G(grant,"/evidenceRoot"),
             sourceDigest=G(grant,"/candidateDigest"),canonicalMutation=C(False),
             independent2DAcquired=Q("ne",V("plate"),C(None)), illustration=V("plate"),appliedToCharacterBody=C(False),
-            e04Selectable=native_element_selectable(native,detached)))}
+            acquiredStandaloneOriginal=standalone,
+            wornCorrespondenceVerified=T(standalone,C(False),detached),
+            e04Selectable=native_element_selectable(native,detached_or_original)))}
 
 
 def portable_element_program():
