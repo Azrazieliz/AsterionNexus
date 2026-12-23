@@ -492,8 +492,9 @@ final class NativeResearchPane implements AutoCloseable {
             JSONObject row=evidence.optJSONObject(item);if(row==null)return;
             LinearLayout details=column();
             text(details,evidenceRole(row));text(details,evidenceEndpoint(row,"subject")+" → "+evidenceEndpoint(row,"object"));
-            text(details,"Evidence state: "+(row.optBoolean("contested")?"Conflicting":
-                "unresolved-name-only".equals(row.optString("identityBinding"))?"Unbound identity, not applied":"Attributed source assertion"));
+            text(details,"Evidence state: "+("unresolved-name-only".equals(row.optString("identityBinding"))?
+                (row.optBoolean("contested")?"Unbound and conflicting, not applied":"Unbound identity, not applied"):
+                row.optBoolean("contested")?"Conflicting":"Attributed source assertion"));
             JSONObject assertion=obj(row,"sourceAssertion");
             text(details,"Source assertion: "+assertion.optString("commitment","Unspecified")+" · "+assertion.optString("polarity","Unspecified"));
             String hash=row.optString("sourceSha256","");if(!hash.isEmpty())text(details,"Exact source SHA-256\n"+hash);

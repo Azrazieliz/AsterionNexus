@@ -506,11 +506,19 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
             b.charge(1,0)?;
             if !members.iter().any(|m|same(m.right,e.left)){continue;}
             if e.role=="portraitAttribution"{
-                if e.contested{
-                    // Retain even a possible contradictory mention as
-                    // unresolved; never promote an image over a dispute.
+                if !members.iter().any(|m|same_attributed_identity(m,e)){
+                    // A different same-spelling character's attribution is
+                    // not evidence for or against this exact identity. Keep
+                    // it available as uncertainty rather than poisoning the
+                    // independently verified portrait comparison.
+                    let mut row=graph_evidence(e);
+                    row["identityBinding"]=json!("unresolved-name-only");
+                    unbound_claims.push(row);
+                }else if e.contested{
+                    // A genuinely bound contradictory mention must remain
+                    // unresolved; never promote an image over that dispute.
                     portrait_conflicts.push(graph_evidence(e));
-                }else if members.iter().any(|m|same_attributed_identity(m,e)){
+                }else{
                     if let Some((reference,mask))=portrait_reference(e){
                         let mut row=graph_evidence(e);row["exactReference"]=json!(reference);row["exactMaskDigest"]=json!(mask);
                         if e.claim["source"]["source"].is_object(){
