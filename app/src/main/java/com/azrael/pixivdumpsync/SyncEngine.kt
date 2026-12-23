@@ -939,6 +939,9 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             SyncControl.stop()
             return WorkResult.STOPPED
         }
+        val alreadyOwned=FileStore.libraryPages(context,urls.mapIndexed{page,url->
+            "${id}_p${page}.${FileStore.extensionFromUrl(url)}"
+        },scope)
         for ((pageIndex, imageUrl) in urls.withIndex()) {
             if (!SyncControl.checkpoint()) {
                 return WorkResult.STOPPED
@@ -955,7 +958,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 artworkDeferred.compareAndSet(null,"Artwork account changed during synchronisation")
                 SyncControl.stop();return WorkResult.STOPPED
             }
-            if(FileStore.publicationVerified(context,filename,scope)){
+            if(filename in alreadyOwned||FileStore.publicationVerified(context,filename,scope)){
                 db.markPageSaved(id,pageIndex,filename)
                 continue
             }
@@ -1009,7 +1012,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             artworkDeferred.compareAndSet(null,"Artwork account changed during synchronisation")
             SyncControl.stop();return WorkResult.STOPPED
         }
-        if(!db.savedPageFilenames(id).let{names->names.size==urls.size && names.all{FileStore.publicationVerified(context,it,scope)}}){
+        if(!db.savedPageFilenames(id).let{names->names.size==urls.size && names.all{it in alreadyOwned||FileStore.publicationVerified(context,it,scope)}}){
             db.setWorkState(id,"PUBLICATION_PENDING")
             if(publicationWaiting.compareAndSet(false,true))NduCloudScheduler.requestImmediate(context)
             // A history batch can admit further originals within the existing

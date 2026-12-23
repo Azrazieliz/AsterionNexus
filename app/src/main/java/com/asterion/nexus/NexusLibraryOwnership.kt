@@ -97,6 +97,8 @@ internal object NexusLibraryOwnership {
                         .groupBy{it.name.lowercase(Locale.ROOT)}
                     val positives=hashSetOf<Request>()
                     val named=hashSetOf<Request>()
+                    val upload=com.azrael.pixivdumpsync.NduSettings.uploadAccount(c,account.scope)
+                    com.azrael.pixivdumpsync.TeraBoxRemoteQueue(c).use{imports->
                     for(request in distinct){
                         current()
                         if(request in known)continue
@@ -110,7 +112,9 @@ internal object NexusLibraryOwnership {
                                     selected.checksum.equals(proof.md5,true)
                             }
                         }
-                        if(found)positives.add(request)
+                        if(found||(upload!=null&&imports.retainedLibraryMatch(request.address,upload,
+                                index,frontier.generation)))positives.add(request)
+                    }
                     }
                     val after=index.previewFrontier()
                     val stable=after.generation==frontier.generation&&after.revision==frontier.revision

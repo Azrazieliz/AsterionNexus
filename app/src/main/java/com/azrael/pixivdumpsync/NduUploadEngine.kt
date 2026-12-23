@@ -209,10 +209,10 @@ object NduUploadEngine {
                     var edition:com.asterion.nexus.NexusCloudPublication.EditionLease?=null
                     var retained:NduCloudQueue.RetainedPublication?=null
                     val attachmentOwner by lazy{CreatorTransferGrant.publicationOwner(context,videos,job)}
-                    fun sourceAllowed():Boolean{
-                        if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
-                        attachmentOwner?.let{if(!videos.allowed(it))return false}
-                        return when(job.category){
+                    fun sourceAllowed():Boolean=runCatching{
+                        if(!job.uri.startsWith("content://"+context.packageName+".library/"))return@runCatching true
+                        attachmentOwner?.let{if(!videos.allowed(it))return@runCatching false}
+                        when(job.category){
                             "videos"->if(job.editionLocation==null)videos.publicationAllowed(job,account.browserScope)
                                 else if(edition?.current()!=true)false
                                 else edition?.videoSelectionOrigin?.let{origin->
@@ -226,7 +226,7 @@ object NduUploadEngine {
                             "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
                             else->true
                         }
-                    }
+                    }.getOrDefault(false)
                     fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job,oneOff)||
                         edition?.current()==false||!sourceAllowed()
                     try{

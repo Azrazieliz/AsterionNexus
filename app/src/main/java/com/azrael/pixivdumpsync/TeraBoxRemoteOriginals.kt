@@ -213,6 +213,25 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 c.getString(3),c.getString(4),c.getLong(5),c.getLong(6),c.getLong(7),c.getString(8),c.getString(9))
         }
 
+    /** Join a verified server-side URL import to the current retained
+     * Library row, without a new HTTP request or opening the file. Unlike
+     * a queued claim, this is bound to the exact imported object revision.
+     * Supported across every remote-import category. */
+    internal fun retainedLibraryMatch(url:String,owner:NduSettings.UploadAccount,
+        index:com.openlocal.office.core.FgTeraboxSearchIndex,generation:Int):Boolean{
+        if(!TeraBoxRemoteOriginals.verifiedPublicFileLink(url)||generation<=0||!NduSettings.stillAuthorized(app,owner))return false
+        val uploadScope=owner.scope
+        val browser=owner.browserScope
+        val id=TeraBoxRemoteOriginals.identity(url)
+        val record=priorSelection(id,uploadScope)?.takeIf{it.state=="VERIFIED"}?:return false
+        val revision=NduRemoteImportProof.retained(browser,record.browser,record.path,record.size,
+            record.fsId,record.modified,record.md5)?:return false
+        val selected=index.previewExact(generation,revision.path)?.media?:return false
+        return selected.objectId.toLongOrNull()==revision.objectId&&selected.size==revision.size&&
+            selected.modified==revision.modified&&revision.matchesChecksum(selected.checksum)&&
+            priorSelection(id,uploadScope)==record&&NduSettings.stillAuthorized(app,owner)
+    }
+
     /** The selected URL may already have travelled through direct TeraBox
      * import rather than Android staging. Do not treat another account,
      * same filename or same digest as its prior request. An accepted or
