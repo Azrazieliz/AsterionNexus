@@ -45,8 +45,10 @@ internal object NexusEpisodeProposals {
     /** Called from the existing inventory worker, on its retained metadata
      * frontier. A process death resumes at the committed local keyset. */
     fun capture(c:Context,scope:String,index:FgTeraboxSearchIndex,stop:()->Boolean):Boolean{
+        val client=FgTeraboxClient.forScope(c,scope)
+        client.requireScope(scope)
         val frontier=index.previewFrontier()
-        if(frontier.generation<=0||stop())return false
+        if(frontier.generation<=0||stop()||Thread.currentThread().isInterrupted)return false
         data class Output(val path:String,val id:Long,val size:Long,val md5:String)
         val outputs=NexusRegistry(c).retainedResultIndex().use{helper->
             helper.readableDatabase.rawQuery("""SELECT DISTINCT r.path,r.fs_id,r.bytes,r.remote_md5 FROM remote_locations r
@@ -90,6 +92,8 @@ internal object NexusEpisodeProposals {
                     put("revision",last?.revision?:maxOf(cursor.revision,frontier.revision))
                     put("path",last?.media?.path?:if(cursor.revision>=frontier.revision)cursor.path else "")
                 }
+                client.requireScope(scope)
+                if(stop()||Thread.currentThread().isInterrupted)return false
                 db.insertWithOnConflict("frontier",null,next,SQLiteDatabase.CONFLICT_REPLACE)
                 db.setTransactionSuccessful()
             } finally {db.endTransaction()}

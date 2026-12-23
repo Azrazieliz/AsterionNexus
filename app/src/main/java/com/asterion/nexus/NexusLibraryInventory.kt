@@ -363,11 +363,21 @@ internal object NexusLibraryInventory {
                 val cloud=if(cloudManaged){
                     val client=FgTeraboxClient.forScope(c,source.account)
                     FgTeraboxSearchIndex(c,client,source.account,null).use{index->
-                        index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}.also{slice->
-                            if(slice.sessionVerified&&!stop()&&runCatching{
+                        // Suggestions are nonmutating and can use existing
+                        // authorized metadata even before a provider check.
+                        // A failed online refresh does not block this work.
+                        val preceding=index.previewFrontier()
+                        fun consumeEpisodes(){
+                            if(!stop()&&runCatching{
+                                client.requireScope(source.account)
                                 NexusEpisodeProposals.capture(c,source.account,index,stop)
                             }.getOrDefault(false))
                                 nextWake=NexusInventoryWakePolicy.earlier(nextWake,System.currentTimeMillis())
+                        }
+                        if(preceding.generation>0)consumeEpisodes()
+                        index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}.also{slice->
+                            if(slice.generation>0&&(slice.generation!=preceding.generation||
+                                slice.revision!=preceding.revision))consumeEpisodes()
                         }
                     }.also{slice->
                         // Reuse a successful live scan under the existing
