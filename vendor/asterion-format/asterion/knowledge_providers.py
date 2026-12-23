@@ -4560,7 +4560,7 @@ class KnowledgeProvider:
             dependencies=[profile_id, *operation_ids.values()])
         stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
         defaults = {"context": method["taskContext"], "count": method["selectionPolicy"]["defaultPopulation"],
-            "maximumRepairs": method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps}
+            "maximumRepairs": method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps, "instruction": ""}
         if sources:
             defaults["selections"] = []
         request_contract = ordinary_contract("methodology", "produce-request", [*REQUEST_INPUTS, *source_inputs],
@@ -4600,6 +4600,11 @@ class KnowledgeProvider:
                            for row in index.sections}
             child_links = {row["id"]: [] for row in index.sections}
             rule_links = {row["id"]: [] for row in index.sections}
+            # All navigation targets use the same signed operation and its
+            # mechanism-owned request contract/defaults. Avoid serializing a
+            # full Methodology context into thousands of document cards.
+            source_action = {key: task_action[key] for key in
+                ("operation", "taskOperation", "continuationProtocol", "mode", "destination")}
             for section in index.sections:
                 if section["parent"] is not None:
                     child_links[section["parent"]].append({"object": section_ids[section["id"]], "title": section["title"]})
@@ -4611,7 +4616,7 @@ class KnowledgeProvider:
                 identity = assembly.object(label, "methodology:written-rule",
                     {"title": quote, "text": quote, "rule": rule, "sourceSha256": source_sha,
                      "sourceSection": {"object": section_ids[section["id"]], "title": section["title"]},
-                     "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
+                     "actions": {"Use in Laboratory": deepcopy(source_action)}},
                     evidence=evidence_roots)
                 rule_links[section["id"]].append({"object": identity,
                     "title": ("Preference" if rule["kind"] == "preference" else "Requirement") + " · " + rule["id"]})
@@ -4620,7 +4625,8 @@ class KnowledgeProvider:
                 span = section["content"]
                 parent = index.by_id.get(section["parent"])
                 payload = {"title": section["title"], "text": raw[span["startByte"]:span["endByte"]].decode("utf-8"),
-                           "section": section, "sourceSha256": source_sha, "children": child_links[key], "rules": rule_links[key]}
+                           "section": section, "sourceSha256": source_sha, "children": child_links[key], "rules": rule_links[key],
+                           "actions": {"Use in Laboratory": deepcopy(source_action)}}
                 if parent is not None:
                     payload["parentSection"] = {"object": section_ids[parent["id"]], "title": parent["title"]}
                 assembly.object("methodology/written-section/" + key, "methodology:written-section", payload,
@@ -4629,7 +4635,7 @@ class KnowledgeProvider:
                 {"title": "Authored Methodology", "text": "The original writing is retained in this signed Methodology.",
                  "sourceSha256": source_sha, "schema": policy["schema"], "ruleCount": len(policy["rules"]),
                  "sectionCount": len(index.sections), "sourceSections": [{"object": section_ids["document"], "title": "Read the Methodology"}],
-                 "actions": {"Evaluate written rules": "methodology.evaluate-written"}},
+                 "actions": {"Use in Laboratory": deepcopy(source_action)}},
                 role="methodology.rules", evidence=evidence_roots)
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"],
             "calibrationChecks": control_calibration_rules(method["controls"]),
@@ -4639,6 +4645,7 @@ class KnowledgeProvider:
         assembly.object("methodology/laboratory", "methodology:laboratory", {**cooperation, "title": method["purpose"].get("title", "Construction"),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
             "producerRole": "asterion:native/construction", "inputSlots": method["laboratoryInputs"],
+            "hideInstruction": True,
             "parameterControls": [{"id": "count", "label": "Candidates", "type": "integer", "minimum": 1,
                 "default": method["selectionPolicy"]["defaultPopulation"]},
                 {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0,
