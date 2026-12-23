@@ -4126,15 +4126,24 @@ class KnowledgeProvider:
         for kind in ("clothing", "weapons", "equipment"):
             character[kind]=keyed(character.get(kind, {}))
             for name, asset in character[kind].items():
-                from .knowledge_character_isolation import isolate_descriptor,remap_correspondences
+                from .knowledge_character_isolation import isolate_descriptor,remap_correspondences,retained_clothing_witness
                 two = rebind_features(self._represent(f"{kind}/{name}/2d", descriptors, item, character, context, budget, retained=assembly.retained))
                 three = rebind_features(self._represent(f"{kind}/{name}/3d", descriptors, item, character, context, budget, retained=assembly.retained))
                 if not two.get("palette") or not two.get("legend"):
                     fail("incomplete_independent_asset", "Outfit/weapon/equipment must retain its actual independent 2D palette and legend")
-                two,two_isolation=isolate_descriptor(two,asset.get("elementIdentity"),f"{kind}/{name}/2d",budget)
-                three,three_isolation=isolate_descriptor(three,asset.get("elementIdentity"),f"{kind}/{name}/3d",budget)
-                remap_correspondences(character,f"{kind}/{name}/2d",two_isolation)
-                remap_correspondences(character,f"{kind}/{name}/3d",three_isolation)
+                def materialize_element(descriptor, dimension):
+                    label = f"{kind}/{name}/{dimension}"
+                    if kind == "clothing" and "retainedObject" in descriptor:
+                        # The previous K01 already owns the isolated native
+                        # primitives and their local feature indices. Preserve
+                        # those bytes and local locators across enrichment.
+                        return descriptor, retained_clothing_witness(assembly.retained, descriptor,
+                            asset.get("elementIdentity"), label, dimension, budget)
+                    descriptor, witness = isolate_descriptor(descriptor, asset.get("elementIdentity"), label, budget)
+                    remap_correspondences(character, label, witness)
+                    return descriptor, witness
+                two,two_isolation=materialize_element(two,"2d")
+                three,three_isolation=materialize_element(three,"3d")
                 asset["independentConsumption"]={"state":"actual-native-primitives-extracted","2d":two_isolation,"3d":three_isolation}
                 two_id = assembly.asset(f"character/{kind}/{name}/2d", two)
                 three_id = assembly.asset(f"character/{kind}/{name}/3d", three)

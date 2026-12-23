@@ -360,6 +360,43 @@ def isolate_descriptor(descriptor,owner,label,budget):
     return result,witness
 
 
+def retained_clothing_witness(retained, descriptor, owner, label, dimension, budget):
+    """Reuse a previously isolated wardrobe primitive without re-indexing it.
+
+    Resolve both children of the actual retained independent clothing object.
+    Its signed isolation and feature correspondence already address the local
+    retained incidence. Re-extracting would either fail on the metadata-only
+    retained selector or apply the original index mapping a second time.
+    No original or independent asset from another character is substituted.
+    """
+    if retained is None or dimension not in ("2d", "3d") or not label.startswith("clothing/"):
+        fail("unavailable_retained_knowledge", "Clothing continuation requires its exact retained wardrobe")
+    parent_label = "character/" + label.rsplit("/", 1)[0]
+    parent_id = retained.identities.get(parent_label)
+    child_id = retained.selector(descriptor["retainedObject"])
+    role = retained.body.get("content", {}).get("character.clothing", ())
+    if parent_id is None or parent_id not in role or retained.identities.get("character/" + label) != child_id:
+        fail("incompatible_retained_role", "The retained garment must preserve its actual independent wardrobe identity")
+    parent = retained.read("objects", parent_id).get("payload", {})
+    native = retained.read("objects", child_id).get("payload", {})
+    witness = native.get("isolation", {})
+    kinds = ("actual-face-and-vertex-extraction",) if dimension == "3d" else (
+        "actual-native-path-extraction", "actual-separate-rgba-extraction")
+    if (parent.get("elementIdentity") != owner or parent.get("representations", {}).get(dimension) != child_id
+            or witness.get("schema") != "asterion.element-isolation/1" or witness.get("owner") != owner
+            or witness.get("kind") not in kinds or witness.get("bodyGeometryIncluded") is not False
+            or parent.get("independentConsumption", {}).get(dimension) != witness):
+        fail("unavailable_retained_element", "The actual retained independent garment and its isolation witness disagree")
+    if dimension == "3d":
+        faces = native.get("faces", ())
+        if not faces or len(_owners(native.get("faceOwnership"), len(faces), owner, label)) != len(faces):
+            fail("unavailable_retained_element", "The exact retained garment mesh no longer has its original independent incidence")
+        budget.charge(work=len(faces))
+    # The retained asset installer keeps its complete signed record, data,
+    # dependencies and native codec unchanged, not a reconstruction of it.
+    return deepcopy(witness)
+
+
 def remap_correspondences(character,representation,witness):
     """Keep every operational locator on the extracted actual incidence.
 
