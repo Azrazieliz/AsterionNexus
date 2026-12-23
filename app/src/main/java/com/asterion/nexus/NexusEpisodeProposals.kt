@@ -15,21 +15,32 @@ internal object NexusEpisodeProposals {
     private val changes=kotlinx.coroutines.flow.MutableStateFlow(0L)
     val version:kotlinx.coroutines.flow.StateFlow<Long> get()=changes
     @Synchronized private fun changed(){changes.value=changes.value+1L}
-    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_episode_proposals.db",null,1){
+    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_episode_proposals.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE frontier(scope TEXT PRIMARY KEY,generation INTEGER NOT NULL,revision INTEGER NOT NULL,path TEXT NOT NULL)")
             db.execSQL("CREATE TABLE episodes(scope TEXT NOT NULL,path TEXT NOT NULL,parent TEXT NOT NULL,title TEXT NOT NULL,name TEXT NOT NULL,season INTEGER NOT NULL,number INTEGER NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(scope,path))")
             db.execSQL("CREATE INDEX episode_groups ON episodes(scope,parent,title,season,number)")
-            db.execSQL("CREATE TABLE decisions(fingerprint TEXT PRIMARY KEY,accepted INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE decisions(fingerprint TEXT PRIMARY KEY,accepted INTEGER NOT NULL,job_id TEXT,request_pin TEXT,title TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL DEFAULT 0,resolved INTEGER NOT NULL DEFAULT 0)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int)=Unit
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            if(old<2){
+                db.execSQL("ALTER TABLE decisions ADD COLUMN job_id TEXT")
+                db.execSQL("ALTER TABLE decisions ADD COLUMN request_pin TEXT")
+                db.execSQL("ALTER TABLE decisions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE decisions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE decisions ADD COLUMN resolved INTEGER NOT NULL DEFAULT 1")
+            }
+        }
     }
     private data class Cursor(val generation:Int,val revision:Long,val path:String)
     data class Source(val path:String,val name:String,val revision:Long)
     data class Proposal(val scope:String,val parent:String,val title:String,val sources:List<Source>,val generation:Int,
-                        val episodeCount:Int=sources.size,val extending:Boolean=false){
+                        val episodeCount:Int=sources.size,val extending:Boolean=false,
+                        val replacement:NexusEpisodeReplacement.Prior?=null){
         val fingerprint get()=NexusOriginalStore.sourceKey(
-            org.json.JSONArray(listOf(scope,parent,title,sources.map{listOf(it.path,it.revision)})).toString())
+            org.json.JSONArray(listOf(scope,parent,title,sources.map{listOf(it.path,it.revision)}).let{facts->
+                if(replacement!=null)facts+listOf(replacement.sha,replacement.id) else facts
+            }).toString())
     }
     /** Called from the existing inventory worker, on its retained metadata
      * frontier. A process death resumes at the committed local keyset. */
@@ -84,7 +95,7 @@ internal object NexusEpisodeProposals {
         }
     }
 
-    private data class Prior(val selected:Source,val membership:NexusEpisodeMembership.Assembly)
+    private data class Prior(val selected:Source,val membership:NexusEpisodeMembership.Assembly,val remote:NexusEpisodeReplacement.Prior)
     /** Rejoin a previously published output by its exact remote proof, not
      * just a shared filename. No new provider listing or content is opened. */
     private fun prior(c:Context,scope:String,parent:String,title:String,generation:Int):Prior?{
@@ -109,7 +120,8 @@ internal object NexusEpisodeProposals {
         val media=selected.media
         if(media.kind!="video"||media.objectId.toLongOrNull()!=row.objectId||media.size!=row.size||
             media.checksum!=row.md5)return null
-        return Prior(Source(media.path,media.name,selected.revision),membership)
+        return Prior(Source(media.path,media.name,selected.revision),membership,
+            NexusEpisodeReplacement.Prior(scope,path,row.objectId,row.size,row.md5,row.sha))
     }
 
     fun list(c:Context):List<Proposal>{
@@ -130,7 +142,7 @@ internal object NexusEpisodeProposals {
             // that might merge different series or alternate cuts.
             db.rawQuery("""SELECT e.scope,e.parent,e.title,f.generation,COUNT(*)
                 FROM episodes e JOIN frontier f ON f.scope=e.scope
-                GROUP BY e.scope,e.parent,e.title HAVING COUNT(*) BETWEEN 1 AND 100
+                GROUP BY e.scope,e.parent,e.title HAVING COUNT(*)>=1
                 ORDER BY MAX(e.revision) DESC""",null).use{groups->
                 while(groups.moveToNext()&&result.size<8){
                     val scope=groups.getString(0);if(scope !in connected)continue
@@ -155,21 +167,23 @@ internal object NexusEpisodeProposals {
                         val ordering=NexusEpisodeOrder.plan(members.map{it.name}+arrivals.map{it.name})
                         if(!ordering.recognized||ordering.outputTitle!=title)continue
                         if(ordering.indices.take(members.size)==members.indices.toList()){
-                            if(arrivals.size>=100)continue
-                            Proposal(scope,parent,title,listOf(previous.selected)+ordering.indices.drop(members.size)
-                                .map{arrivals[it-members.size]},generation,members.size+arrivals.size,true)
+                            // The old production is one input, irrespective
+                            // of the number of episodes already retained.
+                            val next=ordering.indices.drop(members.size).take(99).map{arrivals[it-members.size]}
+                            Proposal(scope,parent,title,listOf(previous.selected)+next,generation,members.size+next.size,true,previous.remote)
                         }else{
                             // A missing middle episode needs all old originals
                             // to rebuild in order; never falsely append it.
                             val all=NexusEpisodeOrder.plan(rows.map{it.name})
                             val available=rows.mapNotNull{NexusEpisodeOrder.episode(it.name)?.let{e->e.season to e.number}}.toSet()
-                            if(!all.recognized||!available.containsAll(known))continue
-                            Proposal(scope,parent,title,all.indices.map{rows[it]},generation,rows.size,true)
+                            if(!all.recognized||!available.containsAll(known)||rows.size>100)continue
+                            Proposal(scope,parent,title,all.indices.map{rows[it]},generation,rows.size,true,previous.remote)
                         }
                     }else{
                         val plan=NexusEpisodeOrder.plan(rows.map{it.name})
                         if(!plan.recognized||plan.outputTitle==null)continue
-                        Proposal(scope,parent,plan.outputTitle!!,plan.indices.map{rows[it]},generation)
+                        val first=plan.indices.take(100).map{rows[it]}
+                        Proposal(scope,parent,plan.outputTitle!!,first,generation,first.size)
                     }
                     val decided=db.rawQuery("SELECT 1 FROM decisions WHERE fingerprint=?",arrayOf(proposal.fingerprint)).use{it.moveToFirst()}
                     if(!decided)result.add(proposal)
@@ -178,14 +192,57 @@ internal object NexusEpisodeProposals {
             return result
         }
     }
-    private fun decide(c:Context,proposal:Proposal,accepted:Boolean){
+    data class Accepted(val fingerprint:String,val job:UUID,val pin:String,val title:String)
+    fun unresolved(c:Context):Accepted?=DB(c).use{helper->
+        helper.readableDatabase.rawQuery("""SELECT fingerprint,job_id,request_pin,title FROM decisions
+            WHERE accepted=1 AND resolved=0 AND job_id IS NOT NULL AND request_pin IS NOT NULL
+            ORDER BY updated_at DESC LIMIT 1""",null).use{r->
+            if(!r.moveToFirst())null else Accepted(r.getString(0),UUID.fromString(r.getString(1)),r.getString(2),r.getString(3))
+        }
+    }
+    fun resolved(c:Context,accepted:Accepted){
         DB(c).use{helper->
-            val values=ContentValues().apply{put("fingerprint",proposal.fingerprint);put("accepted",if(accepted)1 else 0)}
+            val values=ContentValues().apply{put("resolved",1)}
+            helper.writableDatabase.update("decisions",values,"fingerprint=? AND job_id=? AND request_pin=?",
+                arrayOf(accepted.fingerprint,accepted.job.toString(),accepted.pin))
+        }
+        changed()
+    }
+    private fun save(c:Context,proposal:Proposal,accepted:Boolean,job:UUID?=null,pin:String?=null){
+        DB(c).use{helper->
+            val values=ContentValues().apply{
+                put("fingerprint",proposal.fingerprint);put("accepted",if(accepted)1 else 0)
+                job?.let{put("job_id",it.toString())};pin?.let{put("request_pin",it)}
+                put("title",proposal.title);put("updated_at",System.currentTimeMillis())
+                put("resolved",if(accepted)0 else 1)
+            }
             helper.writableDatabase.insertWithOnConflict("decisions",null,values,SQLiteDatabase.CONFLICT_REPLACE)
         }
         changed()
     }
-    fun refuse(c:Context,proposal:Proposal)=decide(c,proposal,false)
+    private fun admit(c:Context,accepted:Accepted,proposed:UUID){
+        val selection=NexusAssemblyRequests.read(c,accepted.pin)
+        val actual=NexusEpisodeAssemblyWorker.submit(c,selection,proposed,true)
+        DB(c).use{helper->
+            val values=ContentValues().apply{put("job_id",actual.toString());put("updated_at",System.currentTimeMillis())}
+            check(helper.writableDatabase.update("decisions",values,"fingerprint=? AND request_pin=? AND job_id=? AND accepted=1",
+                arrayOf(accepted.fingerprint,accepted.pin,accepted.job.toString()))==1)
+        }
+        changed()
+    }
+    fun retry(c:Context,accepted:Accepted,newJob:Boolean){
+        // A failed renderer retries the exact retained approved order.
+        // An absent admission retries its original idempotent job ID.
+        val next=if(newJob)UUID.randomUUID() else accepted.job
+        if(newJob)DB(c).use{helper->
+            val values=ContentValues().apply{put("job_id",next.toString());put("updated_at",System.currentTimeMillis())}
+            check(helper.writableDatabase.update("decisions",values,"fingerprint=? AND job_id=? AND request_pin=?",
+                arrayOf(accepted.fingerprint,accepted.job.toString(),accepted.pin))==1)
+        }
+        changed()
+        admit(c,accepted.copy(job=next),next)
+    }
+    fun refuse(c:Context,proposal:Proposal)=save(c,proposal,false)
     fun approve(c:Context,proposal:Proposal){
         val client=FgTeraboxClient.forScope(c,proposal.scope)
         val clips=FgTeraboxSearchIndex(c,client,proposal.scope,null).use{index->
@@ -199,9 +256,18 @@ internal object NexusEpisodeProposals {
                 NexusAssemblyRequest.Remote(playback.uri().toString(),playback.name(),playback.mime(),playback.identity())
             }
         }
-        // The worker verifies every exact cloud revision before opening bytes.
-        // Mark only after successful admission; a busy assembler is not acceptance.
-        NexusEpisodeAssemblyWorker.submit(c,NexusAssemblyRequest(proposal.title,emptyList(),clips),UUID.randomUUID(),true)
-        decide(c,proposal,true)
+        // Persist the precise owner's decision before admission. A crash or
+        // a busy renderer leaves a recoverable approval, not a lost proposal
+        // or a claim that a finished production exists.
+        val request=NexusAssemblyRequest(proposal.title,emptyList(),clips)
+        val pin=NexusAssemblyRequests.save(c,request)
+        proposal.replacement?.let{previous->
+            val actual=NexusCloudOperations.inspect(c,previous.browser,previous.path)
+            check(actual.fsId==previous.id&&actual.bytes==previous.bytes&&actual.md5==previous.md5){"Previous assembled output changed"}
+            NexusEpisodeReplacement.approve(c,pin,previous)
+        }
+        val job=UUID.randomUUID()
+        save(c,proposal,true,job,pin)
+        admit(c,Accepted(proposal.fingerprint,job,pin,proposal.title),job)
     }
 }

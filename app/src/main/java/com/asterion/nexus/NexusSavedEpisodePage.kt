@@ -177,7 +177,7 @@ import kotlinx.coroutines.runInterruptible
                 if(ready.review.originals.values.any{it==null})
                     Text("Some originals need their exact copy restored or TeraBox reconnected.",style=MaterialTheme.typography.bodySmall)
                 TextButton(enabled=!opening,onClick={checkedAction(item){
-                    NexusPhoneUploadActions.offerEdition(activity,uri)
+                    NexusEpisodePublication.offer(activity,item)
                 }}){Text("Upload this MP4 to TeraBox")}
             }
         }

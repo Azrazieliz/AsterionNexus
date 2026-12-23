@@ -151,11 +151,10 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     val cloud=originals.mapNotNull{it?.let(registry::exactVerifiedCloudLocation)}
                     val parent=cloud.map{it.account to it.path.substringBeforeLast('/',"")}.distinct().singleOrNull()
                     if(cloud.size==ids.size&&parent!=null&&parent.second.isNotBlank()){
-                        val folder=NexusPhoneUpload.folder(app,parent.first,parent.second)
-                        val edition=NexusPhoneUpload.edition(app,NexusLibraryProvider.uriForItem(app,result))
-                        val transfer=NexusPhoneUpload.prepare(app,folder,edition,{isStopped}){_,_->}
-                        if(transfer.state=="VERIFIED"&&transfer.receiptValid)"Saved and verified in TeraBox · "+result.displayName
-                        else "Assembly saved · TeraBox transfer "+transfer.state.lowercase()
+                        NexusEpisodePublication.retain(app,result,parent.first,parent.second)
+                        NexusEpisodeReplacement.bind(app,pin,result)
+                        NexusEpisodePublication.prepare(app,result,false){isStopped}
+                        NexusEpisodePublication.status(app,result)
                     }else{
                         NexusCloudPublication.enqueueIfConnected(app, result)
                         NexusCloudPublication.status(app, result)

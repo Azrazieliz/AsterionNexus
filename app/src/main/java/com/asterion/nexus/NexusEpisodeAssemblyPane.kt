@@ -504,7 +504,7 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                             NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,item),"video/mp4",item.displayName)
                         }) { Text("Open assembled video") }
                         if(issued?.second==true)TextButton(onClick={
-                            NexusPhoneUploadActions.offerEdition(activity,NexusLibraryProvider.uriForItem(activity,item))
+                            NexusEpisodePublication.offer(activity,item)
                         }) { Text("Upload this MP4 to TeraBox") }
                     }
                 }

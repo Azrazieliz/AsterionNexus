@@ -264,7 +264,18 @@ object NexusCloudOperations {
             moveLocked(context,expected,destination,automatic,artwork,recoverAutomatically,canProceed)
         }
     }
-    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,recoverAutomatically:Boolean,canProceed:()->Boolean):Move{
+    /** Reuse the normal verified move, with a durable receipt handed back
+     * before dispatch for a multi-step, explicitly approved replacement. */
+    @Synchronized internal fun moveTracked(context:Context,expected:Remote,directory:String,name:String,
+                                           onPrepared:(Move)->Unit,canProceed:()->Boolean):Move{
+        val destination=target(directory,name)
+        return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,
+            listOf(parent(expected.path),parent(destination)),{!canProceed()}){
+            moveLocked(context,expected,destination,false,null,false,canProceed,onPrepared)
+        }
+    }
+    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,recoverAutomatically:Boolean,canProceed:()->Boolean,
+                           onPrepared:((Move)->Unit)?=null):Move{
         require(destination!=expected.path){"Source and destination are identical"}
         check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
             "Reconcile the affected cloud operation first"
@@ -293,6 +304,7 @@ object NexusCloudOperations {
         } ?: true
         check(canProceed() && artworkStillBound()) {"Artwork source is no longer eligible for organization"}
         var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork,automatic=recoverAutomatically))
+        onPrepared?.invoke(entry)
         val job="nexus-cloud-move:"+entry.id
         val registry=NexusRegistry(context)
         registry.job(job,"QUEUED",0,null)
