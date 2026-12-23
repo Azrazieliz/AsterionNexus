@@ -1026,11 +1026,12 @@ def automation_execution_regression():
     assert 'val workflow = commitOwnedResult {' in workflow and 'input.matchesRevision(nexusRatingSource(imageId))' in workflow
     assert 'if (ticket.generation != null && !state.isCurrent(ticket.generation)) return@inspect null' in runtime
     assert 'AutomationEnrichmentRunner.run(' in workflow
-    assert 'AutomationContentRatingPolicy.stages(availableEarlyStages, fusionClassifier)' in workflow
+    assert 'AutomationContentRatingPolicy.stages(availableEarlyStages)' in workflow
     rating_policy=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AutomationContentRatingPolicy.kt").read_text(encoding="utf-8")
-    assert 'FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(nativeResult)' in rating_policy
-    assert 'availableEnrichment + "nsfw_classification"' in rating_policy, "Missing actual rating-head output cannot erase the safety obligation"
-    assert 'AutomationContentRatingPolicy.missingModel(stages, nativeContentHeadAvailable)' in runtime
+    assert 'AutomationInferenceBudget.order(availableEnrichment.distinct())' in rating_policy
+    assert 'availableEnrichment + "nsfw_classification"' not in rating_policy
+    assert 'AutomationContentRatingPolicy.missingModel(' not in runtime
+    assert '"content_rating_source" to when {' in runtime
     worker=(ROOT/"fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt").read_text(encoding="utf-8")
     assert 'StandaloneRuntime.runAutomationOriginal(imageId, generation, selected, completeStep)' in worker
     original=runtime.split('fun runAutomationOriginal(',1)[1].split('fun runSelectedArtworkWorkflow(',1)[0]

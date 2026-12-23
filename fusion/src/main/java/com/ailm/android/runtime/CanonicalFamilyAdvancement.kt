@@ -83,7 +83,7 @@ internal object CanonicalFamilyAdvancement {
         var blocked = ""
         var passed = 0
         val steps = order.map { family ->
-            val mandatory = family == "RT" || family in required
+            val mandatory = family != "RT" && family in required
             val saved = if (family == "RT") contentRatingCount
                 else savedByFamily[family]?.count { tag ->
                     !mandatory || tag.scope == "character_observed"
@@ -94,6 +94,7 @@ internal object CanonicalFamilyAdvancement {
                     appearanceAudit.incompatibleSpeciesTraits.isNotEmpty() ||
                     appearanceAudit.unlinkedSpeciesTraits.isNotEmpty())
             val status = when {
+                family == "RT" && (saved > 1 || modelCoverage[family] == "deferred_review") -> "optional_review"
                 !mandatory && saved == 0 -> when (modelCoverage[family]) {
                     "unsupported_model", "missing_catalog" -> "optional_model_unsupported"
                     "missing_scores" -> "optional_missing_scores"
@@ -101,7 +102,6 @@ internal object CanonicalFamilyAdvancement {
                     else -> "optional_no_observation"
                 }
                 !mandatory -> "optional_saved"
-                family == "RT" && saved != 1 -> "required_content_rating_missing_or_conflicting"
                 conflict -> "required_conflict"
                 speciesProblem -> "required_species_trait_review"
                 saved == 0 || appearanceAudit?.missingFamilies?.contains(family) == true -> when (modelCoverage[family]) {

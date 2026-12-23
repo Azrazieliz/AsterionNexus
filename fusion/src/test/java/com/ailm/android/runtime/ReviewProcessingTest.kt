@@ -28,6 +28,15 @@ class ReviewProcessingTest {
             partial.copy(observed=first.keys,failures=mapOf("anime_person_detection" to "failed")).unresolved(first))
     }
 
+    @Test fun verifiedLibraryAnalysisRetiresOnlyObsoleteRatingRequirement(){
+        val prior=mapOf("nsfw_classification" to "failed","anime_person_detection" to "deadline")
+        val attempt=ReviewProcessing.Attempt("runtime_failure","bound",setOf("native_visual_tagger"),emptyMap(),"")
+        assertEquals(prior,attempt.unresolved(prior))
+        assertEquals(mapOf("anime_person_detection" to "deadline"),
+            attempt.copy(retireContentRatingRequirement=true).unresolved(prior))
+        assertFalse(attempt.observed.contains("nsfw_classification"))
+    }
+
     @Test fun noBatchFileActionsOrCanonicalChanges(){
         for(type in listOf("junk_candidate","character_resolution","duplicate_candidate","visual_variant",
                 "visual_abstention","visual_tag_role","visual_observation_review","unknown_future_type")){

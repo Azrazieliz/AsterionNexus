@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AutomationInferenceBudgetTest {
-    @Test fun slowCloudStagingCannotStarveRequiredSafetyInference() {
+    @Test fun slowCloudStagingCannotStarveContentClassification() {
         val stages = listOf("ocr", "nsfw_classification", "embedding_generation")
         val ordered = AutomationInferenceBudget.order(stages)
         assertEquals("nsfw_classification", ordered.first())
@@ -40,7 +40,7 @@ class AutomationInferenceBudgetTest {
         assertFalse(stage.containsKey("timeout_ms"))
     }
 
-    @Test fun optionalFailureDoesNotEraseRequiredNativeOutput() {
+    @Test fun optionalFailureDoesNotEraseObservedNativeOutput() {
         val executed = mutableListOf<String>()
         val result = AutomationEnrichmentRunner.run(listOf("ocr", "nsfw_classification"),
             elapsedMs = { 0L }, isCurrent = { true }) { stage, _ ->
@@ -54,7 +54,7 @@ class AutomationInferenceBudgetTest {
         assertEquals(listOf("ocr"), (result["failed_stages"] as List<*>).map { (it as Map<*, *>)["stage_type"] })
     }
 
-    @Test fun slowTransferStillDispatchesRequiredModelAndCannotFabricateSuccess() {
+    @Test fun slowTransferStillDispatchesInstalledClassifierAndCannotFabricateSuccess() {
         val executed = mutableListOf<String>()
         val result = AutomationEnrichmentRunner.run(listOf("ocr", "nsfw_classification"),
             elapsedMs = { 90_000L }, isCurrent = { true }) { stage, budget ->

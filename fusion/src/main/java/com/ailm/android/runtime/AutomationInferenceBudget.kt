@@ -2,14 +2,18 @@ package com.ailm.android.runtime
 
 import android.database.sqlite.SQLiteException
 
-/** File transfer time must not consume the required content-classifier budget. */
+/** Bound enrichment time without turning content classification into admission. */
 internal object AutomationInferenceBudget {
     private const val REQUIRED_STAGE_MS = 8_000L
+    // Classification remains preferentially attempted even though its result is optional for filing.
+    private fun independentBudget(stage: String): Boolean =
+        stage == "nsfw_classification" || AutomationStageFailurePolicy.isBlocking(stage, true)
+
     fun order(stages: List<String>): List<String> =
-        stages.sortedBy { if (AutomationStageFailurePolicy.isBlocking(it, true)) 0 else 1 }
+        stages.sortedBy { if (AutomationStageFailurePolicy.isBlocking(it, true)) 0 else if (independentBudget(it)) 1 else 2 }
 
     fun timeoutMs(stage: String, imageElapsedMs: Long): Long =
-        if (AutomationStageFailurePolicy.isBlocking(stage, true)) REQUIRED_STAGE_MS
+        if (independentBudget(stage)) REQUIRED_STAGE_MS
         else (10_000L - imageElapsedMs.coerceAtLeast(0L)).coerceIn(0L, REQUIRED_STAGE_MS)
 }
 
@@ -42,7 +46,7 @@ internal object AutomationSubjectEmbeddingRequest {
 }
 
 /** Execute independent enrichment separately so a later OCR timeout cannot
- * erase an already verified safety result. This runs the actual supplied
+ * erase an already observed result. This runs the actual supplied
  * native pipeline; it never creates classification or recognition evidence. */
 internal object AutomationEnrichmentRunner {
     fun run(
