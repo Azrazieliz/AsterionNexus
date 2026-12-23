@@ -795,7 +795,8 @@ pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
 
 pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
     let source=theme_source(snapshot)?;let mut theme=source.clone();let mut rules=keyed(&theme["shared"]["rules"])?;
-    let changes=keyed(&q["changes"])?;let changed:BTreeSet<_>=changes.keys().cloned().collect();
+    let changes=if q["changes"].is_null(){BTreeMap::new()}else{keyed(&q["changes"])?};
+    let changed:BTreeSet<_>=changes.keys().cloned().collect();
     let mut impact=dependents(&rules,&changed)?;
     for(id,change)in changes{
         if !rules.contains_key(&id){return Err("E_UNAVAILABLE: changed shared rule".into());}
@@ -804,11 +805,92 @@ pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
     order(&rules)?;
     impact.extend(dependents(&rules,&changed)?);
     theme["shared"]["rules"]=json!(rules);
+    let scope=q["componentScope"].as_str().unwrap_or("shared");
+    let mut changed_components=BTreeMap::<String,BTreeSet<String>>::new();
+    for (field,request) in [("systems","systemChanges"),("relations","relationChanges")]{
+        if q[request].is_null(){continue;}
+        let replacements=keyed(&q[request])?;
+        let source=if scope=="shared"{&mut theme[field]}else{
+            theme["versions"].get_mut(scope).ok_or("E_UNAVAILABLE: Theme version component scope")?
+                .get_mut(field).ok_or("E_UNAVAILABLE: version-local Theme components")?
+        };
+        let mut actual=if source.is_null(){BTreeMap::new()}else{keyed(source)?};
+        for(id,replacement)in replacements{
+            if !actual.contains_key(&id){return Err("E_UNAVAILABLE: changed constitutive Theme component".into());}
+            if field=="systems"{
+                if ["requirements","dependencies","variation","interaction","verification"].iter().any(|key|replacement.get(*key).is_none()){
+                    return Err("E_INCOMPLETE: Theme system preview needs its actual operational fields".into());
+                }
+            }else if replacement["ports"].as_object().is_none_or(|ports|ports.is_empty())||replacement["type"].as_str().is_none(){
+                return Err("E_INCOMPLETE: Theme relation preview needs typed participants".into());
+            }
+            changed_components.entry(field.to_owned()).or_default().insert(id.clone());
+            actual.insert(id,replacement);
+        }
+        *source=json!(actual);
+    }
     let mut candidate=snapshot.clone();
     if candidate["knowledge"]["theme"].is_object(){candidate["knowledge"]["theme"]=theme.clone();}
     else if candidate["data"].is_object(){candidate["data"]["theme"]=theme.clone();}
     else{candidate["theme"]=theme.clone();}
     let mut versions=Vec::new();let mut conflicts=Vec::new();let mut affected=Vec::new();let mut unaffected=Vec::new();
+    let mut component_impact=Vec::new();
+    // Exact dependency and port references, not similarity of visual labels.
+    fn referenced(value:&Value,known:&BTreeSet<String>,out:&mut BTreeSet<String>){
+        if let Some(id)=value.as_str(){if known.contains(id){out.insert(id.to_owned());}}
+        else if let Some(row)=value.as_array(){for child in row{referenced(child,known,out);}}
+        else if let Some(handle)=value.as_object(){if let Some(object)=handle.get("object"){referenced(object,known,out);}}
+    }
+    fn component_closure(resolved:&Value,seed:&BTreeSet<String>)->BTreeSet<String>{
+        let mut known=seed.clone();let mut impacted=seed.clone();
+        let mut aliases=BTreeMap::<String,String>::new();
+        for field in ["systems","relations"]{
+            for(id,row)in resolved[field].as_object().into_iter().flatten(){
+                known.insert(id.clone());
+                if let Some(alias)=row["id"].as_str(){known.insert(alias.to_owned());aliases.insert(alias.to_owned(),id.clone());}
+            }
+        }
+        for (name,identity) in resolved["completeVersion"]["localIdentities"].as_object().into_iter().flatten(){
+            if known.contains(name){
+                if let Some(alias)=identity.as_str(){known.insert(alias.to_owned());aliases.insert(alias.to_owned(),name.clone());}
+            }
+        }
+        // Traverse each declared edge once. Broad Themes can have many
+        // systems/relation cycles; the preview must not scan the whole graph
+        // once per newly affected component.
+        let mut edges=BTreeMap::<String,BTreeSet<String>>::new();
+        for(alias,id)in &aliases{
+            edges.entry(alias.clone()).or_default().insert(id.clone());
+            edges.entry(id.clone()).or_default().insert(alias.clone());
+        }
+        for field in ["systems","relations"]{
+            for(id,row)in resolved[field].as_object().into_iter().flatten(){
+                let mut refs=BTreeSet::new();
+                referenced(&row["dependencies"],&known,&mut refs);
+                for dependency in refs{
+                    edges.entry(dependency).or_default().insert(id.clone());
+                }
+                if field=="relations"{
+                    let mut participants=BTreeSet::new();
+                    for port in row["ports"].as_object().into_iter().flat_map(|ports|ports.values()){
+                        referenced(port,&known,&mut participants);
+                    }
+                    for participant in participants{
+                        edges.entry(participant.clone()).or_default().insert(id.clone());
+                        edges.entry(id.clone()).or_default().insert(participant);
+                    }
+                }
+            }
+        }
+        let mut queue=std::collections::VecDeque::from_iter(seed.iter().cloned());
+        while let Some(current)=queue.pop_front(){
+            if let Some(next)=edges.get(&current){
+                for id in next{if impacted.insert(id.clone()){queue.push_back(id.clone());}}
+            }
+        }
+        impacted
+    }
+
     for id in keyed(&theme["versions"])?.keys(){
         let before=theme_resolve(snapshot,&json!({"version":id}))?;
         let resolved=theme_resolve(&candidate,&json!({"version":id}))?;
@@ -816,10 +898,25 @@ pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
         if ["rules","order","origins","objects","content","systems","relations"].iter().any(|field|before[*field]!=resolved[*field]){
             affected.push(id.clone());
         }else{unaffected.push(id.clone());}
+        if scope=="shared"||id==scope{
+            let mut seeds=impact.clone();
+            for field in ["systems","relations"]{
+                if let Some(rows)=changed_components.get(field){
+                    for key in rows{
+                        if before[field][key]!=resolved[field][key]{seeds.insert(key.clone());}
+                    }
+                }
+            }
+            let mut connected=component_closure(&before,&seeds);
+            connected.extend(component_closure(&resolved,&seeds));
+            component_impact.push(json!({"version":id,"changed":seeds,"connected":connected,
+                "meaning":"declared-native-dependency-and-participant-impact; actual-realization-requires-controlled-study"}));
+        }
         versions.push(resolved);
     }
     Ok(json!({"pin":pin(snapshot),"candidateTheme":theme,"changedSharedRules":changed,"impactClosure":impact,
         "versions":versions,"affectedVersions":affected,"unaffectedVersions":unaffected,
+        "componentScope":scope,"changedComponents":changed_components,"componentImpact":component_impact,
         "conflicts":conflicts,"state":if conflicts.is_empty(){"staged-for-native-reconciliation"}else{"blocked"},
         "coherentHeadRetained":true,"publication":"requires-shared-authority-and-all-affected-version-validation"}))
 }

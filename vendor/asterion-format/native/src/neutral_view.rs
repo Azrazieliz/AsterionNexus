@@ -828,6 +828,50 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         return Ok(());
     }
     if music::available(v){return music::draw(s,snapshot,card,f,r,grant,held,c);}
+    if card["handle"]["type"]=="theme:relation"&&v["ports"].is_object(){
+        // A typed relation owns participants, not an invented spatial graph.
+        // Display each actual role and navigate to its exact local object.
+        let mut y=r[1];
+        for(role,participant)in v["ports"].as_object().into_iter().flatten(){
+            grant.charge(1)?;
+            if y+40.>r[1]+r[3]{break;}
+            let id=participant.as_str().or_else(||participant["object"].as_str());
+            if let Some(id)=id{
+                let target=object(snapshot,id).ok().map(body);
+                let name=target.map(label).filter(|v|!v.is_empty()).unwrap_or(id);
+                let caption=format!("{role}: {name}");
+                if participant["namespace"].as_str().is_none_or(|ns|ns==snapshot["namespace"].as_str().unwrap_or("")){
+                    let mut select=select_action(snapshot,id);select["pane"]=json!("knowledge");
+                    ui.button(f,[r[0],y,r[2],34.],&caption,select,false)?;
+                }else{ui.text(f,r[0],y+22.,14.,&caption,INK,r[2],Face::Sans)?;}
+                y+=42.;
+            }
+        }
+        if y+34.<r[1]+r[3]{
+            let mut select=select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: Theme relation")?);
+            select["pane"]=json!("knowledge");
+            ui.button(f,[r[0],y,r[2],34.],"Inspect relationship and evidence",select,false)?;
+        }
+        return Ok(());
+    }
+    if medium=="theme-system"&&v["representations"].as_array().is_some_and(|rows|!rows.is_empty()){
+        let mut y=r[1];
+        for (index,representation) in v["representations"].as_array().into_iter().flatten().enumerate(){
+            grant.charge(1)?;
+            if y+40.>r[1]+r[3]{break;}
+            let Some(id)=representation.as_str().or_else(||representation["object"].as_str())else{continue;};
+            let caption=object(snapshot,id).ok().map(body).map(label).filter(|name|!name.is_empty()).map(str::to_owned)
+                .unwrap_or_else(||format!("Native system representation {}",index+1));
+            let mut select=select_action(snapshot,id);select["pane"]=json!("representation");
+            ui.button(f,[r[0],y,r[2],34.],&caption,select,false)?;y+=42.;
+        }
+        if y+34.<r[1]+r[3]{
+            let mut select=select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: Theme system")?);
+            select["pane"]=json!("knowledge");
+            ui.button(f,[r[0],y,r[2],34.],"Inspect system and dependencies",select,false)?;
+        }
+        return Ok(());
+    }
     if matches!(medium,"taxonomy"|"relations")||v["nodes"].is_array()||v["nodes"].is_object(){return graph(s,snapshot,card,f,r,&s.view_state,grant,held,c);}
     if v["representation"].as_str().is_some(){
         let id=v["representation"].as_str().ok_or("E_TYPE: representation")?;

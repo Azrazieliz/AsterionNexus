@@ -1,6 +1,7 @@
 //! Future native Theme authority regressions. Source only in the code phase.
 use asterion_store::derivatives::resolve_theme_bounded;
 use asterion_store::knowledge_native::{theme_impact, theme_resolve};
+use asterion_store::neutral::ChunkWrite;
 use asterion_store::operative::{Budget, Limits};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
@@ -324,4 +325,24 @@ fn d27_signed_shared_theme_narrowing_cannot_publish_half_resolved_versions()->as
     assert_eq!(historic["heads"][&owner_text],repaired.to_string());
     assert_eq!(read(repaired,"two")?["rules"]["light"]["parameters"]["ratio"],3.0);
     Ok(())
+}
+
+#[test]
+fn shared_system_change_traces_actual_relations_without_mutating_the_theme(){
+    let mut source=snapshot();
+    let system=json!({"id":"shared-system","requirements":[],"dependencies":[],"variation":{},
+        "interaction":"contact","verification":"actual observed relationship"});
+    source["theme"]["systems"]["shared-system"]=system.clone();
+    source["theme"]["systems"]["dependent-system"]=json!({"id":"dependent-system","requirements":[],
+        "dependencies":["shared-system"],"variation":{},"interaction":"response","verification":"actual response"});
+    source["theme"]["relations"]["shared-contact"]["ports"]=json!({"left":"shared-system","right":"dependent-system"});
+    let mut updated=system.clone();updated["interaction"]=json!("changed contact");
+    let impact=theme_impact(&source,&json!({"systemChanges":{"shared-system":updated}})).unwrap();
+    assert_eq!(impact["coherentHeadRetained"],true);
+    assert_eq!(source["theme"]["systems"]["shared-system"],system);
+    assert_eq!(impact["affectedVersions"],json!(["one"]));
+    let connected=impact["componentImpact"][0]["connected"].as_array().unwrap();
+    assert!(connected.iter().any(|id|id=="shared-system"));
+    assert!(connected.iter().any(|id|id=="dependent-system"));
+    assert!(connected.iter().any(|id|id=="shared-contact"));
 }
