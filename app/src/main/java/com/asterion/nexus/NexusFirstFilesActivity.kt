@@ -302,7 +302,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         if (editionAddress != null && loaded) Text("This exact first edition is no longer indexed. No other revision was opened.")
                         if(firstCharacter){
                             if(!loaded)Text(if(message.isBlank())"Checking saved Character files…" else "Saved Characters could not be checked.")
-                            else if(visible.isEmpty()&&savedCharacters.isEmpty())Text("No saved Character is ready. To create one, Nexus needs your independent Character approval, matching original material and authorized signing capability. No existing Knowledge file is needed.")
+                            else if(visible.isEmpty()&&savedCharacters.none{!it.optBoolean("incomplete")})Text("No complete Character is ready. Saved partial Characters can still be inspected. To create one, start with a name and series.")
                             else Text("Open a saved Character or start research for another.")
                             Button(enabled=!busy,onClick={
                                 startActivity(NexusNativeResearchActivity.characterReferences(this@NexusFirstFilesActivity))
@@ -312,6 +312,9 @@ class NexusFirstFilesActivity:ComponentActivity(){
                                 startActivity(Intent(this@NexusFirstFilesActivity,NexusNativeAcquisitionActivity::class.java)
                                     .putExtra(NexusNativeAcquisitionActivity.EXTRA_RESEARCH_ONLY,true))
                             }){Text("Retained Character research and construction")}
+                            TextButton(enabled=!busy,onClick={
+                                startActivity(NexusExecutableResultsActivity.characterHistory(this@NexusFirstFilesActivity))
+                            }){Text("All Character revisions")}
                             OutlinedButton(enabled=!busy,onClick={selectEdition(null);editing=true;message=""}){
                                 Text("Use an existing first-file approval")
                             }
@@ -337,7 +340,7 @@ class NexusFirstFilesActivity:ComponentActivity(){
                         }){
                             Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 Text(row.optString("title","Character"),style=MaterialTheme.typography.titleMedium)
-                                Text("K01 · signed Knowledge")
+                                Text(if(row.optBoolean("incomplete"))"K01 · incomplete, inspection available" else "K01 · signed Knowledge")
                                 Text(Formatter.formatFileSize(this@NexusFirstFilesActivity,pin.bytes)+" · revision "+pin.revision.take(16))
                             }
                         }

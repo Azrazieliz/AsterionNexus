@@ -279,7 +279,8 @@ internal object NexusKnowledgeFiles {
             view.getBoolean("independentFile")&&view.getString("profile")=="K01"&&result.getString("verifiedCharacterIdentity")==identity)
         for(field in listOf("namespace","revision","object"))require(view.getString(field)==result.getString(field))
         val namespace=view.getString("namespace");val revision=view.getString("revision");val manifest=result.getString("manifestChunk")
-        require(p.uuid.matches(namespace)&&p.sha.matches(revision)&&p.sha.matches(manifest))
+        val expectedSha=receipt.getString("candidateSha256");val expectedBytes=p.integer(receipt,"candidateBytes",1,Long.MAX_VALUE)
+        require(p.uuid.matches(namespace)&&p.sha.matches(revision)&&p.sha.matches(manifest)&&p.sha.matches(expectedSha))
         val original=File(view.getString("path"))
         require(original.isAbsolute&&original.canonicalFile==original&&original.isFile&&
             listOf(c.filesDir.canonicalFile,c.noBackupFilesDir.canonicalFile).any{original.path.startsWith(it.path+File.separator)}){
@@ -292,7 +293,7 @@ internal object NexusKnowledgeFiles {
             signal.throwIfCanceled()
             if(!stage.exists())java.nio.file.Files.createLink(stage.toPath(),original.toPath())
             try{
-                val bytes=stage.length();require(bytes>0&&stage.isFile)
+                val bytes=stage.length();require(bytes==expectedBytes&&stage.isFile){"The actual Character extent differs from its independent admission receipt."}
                 val host=view.getJSONObject("hostOptions")
                 require(host.get("edit")==false&&host.getString("revision")==revision)
                 val trust=JSONObject().apply{for(field in listOf("trustedKeys","revokedKeys","minimumEpochs"))if(host.has(field))put(field,host.get(field))}
@@ -311,7 +312,8 @@ internal object NexusKnowledgeFiles {
                     }
                     require(total==bytes&&stage.length()==bytes)
                 }
-                val sha=p.hex(digest.digest());val target=File(directory,sha+".asterion")
+                val sha=p.hex(digest.digest());require(sha==expectedSha){"The published Character differs from its independently reviewed bytes."}
+                val target=File(directory,sha+".asterion")
                 require(target.canonicalFile==target)
                 val candidate=if(target.exists())target else stage
                 require(candidate.isFile&&candidate.length()==bytes)
@@ -351,13 +353,16 @@ internal object NexusKnowledgeFiles {
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(exact))}
                     return exact
                 }
+                val missing=receipt.optJSONArray("missingObligations")
+                val complete=receipt.optBoolean("obligationsComplete")&&receipt.optString("knowledgeStatus")=="independently_admitted"&&missing!=null&&missing.length()==0
                 val row=JSONObject().put("schema","nexus.operational-knowledge/1").put("namespace",namespace).put("profile","K01")
                     .put("revision",revision).put("sha256",sha).put("bytes",bytes).put("opening",opening).put("manifestChunk",manifest)
                     .put("title",receipt.optString("canonicalName").takeIf{it.isNotBlank()&&it!="null"}?:identity)
                     .put("canonicalIdentity",identity).put("seriesCode",receipt.opt("seriesCode")?:JSONObject.NULL)
                     .put("producer",receipt.getString("producer")).put("producerRevision",receipt.getString("producerRevision"))
                     .put("collectionRun",receipt.getString("run")).put("collectionIndependentlyAdmitted",true)
-                    .put("signedDependencies",nativeManifest.getJSONArray("dependencies"))
+                    .put("incomplete",!complete).put("knowledgeStatus",receipt.optString("knowledgeStatus","unverified"))
+                    .put("missingObligations",missing?:JSONArray()).put("signedDependencies",nativeManifest.getJSONArray("dependencies"))
                     .put("project","").put("qualityAccepted",false).put("previousRevision",old?.optString("revision")?:JSONObject.NULL)
                     .put("previousSha",old?.optString("sha256")?:"").put("created",System.currentTimeMillis())
                 if(candidate==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())

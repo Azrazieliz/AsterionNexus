@@ -309,6 +309,10 @@ fn card(view: &View<'_>, id: &str, role: &str, medium: &str, p: &mut Projection<
     put!(p, &mut out, "actions", actions(view, object, p)?);
     for key in ["palette", "legend"] { if let Some(value) = native.get(key) { put!(p, &mut out, key, embedded(view, value, p)?); } }
     if medium == "identity" {
+        let canonical=&view.snapshot["data"]["collectionIdentity"];
+        if canonical["canonicalId"].is_string()&&canonical["canonicalId"]==native["canonicalForm"]{
+            p.put_copy(&mut out,"canonicalIdentity",canonical)?;
+        }
         let voices = role_refs(view, "character.voice.samples", p)?; let mut samples = p.array()?;
         for value in voices.as_array().ok_or("E_INTERNAL: native voice references")? {
             push!(p, &mut samples, card(view, value.as_str().ok_or("E_TYPE: voice sample identity")?, "character.voice.samples", "audio", p, depth + 1)?);

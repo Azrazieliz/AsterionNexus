@@ -606,6 +606,8 @@ impl NativeSession{
         }
         let mut response=json!({"protocol":"asterion.native-collection/1","run":id,"producer":self.source.namespace(),"producerRevision":self.source.revision(),"identity":identity,
             "targetFile":actual,"publishedView":view,"canonicalName":current["payload"]["canonicalName"],"seriesCode":current["payload"]["series_code"],
+            "candidateSha256":result["candidateSha256"],"candidateBytes":result["candidateBytes"],"obligationsComplete":result["obligationsComplete"],
+            "knowledgeStatus":result["maintenance"]["knowledgeStatus"],"missingObligations":result["missingObligations"],
             "independentlyAdmitted":true,"populationComplete":false});b.output(&response)?;response["budget"]=b.receipt();Ok(response)
     }
     fn current_collection_census(&self,configuration:&Value,authority:&Value,journal:&mut Journal,run:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{

@@ -559,6 +559,22 @@ impl NativeSession {
         p.hydrate(&body["operations"])?;
         if profile == "K01" && !header_only {
             let character = body["data"].get("character").or_else(|| body.get("character")).unwrap_or(&Value::Null);
+            // Canonical identity metadata was retained in the exact signed
+            // collection source. Project it for the identity card without
+            // replacing any independently authored/native identity value.
+            let source=&body["data"]["collectionSource"];
+            let facts=&source["canonicalFacts"];
+            if source["schema"]=="asterion.native-collection-source/1"&&source["identity"].is_string()&&
+                source["identity"]==character["identity"]["canonicalForm"]&&facts["identity"]==source["identity"]&&
+                facts["canonicalNamespace"]=="CH"&&facts["canonicalName"].is_string(){
+                let mut identity=serde_json::Map::new();
+                for (field,value) in [("canonicalId",&source["identity"]),("name",&facts["canonicalName"]),
+                    ("aliases",&facts["aliases"]),("seriesCode",&facts["series_code"]),("taxonomy",&source["taxonomy"]),
+                    ("entryObject",&source["entryObject"]),("entryRevision",&source["entryRevision"]),("entryDigest",&source["entryDigest"])]{
+                    if !value.is_null(){let copied=p.copy(value)?;p.reserve(ENTRY+field.len()as u64)?;identity.insert(field.into(),copied);}
+                }
+                p.reserve(ENTRY)?;p.snapshot["data"]["collectionIdentity"]=Value::Object(identity);
+            }
             let mut features = serde_json::Map::new();
             if let Some(feature) = feature {
                 if let Some(record) = character["features"].get(feature) { let record = p.copy(record)?; p.reserve(ENTRY + feature.len() as u64)?; features.insert(feature.into(), record); }

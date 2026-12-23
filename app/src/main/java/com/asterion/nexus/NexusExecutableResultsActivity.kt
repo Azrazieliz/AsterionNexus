@@ -48,6 +48,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
         /** Retained work is readable without choosing, recovering or running an edition. */
         internal fun creatorHistory(c:Context,project:String?)=intent(c,"E09",project)
         internal fun knowledgeHistory(c:Context,project:String?)=creatorHistory(c,project).putExtra("result.knowledge",true)
+        internal fun characterHistory(c:Context)=knowledgeHistory(c,null).putExtra("result.knowledgeProfile","K01")
         internal fun learning(c:Context,profile:String,project:String?) =
             intent(c,profile,project).putExtra("result.learning",true)
     }
@@ -68,8 +69,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             }) }
             val list=androidx.compose.foundation.lazy.rememberLazyListState()
             val viewingKnowledge=tab=="Knowledge"
-            val filter=remember(project,profile,viewingKnowledge){NexusResultIndex.Filter(
-                project=project,profile=if(viewingKnowledge)null else profile,
+            val knowledgeProfile=intent.getStringExtra("result.knowledgeProfile")?.takeIf{it=="K01"}
+            val filter=remember(project,profile,viewingKnowledge,knowledgeProfile){NexusResultIndex.Filter(
+                project=project,profile=if(viewingKnowledge)knowledgeProfile else profile,
                 mediaOnly=!viewingKnowledge,knowledgeOnly=viewingKnowledge)}
             var anchor by rememberResultCursor(filter)
             val after=anchor

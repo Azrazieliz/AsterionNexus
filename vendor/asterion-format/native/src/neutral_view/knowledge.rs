@@ -102,6 +102,7 @@ impl Layout<'_,'_>{
 pub(super) fn draw(snapshot:&Value,card:&Value,f:&mut Frame,width:f32,offset:f32,grant:&Grant<'_>,c:&AtomicBool)->Result<f32>{
     let mut layout=Layout{snapshot,frame:f,cancel:c,y:-offset,width,items:0,characters:0,grant:grant.clone(),retained:Vec::new()};
     let native=&card["native"];
+    if card["canonicalIdentity"].is_object(){layout.heading("Signed canonical identity",0)?;layout.value(&card["canonicalIdentity"],1)?;}
     if native["native"].is_object(){
         layout.value(&native["native"],0)?;
         for(key,value)in native.as_object().ok_or("E_TYPE: contextual native object")?{

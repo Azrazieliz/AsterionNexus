@@ -627,15 +627,17 @@ fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,p
 }
 fn content_text(value:&Value)->Option<&str>{value.as_str().or_else(||value["text"].as_str()).or_else(||value["description"].as_str()).or_else(||value["summary"].as_str())}
 fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<()>{
-    let v=&card["native"];let mut y=r[1];
-    for (field,title) in [("name","Name"),("species","Species"),("transformation","Identity"),("series","Series"),("taxonomyIds","Canonical identifiers"),
-        ("personality","Personality"),("lore","Lore"),("powers","Powers"),("status","Status")]{
-        if v[field].is_null(){continue;}if y+38.>r[1]+r[3]{break;}
-        let length=if let Some(value)=v[field].as_str(){value.len()}else if let Some(values)=v[field].as_array(){let mut length=0usize;for value in values{ui.grant.charge(1)?;
-            if let Some(text)=value.as_str().or_else(||value["label"].as_str()){length=length.checked_add(text.len()).and_then(|n|n.checked_add(2)).ok_or("E_LIMIT: identity label extent")?;}}length}else{continue};
+    let v=&card["native"];let canonical=&card["canonicalIdentity"];let mut y=r[1];
+    let fields=[(&canonical["name"],"Canonical name"),(&canonical["seriesCode"],"Series ID"),(&canonical["canonicalId"],"Character ID"),(&canonical["aliases"],"Aliases"),
+        (&v["name"],"Name"),(&v["species"],"Species"),(&v["transformation"],"Identity"),(&v["series"],"Series"),(&v["taxonomyIds"],"Canonical identifiers"),
+        (&v["personality"],"Personality"),(&v["lore"],"Lore"),(&v["powers"],"Powers"),(&v["status"],"Status")];
+    for (value,title) in fields{
+        if value.is_null(){continue;}if y+38.>r[1]+r[3]{break;}
+        let length=if let Some(value)=value.as_str(){value.len()}else if let Some(values)=value.as_array(){let mut length=0usize;for value in values{ui.grant.charge(1)?;
+            if let Some(text)=value.as_str().or_else(||value["label"].as_str()).or_else(||value["text"].as_str()){length=length.checked_add(text.len()).and_then(|n|n.checked_add(2)).ok_or("E_LIMIT: identity label extent")?;}}length}else{continue};
         let _display=ui.scopes(f,(length as u64).checked_mul(2).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: identity text memory")?)?;
-        let display=if let Some(value)=v[field].as_str(){std::borrow::Cow::Borrowed(value)}else{
-            let mut display=String::with_capacity(length);for text in v[field].as_array().into_iter().flatten().filter_map(|v|v.as_str().or_else(||v["label"].as_str())){if !display.is_empty(){display.push_str(", ");}display.push_str(text);}std::borrow::Cow::Owned(display)};
+        let display=if let Some(value)=value.as_str(){std::borrow::Cow::Borrowed(value)}else{
+            let mut display=String::with_capacity(length);for text in value.as_array().into_iter().flatten().filter_map(|v|v.as_str().or_else(||v["label"].as_str()).or_else(||v["text"].as_str())){if !display.is_empty(){display.push_str(", ");}display.push_str(text);}std::borrow::Cow::Owned(display)};
         ui.text(f,r[0],y+12.,11.,title,ACCENT,r[2],Face::Sans)?;y+=18.;y+=ui.paragraph(f,[r[0],y,r[2],72.],&display,14.,INK)?;
     }
     if let Some(samples)=card["voiceSamples"].as_array(){
