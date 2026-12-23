@@ -1828,6 +1828,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return results;
     }
+    /** Recent actual owned book names for private recommendation evidence.
+     * Each media kind has an existing recency index; no folder enumeration. */
+    public java.util.List<String> retainedRecentBookNames(int count)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(count<=0)return java.util.Collections.emptyList();
+        State state=state(getReadableDatabase(),scope);
+        int gen=state.active>0?state.active:state.building;
+        if(gen<=0)return java.util.Collections.emptyList();
+        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+        for(String kind:new String[]{"book","comic","archive"}){
+            try(Cursor row=getReadableDatabase().rawQuery(
+                "SELECT name FROM objects WHERE scope=? AND generation=? AND kind=? AND folder=0 AND size>0 "+
+                "ORDER BY modified DESC,path LIMIT ?",new String[]{scope,Integer.toString(gen),kind,Integer.toString(count)})){
+                while(row.moveToNext())names.add(row.getString(0));
+            }
+        }
+        cloud.requireScope(scope);return names;
+    }
     /** Positive book ownership evidence from the existing retained catalogue.
      * Prefix is the actual series caption, never a private external query.
      * Absence does not mean the provider listing is exhaustive. */

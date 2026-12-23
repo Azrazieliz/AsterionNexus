@@ -62,7 +62,7 @@ object NexusVideoCloudEdit{
             val extension=runCatching{NexusEpisodeMembership.extension(a,output,selection.filter{it!=output})}.getOrNull()
             if(extension!=null){
                 AlertDialog.Builder(a).setTitle(extension.title)
-                    .setMessage("Extend the saved assembly to "+extension.count+" episodes in number order. The existing output and originals are retained.")
+                    .setMessage("Extend the saved assembly in episode-number order. The existing output and originals are retained.")
                     .setNegativeButton("Refuse",null)
                     .setPositiveButton("Approve"){_,_->
                         NexusVideoEditActivity.openSelection(a,extension.ids,extension.title,extension.locations,

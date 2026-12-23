@@ -14,6 +14,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import androidx.work.WorkManager
@@ -121,7 +122,17 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             setProgressAsync(workDataOf("stage" to "transcoding","percent" to percent.coerceIn(0,100)))
                         }
                     }
-                    NexusEpisodeMembership.record(app,output,title,sources)
+                    val ranges=if(encodedJournal==null)runCatching{
+                        val journal=NexusEpisodeOutput.journal(NexusRegistry(app),output,null)
+                        val proof=org.json.JSONObject(File(app.filesDir,"nexus-assemblies/"+journal+".json").readText())
+                        check(proof.getString("state")=="INDEXED"&&proof.getString("output_sha256")==output.sha256)
+                        val rows=proof.getJSONArray("sources")
+                        (0 until rows.length()).associate{i->
+                            val row=rows.getJSONObject(i)
+                            row.getString("sha256") to listOf(row.getLong("start_us") to row.getLong("end_us"))
+                        }
+                    }.getOrDefault(emptyMap())else emptyMap()
+                    NexusEpisodeMembership.record(app,output,title,sources,ranges)
                     output
                 } finally {
                     NexusVideoInputs.end(app)

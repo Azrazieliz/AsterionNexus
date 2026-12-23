@@ -374,7 +374,8 @@ object AsterionContentSuggestions {
             registry.recentContinuation(true,8).map{it.name().substringBeforeLast('.')}+
                 registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList())+
+        runCatching{com.asterion.nexus.NexusBookOwnership.recentSeries(a)}.getOrDefault(emptyList())
     private fun preferenceEvidence(a:Context):Evidence =
         Evidence(following(a),coreTerms(),libraryEvidence(a),choices(a),interestTerms(interests(a).text))
 
