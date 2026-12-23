@@ -368,8 +368,7 @@ final class NativeResearchPane implements AutoCloseable {
                     action("Exclude",()->confirm("Exclude Character",candidate.optString("name"),()->select(candidate,"exclude",null)));
                     action("Undecided",()->select(candidate,"undecided",null));
                 }
-                action("Inspect source assertions and conflicts",()->new AlertDialog.Builder(context()).setTitle("Retained evidence")
-                    .setMessage(String.valueOf(candidate.opt("evidence"))+"\nUnresolved: "+candidate.opt("unresolved")+"\nUnbound identity claims (not applied): "+candidate.opt("unboundIdentityEvidence")).setPositiveButton("Close",null).show());
+                action("Inspect source assertions and conflicts",()->inspectCandidateEvidence(candidate));
                 action("Previous Character",()->{candidateIndex=(candidateIndex+candidates.length()-1)%candidates.length();portraitIndex=0;render();});
                 action("Next Character",()->{candidateIndex=(candidateIndex+1)%candidates.length();portraitIndex=0;render();});
                 action("Jump to roster page",()->chooseRosterPage(candidates,candidateIndex/8));
@@ -436,6 +435,73 @@ final class NativeResearchPane implements AutoCloseable {
                 view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing()||state!=checkpoint)return;
                     active.dismiss();openApprovedCollection.accept(actual,runNow);});
             }catch(Exception e){view.post(()->{busy=false;if(closed||dialog!=active||!active.isShowing())return;error(e);render();});}
+        });
+    }
+    private static String evidenceEndpoint(JSONObject row,String side){
+        String label=row.optString(side+"Label","");if(!label.isEmpty())return label;
+        JSONObject endpoint=obj(row,side);
+        switch(endpoint.optString("kind")){
+            case "local-source-mention":return obj(endpoint,"anchor").optString("literal","Unresolved mention");
+            case "exact-literal":case "pinned-typed-value":return endpoint.optString("value","Unresolved value");
+            case "pinned-correspondence":case "proposed-correspondence":return endpoint.optString("id","Unresolved identity");
+            default:return "Unresolved value";
+        }
+    }
+    private static String evidenceRole(JSONObject row){
+        String role=row.optString("role","Evidence");
+        switch(role){
+            case "roster":return "Series membership";
+            case "alias":return "Alias";
+            case "classification":return "Classification";
+            case "portraitAttribution":return "Original attribution";
+            case "identity":return "Identity";
+            case "transformation":return "Transformation";
+            case "affiliation":return "Affiliation";
+            case "continuity":return "Continuity";
+            default:return role;
+        }
+    }
+    private void inspectCandidateEvidence(JSONObject candidate){
+        String[] keys={"evidence","unresolved","unboundIdentityEvidence","portraitAttributions","portraitAttributionConflicts"};
+        String[] titles={"Attributed assertions","Conflicting assertions","Unbound identity claims (not applied)","Original attributions","Conflicting original attributions"};
+        ArrayList<String> labels=new ArrayList<>();ArrayList<Integer> available=new ArrayList<>();
+        for(int i=0;i<keys.length;i++){
+            int count=rows(candidate,keys[i]).length();if(count==0)continue;
+            labels.add(titles[i]+" ("+count+")");available.add(i);
+        }
+        if(available.isEmpty()){
+            track(new AlertDialog.Builder(context()).setTitle("Retained evidence").setMessage("No attributed evidence is retained for this proposal.")
+                .setPositiveButton("Close",null).create());return;
+        }
+        choose(candidate.optString("name")+" · evidence",labels,index->{int group=available.get(index);
+            inspectEvidencePage(titles[group],rows(candidate,keys[group]),0);});
+    }
+    private void inspectEvidencePage(String title,JSONArray evidence,int first){
+        final int size=12, count=evidence.length();
+        ArrayList<String> labels=new ArrayList<>();ArrayList<Integer> selected=new ArrayList<>();
+        if(first>0){labels.add("Previous page");selected.add(-1);}
+        for(int i=first;i<Math.min(first+size,count);i++){
+            JSONObject row=evidence.optJSONObject(i);if(row==null)continue;
+            labels.add(evidenceRole(row)+": "+evidenceEndpoint(row,"subject")+" → "+evidenceEndpoint(row,"object"));selected.add(i);
+        }
+        if(first+size<count){labels.add("Next page");selected.add(-2);}
+        choose(title+" · "+(first+1)+"–"+Math.min(first+size,count)+" of "+count,labels,index->{
+            int item=selected.get(index);
+            if(item==-1){inspectEvidencePage(title,evidence,Math.max(0,first-size));return;}
+            if(item==-2){inspectEvidencePage(title,evidence,first+size);return;}
+            JSONObject row=evidence.optJSONObject(item);if(row==null)return;
+            LinearLayout details=column();
+            text(details,evidenceRole(row));text(details,evidenceEndpoint(row,"subject")+" → "+evidenceEndpoint(row,"object"));
+            text(details,"Evidence state: "+(row.optBoolean("contested")?"Conflicting":
+                "unresolved-name-only".equals(row.optString("identityBinding"))?"Unbound identity, not applied":"Attributed source assertion"));
+            JSONObject assertion=obj(row,"sourceAssertion");
+            text(details,"Source assertion: "+assertion.optString("commitment","Unspecified")+" · "+assertion.optString("polarity","Unspecified"));
+            String hash=row.optString("sourceSha256","");if(!hash.isEmpty())text(details,"Exact source SHA-256\n"+hash);
+            String reference=row.optString("exactReference","");if(!reference.isEmpty())text(details,"Exact original reference\n"+reference);
+            String lineage=obj(row,"lineage").optString("status","");if(!lineage.isEmpty())text(details,"Independent lineage: "+lineage);
+            ScrollView scroll=new ScrollView(context());scroll.addView(details);
+            track(new AlertDialog.Builder(context()).setTitle("Source evidence").setView(scroll)
+                .setPositiveButton("Back to evidence",(d,w)->inspectEvidencePage(title,evidence,first)).setNegativeButton("Close",null).create());
         });
     }
     private void chooseRosterPage(JSONArray candidates,int page){
