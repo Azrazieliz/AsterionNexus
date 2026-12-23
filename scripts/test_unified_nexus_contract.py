@@ -749,8 +749,15 @@ def artwork_ingress_regression(registry):
         db.executemany("INSERT INTO local_evictions VALUES(?,?)",[("evicted","EVICTED"),("prepared","PREPARED")])
         assert db.execute(sql).fetchone()==(2,1000)
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
-    admission=publication.split("fun artworkIngressScope(",1)[1].split("internal fun stage(",1)[0]
-    assert "artworkStagingUsage()" in admission and "NexusPublicationFolders.resolveForAccount" in admission
+    admission=publication.split("fun artworkIngressScope(",1)[1].split("private data class GalleryFolder",1)[0]
+    assert "artworkStagingUsage()" in admission and "account.scope!=scope" in admission
+    assert "NexusPublicationFolders.resolveForAccount" not in admission
+    # The publisher can deliver bytes during a destination lookup failure,
+    # but the same cloud worker must still resolve and bind the actual folder.
+    upload=(APP/"java/com/azrael/pixivdumpsync/NduUploadEngine.kt").read_text(encoding="utf-8")
+    scoped=upload.split("private fun drainScopedNexus(",1)[1]
+    assert scoped.index("NexusPublicationFolders.forJob(") < scoped.index("publishScopedRecorded(")
+    assert scoped.index("cloud.directoryIdentity(") < scoped.index("queue.bindResolvedDestination(")
     assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
     x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
     assert 'db.next(targetSource,automatic,selection)' in x and 'requestImmediate(context,automatic,targetSource,selection)' in x

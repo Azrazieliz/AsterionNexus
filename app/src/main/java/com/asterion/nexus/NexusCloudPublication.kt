@@ -337,7 +337,6 @@ object NexusCloudPublication {
     // Automatic artwork synchronisation may not fill the phone while
     // publication is blocked. These are transient backpressure thresholds,
     // not limits on the cloud catalogue or the number of followed creators.
-    private val verifiedArtworkFolders=java.util.concurrent.ConcurrentHashMap<String,Long>()
     internal fun <T> withArtworkIntakeLock(context:Context,action:()->T):T {
         return NexusPublicationLock.withLock(context.filesDir){action()}
     }
@@ -354,26 +353,11 @@ object NexusCloudPublication {
         val browser=publicationScope(context)
         val account=NduSettings.uploadAccount(context,browser)
             ?:throw ArtworkIngressDeferred("Artwork sync waiting for an authorized TeraBox account")
-        val key=scope+":"+category
-        val now=android.os.SystemClock.elapsedRealtime()
-        if(now-(verifiedArtworkFolders[key]?:-120000L)>=60000L){
-            try{
-                check(account.scope==scope)
-                NexusPublicationFolders.resolveForAccount(context,account,category)
-                verifiedArtworkFolders[key]=now
-            }catch(failure:Exception){
-                verifiedArtworkFolders.remove(key)
-                if(failure is InterruptedException||Thread.currentThread().isInterrupted)throw failure
-                val reason=when(failure){
-                    is com.openlocal.office.core.FgProviderRateGate.RateLimitedException->"provider cooldown; retry at "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(failure.retryAtMs))
-                    is DestinationMappingRequired,is DestinationMappingPending->failure.message.orEmpty()
-                    is com.openlocal.office.core.FgTeraboxClient.MetadataFailure->failure.message.orEmpty()
-                    else->"folder verification unavailable ("+failure.javaClass.simpleName+")"
-                }
-                throw ArtworkIngressDeferred("Artwork sync waiting for TeraBox destination: "+reason.take(180))
-            }
-        }
-        if(uploadScope(context)!=scope||!NduSettings.stillAuthorized(context,account))
+        // A live destination probe belongs to publication, not publisher
+        // intake. A TeraBox cooldown or an unresolved folder must not prevent
+        // receiving originals into the bounded, account-pinned staging area.
+        // forJob() still resolves and verifies the folder before any upload.
+        if(account.scope!=scope||uploadScope(context)!=scope||!NduSettings.stillAuthorized(context,account))
             throw ArtworkIngressDeferred("Artwork publication account changed; retry after reconnecting")
         return scope
     }
