@@ -16,6 +16,15 @@ class CoreArtworkFallbackPolicyTest {
         "metadata" to mapOf("package_hash_sha256" to packageHash, "artifact_hash_sha256" to artifactHash),
     )
 
+    @Test fun historicalDefaultNeverOverridesAnOwnerChoiceOrExistingPass(){
+        assertTrue(policy.canRestoreDonorChoice(null,null,null,true))
+        assertFalse(policy.canRestoreDonorChoice(null,null,null,false)) // Selected/held owner Analysis.
+        assertFalse(policy.canRestoreDonorChoice(3L,null,null,true)) // Explicitly turned WD ViT off.
+        assertFalse(policy.canRestoreDonorChoice(0L,null,null,true)) // Damaged/unknown preference is not absence.
+        assertFalse(policy.canRestoreDonorChoice(null,exact.encode(),null,true))
+        assertFalse(policy.canRestoreDonorChoice(null,null,exact.encode(),true))
+    }
+
     @Test fun noApprovalOrOtherClassifierCannotStartCore() {
         assertNull(policy.resolve(null, null, exact))
         assertNull(policy.resolve("true", null, exact))

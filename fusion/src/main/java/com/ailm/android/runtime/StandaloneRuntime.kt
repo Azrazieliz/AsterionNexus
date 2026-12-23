@@ -390,6 +390,15 @@ object StandaloneRuntime {
                     initialized = true
                     runtimeScope.launch(Dispatchers.IO) {
                         localAiManager.modelSetup.collect { state ->
+                            if(state=="ready"){
+                                val hold=AutomationStartPolicy.modelHold(automationProgress())
+                                if(hold!=null)try{
+                                    restoreDonorWdForPass(hold.generation)
+                                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                                catch(failed:Exception){
+                                    Log.w("AsterionAutomation","Core model restoration deferred: "+failed.javaClass.simpleName)
+                                }
+                            }
                             if (state == "idle" || state == "ready") signalCoreModelDependency()
                         }
                     }
@@ -2531,8 +2540,11 @@ object StandaloneRuntime {
         }
         fun fallbackCurrent(): Boolean = coreArtworkAuthorityCurrent(ticket) &&
             coreFallbackPin(includeHeldPass = generation != null, authority = authority) == fallback
-        fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
-            (generation == null || automationRunIsCurrent(generation)) && fallbackCurrent() &&
+        // The cloud mover may ask at every streamed chunk. Check the
+        // live generation and retained authority without reopening the
+        // model registry on every cancellation checkpoint.
+        fun filingAuthorityCurrent():Boolean = !Thread.currentThread().isInterrupted&&coreArtworkAuthorityCurrent(ticket)
+        fun runCurrent(): Boolean = filingAuthorityCurrent() && fallbackCurrent() &&
             (admittedSource?.matchesRevision(nexusRatingSource(imageId)) != false)
         fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
         if (!runCurrent()) return interruptedAutomationResult()
@@ -2886,7 +2898,8 @@ object StandaloneRuntime {
             val fastOrganize = if (!retainLocation && trained && folders.firstOrNull() == "Junk" &&
                 prefix.isNotBlank()) {
                 organizeContentCategory(imageId, folders, prefix,
-                    fastWorkflow["content_route"]?.toString().orEmpty(), generation)
+                    fastWorkflow["content_route"]?.toString().orEmpty(), generation,
+                    decisionCurrent=::filingAuthorityCurrent)
             } else mapOf<String, Any>(
                 "ok" to true,
                 "status" to "deferred_review_required",
@@ -3082,7 +3095,7 @@ object StandaloneRuntime {
             )
             semanticNoTags -> mapOf("ok" to true, "status" to "review_no_visual_match")
             trainedJunk && blockingStageFailures.isEmpty() ->
-                organizeAutonomousImage(imageId, workflow, generation)
+                organizeAutonomousImage(imageId, workflow, generation,decisionCurrent=::filingAuthorityCurrent)
             workflow["canonical_profile_complete"] == false -> mapOf(
                 "ok" to true, "status" to "deferred_incomplete_canonical_profile",
                 "message" to "Required primary-character appearance attributes await correction.",
@@ -3092,8 +3105,8 @@ object StandaloneRuntime {
                 "status" to "deferred_incomplete_analysis",
                 "message" to "Original retained; organization waits for required visual/safety stages.",
             )
-            terminalContentRoute -> organizeAutonomousImage(imageId, workflow, generation)
-            hasCharacterKnowledge -> organizeAutonomousImage(imageId, workflow, generation)
+            terminalContentRoute -> organizeAutonomousImage(imageId, workflow, generation,decisionCurrent=::filingAuthorityCurrent)
+            hasCharacterKnowledge -> organizeAutonomousImage(imageId, workflow, generation,decisionCurrent=::filingAuthorityCurrent)
             else -> mapOf(
                 "ok" to true,
                 "status" to "waiting_for_knowledge",
@@ -3950,8 +3963,10 @@ object StandaloneRuntime {
         relativeFolder: String,
         relativePath: String,
         generation: Long? = null,
+        decisionCurrent:(()->Boolean)? = null,
     ): Map<String, Any> {
-        fun runCurrent() = generation == null || automationRunIsCurrent(generation)
+        fun runCurrent() = (generation == null || automationRunIsCurrent(generation))&&
+            decisionCurrent?.invoke()!=false
         if (!runCurrent()) return interruptedAutomationResult()
         val previousPhase = pendingRelocationStage(imageId)
         if (previousPhase != null) {
@@ -3966,6 +3981,7 @@ object StandaloneRuntime {
             )
         }
         commitAutomationResult(generation) {
+            if(!runCurrent())return@commitAutomationResult null
             relocationJournalStage(imageId, record.uri, targetFolder, targetName, "", "prepared")
         } ?: return interruptedAutomationResult()
         if (!runCurrent()) {
@@ -4015,7 +4031,9 @@ object StandaloneRuntime {
         }
 
         relocationJournalStage(imageId, record.uri, targetFolder, targetName, copiedUri, "verified")
-        val updated = commitAutomationResult(generation) { runCatching {
+        val updated = commitAutomationResult(generation) {
+            if(!runCurrent())return@commitAutomationResult null
+            runCatching {
             repository.updateImagePathAndClearThumbnails(
                 imageId = imageId,
                 newUri = copiedUri,
@@ -4045,7 +4063,9 @@ object StandaloneRuntime {
         relocationJournalStage(imageId, record.uri, targetFolder, targetName, copiedUri, "catalog_committed")
         // The catalog now points at the verified destination. Failure to
         // remove the old original is an explicit review, never silent success.
-        val sourceCleanup = commitAutomationResult(generation) { storageProvider.delete(record.uri) }
+        val sourceCleanup = commitAutomationResult(generation) {
+            if(runCurrent())storageProvider.delete(record.uri) else null
+        }
         val sourceCleaned = sourceCleanup?.ok == true
         if (!sourceCleaned) {
             relocationJournalStage(imageId, record.uri, targetFolder, targetName,
@@ -4071,7 +4091,8 @@ object StandaloneRuntime {
     private fun organizeAutonomousImage(imageId: Int, workflow: Map<String, Any>, generation: Long? = null,
                                         reviewedSource: NexusRatingSource? = null,
                                         decisionCurrent: (() -> Boolean)? = null): Map<String, Any> {
-        if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
+        if ((generation != null && !automationRunIsCurrent(generation))||decisionCurrent?.invoke()==false)
+                return interruptedAutomationResult()
         if (workflow["queued_for_review"] == true) {
             return mapOf(
                 "ok" to true,
@@ -4168,7 +4189,8 @@ object StandaloneRuntime {
         var targetFolder = root
         val safeFolderSegments = mutableListOf<String>()
         pathPlan.folderSegments.forEach { rawSegment ->
-            if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
+            if ((generation != null && !automationRunIsCurrent(generation))||decisionCurrent?.invoke()==false)
+                return interruptedAutomationResult()
             val safeSegment = safeAutomationPathSegment(rawSegment)
             targetFolder = getOrCreateAutomationFolder(targetFolder, safeSegment)
                 ?: return unavailableAutomationFolder(pathPlan.folderSegments,safeSegment)
@@ -4199,7 +4221,7 @@ object StandaloneRuntime {
             targetFolder = targetFolder, targetName = targetName,
             relativeFolder = relativeFolder,
             relativePath = relativeFolder + "/" + targetName,
-            generation = generation,
+            generation = generation, decisionCurrent=decisionCurrent,
         )
         if (committed["ok"] != true) return committed
 
@@ -4227,7 +4249,8 @@ object StandaloneRuntime {
         reviewedSource: NexusRatingSource? = null,
         decisionCurrent: (() -> Boolean)? = null,
     ): Map<String, Any> {
-        if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
+        if ((generation != null && !automationRunIsCurrent(generation))||decisionCurrent?.invoke()==false)
+                return interruptedAutomationResult()
         val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
             ?: return mapOf("ok" to false, "status" to "missing", "message" to "Image record not found.")
         val roots = repository.listFolders(includeDisabled = false)
@@ -4254,7 +4277,8 @@ object StandaloneRuntime {
         var targetFolder = root
         val safeSegments = mutableListOf<String>()
         folderSegments.forEach { raw ->
-            if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
+            if ((generation != null && !automationRunIsCurrent(generation))||decisionCurrent?.invoke()==false)
+                return interruptedAutomationResult()
             val safe = safeAutomationPathSegment(raw)
             targetFolder = getOrCreateAutomationFolder(targetFolder, safe)
                 ?: return unavailableAutomationFolder(folderSegments,safe)
@@ -4283,7 +4307,7 @@ object StandaloneRuntime {
             targetFolder = targetFolder, targetName = targetName,
             relativeFolder = relativeFolder,
             relativePath = if (relativeFolder.isBlank()) targetName else relativeFolder + "/" + targetName,
-            generation = generation,
+            generation = generation, decisionCurrent=decisionCurrent,
         )
         return if (committed["ok"] == true) {
             mapOf(
@@ -4647,12 +4671,39 @@ object StandaloneRuntime {
     internal fun coreArtworkAuthorityCurrent(ticket: CoreArtworkFallbackPolicy.Ticket): Boolean =
         withCoreArtworkAuthority(ticket) { true } == true
 
-    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean): String {
+    private fun donorWdChoiceEligible():Boolean{
+        val state=coreModelPrefs().all
+        return CoreArtworkFallbackPolicy.canRestoreDonorChoice(
+            state[CORE_WD_REV],state[CORE_WD_APPROVED],state[CORE_WD_RUN],
+            ownerArtworkAnalysisSelection(includeHeldPass=true) is CoreOwnerArtworkAnalysis.Selection.Unselected)
+    }
+
+    /** Called only by a worker that owns a persisted, current Core pass.
+     * The owner chose the original WD ViT engine for ordinary Core use.
+     * Prepare it off the launch/UI path without changing the saved scope. */
+    internal fun beginDonorWdPreparation(generation:Long) {
+        if(automationRunIsCurrent(generation)&&donorWdChoiceEligible()&&
+            CoreArtworkFallbackPolicy.installed(localAiManager.bundledCoreFallbackRecord())==null)
+            localAiManager.requestBundledArtworkTaggerInstallation()
+    }
+
+    private val donorWdRestore = kotlinx.coroutines.sync.Mutex()
+    internal suspend fun restoreDonorWdForPass(generation:Long) {
+        donorWdRestore.withLock{
+            if(!automationRunIsCurrent(generation)||!donorWdChoiceEligible())return@withLock
+            setCoreWdFallback(generation,0L,true,restoringDonor=true)
+        }
+    }
+
+    internal suspend fun setCoreWdFallback(expectedGeneration: Long, expectedAuthority: Long, enable: Boolean,
+                                            restoringDonor:Boolean=false): String {
         ensureInitialized()
         val prefs = coreModelPrefs()
         val values = prefs.all
         val observed = values[CORE_WD_APPROVED]
-        if (expectedAuthority != ((values[CORE_WD_REV] as? Long) ?: 0L) ||
+        fun currentRestoration()=!restoringDonor||
+            (enable&&automationRunIsCurrent(expectedGeneration)&&donorWdChoiceEligible())
+        if (!currentRestoration()||expectedAuthority != ((values[CORE_WD_REV] as? Long) ?: 0L) ||
             automationGeneration() != expectedGeneration) return "Core’s model choice changed. No action was taken."
         if (enable == (observed != null)) return "Core's fallback choice is unchanged."
         val selected = if (enable) {
@@ -4687,7 +4738,7 @@ object StandaloneRuntime {
         var committed = false
         finishAutomationControl(expectedGeneration) {
             val live = prefs.all
-            if (expectedAuthority != ((live[CORE_WD_REV] as? Long) ?: 0L) ||
+            if (!currentRestoration()||expectedAuthority != ((live[CORE_WD_REV] as? Long) ?: 0L) ||
                 !CoreArtworkFallbackPolicy.approvalChange(observed, live[CORE_WD_APPROVED], selected))
                 return@finishAutomationControl
             val change = prefs.edit().putLong(CORE_WD_REV, nextAuthority)
@@ -4698,8 +4749,8 @@ object StandaloneRuntime {
         if (!committed) return "Core changed while checking the fallback. No model choice changed."
         if (!enable) NativeInferenceCancellation.cancelWithdrawnCoreArtwork(nextAuthority)
         signalCoreModelDependency()
-        return if (enable) "Core’s WD ViT fallback is allowed for this exact edition."
-            else "Core’s WD ViT fallback is off. Saved work is unchanged."
+        return if (enable) "Core’s WD ViT classifier is enabled for this exact edition."
+            else "Core’s WD ViT classifier is off. Saved work is unchanged."
     }
 
     private fun ownerArtworkAnalysisSelection(includeHeldPass: Boolean): CoreOwnerArtworkAnalysis.Selection {
@@ -4900,7 +4951,7 @@ object StandaloneRuntime {
             )
         }
         val stages = resolvedAutonomousImageStages()
-        // Only the explicit alternative path uses the fixed-head fallback.
+        // The restored Core model and owner Analysis hold separate exact pins.
         val fallback = coreFallbackPin(includeHeldPass)
         val nativeModel = fallback?.let { resolvedNativeTaggerModel(it) }
         val nativeAvailable = nativeModel != null
@@ -4912,10 +4963,19 @@ object StandaloneRuntime {
             missingStages += "content_rating_classifier"
         }
         if (!nativeAvailable) missingStages += "native_visual_tagger"
-        if (!nativeAvailable) return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
-            "ready" to false, "state" to "blocked", "stages" to stages,
-            "character_knowledge_ready" to hasCharacterKnowledge,
-        )
+        if (!nativeAvailable) {
+            val mayPrepareDonor = donorWdChoiceEligible()&&localAiManager.bundledArtworkTaggerState()!="unavailable"
+            return holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED)) + mapOf(
+                "ready" to false, "state" to if(mayPrepareDonor)"initializing" else "blocked",
+                "deferred_model_installation" to mayPrepareDonor, "stages" to stages,
+                "character_knowledge_ready" to hasCharacterKnowledge,
+                "message" to when {
+                    mayPrepareDonor -> "Core will verify its bundled WD ViT model before processing the saved artwork."
+                    donorWdChoiceEligible() -> localAiManager.modelSetupProblem.ifBlank{"The bundled Core model is unavailable."}
+                    else -> holdForCoreAnalysis(coreModelPrefs().contains(CORE_WD_APPROVED))["message"].toString()
+                },
+            )
+        }
 
         return when {
             stages.isEmpty() && missingStages.isNotEmpty() -> mapOf(
@@ -4946,9 +5006,9 @@ object StandaloneRuntime {
                 "message" to when {
                     migrationProblem != null -> "Visual analysis ready. Character filing deferred: $migrationProblem"
                     hasCharacterKnowledge ->
-                        "Using your approved WD ViT fallback. Character filing still needs verified identity evidence."
+                        "Using Core’s WD ViT classifier. Character filing still needs verified identity evidence."
                     else ->
-                        "Using your approved WD ViT fallback. Character filing waits for verified Character Knowledge."
+                        "Using Core’s WD ViT classifier. Character filing waits for verified Character Knowledge."
                 },
             )
         }

@@ -128,7 +128,7 @@ object NexusArtworkOrganization{
         val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
         fun stop()=Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.current(c,power)||
             (r.automationGeneration?.let{!StandaloneRuntime.automationRunIsCurrent(it)} ?: false)||
-            settings(c,selected.scope)!=config
+            settings(c,selected.scope)!=config||r.decisionCurrent?.invoke()==false
         return try{
             validateRoots(config.source,config.destination)
             check(r.bytes==selected.size&&r.bytes in 1..(256L*1024*1024)){"Artwork source size not supported"}

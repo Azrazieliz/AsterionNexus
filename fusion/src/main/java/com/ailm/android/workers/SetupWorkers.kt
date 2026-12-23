@@ -424,11 +424,13 @@ class LibraryAutomationWorker(
                     return holdForReadiness(emptyMap(), AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE)
             }
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            // Core model fallback is never installed or selected by admission.
-            // Start's exact scope and queued intent are already durable. A
+            // Start's exact scope is already durable. Restore the owner's
+            // donor WD ViT engine alongside catalogue work, not during admission
+            // or when opening a screen. A
             // lengthy cloud metadata scan therefore survives process death,
             // and cannot be mistaken for an analysed image or empty library.
             // The host importer resumes its own provider and Core cursors.
+            StandaloneRuntime.beginDonorWdPreparation(generation)
             val beforeCatalog = StandaloneRuntime.automationCheckpoint()
             val providerDeadline = AutomationSourcePolicy.cooldownDeadline(StandaloneRuntime.automationProgress())
             val coolingDown = AutomationSourcePolicy.cooldownDelayMillis(providerDeadline, System.currentTimeMillis()) > 0L
@@ -513,6 +515,8 @@ class LibraryAutomationWorker(
             // A missing model must never stop discovery of the remaining
             // pages. When intake advances, continue its exact cursor without
             // escalating the backoff for successful metadata work.
+            StandaloneRuntime.invalidateAutomationReadiness()
+            StandaloneRuntime.restoreDonorWdForPass(generation)
             StandaloneRuntime.invalidateAutomationReadiness()
             val afterCatalogue = StandaloneRuntime.automationReadiness()
             val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
@@ -1263,6 +1267,16 @@ class LibraryAutomationWorker(
                     automationExecutionGate.unlock()
                 }
             }
+
+        /** A successful browse renewal is evidence for an account-session
+         * wait, not a new Start and not a reason to clear provider cooldowns. */
+        suspend fun resumeVerifiedTeraBoxSource(context:Context):Boolean{
+            val progress=StandaloneRuntime.automationProgress()
+            if(AutomationSourcePolicy.waitingReason(progress)!=AutomationSourcePolicy.ACCOUNT_SESSION)return false
+            val generation=progress["automation_generation"] as? Long?:return false
+            val observed=progress["automation_updated_at_ms"] as? Long?:return false
+            return retrySourceNow(context,generation,observed)
+        }
 
         internal const val SOURCE_WAIT_STREAK = "source_wait_streak"
         private const val DISCOVERY_WORK_NAME = "asterion_library_automation_startup_discovery"

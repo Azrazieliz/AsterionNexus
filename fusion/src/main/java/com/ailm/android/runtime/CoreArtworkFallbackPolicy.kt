@@ -1,7 +1,7 @@
 package com.ailm.android.runtime
 
-/** No implicit substitute for Core Analysis. Only the exact release-bundled
- * fallback the owner verified and explicitly chose can enter Core inference. */
+/** The exact release-bundled Core WD ViT engine. This historical engine is
+ * distinct from owner Analysis and cannot replace a selected edition. */
 internal object CoreArtworkFallbackPolicy {
     const val MODEL_ID = "asterion-wd-vit-tagger-v3"
     const val VERSION = "3.0.1"
@@ -58,6 +58,13 @@ internal object CoreArtworkFallbackPolicy {
      * package even if the owner elects to use it for a new pass. */
     fun resolve(approved: Any?, held: Any?, installed: Pin?): Pin? =
         decode(approved)?.takeIf { it == installed && (held == null || decode(held) == it) }
+
+    /** The restored donor engine is the initial choice for an authorized
+     * Core run. An explicit withdrawal, a previously selected package, or
+     * a pass pinned to any other edition must never inherit that default. */
+    fun canRestoreDonorChoice(revision:Any?, approved:Any?, held:Any?,
+                              ownerAnalysisUnselected:Boolean):Boolean =
+        ownerAnalysisUnselected&&revision==null&&approved==null&&held==null
 
     fun approvalChange(observed: Any?, live: Any?, selected: Pin?): Boolean =
         observed == live && if (selected == null) live != null else live == null

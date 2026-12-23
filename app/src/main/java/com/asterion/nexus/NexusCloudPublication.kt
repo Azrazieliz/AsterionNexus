@@ -213,6 +213,7 @@ object NexusCloudPublication {
             runCatching{DirectDownloadRetry.destinationAvailable(context,renewed)}
         }
         cloud.requireScope(browserScope)
+        runCatching{NexusArtworkCatalogBridge.onVerifiedBrowseRenewal(context,browserScope)}
         // The root has been verified on this exact account. A persisted
         // catalogue login warning must not immediately ask to reconnect again.
         runCatching{

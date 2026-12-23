@@ -31,6 +31,20 @@ object NexusArtworkCatalogBridge {
         }
     }
 
+    /** Verified renewal wakes only this account's recorded Core source hold.
+     * The worker checks its existing generation, owner Stop and cursor.
+     * No new discovery or remapping is authorized by the renewal itself. */
+    internal fun onVerifiedBrowseRenewal(context:Context,scope:String) {
+        val app=context.applicationContext
+        val holds=app.getSharedPreferences("nexus_automation_session_holds_v1",Context.MODE_PRIVATE)
+        if(scope !in holds.getStringSet("scopes",emptySet()).orEmpty())return
+        kotlin.concurrent.thread(name="core-terabox-session-wake",isDaemon=true){
+            runCatching{kotlinx.coroutines.runBlocking{
+                com.ailm.android.workers.LibraryAutomationWorker.resumeVerifiedTeraBoxSource(app)
+            }}
+        }
+    }
+
     /** Check the saved account directory and scoped host frontier against
      * Core's applied snapshot. Observation never grants access or reads an original. */
     private fun needsReconciliation(context: Context, checkFrontier: Boolean, keepGoing: () -> Boolean): Boolean {

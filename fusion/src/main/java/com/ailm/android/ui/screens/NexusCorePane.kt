@@ -290,9 +290,10 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     Text("Retry source access now")
                 }
             }
-            if(fallbackAllowed!=null&&generation!=null&&fallbackAuthority!=null){
+            if(fallbackAllowed!=null&&generation!=null&&fallbackAuthority!=null&&
+                (fallbackAllowed||fallbackAuthority>0L)){
                 TextButton(enabled=!state.modelActionPending,onClick={fallbackConfirm=Triple(generation,fallbackAuthority,!fallbackAllowed)}){
-                    Text(if(fallbackAllowed)"Turn off WD ViT fallback" else "Allow WD ViT fallback")
+                    Text(if(fallbackAllowed)"Turn off WD ViT" else "Enable WD ViT")
                 }
 
             }
@@ -300,7 +301,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 style=MaterialTheme.typography.bodySmall)
             else if(ready) when(recognitionMode){
                 "owner_core_analysis"->Text("Your approved Asterion Analysis is selected",style=MaterialTheme.typography.bodySmall)
-                "wd_vit_fallback"->Text("Using the approved WD ViT fallback; no owner Analysis file is active for this run.",
+                "wd_vit_fallback"->Text("Using Core’s WD ViT artwork classifier.",
                     style=MaterialTheme.typography.bodySmall)
                 else->Unit
             }
@@ -349,13 +350,13 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     }
     fallbackConfirm?.let{(expected,authority,enable)->
         AlertDialog(onDismissRequest={fallbackConfirm=null},
-            title={Text(if(enable)"Allow WD ViT as Core’s fallback?" else "Turn off Core’s WD ViT fallback?")},
+            title={Text(if(enable)"Enable Core’s WD ViT classifier?" else "Turn off Core’s WD ViT classifier?")},
             text={Text(if(enable)
-                "This is not your Asterion Analysis file. Core will use only the verified bundled edition as a fallback."
+                "Core uses its verified bundled WD ViT edition when no separately approved Asterion Analysis is selected."
                 else "Core will keep your saved work and wait for an approved analysis model.")},
             confirmButton={TextButton(onClick={
                 fallbackConfirm=null;vm.changeCoreWdFallback(expected,authority,enable)
-            }){Text(if(enable)"Allow fallback" else "Turn off fallback")}},
+            }){Text(if(enable)"Enable WD ViT" else "Turn off WD ViT")}},
             dismissButton={TextButton(onClick={fallbackConfirm=null}){Text("Not now")}})
     }
     resumeConfirm?.let{(expected,heldStatus)->
