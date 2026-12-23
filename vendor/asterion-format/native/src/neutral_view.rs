@@ -638,10 +638,12 @@ fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)
         let _display=ui.scopes(f,(length as u64).checked_mul(2).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: identity text memory")?)?;
         let display=if let Some(value)=value.as_str(){std::borrow::Cow::Borrowed(value)}else{
             let mut display=String::with_capacity(length);for text in value.as_array().into_iter().flatten().filter_map(|v|v.as_str().or_else(||v["label"].as_str()).or_else(||v["text"].as_str())){if !display.is_empty(){display.push_str(", ");}display.push_str(text);}std::borrow::Cow::Owned(display)};
-        ui.text(f,r[0],y+12.,11.,title,ACCENT,r[2],Face::Sans)?;y+=18.;y+=ui.paragraph(f,[r[0],y,r[2],72.],&display,14.,INK)?;
+        ui.text(f,r[0],y+12.,11.,title,ACCENT,r[2],Face::Sans)?;y+=18.;
+        y+=ui.paragraph(f,[r[0],y,r[2],(r[1]+r[3]-y).min(72.).max(0.)],&display,14.,INK)?;
     }
     if let Some(samples)=card["voiceSamples"].as_array(){
-        if !samples.is_empty(){ui.text(f,r[0],y+18.,16.,"Voice",INK,r[2],Face::Sans)?;y+=30.;}
+        if !samples.is_empty()&&y+70.<=r[1]+r[3]{ui.text(f,r[0],y+18.,16.,"Voice",INK,r[2],Face::Sans)?;y+=30.;}
+        else{return Ok(());}
         for sample in samples{if y+38.>r[1]+r[3]{break;}let mut q=action(snapshot,"mediaSelect");q["object"]=sample["id"].clone();q["playing"]=json!(true);
             ui.button(f,[r[0],y,r[2],32.],sample["title"].as_str().unwrap_or("Attributed recording"),q,false)?;y+=40.;}
     }Ok(())
@@ -815,14 +817,23 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],gran
     let ui=Ui{session:s,grant,held,cancel:c};
     ui.fill(f,r,CARD)?;
     let id=card["id"].as_str().ok_or("E_TYPE: native card ID")?;let title=card["title"].as_str().unwrap_or("");
-    let q=select_action(snapshot,id);ui.interaction(f,r,q,Some(("group",title)))?;
+    let mut q=select_action(snapshot,id);
+    if card["medium"]=="identity"{q["pane"]=json!("knowledge");}
+    ui.interaction(f,r,q,Some(("group",title)))?;
     let temporal=!studies::applicable(card)&&matches!(card["medium"].as_str(),Some("animation"|"animation-study"));
     ui.text(f,r[0]+18.,r[1]+29.,18.,title,INK,r[2]-if temporal{140.}else{36.},Face::Sans)?;
     if temporal{let mut q=action(snapshot,"mediaSelect");q["object"]=json!(id);q["playing"]=json!(s.view_state["media"]!=id||s.view_state["playing"]!=true);
         ui.button(f,[r[0]+r[2]-110.,r[1]+10.,94.,30.],if s.view_state["media"]==id&&s.view_state["playing"]==true{"Pause"}else{"Play"},q,false)?;}
     if card["medium"]=="theme-version"{let version=card["native"]["version"].as_str().or_else(||card["native"]["id"].as_str()).unwrap_or(id);
         let mut q=action(snapshot,"viewVersion");q["version"]=json!(version);ui.button(f,[r[0]+r[2]-130.,r[1]+10.,114.,30.],"Open version",q,false)?;}
-    let inner=[r[0]+16.,r[1]+48.,r[2]-32.,r[3]-64.];
+    let mut inner=[r[0]+16.,r[1]+48.,r[2]-32.,r[3]-64.];
+    if card["medium"]=="identity"{
+        // The small identity overview is not the whole signed record.
+        // Reserve an always-visible route to the scrollable complete record.
+        inner[3]=(inner[3]-44.).max(0.);
+        let mut details=select_action(snapshot,id);details["pane"]=json!("knowledge");
+        ui.button(f,[inner[0],inner[1]+inner[3]+6.,inner[2],34.],"Read complete identity",details,false)?;
+    }
     if let Err(e)=draw_content(s,snapshot,card,f,inner,false,grant,held,c){if c.load(Ordering::Acquire){return Err(e);}ui.error(f,inner,&e.to_string())?;}
     Ok(())
 }

@@ -1,0 +1,57 @@
+package com.asterion.nexus
+
+import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Read-only presentation of an exact retained K01 receipt. An old receipt
+ * without a completeness witness is not evidence that its Character finished.
+ * Names are display metadata, not the identity used to reopen a file. */
+internal object NexusCharacterReceipt {
+    enum class Status(val description:String) {
+        ADMITTED("K01 · independently admitted"),
+        PARTIAL("K01 · partial, inspection available"),
+        UNKNOWN("K01 · completeness unverified")
+    }
+    private fun text(row:JSONObject,key:String)= (row.opt(key) as? String)?.trim()?.takeIf{it.isNotEmpty()}
+    fun identity(row:JSONObject)=text(row,"canonicalIdentity")
+    fun series(row:JSONObject)=text(row,"seriesCode")
+    fun name(row:JSONObject)=text(row,"title")?:identity(row)?:"Character"
+    fun status(row:JSONObject):Status {
+        if(row.opt("incomplete")==true || row.opt("knowledgeStatus")=="operationally_partial")return Status.PARTIAL
+        val missing=row.optJSONArray("missingObligations")?:return Status.UNKNOWN
+        if(missing.length()>0)return Status.PARTIAL
+        return if(row.opt("collectionIndependentlyAdmitted")==true && row.opt("incomplete")==false &&
+            row.opt("knowledgeStatus")=="independently_admitted")Status.ADMITTED else Status.UNKNOWN
+    }
+    fun missingCount(row:JSONObject):Int?=row.optJSONArray("missingObligations")?.length()
+    fun terms(row:JSONObject):String = listOfNotNull(name(row),identity(row),series(row),text(row,"namespace"),
+        text(row,"revision"),text(row,"sha256")).joinToString(" ").lowercase(Locale.ROOT)
+    fun matches(row:JSONObject,query:String):Boolean {
+        val terms=terms(row)
+        return query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).all{it.isEmpty()||terms.contains(it)}
+    }
+
+    /** A verified collection receipt describes this exact byte revision.
+     * Older library rows predate the completeness witness. Supplement that
+     * missing presentation metadata, without changing its locator, original
+     * provenance, creation time, selection, or previous revision. */
+    fun withAdmission(row:JSONObject,receipt:JSONObject):JSONObject {
+        require(row.optString("profile")=="K01"&&row.opt("collectionIndependentlyAdmitted")==true)
+        require(row.getString("canonicalIdentity")==receipt.getString("identity")&&
+            row.getString("sha256")==receipt.getString("candidateSha256")&&row.getLong("bytes")==receipt.getLong("candidateBytes"))
+        val target=receipt.getJSONObject("targetFile")
+        require(row.getString("namespace")==target.getString("namespace")&&row.getString("revision")==target.getString("revision")&&
+            row.getString("manifestChunk")==target.getString("manifestChunk")&&receipt.getBoolean("independentlyAdmitted"))
+        val missing=receipt.optJSONArray("missingObligations")?:return row
+        val verdict=receipt.opt("obligationsComplete") as? Boolean?:return row
+        val status=receipt.opt("knowledgeStatus") as? String?:return row
+        if(status !in setOf("independently_admitted","operationally_partial"))return row
+        // Previously retained evidence is preserved even if later assessment
+        // differs. A different outcome requires a separate review, not a row rewrite.
+        if(row.has("incomplete")||row.has("knowledgeStatus")||row.has("missingObligations"))return row
+        val complete=verdict&&status=="independently_admitted"&&missing.length()==0
+        return JSONObject(row.toString()).put("incomplete",!complete).put("knowledgeStatus",status)
+            .put("missingObligations",JSONArray(missing.toString()))
+    }
+}

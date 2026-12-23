@@ -70,9 +70,11 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             val list=androidx.compose.foundation.lazy.rememberLazyListState()
             val viewingKnowledge=tab=="Knowledge"
             val knowledgeProfile=intent.getStringExtra("result.knowledgeProfile")?.takeIf{it=="K01"}
-            val filter=remember(project,profile,viewingKnowledge,knowledgeProfile){NexusResultIndex.Filter(
+            var characterSearch by rememberSaveable{mutableStateOf("")}
+            val filter=remember(project,profile,viewingKnowledge,knowledgeProfile,characterSearch){NexusResultIndex.Filter(
                 project=project,profile=if(viewingKnowledge)knowledgeProfile else profile,
-                mediaOnly=!viewingKnowledge,knowledgeOnly=viewingKnowledge)}
+                mediaOnly=!viewingKnowledge,knowledgeOnly=viewingKnowledge,
+                query=if(viewingKnowledge&&knowledgeProfile=="K01")characterSearch else "")}
             var anchor by rememberResultCursor(filter)
             val after=anchor
             val focused=focus.takeIf{viewingKnowledge==openedKnowledge}
@@ -296,6 +298,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             style=MaterialTheme.typography.bodySmall)
                         else{
                             Text(if(project==null)"All retained projects" else projectTitle(project),style=MaterialTheme.typography.titleLarge)
+                            if(viewingKnowledge&&knowledgeProfile=="K01"&&focus==null){
+                                OutlinedTextField(value=characterSearch,onValueChange={characterSearch=it},
+                                    modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Character name, series or exact ID")})
+                            }
                             if(focus!=null)TextButton(enabled=!busy&&pending==null,onClick={focus=null;anchor=null}){
                                 Text("Browse other results")
                             }
@@ -314,7 +320,9 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             if(files!=null&&!incomplete&&loadError.isBlank()&&tab=="Outputs"&&files.isEmpty())
                                 Text("No retained outputs here yet.")
                             if(page!=null&&!incomplete&&loadError.isBlank()&&tab=="Knowledge"&&visibleKnowledge.isEmpty())
-                                Text(if(focus!=null)"The selected Knowledge revision is unavailable." else "No Knowledge revisions here yet.")
+                                Text(if(focus!=null)"The selected Knowledge revision is unavailable."
+                                    else if(knowledgeProfile=="K01"&&characterSearch.isNotBlank())"No matching Character revisions."
+                                    else "No Knowledge revisions here yet.")
                         }
                     }
                     if(tab=="Learning"&&!candidateLoading&&loadError.isBlank()&&candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
@@ -337,6 +345,12 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                         Text(NexusInitialBaselines.profiles.getValue(row.getString("profile"))+" Knowledge",
                             style=MaterialTheme.typography.titleMedium)
                         Text(NexusVisualKnowledge.label(row))
+                        if(row.getString("profile")=="K01"){
+                            NexusCharacterReceipt.series(row)?.let{Text("Series $it",style=MaterialTheme.typography.bodySmall)}
+                            NexusCharacterReceipt.identity(row)?.let{Text("Identity $it",style=MaterialTheme.typography.bodySmall)}
+                            Text(NexusCharacterReceipt.status(row).description)
+                            NexusCharacterReceipt.missingCount(row)?.takeIf{it>0}?.let{Text("$it outstanding evidence obligations",style=MaterialTheme.typography.bodySmall)}
+                        }
                         Text(projectTitle(row.opt("project") as? String),style=MaterialTheme.typography.bodySmall)
                         val digest=row.getString("sha256")
                         KnowledgeRevisionLinks(row,enabled=!busy&&pending==null)

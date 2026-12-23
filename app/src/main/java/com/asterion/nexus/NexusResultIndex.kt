@@ -90,6 +90,10 @@ internal object NexusResultIndex {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_result_parent ON result_knowledge_edges(parent_sha,child)")
             db.execSQL("""CREATE TABLE IF NOT EXISTS result_observed_inputs(
                 child TEXT PRIMARY KEY,original_sha TEXT NOT NULL)""")
+            // Presence records the exact K01 receipt's identity projection,
+            // even when an older file contains no canonical identity metadata.
+            db.execSQL("""CREATE TABLE IF NOT EXISTS result_character_search(
+                child TEXT PRIMARY KEY)""")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_observed_original ON result_observed_inputs(original_sha,child)")
             action(db)
         }
@@ -106,11 +110,12 @@ internal object NexusResultIndex {
         }
     }
     private fun store(c:Context,db:SQLiteDatabase,refs:List<Ref>){
-        val dependents=refs.filter{it.knowledge}.associate{ref->
+        val knowledgeRows=refs.filter{it.knowledge}.associate{ref->
             val row=NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)
             require(knowledge(row)==ref)
-            ref.key to dependencies(row)
+            ref.key to row
         }
+        val dependents=knowledgeRows.mapValues{(_,row)->dependencies(row)}
         val observed=refs.filter{!it.knowledge&&it.profile=="E08"&&it.mime=="application/json"}.associate{ref->
             val media=checkNotNull(resolve(c,ref).media)
             ref.key to NexusIntegratedResults.observedInput(c,media).orEmpty()
@@ -118,11 +123,19 @@ internal object NexusResultIndex {
         db.beginTransactionNonExclusive()
         try{
             for(r in refs){
+                val characterTerms=if(r.knowledge&&r.profile=="K01")NexusCharacterReceipt.terms(knowledgeRows.getValue(r.key)) else null
+                val terms=if(characterTerms==null)r.search else r.search+" "+characterTerms
                 db.execSQL("""INSERT OR IGNORE INTO result_locators
                     (locator,receipt,owner,asset,profile,title,mime,bytes,created,sha,revision,project,terms)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     arrayOf(r.key,r.group,r.id,r.asset,r.profile,r.title,r.mime,r.bytes,r.created,
-                        r.sha,r.revision,r.project,r.search))
+                        r.sha,r.revision,r.project,terms))
+                if(characterTerms!=null){
+                    // Preserve ordinal, locator and revision for existing pages.
+                    // The index is not the original Knowledge or its receipt.
+                    db.execSQL("UPDATE result_locators SET terms=? WHERE locator=?",arrayOf(terms,r.key))
+                    db.execSQL("INSERT OR IGNORE INTO result_character_search(child) VALUES(?)",arrayOf(r.key))
+                }
             }
             for((child,parents) in dependents){
                 for(sha in parents+"")db.execSQL(
@@ -150,7 +163,8 @@ internal object NexusResultIndex {
         db.compileStatement("""SELECT EXISTS(SELECT 1 FROM result_locators
             WHERE receipt=? AND ((locator LIKE 'm:%' AND (profile!='E08' OR mime!='application/json' OR
                 EXISTS(SELECT 1 FROM result_observed_inputs WHERE child=result_locators.locator)))
-                OR EXISTS(SELECT 1 FROM result_knowledge_edges WHERE child=result_locators.locator AND parent_sha='')))""").use{known->
+                OR (EXISTS(SELECT 1 FROM result_knowledge_edges WHERE child=result_locators.locator AND parent_sha='')
+                    AND (profile!='K01' OR EXISTS(SELECT 1 FROM result_character_search WHERE child=result_locators.locator)))))""").use{known->
             fun add(key:String,read:()->List<Ref>){
                 known.bindString(1,key)
                 if(known.simpleQueryForLong()>0)return
@@ -269,6 +283,11 @@ internal object NexusResultIndex {
                 boundaryCursor=Cursor(ceiling,ref.created,ref.key,newer)
                 val resolved=try{
                     val item=resolve(c,ref)
+                    if(ref.knowledge&&ref.profile=="K01"&&filter.query.isNotBlank()){
+                        val actual=NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)
+                        val terms=ref.search+" "+NexusCharacterReceipt.terms(actual)
+                        require(filter.query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).all{it.isEmpty()||terms.contains(it)})
+                    }
                     filter.uses?.let{parent->require(ref.knowledge&&parent in dependencies(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)))}
                     filter.proposal?.let{fingerprint->
                         require(ref.knowledge&&NexusProposal.origin(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha))==fingerprint)

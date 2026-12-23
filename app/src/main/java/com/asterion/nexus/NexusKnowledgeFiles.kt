@@ -346,9 +346,12 @@ internal object NexusKnowledgeFiles {
                 val rowFile=File(directory,sha+".json")
                 signal.throwIfCanceled()
                 if(rowFile.exists()){
-                    val exact=metadata(c,NexusPrivateReviewSource.Binding("knowledge",sha,namespace,"K01",revision,sha,bytes))
+                    val retained=metadata(c,NexusPrivateReviewSource.Binding("knowledge",sha,namespace,"K01",revision,sha,bytes))
+                    val exact=if(retained.optBoolean("collectionIndependentlyAdmitted"))
+                        NexusCharacterReceipt.withAdmission(retained,receipt) else retained
                     require(exact.getString("manifestChunk")==manifest)
                     if(candidate==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
+                    if(exact!==retained)save(rowFile,exact)
                     if(old==null)save(File(directory,"head.json"),exact)
                     NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(exact))}
                     return exact
