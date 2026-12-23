@@ -401,9 +401,14 @@ internal fun NexusCloudMediaPane(
             supervisorScope {
                 for (account in selected) {
                     val id = account.scope
+                    // A stored window is for fast return and offline use,
+                    // not permission to skip revalidation on every return.
+                    val retainedFirst=directory.hasPage(id,1)
+                    val revisit=initial&&retainedFirst
+                    val replaceWindow=refresh||revisit
                     val page = when {
+                        replaceWindow -> if(retainedFirst)1 else directory.errors[id] ?: directory.refreshErrors[id] ?: 1
                         initial -> directory.errors[id] ?: if(id !in directory.next)1 else 0
-                        refresh -> if(directory.hasPage(id,1))1 else directory.errors[id] ?: directory.refreshErrors[id] ?: 1
                         id in directory.errors -> 0
                         else -> directory.next[id] ?: 0
                     }
@@ -414,6 +419,12 @@ internal fun NexusCloudMediaPane(
                                 clients.computeIfAbsent(id) { FgTeraboxClient.forScope(context, id) }
                             }
                             val savedCursor=directory.indexed[id]
+                            if(revisit&&!refresh&&id !in directory.errors&&id !in directory.refreshErrors){
+                                val fresh=runInterruptible(listingDispatcher){
+                                    client.cachedDirectoryPage(path,1,false)!=null
+                                }
+                                if(fresh)return@launch
+                            }
                             fun resumePendingBooks() {
                                 // Only an accepted live first page proves
                                 // browsing has returned, not a local cache hit.
@@ -444,10 +455,10 @@ internal fun NexusCloudMediaPane(
                                     client.requireScope(id)
                                 }
                             }
-                            // An explicit refresh of an already browsed provider
-                            // window must not erase its later pages on success
-                            // of page one or on a partial failure.
-                            if(refresh&&page==1&&directory.hasPage(id,1)){
+                            // Refreshing a retained window, including on return
+                            // after its freshness window, must not erase later
+                            // pages on a page-one success or a partial failure.
+                            if(replaceWindow&&page==1&&retainedFirst){
                                 val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
                                 val replacement=runInterruptible(listingDispatcher){
                                     val pages=mutableListOf<CloudDirectory.ProviderPage>()
