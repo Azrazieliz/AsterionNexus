@@ -1077,6 +1077,59 @@ def metric_enrollment_occupied(entry,roster=None):
     return used
 
 
+def install_creator_standalone_clothing(assembly,prefix,enrollment,authorized):
+    """Port real enrolled independent clothes before the destination Character exists.
+
+    Unlike metric surface acquisition, this operation reads independently
+    authored detached garment geometry and its separately enrolled plate. It
+    has no body reconstruction, clothing fit or unseen geometry synthesis.
+    """
+    if enrollment is None:
+        return {}
+    if not isinstance(enrollment,dict) or not enrollment:
+        fail("invalid_standalone_clothing_scope","Creator clothing acquisition needs actual enrolled original sources")
+    from .owned.creator_character_elements import prepare_elements,element_acquisition_function
+    from .owned.knowledge_reconstruction_native import All
+    catalog={}
+    for index,(identity,row) in enumerate(enrollment.items()):
+        if (not isinstance(identity,str) or not identity or not isinstance(row,dict)
+                or set(row)!={"canonicalForm","scopes"}):
+            fail("invalid_standalone_clothing_scope","Each garment enrollment needs its exact target identity and original source scopes")
+        scopes=standalone_clothing_scopes({"identity":{"canonicalForm":row["canonicalForm"]},
+            "nativeStandaloneClothing":row["scopes"]})
+        occupied=set()
+        for scope_index,(key,entry) in enumerate(scopes.items()):
+            roster=[]
+            def register(handle,sha=None,evidence_root=None):
+                source={part:handle[part] for part in ("namespace","revision","object")}
+                pin={"handle":source,"sha256":sha}
+                if evidence_root is not None:
+                    pin["evidenceRoot"]=evidence_root
+                if any(old["handle"]==source and old!=pin for old in roster):
+                    fail("invalid_standalone_clothing_scope","One exact original has conflicting enrollment pins")
+                if pin not in roster:
+                    roster.append(pin)
+            grants=prepare_elements(entry["elements"],entry["scope"],authorized,occupied,register,
+                entry.get("maximumIndependentPlateBitmapBytes",0))
+            if any(grant["role"]!="clothing" for grant in grants):
+                fail("invalid_standalone_clothing_scope","Standalone garment acquisition uses the enrolled clothing element")
+            grants=[dict(grant,standaloneOnly=True) for grant in grants]
+            functions=resource_functions()
+            functions["creator.standalone.clothing"]=element_acquisition_function()
+            actual=creator_metric_port_rows(C(roster),I("/evidence"))
+            body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),
+                All(actual,Q("eq",Len(V("item")),C(1)))),
+                R(schema=C("asterion.creator-standalone-clothing-acquisition/1"),identity=C(identity),
+                    independentElements=Map(C(grants),Call("creator.standalone.clothing",V("item"),C(entry["scope"]))),
+                    bodyRequired=C(False),canonicalMutation=C(False),empiricalAcceptance=C("pending")),
+                "exact-Creator-K01-standalone-garment-original-roster")
+            name=prefix+f"K01-standalone-clothing-{index}-{scope_index}"
+            assembly.program(name,Program(body,functions),ordinary_contract("creator","K01-standalone-clothing",
+                ["identity","request","evidence"],["schema","identity","independentElements","bodyRequired","canonicalMutation","empiricalAcceptance"]))
+            catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"roster":roster}
+    return catalog
+
+
 def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
     """Compile the real measured reconstruction before the target K01 exists."""
     if enrollment is None:

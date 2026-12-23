@@ -414,6 +414,50 @@ def metric_reconstruction_operation(namespace,plan,operations):
                 extractorRevisions=List(I("/revision"))),uncertainty=V("uncertainty"),independentlyAccepted=C(False))}),
             uncertainty=V("uncertainty"))))))
 
+def standalone_clothing_acquisition(namespace,plan,operations):
+    """Reopen enrolled standalone garment originals independently of body fit.
+
+    The native E09 operator is invoked only when its exact source roster is
+    actually present. It does not construct or modify Character anatomy.
+    """
+    entries=[]
+    for identity,scopes in plan.get("character_standalone_clothing",{}).items():
+        for scope,row in scopes.items():
+            matching=creator_metric_port_rows(C(row["roster"]),I("/evidence"))
+            actual=G(native_invocation(namespace,operations.get(row["operation"],row["operation"]),
+                R(identity=I("/objective/identity"),request=R(scope=C(scope)),evidence=I("/evidence"))),"/result")
+            observed=L([("garments",actual)],
+                Require(Both(Q("eq",G(V("garments"),"/schema"),C("asterion.creator-standalone-clothing-acquisition/1")),
+                    Q("eq",G(V("garments"),"/identity"),I("/objective/identity")),
+                    Q("eq",G(V("garments"),"/bodyRequired"),C(False)),
+                    Q("eq",G(V("garments"),"/canonicalMutation"),C(False))),
+                    R(elements=G(V("garments"),"/independentElements"),
+                        roots=Unique(Map(matching,G(At(V("item"),C(0)),"/root")))),
+                    "actual-independent-garment-originals-not-body-reconstruction"))
+            entries.append(T(Both(Q("eq",I("/objective/identity"),C(identity)),All(matching,Q("eq",Len(V("item")),C(1)))),
+                observed,C(None)))
+    return L([("garmentScopes",Filter(List(*entries),Q("ne",V("item"),C(None))))],
+        R(elements=Flat(Map(V("garmentScopes"),G(V("item"),"/elements"))),
+            roots=Unique(Flat(Map(V("garmentScopes"),G(V("item"),"/roots"))))))
+
+def attach_standalone_clothing(metric,clothing):
+    """A retained independent garment can accompany a real metric fit but
+    never manufacture one. Existing measured elements keep their identities."""
+    fits=G(metric,"/fits")
+    candidate=Merge(V("candidate"),R(independentElements=Concat(V("existing"),V("additional"))))
+    sources=Merge(G(V("fit"),"/sourceScope"),R(sourceRoots=Unique(Concat(
+        G(V("fit"),"/sourceScope/sourceRoots"),G(clothing,"/roots")))))
+    fit=Merge(V("fit"),R(value=candidate,sourceScope=sources))
+    updated=Merge(metric,R(fits=Merge(fits,R(**{METRIC_FIT:fit}))))
+    return T(Both(Q("in",C(METRIC_FIT),Map(Entries(fits),At(V("item"),C(0)))),
+        Q("gt",Len(G(clothing,"/elements")),C(0))),
+        L([("fit",G(fits,"/"+METRIC_FIT)),("candidate",G(V("fit"),"/value")),
+           ("existing",G(V("candidate"),"/independentElements",[])),
+           ("existingNames",Map(V("existing"),G(V("item"),"/element"))),
+           ("additional",Filter(G(clothing,"/elements"),
+               Not(Q("in",G(V("item"),"/element"),V("existingNames")))))],updated),
+        metric)
+
 def compile_character_reconstruction(namespace,plan,operations):
     policy=plan["vocal_policy"]
     f=native_nasal_scope_functions(G) if "nasalBranchAcquisition" in policy else {}
@@ -493,7 +537,9 @@ def compile_character_reconstruction(namespace,plan,operations):
             R(fittedKnowledge=C({}),derivative=C("K01"),evidence=V("roots"),uncertainty=List(missing),
                 state=C("native-evidence-available-with-missing-vocal-knowledge"),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(False))),
             "bounded-native-character-recording-frontier")),
-        ("metric",metric_reconstruction_operation(namespace,plan,operations)),
+        ("garments",standalone_clothing_acquisition(namespace,plan,operations)),
+        ("metricAcquired",metric_reconstruction_operation(namespace,plan,operations)),
+        ("metric",attach_standalone_clothing(V("metricAcquired"),V("garments"))),
         ("fits",Merge(G(V("voice"),"/fittedKnowledge"),G(V("metric"),"/fits")))],
         Merge(V("voice"),R(fittedKnowledge=V("fits"),uncertainty=Concat(G(V("voice"),"/uncertainty"),G(V("metric"),"/uncertainty")),
             state=T(Q("gt",Len(Entries(V("fits"))),C(0)),C("fitted-unaccepted-native-knowledge"),G(V("voice"),"/state")))))

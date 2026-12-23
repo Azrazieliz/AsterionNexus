@@ -2575,9 +2575,24 @@ class ExecutableNativeConstructor:
                     "entries":vocal_entries,"vocal_policy":vocal,"profile_object":assembly.identity("asterion.profile"),
                     "mode":"deterministic","input_defaults":{},"contract":vocal_contract()})
                 from .knowledge_reconstruction_native import reconstruction_contract, reconstruction_policy
-                from ..knowledge_character_metric_surface import install_creator_metric_surface
+                from ..knowledge_character_metric_surface import install_creator_metric_surface,install_creator_standalone_clothing
                 character_metric=install_creator_metric_surface(assembly,prefix,assets.get("character_metric_acquisition"),
                     set(item.evidence_roots))
+                standalone_clothing=install_creator_standalone_clothing(assembly,prefix,assets.get("character_standalone_clothing"),
+                    set(item.evidence_roots))
+                if standalone_clothing:
+                    assembly.data.setdefault("characterStandaloneClothingOperations",{})[label]=standalone_clothing
+                    # The existing exact Character-original registry is the
+                    # native acquisition handoff, including semantic originals.
+                    # Reuse it for these already enrolled garment sources
+                    # rather than inventing another authority or I/O route.
+                    originals=assembly.data.setdefault("characterMetricOriginalInputs",{})
+                    for identity,scopes in standalone_clothing.items():
+                        rows=originals.setdefault(identity,[])
+                        for scope in scopes.values():
+                            for original in scope["roster"]:
+                                if original not in rows:
+                                    rows.append(original)
                 if character_metric:
                     assembly.data.setdefault("characterMetricAcquisitionScopes",{})[label]={
                         identity:list(scopes) for identity,scopes in character_metric.items()}
@@ -2590,7 +2605,7 @@ class ExecutableNativeConstructor:
                                     rows.append(original)
                 plans.append({**plan,"operation":"reconstruct/native/K01/"+label,"kind":"native-character-reconstruction",
                     "derivative":"K01","entries":{"vocal":"acquire/vocal-identity/"+label},"vocal_policy":vocal,
-                    "character_metric":character_metric,
+                    "character_metric":character_metric,"character_standalone_clothing":standalone_clothing,
                     "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("K01")})
                 for derivative in ("K04","K05","K06"):
                     reconstruction=reconstruction_policy(assets["knowledge_reconstruction"][derivative],derivative)
