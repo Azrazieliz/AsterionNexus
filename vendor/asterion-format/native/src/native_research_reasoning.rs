@@ -142,6 +142,23 @@ fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
     member.source==portrait.source&&member.right["kind"]=="local-source-mention"&&
         portrait.left["kind"]=="local-source-mention"&&member.right["anchor"].is_object()&&member.right["anchor"]==portrait.left["anchor"]
 }
+/// Series attribution uses the same exact identity discipline as Character
+/// attribution. Display-title coincidence is not a shared series endpoint.
+fn same_series_endpoint(member:&Edge<'_>,claim:&Edge<'_>,right:bool)->bool{
+    let value=if right{claim.right}else{claim.left};
+    if let (Some(a),Some(b))=(identity(member.left),identity(value)){return a==b;}
+    member.source==claim.source&&member.left["kind"]=="local-source-mention"&&
+        value["kind"]=="local-source-mention"&&member.left["anchor"].is_object()&&member.left["anchor"]==value["anchor"]
+}
+fn series_endpoint_key(value:&Value,source:&str,b:&mut Budget<'_>)->Result<Option<String>>{
+    if let Some(pin)=identity(value){return Ok(Some(format!("pinned:{pin}")));}
+    if value["kind"]=="local-source-mention"&&value["anchor"].is_object(){
+        return Ok(Some(format!("original:{}",digest("research-local-series-endpoint",&json!({
+            "source":source,"anchor":value["anchor"]
+        }),b)?)));
+    }
+    Ok(None)
+}
 // Honor a Character name only as a research objective. A roster member
 // needs an asserted series membership plus that exact spelling or an alias
 // linked by the same pinned identity or original mention, not a title hit.
@@ -182,13 +199,7 @@ fn requested_subject_series(member:&Edge<'_>,titles:&[&Edge<'_>],wanted:&str,b:&
     if normalize(member.left_label)==wanted{return Ok(true);}
     for title in titles{
         b.branch()?;
-        if let (Some(a),Some(c))=(identity(member.left),identity(title.left)){
-            if a==c{return Ok(true);}
-        }else if member.source==title.source&&member.left["kind"]=="local-source-mention"&&
-            title.left["kind"]=="local-source-mention"&&member.left["anchor"].is_object()&&
-            member.left["anchor"]==title.left["anchor"]{
-            return Ok(true);
-        }
+        if same_series_endpoint(member,title,false){return Ok(true);}
     }
     Ok(false)
 }
@@ -206,7 +217,14 @@ fn roster_group_key(member:&Edge<'_>,subject:bool,b:&mut Budget<'_>)->Result<Str
     // members are distinct until E07 provides an actual common identity pin.
     let member_key=match identity(member.right){Some(pin)=>pin,None=>format!("provisional:{}",grounded_subject_key(member,b)?)};
     if !subject{return Ok(member_key);}
-    let series=identity(member.left).unwrap_or_else(||format!("provisional:{}",normalize(member.left_label)));
+    let series=if let Some(pin)=identity(member.left){pin}else{
+        let local=member.left["kind"]=="local-source-mention"&&member.left["anchor"].is_object();
+        let occurrence=if local{&member.left["anchor"]}else{&member.claim["anchor"]};
+        format!("provisional:{}",digest("research-exact-series-mention",&json!({
+            "source":member.source,"kind":member.left["kind"],"occurrence":occurrence,
+            "endpoint":if local{Value::Null}else{member.left.clone()}
+        }),b)?)
+    };
     digest("research-subject-member-scope",&json!({"series":series,"member":member_key}),b)
 }
 fn unambiguous_subject_members(matches:&[(usize,SubjectMatch,String)])->BTreeSet<usize>{
@@ -448,13 +466,40 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
     // A pinned canonical selector is an identity constraint, not a title
     // resemblance. An explicit source assertion can propose a match only.
     let matches_root=|v:&Value,name:&str|(!subject&&normalize(name)==normalize(reference))||roots.iter().any(|r|same(r,v));
+    let mut exact_series=BTreeSet::new();
+    let mut title_only=BTreeSet::new();
+    if subject{
+        for index in &matching_members{
+            b.branch()?;
+            let member=&edges[*index];
+            if let Some(key)=series_endpoint_key(member.left,member.source,b)?{exact_series.insert(key);}
+            if identity(member.left).is_none(){
+                if let Some(name)=endpoint(member.left){title_only.insert(normalize(name));}
+            }
+        }
+    }
     let mut series=BTreeMap::<String,Value>::new();
     let mut names=if subject{BTreeSet::new()}else{BTreeSet::from([reference.to_owned()])};
     let mut related=BTreeMap::<String,Value>::new();let mut roster=BTreeMap::<String,Vec<&Edge<'_>>>::new();
     let mut unresolved=Vec::new();
     for (index,e) in edges.iter().enumerate(){
         b.branch()?;
-        if matches_root(e.left,e.left_label){
+        let name_only=|value:&Value|identity(value).is_none()&&endpoint(value).is_some_and(|label|title_only.contains(&normalize(label)));
+        // A selected roster assertion is itself a witness. Other statements
+        // only become facts about that series through an exact source mention
+        // or a shared pinned series ID. A title alone remains unresolved.
+        let left_bound=if subject{
+            matching_members.contains(&index)||series_endpoint_key(e.left,e.source,b)?.is_some_and(|key|exact_series.contains(&key))
+        }else{matches_root(e.left,e.left_label)};
+        let right_bound=if subject{
+            series_endpoint_key(e.right,e.source,b)?.is_some_and(|key|exact_series.contains(&key))
+        }else{matches_root(e.right,e.right_label)};
+        if subject&&!left_bound&&!right_bound&&(name_only(e.left)||name_only(e.right))&&
+            matches!(e.role,"title"|"alias"|"franchise"|"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"continuity"){
+            let mut item=graph_evidence(e);item["seriesBinding"]=json!("unresolved-title-only");unresolved.push(item);
+            continue;
+        }
+        if left_bound{
             if e.contested{unresolved.push(graph_evidence(e));continue;}
             if matches!(e.role,"title"|"alias"){names.insert(e.right_label.to_owned());}
             if e.role=="roster"{
@@ -468,7 +513,7 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                 let item=graph_evidence(e);let key=digest("research-series-relation",&item,b)?;related.insert(key,item);
             }
             let item=graph_evidence(e);series.insert(digest("research-series-assertion",&item,b)?,item);
-        }else if matches_root(e.right,e.right_label)&&matches!(e.role,"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"franchise"){
+        }else if right_bound&&matches!(e.role,"parent"|"sequel"|"prequel"|"adaptation"|"spinOff"|"franchise"){
             // Preserve explicit reverse relationships without assuming that
             // all entries with similar titles are the same series.
             let item=graph_evidence(e);
@@ -845,6 +890,63 @@ mod future_research_exact_shared_portrait{
         let pinned=Edge{right:&pin,..member.clone()};
         assert!(same_attributed_identity(&pinned,&Edge{left:&pin,source:"work B",..relation.clone()}));
         assert!(!same_attributed_identity(&pinned,&Edge{left:&other_pin,..relation}));
+    }
+    #[test]fn series_identity_does_not_merge_shared_titles_or_attach_unbound_relations()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:1<<20,work:1<<20,..Default::default()},&cancel);
+        let series_a=json!({"kind":"local-source-mention","anchor":{"literal":"Horizon","startScalar":10}});
+        let series_b=json!({"kind":"local-source-mention","anchor":{"literal":"Horizon","startScalar":50}});
+        let character=json!({"kind":"pinned-correspondence","namespace":"CH","id":"hero"});
+        let target=json!({"kind":"exact-literal","value":"Other Work"});
+        let claim=json!({"anchor":{"startScalar":0}});
+        let one=Edge{role:"roster",left:&series_a,right:&character,left_label:"Horizon",right_label:"Hero",claim:&claim,source:"work A",contested:false};
+        let two=Edge{left:&series_b,..one.clone()};
+        let relation=Edge{role:"sequel",left:&series_b,right:&target,left_label:"Horizon",right_label:"Other Work",..one.clone()};
+        assert_ne!(roster_group_key(&one,true,&mut b)?,roster_group_key(&two,true,&mut b)?);
+        assert!(!same_series_endpoint(&one,&relation,false));
+        let exact=Edge{left:&series_a,..relation.clone()};
+        assert!(same_series_endpoint(&one,&exact,false));
+        assert!(!same_series_endpoint(&one,&Edge{source:"work B",..exact},false));
+        assert_ne!(series_endpoint_key(&series_a,"work A",&mut b)?,series_endpoint_key(&series_b,"work A",&mut b)?);
+        assert_ne!(series_endpoint_key(&series_a,"work A",&mut b)?,series_endpoint_key(&series_a,"work B",&mut b)?);
+        let pin=json!({"kind":"pinned-correspondence","namespace":"SE","id":"horizon"});
+        assert_eq!(series_endpoint_key(&pin,"work A",&mut b)?,series_endpoint_key(&pin,"work B",&mut b)?);
+        Ok(())
+    }
+    #[test]fn subject_plan_keeps_same_title_source_assertions_out_of_exact_placement()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{memory_bytes:64<<20,work:64_000_000,..Default::default()},&cancel);
+        let hash="ab".repeat(32);
+        let original=|literal:&str,position:u64|json!({"kind":"local-source-mention","anchor":{"literal":literal,"startScalar":position}});
+        let literal=|value:&str|json!({"kind":"exact-literal","value":value});
+        let assertion=|property:&str,from:&Value,to:&Value,position:u64|json!({
+            "origin":"parser-observation-not-world-fact","eligible":true,
+            "assertion":{"commitment":"asserted","polarity":"positive"},"predicate":{"property":property},"subject":from,"object":to,
+            "source":{"original":{"sha256":hash}},"anchor":{"sha256":hash,"startScalar":position,"endScalar":position+4}
+        });
+        let series=original("Horizon",10);let unrelated=original("Horizon",80);
+        let policy=json!({"maximumClaims":64,"maximumCandidates":16,"maximumGoals":64,"maximumHits":16,"classValues":{},
+            "relations":{"member":{"role":"roster","direction":"forward"},"name":{"role":"alias","direction":"forward"},
+                "sequel":{"role":"sequel","direction":"forward"}},
+            "queryPhrases":{"roster":"roster","alias":"alias","identity":"identity","affiliation":"affiliation","classification":"classification",
+                "continuity":"continuity","transformation":"transformation","portraitAttribution":"reference","portrait":"portrait"}});
+        let input=json!({"operation":"plan","objective":{"mode":"character-subject","reference":"Alex","seriesHint":"Horizon","seriesScope":"scope","locale":"en"},
+            "reconciliation":{"schema":"asterion.factual-reconciliation/1","authorityChanged":false,"externalTruthAsserted":false,"compared":[],"assertions":[
+                assertion("member",&series,&original("Alex",30),20),
+                assertion("name",&unrelated,&literal("Unrelated Alias"),100),
+                assertion("sequel",&unrelated,&literal("Unrelated Sequel"),120),
+                assertion("name",&series,&literal("Grounded Alias"),140),
+                assertion("sequel",&series,&literal("Grounded Sequel"),160)
+            ]},"history":[],"acquired":[],"discoveries":[],"canonicalMatches":{},"portraits":{},"priorExclusions":{},"preferences":{"counts":{}}});
+        let result=reason(&policy,&input,&mut b)?;
+        assert_eq!(result["candidates"].as_array().unwrap().len(),1);
+        assert_eq!(result["placement"]["names"],json!(["Grounded Alias","Horizon"]));
+        let relationships=result["placement"]["relations"].as_array().unwrap();
+        assert_eq!(relationships.len(),1);
+        assert_eq!(relationships[0]["object"]["value"],"Grounded Sequel");
+        let unresolved=result["unresolved"].as_array().unwrap();
+        assert_eq!(unresolved.iter().filter(|row|row["seriesBinding"]=="unresolved-title-only").count(),2);
+        Ok(())
     }
     #[test]fn subject_alias_pairs_require_whole_attributed_labels_and_one_identity(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
