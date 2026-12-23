@@ -110,6 +110,7 @@ private class CloudDirectory(val physicalKey:String) {
     data class IndexedCursor(val generation:Int,val after:String?)
     val indexed = mutableMapOf<String,IndexedCursor>()
     fun hasPage(account:String,page:Int)=pages.containsKey(account to page)
+    fun firstProviderBoundary(account:String)=providerBoundaries[account to 1]
     fun loadedPageCount(account:String)=pages.keys.count{it.first==account}.coerceAtLeast(1)
     val failures = mutableStateMapOf<String,String>()
     val needsAccess = mutableStateMapOf<String,Boolean>()
@@ -420,10 +421,14 @@ internal fun NexusCloudMediaPane(
                             }
                             val savedCursor=directory.indexed[id]
                             if(revisit&&!refresh&&id !in directory.errors&&id !in directory.refreshErrors){
-                                val fresh=runInterruptible(listingDispatcher){
-                                    client.cachedDirectoryPage(path,1,false)!=null
+                                val boundary=if(savedCursor==null)directory.firstProviderBoundary(id) else null
+                                val stillCurrent=runInterruptible(listingDispatcher){
+                                    val cached=client.cachedDirectoryPage(path,1,false)?:return@runInterruptible false
+                                    // Another valid reader may already have seen a changed
+                                    // first page while this retained window was offscreen.
+                                    boundary==null||boundary==NexusCloudPlaybackCursor.providerFingerprint(path,cached)
                                 }
-                                if(fresh)return@launch
+                                if(stillCurrent)return@launch
                             }
                             fun resumePendingBooks() {
                                 // Only an accepted live first page proves
