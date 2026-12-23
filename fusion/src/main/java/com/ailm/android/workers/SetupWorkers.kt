@@ -433,6 +433,9 @@ class LibraryAutomationWorker(
             val providerDeadline = AutomationSourcePolicy.cooldownDeadline(StandaloneRuntime.automationProgress())
             val coolingDown = AutomationSourcePolicy.cooldownDelayMillis(providerDeadline, System.currentTimeMillis()) > 0L
             var catalogueContinuation=false
+            var catalogueRetryAt=0L
+            fun catalogueDelay()=if(catalogueContinuation)0L else
+                AutomationSourcePolicy.cooldownDelayMillis(catalogueRetryAt,System.currentTimeMillis())
             var catalogueHold=""
             var checkedAccounts:Set<String>?=null // Re-derived from live slots on every incomplete catalogue slice.
             var checkedAccountHold=""
@@ -490,6 +493,8 @@ class LibraryAutomationWorker(
                     }
                 }
                 catalogueContinuation=!catalogueComplete&&preparation["continuation_ready"]==true
+                if(!catalogueComplete&&catalogueHold.isEmpty()&&checkedAccounts==null)
+                    catalogueRetryAt=(preparation["catalogue_retry_at_ms"] as? Number)?.toLong()?.coerceAtLeast(0L)?:0L
                 val remaining = StandaloneRuntime.countAutomationPass(forceAll,
                     failedOnly = beforeCatalog["failed_only"] == true,
                     pass = AutomationSourcePolicy.cursor(beforeCatalog))
@@ -513,9 +518,11 @@ class LibraryAutomationWorker(
             val imageDecision = AutomationStartPolicy.decide(afterCatalogue)
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
             if (!AutomationStartPolicy.allowsImageAnalysis(imageDecision)) {
-                if (catalogueContinuation && imageDecision != AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
+                if ((catalogueContinuation||catalogueRetryAt>0L) &&
+                    imageDecision != AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
                     return continuePass(generation, forceAll,
-                        "Continuing Library indexing. " + afterCatalogue["message"].toString())
+                        "Library indexing will continue from its saved page. " + afterCatalogue["message"].toString(),
+                        delayMs=catalogueDelay())
                 }
                 return holdForReadiness(afterCatalogue, imageDecision)
             }
@@ -657,11 +664,13 @@ class LibraryAutomationWorker(
                     requestNextDiscovery()
                     return Result.success()
                 }
-                if(!cataloguePrepared&&catalogueContinuation){
-                    // Continue the exact retained metadata cursor now; a
-                    // bounded scan slice is not the end of automation.
+                if(!cataloguePrepared&&(catalogueContinuation||catalogueRetryAt>0L)){
+                    // A provider-page wait is not a read failure of already
+                    // indexed originals. Finish their slice before carrying
+                    // the metadata work forward at its admitted deadline.
                     return continuePass(generation, forceAll,
-                        "Retained catalogue and image checkpoints saved; continuing incremental discovery.")
+                        "Retained catalogue and image checkpoints saved; continuing incremental discovery.",
+                        delayMs=catalogueDelay())
                 }
                 if (!cataloguePrepared && checkedAccounts != null) {
                     // The verified subset is exhausted, not the Library.
@@ -984,11 +993,12 @@ class LibraryAutomationWorker(
         }
     }
 
-    private fun continuePass(generation: Long, forceAll: Boolean, confirmedMessage: String, total: Int? = null): Result {
+    private fun continuePass(generation: Long, forceAll: Boolean, confirmedMessage: String,
+                             total: Int? = null, delayMs: Long = 0L): Result {
         if (isStopped || !StandaloneRuntime.retainAutomationContinuation(generation, total,
                 "Core checkpoint saved; checking Android’s next batch.")) return Result.success()
         var successor: UUID? = null
-        val handoff = AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll) { successor = it }
+        val handoff = AutomationAdmission.appendCurrentPass(applicationContext, generation, forceAll, delayMillis=delayMs) { successor = it }
         if (handoff == AutomationAdmission.Continuation.SUPERSEDED) return Result.success()
         val message = if (handoff == AutomationAdmission.Continuation.CONFIRMED) confirmedMessage
             else "Android did not confirm the next batch. Core will check again from saved progress."

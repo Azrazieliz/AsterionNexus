@@ -111,6 +111,7 @@ object NexusArtworkCatalogBridge {
         var generation = 0L
         var lastSaved = 0L
         var continuationReady=false
+        var earliestScanRetryAt=0L
         var fullRosterChecked=false
         var holdsReadable=false
         var provenSessionHold=false
@@ -167,6 +168,9 @@ object NexusArtworkCatalogBridge {
                 FgTeraboxSearchIndex(context, client, account, null).use { index ->
                     val slice = index.prepareArtworkCatalogSlice(account in held) { allowed() }
                     continuationReady=continuationReady||slice.continuationReady
+                    if(!slice.complete&&!slice.sessionRequired&&slice.retryAtMs>0L)
+                        earliestScanRetryAt=if(earliestScanRetryAt==0L)slice.retryAtMs
+                            else minOf(earliestScanRetryAt,slice.retryAtMs)
                     val snapshot = slice.generation
                     if (slice.sessionRequired && held.add(account)) {
                         provenSessionHold = true
@@ -261,6 +265,7 @@ object NexusArtworkCatalogBridge {
             val complete = fullRoster != null && sessionMissing == 0 && failures.isEmpty()
             save(if (complete) "completed" else "partial", true, failures.distinct().joinToString(","))
             mapOf("ok" to complete, "continuation_ready" to (!complete&&continuationReady),
+                "catalogue_retry_at_ms" to (if(!complete&&fullRosterChecked&&sessionMissing==0)earliestScanRetryAt else 0L),
                 "status" to when {
                     fullRoster==null -> "catalogue_accounts_unavailable"
                     sessionMissing>0 -> "catalogue_session_required"
