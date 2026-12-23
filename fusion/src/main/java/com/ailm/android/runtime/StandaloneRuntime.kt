@@ -878,7 +878,13 @@ object StandaloneRuntime {
 
     data class ViewerSubject(val index: Int, val identity: String?, val tags: Map<String, String>)
     data class RetainedArtworkEvidence(
-        val identities:List<String>,val tags:List<String>,val provenance:String
+        val identities:List<String>,val tags:List<String>,val provenance:String,
+        val series:List<String> = emptyList(),
+        val characterAttributes:List<String> = emptyList(),
+        val illustrationTags:List<String> = emptyList(),
+        val contentClassification:List<String> = emptyList(),
+        val otherObservations:List<String> = emptyList(),
+        val analysisSuggestions:List<String> = emptyList()
     )
     data class ViewerDetails(val favorite:Boolean,val subjects:List<ViewerSubject>,
         val evidence:RetainedArtworkEvidence?=null)
@@ -906,30 +912,39 @@ object StandaloneRuntime {
             }
         }
         val current=state=="Recorded analysis"
-        val identities=if(!current)emptyList() else db.rawQuery(
-            """SELECT DISTINCT c.canonical_name FROM fusion_image_subjects s
+        val subjects=if(!current)emptyList() else db.rawQuery(
+            """SELECT DISTINCT c.canonical_name,series.canonical_title FROM fusion_image_subjects s
                 JOIN fusion_characters c ON c.character_id=s.resolved_character_id
-                WHERE s.image_id=? ORDER BY c.canonical_name LIMIT 16""".trimIndent(),
-            arrayOf(imageId.toString())).use{rows->buildList<String>{
-                while(rows.moveToNext())rows.getString(0)?.takeIf{it.isNotBlank()}?.let{add(it)}
+                LEFT JOIN fusion_series series ON series.series_code=c.primary_series_code
+                WHERE s.image_id=? ORDER BY c.canonical_name,series.canonical_title""".trimIndent(),
+            arrayOf(imageId.toString())).use{rows->buildList<Pair<String,String?>>{
+                while(rows.moveToNext())rows.getString(0)?.takeIf{it.isNotBlank()}?.let{add(it to rows.getString(1))}
             }}
-        val tags=db.rawQuery(
-            """SELECT DISTINCT t.tag_name,t.source FROM fusion_image_canonical_tags t
-                WHERE t.image_id=? AND (t.source='manual' OR (?='1' AND t.confidence>=0.65))
-                ORDER BY t.source,t.tag_name LIMIT 64""".trimIndent(),
-            arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->buildList<String>{
+        data class ObservedTag(val label:String,val scope:String)
+        val observations=db.rawQuery(
+            """SELECT DISTINCT t.tag_name,t.source,t.tag_scope FROM fusion_image_canonical_tags t
+                WHERE t.image_id=? AND t.tag_scope!='character_reference'
+                AND (t.source='manual' OR (?='1' AND t.confidence>=0.65))
+                ORDER BY t.tag_scope,t.source,t.tag_name""".trimIndent(),
+            arrayOf(imageId.toString(),if(current)"1" else "0")).use{rows->buildList<ObservedTag>{
                 while(rows.moveToNext()){
                     val label=rows.getString(0)?.takeIf{it.isNotBlank()}?:continue
-                    add(if(rows.getString(1)=="manual")"$label (manual)" else label)
+                    add(ObservedTag(if(rows.getString(1)=="manual")"$label (manual)" else label,rows.getString(2)))
                 }
             }}
         val selected = retainedOwnerArtworkEvidence(db,imageId,sourceUri)
-        if (selected != null) {
-            val annotation = if (selected.abstained) "Asterion Analysis abstained" else "Saved Asterion Analysis suggestions"
-            return RetainedArtworkEvidence(identities,
-                (tags + selected.suggestions.map { "$it (Asterion Analysis suggestion)" }).distinct(),annotation)
-        }
-        return RetainedArtworkEvidence(identities,tags,state)
+        val provenance=if(selected==null)state else if(selected.abstained)"Asterion Analysis abstained"
+            else if(current)state else "Saved Asterion Analysis suggestions"
+        fun labels(scope:String)=observations.filter{it.scope==scope}.map{it.label}.distinct()
+        return RetainedArtworkEvidence(subjects.map{it.first}.distinct(),
+            observations.map{it.label}.distinct(),provenance,
+            series=subjects.mapNotNull{it.second?.takeIf(String::isNotBlank)}.distinct(),
+            characterAttributes=labels("character_observed"),
+            illustrationTags=labels("illustration"),
+            contentClassification=labels("content_rating"),
+            otherObservations=observations.filter{it.scope !in setOf("character_observed","illustration","content_rating")}
+                .map{it.label}.distinct(),
+            analysisSuggestions=selected?.suggestions.orEmpty().distinct())
     }
 
     fun viewerDetails(imageId: Int): ViewerDetails? {

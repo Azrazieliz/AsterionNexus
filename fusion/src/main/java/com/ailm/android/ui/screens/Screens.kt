@@ -2932,11 +2932,17 @@ private fun ImageViewerScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text("File details", style = MaterialTheme.typography.titleSmall)
                         val retained=state.viewerDetails?.evidence
-                        Text("Identities: "+retained?.identities.orEmpty().joinToString().ifBlank{"Unconfirmed"})
-                        Text("Canonical tags: "+retained?.tags.orEmpty().joinToString().ifBlank{
-                            if(retained==null)"Evidence unavailable" else "No current tags recorded"
-                        })
-                        Text("Recognition: "+(retained?.provenance?:"Evidence unavailable"))
+                        Text("Characters: "+retained?.identities.orEmpty().joinToString().ifBlank{"Unconfirmed"})
+                        if(retained?.series.orEmpty().isNotEmpty())Text("Series: "+retained?.series.orEmpty().joinToString())
+                        Text("Character attributes: "+retained?.characterAttributes.orEmpty().joinToString().ifBlank{"Not recorded"})
+                        Text("Illustration tags: "+retained?.illustrationTags.orEmpty().joinToString().ifBlank{"Not recorded"})
+                        if(retained?.contentClassification.orEmpty().isNotEmpty())
+                            Text("Content classification: "+retained?.contentClassification.orEmpty().joinToString())
+                        if(retained?.otherObservations.orEmpty().isNotEmpty())
+                            Text("Other observations: "+retained?.otherObservations.orEmpty().joinToString())
+                        if(retained?.analysisSuggestions.orEmpty().isNotEmpty())
+                            Text("Unconfirmed suggestions: "+retained?.analysisSuggestions.orEmpty().joinToString())
+                        Text("Recognition: "+(retained?.provenance?:"Awaiting analysis"))
                         metadataRows(selected).forEach { line ->
                             Text(
                                 line,

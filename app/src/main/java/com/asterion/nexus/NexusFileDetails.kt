@@ -228,11 +228,19 @@ object NexusFileDetails {
             if(mime.startsWith("image/"))append("\n"+try{
                 suggestion(activity,uri,identity)
             }catch(_:Exception){"Suggested rating unavailable · open Rate to retry"})
-            append("\nIdentity: "+evidence?.identities.orEmpty().joinToString().ifBlank{"Unconfirmed"})
-            append("\nCanonical tags: "+evidence?.tags.orEmpty().joinToString().ifBlank{
-                if(evidence==null)"Unknown" else "None recorded for this revision"
-            })
-            append("\nRecognition: "+(evidence?.provenance?:"Original not linked to verified evidence"))
+            fun group(title:String,values:List<String>,empty:String?=null){
+                if(values.isNotEmpty()||empty!=null)append("\n"+title+": "+values.joinToString().ifBlank{empty.orEmpty()})
+            }
+            if(mime.startsWith("image/")){
+                group("Characters",evidence?.identities.orEmpty(),"Unconfirmed")
+                group("Series",evidence?.series.orEmpty())
+                group("Character attributes",evidence?.characterAttributes.orEmpty(),"Not recorded")
+                group("Illustration tags",evidence?.illustrationTags.orEmpty(),"Not recorded")
+                group("Content classification",evidence?.contentClassification.orEmpty())
+                group("Other observations",evidence?.otherObservations.orEmpty())
+                group("Unconfirmed suggestions",evidence?.analysisSuggestions.orEmpty())
+                append("\nRecognition: "+(evidence?.provenance?:"Awaiting analysis"))
+            }
         }
     }
     private fun write(activity:Activity,uri:Uri,target:Target,score:Int){
@@ -322,7 +330,14 @@ object NexusFileDetails {
         }.getOrDefault(-1L)
         val geometry=if(type.startsWith("image/")) readImageGeometry(activity,uri)
             ?.let{"${it.first} × ${it.second} px"} else null
-        return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type)
+        val modified=runCatching{
+            if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+                FgTeraboxDocumentsProvider.revisionForUri(uri)?.modified
+            else resolver.query(uri,arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null,null,null)?.use{row->if(row.moveToFirst()&&!row.isNull(0))row.getLong(0)else null}
+        }.getOrNull()?.takeIf{it>0L}
+        return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type,
+            modified?.let{java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))})
             .joinToString(" · ")
     }
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
@@ -343,9 +358,14 @@ object NexusFileDetails {
             setPadding(pad,pad,pad,pad)
         }
         val info=design.text(activity,type,12f,design.secondary)
-        val status=design.text(activity,"Reading rating…",22f,design.white,true).apply{
-            setPadding(0,design.px(activity,8),0,design.px(activity,4))
+        val status=design.text(activity,"Reading rating…",13f,design.secondary).apply{
+            setPadding(0,design.px(activity,4),0,design.px(activity,8))
         }
+        val scoreNumber=design.text(activity,"—",38f,design.white,true).apply{
+            includeFontPadding=false
+            contentDescription="Your personal rating"
+        }
+        val scoreDenominator=design.text(activity,"/100",16f,design.secondary).apply{includeFontPadding=false}
         val suggestionText=if(type.startsWith("image/")&&(panel==null||ratingOnly))
             design.text(activity,"Checking the suggested rating…",14f,design.secondary).apply{
                 setPadding(0,design.px(activity,4),0,design.px(activity,4))
@@ -360,31 +380,46 @@ object NexusFileDetails {
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
         }
         if(!ratingOnly&&panel==null)body.addView(info)
-        val ratingContent=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL}
-        if(panel==null||ratingOnly){
-            if(panel==null)section(ratingContent,"Personal rating")
-            ratingContent.addView(status)
-            suggestionText?.let{ratingContent.addView(it,design.lp(activity))}
-            ratingContent.addView(slider)
+        val ratingContent=LinearLayout(activity).apply{
+            orientation=LinearLayout.VERTICAL
+            background=design.shape(activity,design.surface,16,design.border)
+            val pad=design.px(activity,14)
+            setPadding(pad,pad,pad,pad)
         }
-        val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER}
-        val decrease=android.widget.Button(activity).apply{text="−1";isAllCaps=false;isEnabled=false
-            contentDescription="Decrease personal rating by one"}
-        val increase=android.widget.Button(activity).apply{text="+1";isAllCaps=false;isEnabled=false
-            contentDescription="Increase personal rating by one"}
-        precisionRow.addView(decrease,LinearLayout.LayoutParams(design.px(activity,54),design.px(activity,42)))
-        precisionRow.addView(increase,LinearLayout.LayoutParams(design.px(activity,54),design.px(activity,42)))
+        val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
+        fun adjustButton(label:String,description:String)=android.widget.Button(activity).apply{
+            text=label;isAllCaps=false;isEnabled=false;textSize=18f;contentDescription=description
+            setTextColor(design.primary);background=design.touch(activity,design.raised,12,design.border)
+            minWidth=0;minimumWidth=0;setPadding(0,0,0,0)
+        }
+        val decrease=adjustButton("−","Decrease personal rating by one")
+        val increase=adjustButton("+","Increase personal rating by one")
         if(panel==null||ratingOnly){
-            val precision=design.text(activity,"Fine adjustment",12f,design.secondary).apply{
-                gravity=android.view.Gravity.CENTER
-                layoutParams=LinearLayout.LayoutParams(0,design.px(activity,42),1f)
-            }
-            precisionRow.addView(precision,1)
+            ratingContent.addView(design.text(activity,"Your rating",14f,design.secondary,true))
+            ratingContent.addView(LinearLayout(activity).apply{
+                orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.BOTTOM
+                addView(scoreNumber);addView(scoreDenominator)
+            })
+            ratingContent.addView(status)
+            precisionRow.addView(decrease,LinearLayout.LayoutParams(design.px(activity,48),design.px(activity,48)))
+            precisionRow.addView(slider,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
+            precisionRow.addView(increase,LinearLayout.LayoutParams(design.px(activity,48),design.px(activity,48)))
             ratingContent.addView(precisionRow)
+            ratingContent.addView(LinearLayout(activity).apply{
+                orientation=LinearLayout.HORIZONTAL
+                addView(design.text(activity,"0",12f,design.secondary),LinearLayout.LayoutParams(0,-2,1f))
+                addView(design.text(activity,"100",12f,design.secondary))
+            })
+            suggestionText?.let{
+                it.setPadding(0,design.px(activity,12),0,design.px(activity,4))
+                it.setTextColor(design.primary)
+                ratingContent.addView(it,design.lp(activity))
+            }
         }
         fun ratingControls(enabled:Boolean){
             slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled
         }
+        if(panel==null||ratingOnly)body.addView(ratingContent,design.lp(activity))
         var uploadButton:android.widget.Button?=null
         if(!ratingOnly){
         if(panel==null)section(body,"File actions")
@@ -748,7 +783,6 @@ object NexusFileDetails {
         styleActions(body)
         groupActions(body,type,panel!=null)
         }
-        if(panel==null||ratingOnly)body.addView(ratingContent,design.lp(activity))
         var selected:Int?=null
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -858,7 +892,8 @@ object NexusFileDetails {
                         result.onSuccess{resolved->
                             target=resolved
                             showSuggestion(resolved)
-                            selected=null;status.text=if(value<0)"Rating cleared" else "Saved rating: "+value+"/100"
+                            selected=null;scoreNumber.text=if(value<0)"—" else value.toString()
+                            status.text=if(value<0)"Not rated" else "Saved"
                         }.onFailure{
                             suggestionText?.text="Suggested rating unavailable · reopen to verify the original"
                             status.text="Save not confirmed ("+(if(value<0)"clear" else "$value/100")+"): "+it.message.orEmpty().take(120)
@@ -872,7 +907,7 @@ object NexusFileDetails {
                 override fun onStopTrackingTouch(bar:SeekBar){}
                 override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
                     if(fromUser&&!saving){
-                        selected=value;status.text="Unsaved: "+value+"/100";save.isEnabled=target!=null
+                        selected=value;scoreNumber.text=value.toString();status.text="Unsaved";save.isEnabled=target!=null
                     }
                 }
             })
@@ -880,7 +915,7 @@ object NexusFileDetails {
                 if(saving||target==null)return
                 val bounded=value.coerceIn(0,100)
                 slider.progress=bounded
-                selected=bounded;status.text="Unsaved: $bounded/100";save.isEnabled=true
+                selected=bounded;scoreNumber.text=bounded.toString();status.text="Unsaved";save.isEnabled=true
             }
             decrease.setOnClickListener{selectScore(slider.progress-1)}
             increase.setOnClickListener{selectScore(slider.progress+1)}
@@ -899,14 +934,16 @@ object NexusFileDetails {
                         if(!visible()||activity.isFinishing||activity.isDestroyed)return@launch
                         target=identity
                         showSuggestion(identity)
-                        slider.progress=if(scores.manual>=0)scores.manual else scores.pending?:50
+                        val displayed=if(scores.manual>=0)scores.manual else scores.pending
+                        slider.progress=displayed?:50
+                        scoreNumber.text=displayed?.toString()?:"—"
                         ratingControls(true);neutral.isEnabled=true
                         status.text=when{
-                            scores.pending!=null->"Core rating: "+(if(scores.manual>=0)scores.manual.toString() else "unrated")+
-                                "; saved content rating: "+scores.pending+". Select and save to reconcile."
-                            scores.manual>=0->"Rating: "+scores.manual+"/100"
-                            identity.sha==null&&identity.coreId==null->"Personal rating not verified. Save verifies this original."
-                            else->"Unrated"
+                            scores.pending!=null&&scores.manual>=0&&scores.pending!=scores.manual->
+                                "Another saved rating: ${scores.pending}/100. Save your choice."
+                            displayed!=null->"Saved"
+                            identity.sha==null&&identity.coreId==null->"Not rated. Saving verifies this original."
+                            else->"Not rated"
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){
@@ -916,7 +953,9 @@ object NexusFileDetails {
                     }
                 }
             }
-            loadRating()
+            // The action pane has its own exact handlers; there is no
+            // visible rating to load, and it must never block comparisons.
+            if(panel==null||ratingOnly)loadRating()
         }
         if(panel!=null){
             fun action(label:String)=android.widget.Button(activity).apply{
