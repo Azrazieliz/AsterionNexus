@@ -1760,6 +1760,7 @@ public final class FgTeraboxClient {
                     FgCloudResponse.Action action=FgCloudResponse.beforeBody(status,retryAfter,attempt==0,
                         revision!=null&&!scope.isEmpty());
                     if(action==FgCloudResponse.Action.DEFER)throw FgProviderRateGate.throttle(app,retryAfter);
+                    if(action==FgCloudResponse.Action.WAIT_REMOTE)throw new FgCloudResponse.EdgeUnavailable();
                     if(status>=300&&status<400){
                         String location=c.getHeaderField("Location");
                         if(location==null||location.isEmpty())
@@ -1979,6 +1980,7 @@ public final class FgTeraboxClient {
                     FgCloudResponse.Action action=FgCloudResponse.beforeBody(status,retryAfter,attempt==0,
                         indexed!=null||(revision!=null&&!scope.isEmpty()));
                     if(action==FgCloudResponse.Action.DEFER)throw FgProviderRateGate.throttle(app,retryAfter);
+                    if(action==FgCloudResponse.Action.WAIT_REMOTE)throw new FgCloudResponse.EdgeUnavailable();
                     if(indexed!=null&&status==412){
                         indexed.lease.invalidate();
                         throw new IOException("Indexed original changed; reopen the file");

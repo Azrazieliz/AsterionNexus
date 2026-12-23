@@ -20,7 +20,7 @@ public class FgCloudResponseTest {
     @Test public void temporaryEdgeWithoutDeadlineRetriesOnlyAnExactReadAndOnce(){
         for(int status:new int[]{502,503,504}){
             assertEquals(FgCloudResponse.Action.RETRY_ROUTE,FgCloudResponse.beforeBody(status,null,true,true));
-            assertEquals(FgCloudResponse.Action.VALIDATE,FgCloudResponse.beforeBody(status,null,false,true));
+            assertEquals(FgCloudResponse.Action.WAIT_REMOTE,FgCloudResponse.beforeBody(status,null,false,true));
             assertEquals(FgCloudResponse.Action.VALIDATE,FgCloudResponse.beforeBody(status,null,true,false));
         }
     }

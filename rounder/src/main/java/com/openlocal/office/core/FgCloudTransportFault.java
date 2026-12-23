@@ -30,12 +30,14 @@ public final class FgCloudTransportFault {
                 cause instanceof IllegalStateException) return OsConstants.EIO;
             if(cause instanceof SocketTimeoutException)transport=OsConstants.ETIMEDOUT;
             else if(cause instanceof ConnectException||cause instanceof UnknownHostException||
-                cause instanceof NoRouteToHostException) {
+                cause instanceof NoRouteToHostException||cause instanceof FgCloudResponse.EdgeUnavailable||
+                cause instanceof FgCloudResponse.IncompleteRange) {
                 if(transport==OsConstants.EIO)transport=OsConstants.ENETUNREACH;
             }else if(cause instanceof ErrnoException system) {
                 if(system.errno==OsConstants.ETIMEDOUT)transport=OsConstants.ETIMEDOUT;
                 else if(transport==OsConstants.EIO&&(system.errno==OsConstants.ENETUNREACH||
-                    system.errno==OsConstants.EHOSTUNREACH))transport=OsConstants.ENETUNREACH;
+                    system.errno==OsConstants.EHOSTUNREACH||system.errno==OsConstants.ECONNRESET||
+                    system.errno==OsConstants.ECONNABORTED))transport=OsConstants.ENETUNREACH;
             }
         }
         // Uninspected cause chains are not proof that a retry is safe.
