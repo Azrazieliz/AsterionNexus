@@ -78,15 +78,19 @@ object NexusFileDetails {
             button.text="Checking local copy…"
             reads.launch{
                 try{
-                    val selected=NexusMetadataRead.read{
-                        checkNotNull(NexusPhoneUpload.library(activity.applicationContext,uri).registered)
+                    val (selected,edition)=NexusMetadataRead.read{
+                        val app=activity.applicationContext
+                        val completed=runCatching{NexusMediaEditionUpload.resolve(app,uri)}.getOrNull()
+                        if(completed!=null)completed to true else
+                            checkNotNull(NexusPhoneUpload.library(app,uri).registered) to false
                     }
                     if(!current())return@launch
                     button.text="Upload to TeraBox"
                     button.setOnClickListener{
                         if(current()){
                             close()
-                            NexusPhoneUploadActions.offerLibrary(activity,uri,selected)
+                            if(edition)NexusPhoneUploadActions.offerEdition(activity,uri)
+                            else NexusPhoneUploadActions.offerLibrary(activity,uri,selected)
                         }
                     }
                     button.isEnabled=true

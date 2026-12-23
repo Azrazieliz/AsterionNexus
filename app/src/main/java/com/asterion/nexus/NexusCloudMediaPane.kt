@@ -946,6 +946,15 @@ internal fun NexusCloudMediaPane(
                         })
                         if(exact&&selectedItems.any{it.objectId.toLongOrNull()?.let{v->v>0}!=true})
                             add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
+                        if(exact&&selectedFiles.size==selectedKeys.size&&NexusBookAssembly.supports(selectedFiles.map{it.name}))
+                            add(NexusSelectionAction("Assemble books",browse.available){
+                                if(currentSelection(selectedFiles)){
+                                    val ticket=handoff.begin()
+                                    NexusBookAssembly.offer(activity,selectedFiles.map{it.playbackItem()}){
+                                        handoff.accepts(ticket)&&currentSelection(selectedFiles)
+                                    }
+                                }
+                            })
                         if(exact&&selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&
                             selectedFiles.all{it.mime.startsWith("video/")})add(NexusSelectionAction("Assemble episodes",browse.available){
                             if(currentSelection(selectedFiles)){

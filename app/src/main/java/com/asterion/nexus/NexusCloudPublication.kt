@@ -704,7 +704,7 @@ object NexusCloudPublication {
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
-        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,"nexus-comic-release","nexus-extraction-folder","device-direct","torrent-local",
+        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,NexusBookAssembly.KIND,"nexus-comic-release","nexus-extraction-folder","device-direct","torrent-local",
                 "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND,
                 "nexus-novel",com.azrael.pixivdumpsync.NovelPublication.LOCAL,
                 com.azrael.pixivdumpsync.NovelPublication.KIND))return null
@@ -734,7 +734,7 @@ object NexusCloudPublication {
         "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         // This intake must never follow an automatic category mapping.
-        if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind=="nexus-comic-release")return@withArtworkIntakeLock false
+        if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind=="nexus-comic-release"||item.sourceKind==NexusBookAssembly.KIND)return@withArtworkIntakeLock false
         if(item.sourceKind=="nexus-extraction-folder"||
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND||
@@ -838,6 +838,9 @@ object NexusCloudPublication {
             "nexus-assembly","nexus-video-edit"->
                 category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
                     mime=="video/mp4"&&sourceName.endsWith(".mp4",true)&&remoteName.endsWith(".mp4",true)
+            NexusBookAssembly.KIND->category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
+                ((mime=="application/zip"&&sourceName.endsWith(".zip",true)&&remoteName.endsWith(".zip",true))||
+                 (mime=="application/epub+zip"&&sourceName.endsWith(".epub",true)&&remoteName.endsWith(".epub",true)))
             "nexus-comic-release"->category==NexusPhoneUpload.CATEGORY&&bound==location&&
                 mime=="application/vnd.comicbook+zip"&&remoteName.endsWith(".cbz",true)
             "nexus-translation"->isProse(mime)&&when(category){

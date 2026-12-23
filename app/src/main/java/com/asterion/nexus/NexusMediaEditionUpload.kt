@@ -38,6 +38,20 @@ internal object NexusMediaEditionUpload {
             AND l.display_name=? AND o.byte_length=?""",args.toTypedArray()).use{it.moveToFirst()}
     }
 
+    internal fun indexedBookAssembly(db:SQLiteDatabase,item:NexusRegistry.Item):Boolean{
+        if(item.sourceKind!=NexusBookAssembly.KIND||item.accountKey!="device"||item.locationId<=0||
+            item.mime !in setOf("application/zip","application/epub+zip")||item.length<=0)return false
+        val extension=if(item.mime=="application/zip")".zip" else ".epub"
+        if(!item.displayName.endsWith(extension,true))return false
+        return db.rawQuery("""SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256
+            JOIN jobs j ON j.job_key=l.origin_key WHERE l.id=? AND l.sha256=? AND l.source_kind=?
+            AND l.account_key='device' AND o.byte_length=? AND j.stage='INDEXED' AND j.received=o.byte_length
+            AND COALESCE(j.error_code,'')='' AND (SELECT COUNT(DISTINCT source_sha) FROM content_relations c
+                WHERE c.output_sha=l.sha256 AND c.kind='assembled_from' AND c.operation=?)>=2 LIMIT 1""",
+            arrayOf(item.locationId.toString(),item.sha256,NexusBookAssembly.KIND,item.length.toString(),
+                NexusOriginalStore.sourceKey("ordered-book-assembly"))).use{it.moveToFirst()}
+    }
+
     private fun acceptedBook(context:Context,registry:NexusRegistry,item:NexusRegistry.Item){
         // A CBZ lettering draft carries review JSON and original dialogue.
         // Never send that container through the final prose action.
@@ -100,6 +114,7 @@ internal object NexusMediaEditionUpload {
         // The worker may also be doing read-only relocation verification
         // after an MP4's temporary bytes were evicted. Check its exact
         // indexed render here; only resolve() and a new send require bytes.
+        NexusBookAssembly.KIND->NexusRegistry(context).retainedResultIndex().use{indexedBookAssembly(it.readableDatabase,item)}
         "nexus-assembly","nexus-video-edit"->NexusRegistry(context).retainedResultIndex().use{
             indexedVideo(it.readableDatabase,item)
         }
@@ -115,6 +130,9 @@ internal object NexusMediaEditionUpload {
         when(item.sourceKind){
             "nexus-assembly","nexus-video-edit"->registry.retainedResultIndex().use{
                 check(indexedVideo(it.readableDatabase,item)){"Reopen the completed MP4."}
+            }
+            NexusBookAssembly.KIND->registry.retainedResultIndex().use{
+                check(indexedBookAssembly(it.readableDatabase,item)){"Reopen the completed assembled book."}
             }
             "nexus-translation"->acceptedBook(context,registry,item)
             "nexus-comic-release"->NexusComicRelease.requireCurrent(context,registry,item)
