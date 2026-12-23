@@ -8,13 +8,13 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 /** Reuse source-owner-issued native clips. Selecting a file is not signing
- * authority; retain only verified public grants, bound to the exact receiver
- * and source. No private key or new export policy is manufactured here. */
+ * authority; retain only verified public grants bound to the exact receiver
+ * and source. Artist's producer callbacks also keep their own signed clips. */
 internal object NexusStyleCooperationGrants {
     private const val maxBytes=1024*1024
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_style_native_clips",Context.MODE_PRIVATE)
-    private fun key(receiver:NexusPrivateReviewSource.Binding,source:NexusPrivateReviewSource.Binding)=
-        receiver.sha+":"+source.sha
+    private fun key(root:NexusPrivateReviewSource.Binding,receiver:NexusPrivateReviewSource.Binding,source:NexusPrivateReviewSource.Binding)=
+        if(root==receiver)root.sha+":"+source.sha else root.sha+":"+receiver.sha+":"+source.sha
 
     fun read(c:Context,uri:Uri,signal:CancellationSignal):JSONObject{
         val out=ByteArrayOutputStream()
@@ -32,9 +32,15 @@ internal object NexusStyleCooperationGrants {
         NexusPrivateReviewSource.parse(c,it)
     }.filter{it.kind in setOf("integrated","knowledge")}
 
-    private fun exactRequest(raw:JSONObject,receiver:NexusPrivateReviewSource.Binding,source:NexusPrivateReviewSource.Binding):JSONObject{
-        require(receiver.profile=="K04"&&receiver.kind=="knowledge"&&source.namespace!=receiver.namespace)
+    private fun exactRequest(raw:JSONObject,root:NexusPrivateReviewSource.Binding,receiver:NexusPrivateReviewSource.Binding,
+                             source:NexusPrivateReviewSource.Binding):JSONObject{
+        require(root.profile in setOf("K04","K05")&&root.kind=="knowledge"&&source.namespace!=receiver.namespace)
+        require(root==receiver||root.profile=="K05")
         require(raw.optString("namespace")==source.namespace&&raw.optString("revision")==source.revision)
+        if(root!=receiver){
+            val target=raw.getJSONObject("recipient")
+            require(target.getString("namespace")==receiver.namespace&&target.getString("revision")==receiver.revision)
+        }else raw.optJSONObject("recipient")?.let{require(it.getString("namespace")==root.namespace&&it.getString("revision")==root.revision)}
         val manifest=raw.getString("manifestChunk")
         require(manifest.matches(Regex("[a-f0-9]{64}")))
         val policy=raw.getJSONObject("policy")
@@ -44,9 +50,11 @@ internal object NexusStyleCooperationGrants {
             val lease=chain.getJSONObject(i).getJSONObject("lease")
             lease.optString("id")==active&&lease.optString("caller")==receiver.namespace&&
                 lease.optString("namespace")==source.namespace&&lease.optString("revision")==source.revision
-        }){"The signed clip does not name this exact Art Style and cooperating source"}
+        }){"The signed clip does not name this exact Knowledge receiver and cooperating source"}
         return JSONObject().put("method","clipAttach").put("namespace",source.namespace).put("revision",source.revision)
-            .put("manifestChunk",manifest).put("consumerRevision",receiver.revision).put("policy",policy)
+            .put("manifestChunk",manifest).put("consumerRevision",root.revision).put("policy",policy).also{
+                if(root!=receiver)it.put("recipient",JSONObject().put("namespace",receiver.namespace).put("revision",receiver.revision))
+            }
     }
 
     private fun attach(native:NativePackage,request:JSONObject){
@@ -55,23 +63,41 @@ internal object NexusStyleCooperationGrants {
             result.getString("namespace")==request.getString("namespace")&&result.getString("revision")==request.getString("revision"))
     }
 
-    fun enroll(c:Context,native:NativePackage,receiver:NexusPrivateReviewSource.Binding,uris:List<Uri>,raw:JSONObject){
-        val source=selected(c,uris).singleOrNull{it.namespace==raw.optString("namespace")&&it.revision==raw.optString("revision")}
+    private fun bind(raw:JSONObject,pins:List<NexusPrivateReviewSource.Binding>,root:NexusPrivateReviewSource.Binding):
+        Pair<NexusPrivateReviewSource.Binding,NexusPrivateReviewSource.Binding>{
+        val source=pins.singleOrNull{it.namespace==raw.optString("namespace")&&it.revision==raw.optString("revision")}
             ?:error("Choose the exact cooperating file before enrolling its signed grant")
-        val request=exactRequest(raw,receiver,source)
+        val recipient=raw.optJSONObject("recipient")
+        val receiver=if(recipient==null)root else pins.singleOrNull{
+            it.namespace==recipient.optString("namespace")&&it.revision==recipient.optString("revision")
+        }?:error("The callback recipient is not an exact selected source")
+        return receiver to source
+    }
+
+    fun enroll(c:Context,native:NativePackage,receiver:NexusPrivateReviewSource.Binding,uris:List<Uri>,raw:JSONObject){
+        val (recipient,source)=bind(raw,(selected(c,uris)+receiver).distinct(),receiver)
+        val request=exactRequest(raw,receiver,recipient,source)
         attach(native,request)
-        check(prefs(c).edit().putString(key(receiver,source),request.toString()).commit()){"Could not retain verified public clip"}
+        check(prefs(c).edit().putString(key(receiver,recipient,source),request.toString()).commit()){"Could not retain verified public clip"}
     }
 
     fun restore(c:Context,native:NativePackage,receiver:NexusPrivateReviewSource.Binding,uris:List<Uri>,signal:CancellationSignal):String?{
-        var pending=0
-        for(source in selected(c,uris)){
+        val sources=selected(c,uris)
+        val pins=(sources+receiver).distinct()
+        val restored=mutableSetOf<String>()
+        var unavailable=0
+        for((name,raw) in prefs(c).all){
+            if(!name.startsWith(receiver.sha+":")||raw !is String)continue
             signal.throwIfCanceled()
-            val raw=prefs(c).getString(key(receiver,source),null)
-            if(raw==null){pending++;continue}
-            try{attach(native,exactRequest(JSONObject(raw),receiver,source))}
-            catch(failure:Exception){signal.throwIfCanceled();pending++}
+            try{
+                val grant=JSONObject(raw)
+                val (recipient,source)=bind(grant,pins,receiver)
+                if(name!=key(receiver,recipient,source))continue
+                attach(native,exactRequest(grant,receiver,recipient,source))
+                restored+=name
+            }catch(failure:Exception){signal.throwIfCanceled();unavailable++}
         }
-        return if(pending==0)null else "$pending cooperating file(s) need an available source-owner clip; local Style studies remain available."
+        val pending=sources.count{key(receiver,receiver,it) !in restored}
+        return if(pending==0&&unavailable==0)null else "$pending cooperating file(s) need an available source-owner clip; local Knowledge remains available."
     }
 }

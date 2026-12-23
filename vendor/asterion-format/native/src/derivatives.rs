@@ -93,6 +93,12 @@ const ARTIST: &[Section] = &[
         slot("artist.grammar", "Musical expression", "music-grammar", true, true),
         slot("artist.demonstrations", "Audible mechanisms", "audio", true, true),
     ] },
+    Section { id: "voice", title: "Voice", slots: &[
+        slot("artist.voice.status", "Vocal package and evidence coverage", "knowledge", false, false),
+        slot("artist.voice.samples", "Attributed vocal recordings", "audio", false, true),
+        slot("artist.voice.mechanisms", "Owned vocal identity mechanisms", "mechanism", false, true),
+        slot("artist.voice.studies", "Vocal performance studies", "knowledge", false, true),
+    ] },
     Section { id: "studies", title: "Studies", slots: &[
         slot("artist.studies", "Equivalent-material studies", "audio-study", true, true),
     ] },

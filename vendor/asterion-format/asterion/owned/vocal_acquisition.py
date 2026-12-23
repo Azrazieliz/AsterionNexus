@@ -26,15 +26,15 @@ def fail(code, message, **details):
 def acquire_vocal_identity(item, context, request, budget, *, operation=None, execution_authorized=False):
     if execution_authorized is not True:
         fail("permission_denied", "Vocal acquisition requires the separately authorized execution phase")
-    if item.derivative != "K01" or not isinstance(context.backend, SessionBackend):
-        fail("incompatible_provider", "Vocal identity acquisition belongs to actual native Character construction")
+    if item.derivative not in ("K01","K05") or not isinstance(context.backend, SessionBackend):
+        fail("incompatible_provider", "Vocal identity acquisition belongs to actual native Character or Artist construction")
     backend = context.backend
     if not context.is_pinned(backend.namespace, backend.revision) or context.budget is not budget:
         fail("stale_receipt", "Vocal acquisition must retain the constructor's exact revision and current work grant")
     if not isinstance(request, dict) or set(request) != INPUTS:
         fail("invalid_vocal_evidence", "Vocal acquisition requires the complete exact native request")
     identity = request["canonicalIdentity"]
-    if not isinstance(identity, str) or not identity:
+    if not isinstance(identity, str) or not identity or (item.derivative=="K05" and identity!=item.identity):
         fail("invalid_vocal_evidence", "Vocal evidence needs the actual Character identity")
     entry = item.objective.get("canonicalEntry")
     if entry is not None and (not isinstance(entry, dict) or entry.get("identity") != identity):

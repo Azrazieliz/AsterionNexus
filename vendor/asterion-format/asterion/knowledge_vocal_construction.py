@@ -133,7 +133,7 @@ def _partitions(recordings, seed):
     return recordings
 
 
-def _retained_sample_payload(assembly, descriptors, name):
+def _retained_sample_payload(assembly, descriptors, name, *, domain="character"):
     """Resolve the actual immutable sample, including its original file bytes pin.
 
     A retained selector is not a new sample. Recover its original record from
@@ -147,13 +147,13 @@ def _retained_sample_payload(assembly, descriptors, name):
         return descriptor
     if retained is None:
         return None
-    original_label = "character/" + label
+    original_label = domain+"/" + label
     object_id = retained.identities.get(original_label)
     if object_id is None:
         return None
     # Ensure this is the predecessor's recorded voice sample role, not an
     # unrelated record selected via an arbitrary object identifier.
-    role = retained.body.get("content", {}).get("character.voice.samples", [])
+    role = retained.body.get("content", {}).get(domain+".voice.samples", [])
     if object_id not in role:
         return None
     selector = {"namespace": retained.handle.namespace,
@@ -177,8 +177,8 @@ def _sample_pin(payload):
                    "attribution":payload["attribution"], "evidence":sorted(set(payload["evidence"]))})
 
 
-def _reuse_sample(assembly, descriptors, name, sample):
-    payload = _retained_sample_payload(assembly, descriptors, name)
+def _reuse_sample(assembly, descriptors, name, sample, *, domain="character"):
+    payload = _retained_sample_payload(assembly, descriptors, name,domain=domain)
     if _sample_pin(payload) != _sample_pin(sample):
         return False
     label = "voice/" + name
@@ -186,11 +186,11 @@ def _reuse_sample(assembly, descriptors, name, sample):
         retained = assembly.retained
         descriptors[label] = {"retainedObject": {
             "namespace": retained.handle.namespace, "revision": retained.handle.revision,
-            "object": retained.identities["character/" + label]}}
+            "object": retained.identities[domain+"/" + label]}}
     return True
 
 
-def acquire_character_voice(provider, assembly, voice, descriptors, item, evidence, context, budget):
+def acquire_character_voice(provider, assembly, voice, descriptors, item, evidence, context, budget, *, domain="character"):
     """Continue one Character using only actually observed source selectors."""
     result = deepcopy(voice)
     acquisition = result.get("acquisition", {})
@@ -254,7 +254,7 @@ def acquire_character_voice(provider, assembly, voice, descriptors, item, eviden
     prior_pins = {}
     for prior in result["samples"]:
         budget.charge(work=1)
-        pin = _sample_pin(_retained_sample_payload(assembly, descriptors, prior))
+        pin = _sample_pin(_retained_sample_payload(assembly, descriptors, prior,domain=domain))
         if pin is not None:
             prior_pins.setdefault(pin, prior)
     for sample in samples:
@@ -277,17 +277,17 @@ def acquire_character_voice(provider, assembly, voice, descriptors, item, eviden
         # retained alternatives for an exact byte-and-provenance match.
         pin = _sample_pin(sample)
         exact = prior_pins.get(pin)
-        if exact is not None and _reuse_sample(assembly, descriptors, exact, sample):
+        if exact is not None and _reuse_sample(assembly, descriptors, exact, sample,domain=domain):
             reused.append(exact)
             continue
         label = "voice/"+name
-        if label in descriptors or name in result["samples"] or _retained_sample_payload(assembly, descriptors, name) is not None:
+        if label in descriptors or name in result["samples"] or _retained_sample_payload(assembly, descriptors, name,domain=domain) is not None:
             # Distinct recordings of the same Character keep separate native
             # identities, even when their audio bytes happen to be identical.
             # The source interval and independent attribution disambiguate them.
             name += "-" + pin[:24]
             label = "voice/"+name
-        if label in descriptors or name in result["samples"] or _retained_sample_payload(assembly, descriptors, name) is not None:
+        if label in descriptors or name in result["samples"] or _retained_sample_payload(assembly, descriptors, name,domain=domain) is not None:
             fail("identity_collision", "Acquisition cannot overwrite a retained independent voice sample")
         descriptors[label] = {"bytesData":raw,"sha256":sample["sha256"],"mime":sample["mime"],"evidence":sample["evidence"],
             "attribution":sample["attribution"],"source":sample["source"],"title":name,
@@ -304,7 +304,7 @@ def acquire_character_voice(provider, assembly, voice, descriptors, item, eviden
         old = result.get("identityOperation")
         if old is not None and not assembly.has_operation(old):
             fail("unavailable_retained_voice", "Vocal enrichment cannot erase an unbound previously acquired identity")
-        name = "character.voice.acquired-"+digest(model)[:24]
+        name = domain+".voice.acquired-"+digest(model)[:24]
         if name == old and result.get("nativeIdentityModel") == model:
             # Exact reacquisition already owns this operation. Retaining it is
             # preferable to installing the identical closure with itself as a

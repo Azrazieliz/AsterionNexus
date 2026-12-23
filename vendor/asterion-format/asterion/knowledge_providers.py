@@ -5217,6 +5217,8 @@ class KnowledgeProvider:
             revised = fit_artist_mix(artist, artist["mixObservations"], evidence, budget=budget)
             for era, chains in revised.items():
                 artist["eras"][era]["signalChains"] = chains
+        from .knowledge_artist_voice import materialize_artist_voice
+        materialize_artist_voice(self,assembly,artist,descriptors,item,evidence,context,budget)
         assembly.object("artist/identity", "artist:identity", artist["identity"], role="artist.identity", binding="/identity")
         for role, labels in (("artist.examples", artist["examples"]), ("artist.demonstrations", artist["demonstrations"])):
             if not labels:
@@ -5250,8 +5252,11 @@ class KnowledgeProvider:
                  **era.get("tempoControl", {})}]
             assembly.object("artist/grammar/" + name, "artist:musical-grammar", {**era, "id": name,
                 "producerRole": "asterion:sound/score", "parameterControls": controls,
-                "actions": {"Audition composition": {"operation": "artist.audition", "inputs": {"era": name}}}}, role="artist.grammar",
-                binding="/eras/" + pointer_segment(name), preserve=["id", "actions", "producerRole", "parameterControls"])
+                "hideInstruction":True,"inputDefaults":{"seed":0},
+                "actions": {"Audition composition": {"operation": "artist.audition",
+                    "taskOperation":"artist.audition-task","continuationProtocol":"asterion.continuation/1",
+                    "mode":"creative","inputs": {"era": name}}}}, role="artist.grammar",
+                binding="/eras/" + pointer_segment(name), preserve=["id", "actions", "producerRole", "parameterControls","hideInstruction","inputDefaults"])
         self._studies(assembly, artist, descriptors, item, context, budget, "artist", "studies")
         self._studies(assembly, artist, descriptors, item, context, budget, "artist", "variation")
         profile_id = assembly.identity("asterion.profile")
@@ -5304,6 +5309,58 @@ class KnowledgeProvider:
                 assembly.operation("artist.source-extent"), supplied_motif=True, prepare_only=True),
             artist_development_contract(prepared=True), creative=True,
             dependencies=[profile_id, assembly.operation("artist.develop"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
+
+        from .knowledge_artist_study import compile_artist_task, compile_artist_era_study
+        for operation in ("artist.audition","artist.audition-development"):
+            task=operation+"-task"
+            task_id=assembly.identity("mechanism/"+task)
+            assembly.program(task,compile_artist_task(assembly.namespace,assembly.operation(operation),task_id),
+                ordinary_contract("artist",task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"]),
+                dependencies=[assembly.operation(operation)])
+            assembly.records["mechanisms"][task_id]["payload"].update(continuationProtocol="asterion.continuation/1",
+                requestContract=assembly.operation_contract(operation))
+        for identity,study in keyed(artist.get("studyConstruction",{}).get("experiments",{})).items():
+            if not study.get("motif") or not study.get("evidence") or any(key not in study for key in
+                    ("bars","tonic","ticksPerBeat","tempoBeatsPerMinute")):
+                continue
+            choices=[{"value":key,"label":era.get("title",key)} for key,era in artist["eras"].items()]
+            controls=[{"id":"era","label":"Creative era","type":"choice","options":choices,"default":choices[0]["value"]}]
+            controls += [{"id":key,"label":label,"type":"number" if key=="tempoBeatsPerMinute" else "integer","default":study[key]}
+                for key,label in (("bars","Bars"),("tonic","Tonic"),("ticksPerBeat","Ticks per beat"),("tempoBeatsPerMinute","Tempo"))]
+            assembly.object("artist/motif-development/"+identity,"artist:development-workspace",{
+                "title":study.get("title","Develop equivalent musical material"),"producerRole":"asterion:sound/score","hideInstruction":True,
+                "inputDefaults":{"seed":0,**{control["id"]:control["default"] for control in controls}},"parameterControls":controls,
+                "evidence":study["evidence"],"actions":{"Develop retained motif":{"operation":"artist.audition-development",
+                    "taskOperation":"artist.audition-development-task","continuationProtocol":"asterion.continuation/1",
+                    "mode":"creative","inputs":{"motif":study["motif"]}}}},role="artist.studies")
+        if len(artist["eras"])>1:
+            contract=ordinary_contract("artist","compare-eras",["firstEra","secondEra","bars","tonic","ticksPerBeat",
+                "tempoBeatsPerMinute","motif","producer","seed"],["objects","outputs","leftScore","rightScore","scope","receiverModified"])
+            assembly.program("artist.compare-eras",compile_artist_era_study(assembly.namespace,assembly.operation("artist.audition-development")),
+                contract,dependencies=[assembly.operation("artist.audition-development")],creative=True)
+            task="artist.compare-eras-task"
+            task_id=assembly.identity("mechanism/"+task)
+            assembly.program(task,compile_artist_task(assembly.namespace,assembly.operation("artist.compare-eras"),task_id),
+                ordinary_contract("artist",task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"]),
+                dependencies=[assembly.operation("artist.compare-eras")])
+            assembly.records["mechanisms"][task_id]["payload"].update(continuationProtocol="asterion.continuation/1",requestContract=contract)
+            for identity,study in keyed(artist.get("studyConstruction",{}).get("experiments",{})).items():
+                if not study.get("motif") or not study.get("evidence") or any(key not in study for key in
+                        ("bars","tonic","ticksPerBeat","tempoBeatsPerMinute")):
+                    continue
+                choices=[{"value":key,"label":era.get("title",key)} for key,era in artist["eras"].items()]
+                controls=[{"id":key,"label":label,"type":"choice","options":choices,"default":default}
+                    for key,label,default in (("firstEra","First era",choices[0]["value"]),("secondEra","Second era",choices[1]["value"]))]
+                controls += [{"id":key,"label":label,"type":"number" if key=="tempoBeatsPerMinute" else "integer","default":study[key]}
+                    for key,label in (("bars","Bars"),("tonic","Tonic"),("ticksPerBeat","Ticks per beat"),("tempoBeatsPerMinute","Tempo")) if key in study]
+                assembly.object("artist/era-comparison/"+identity,"artist:comparison-workspace",{
+                    "title":study.get("title","Matched musical material"),"producerRole":"asterion:sound/score","hideInstruction":True,
+                    "inputDefaults":{"seed":0,**{control["id"]:control["default"] for control in controls}},"parameterControls":controls,
+                    "evidence":study["evidence"],"actions":{"Compare creative eras":{"operation":"artist.compare-eras",
+                        "taskOperation":task,"continuationProtocol":"asterion.continuation/1","mode":"creative","inputs":{"motif":study["motif"]}}}},
+                    role="artist.variation")
 
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
         from .knowledge_motion_force_envelope import (PORT as FORCE_ENVELOPE, SOFT_PORT as SOFT_ENVELOPE,

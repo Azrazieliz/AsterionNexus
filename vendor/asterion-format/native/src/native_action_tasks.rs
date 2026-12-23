@@ -259,7 +259,8 @@ impl NativeSession{
             self.resident_bytes()?;
         }
         for clip in spec.context["clips"].as_array().into_iter().flatten(){
-            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),operative::field(clip,"namespace")?.to_owned(),operative::field(clip,"revision")?.to_owned());
+            let (recipient,recipient_revision)=self.clip_recipient(clip)?;
+            let key=(recipient,recipient_revision,operative::field(clip,"namespace")?.to_owned(),operative::field(clip,"revision")?.to_owned());
             if !self.clips.lock().map_err(|_|"E_INTERNAL: task input clip registry")?.contains_key(&key){self.attach_clip(clip,Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire))))?;}
         }
         Ok(())
@@ -601,8 +602,8 @@ impl NativeSession{
         {
             let clips=self.clips.lock().map_err(|_|"E_INTERNAL: current variation clip registry")?;
             for clip in spec.context["clips"].as_array().ok_or("E_INTEGRITY: captured creative clips")?{
-                let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),
-                    operative::field(clip,"namespace")?.to_owned(),operative::field(clip,"revision")?.to_owned());
+                let (recipient,recipient_revision)=self.clip_recipient(clip)?;
+                let key=(recipient,recipient_revision,operative::field(clip,"namespace")?.to_owned(),operative::field(clip,"revision")?.to_owned());
                 if clips.get(&key)!=Some(&clip["policy"]){return Err("E_REVOKED: reselect authorized Knowledge before requesting another variation".into());}
             }
         }
@@ -614,7 +615,8 @@ impl NativeSession{
                 .ok_or("E_PERMISSION: original clip has no active signed lease")?;
             let operation=active["lease"]["operations"].as_array().and_then(|rows|rows.first()).and_then(Value::as_str)
                 .ok_or("E_PERMISSION: original clip has no granted operation")?;
-            router.foreign_lease_for(self.source.namespace(),self.source.revision(),namespace,revision,operation,"")?;
+            let (recipient,recipient_revision)=self.clip_recipient(clip)?;
+            router.foreign_lease_for(&recipient,&recipient_revision,namespace,revision,operation,"")?;
         }
         for record in spec.context["transientInputs"]["records"].as_object().ok_or("E_INTEGRITY: captured creative evidence")?.values(){
             self.check_output_retention(&record["payload"]["consumption"],"local",cancel)?;
@@ -1013,8 +1015,15 @@ impl NativeSession{
             }
             let(input_descriptors,input_files)=self.task_source_inputs(b)?;context["inputFiles"]=input_descriptors;
             context["clips"]=json!(self.clips.lock().map_err(|_|"E_INTERNAL: selected task clip registry")?.iter()
-                .filter(|((receiver,revision,_,_),_)|receiver==self.source.namespace()&&revision==self.source.revision())
-                .map(|((_,_,namespace,revision),policy)|Ok(json!({"namespace":namespace,"revision":revision,"manifestChunk":self.source_at(namespace,revision)?.manifest().chunk_digest()?.to_string(),"policy":policy})))
+                .filter(|((receiver,revision,_,_),_)|
+                    receiver==self.source.namespace()&&revision==self.source.revision()||
+                    self.source.reader.manifest().manifest.profile==Some(Profile::Knowledge(5))&&
+                    self.pinned_sources.contains_key(&(receiver.clone(),revision.clone())))
+                .map(|((recipient,recipient_revision,namespace,revision),policy)|{
+                    let mut clip=json!({"namespace":namespace,"revision":revision,"manifestChunk":self.source_at(namespace,revision)?.manifest().chunk_digest()?.to_string(),"policy":policy});
+                    if recipient!=self.source.namespace()||recipient_revision!=self.source.revision(){
+                        clip["recipient"]=json!({"namespace":recipient,"revision":recipient_revision});
+                    }Ok(clip)})
                 .collect::<Result<Vec<_>>>()?);
             self.bind_experience_assignment(&mut context,&host,b)?;
             let source_export=&source.reader.manifest().manifest.exports[&name];

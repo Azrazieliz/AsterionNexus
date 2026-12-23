@@ -284,7 +284,7 @@ internal object NexusNativeAcquisition {
         // Save the independently reviewed K01 after closing the live E09
         // runtime, not after K07 canonical admission. If retention is
         // interrupted, the original publication and journal remain intact.
-        if(selection.grant.profile in setOf("K01","K02","K03","K04")&&result.optBoolean("published")&&
+        if(selection.grant.profile in setOf("K01","K02","K03","K04","K05")&&result.optBoolean("published")&&
             result.optBoolean("publicationReadbackVerified")&&result.optString("phase")=="complete"){
             try{
                 val row=NexusNativeCreator.retainPublishedKnowledge(c,g,selection.grant,dependencies,result,signal)
@@ -294,7 +294,7 @@ internal object NexusNativeAcquisition {
                     row.optJSONObject("identificationRegistration")?.optString("state")=="pending-k07-association")
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
             catch(error:Exception){signal.throwIfCanceled();result.put(
-                when(selection.grant.profile){"K01"->"characterRetentionPending";"K03"->"themeRetentionPending";"K04"->"styleRetentionPending";else->"methodologyRetentionPending"},
+                when(selection.grant.profile){"K01"->"characterRetentionPending";"K03"->"themeRetentionPending";"K04"->"styleRetentionPending";"K05"->"artistRetentionPending";else->"methodologyRetentionPending"},
                 error.message?:"Saved Knowledge needs library retention")}
         }
         result

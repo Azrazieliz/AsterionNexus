@@ -17,18 +17,18 @@ def _fail(code, reason, **details):
     raise OwnedFault(code, reason, **details)
 
 
-def _missing_regimes(voice):
+def _missing_regimes(voice, *, domain="character"):
     coverage = voice.get("coverage", {})
     regimes = coverage.get("regimes", ())
     if not isinstance(regimes, list):
         return []
-    return [{"role":"character.voice.regime", "register":row["register"], "state":row["state"],
+    return [{"role":domain+".voice.regime", "register":row["register"], "state":row["state"],
         "reason":"The actual independently held-out recording support does not yet admit this vocal regime."}
         for row in regimes if isinstance(row,dict) and row.get("register") and row.get("state") in
             ("missing-independent-aligned-evidence","unsupported-acoustic-fit")]
 
 
-def vocal_plan(voice, canonical_identity, evidence_roots):
+def vocal_plan(voice, canonical_identity, evidence_roots, *, domain="character"):
     """Normalize declared acquisition state before binding its actual closure.
 
     Labels here are construction selectors. The provider separately resolves
@@ -46,11 +46,11 @@ def vocal_plan(voice, canonical_identity, evidence_roots):
         if not isinstance(values, (list, tuple)) or any(not isinstance(value, str) or not value for value in values) or len(set(values)) != len(values):
             _fail("invalid_vocal_state", "Vocal selectors must name distinct actual recordings or owned operations", field=key)
         result[key] = list(values)
-    if any(operation in ("character.voice", "character.voice.status") for operation in result["mechanisms"]):
+    if any(operation in (domain+".voice", domain+".voice.status") for operation in result["mechanisms"]):
         _fail("unbound_vocal_identity", "Public vocal bindings cannot substitute for the independently acquired underlying identity mechanism")
     identity_operation = result.get("identityOperation")
     if identity_operation is not None:
-        if not isinstance(identity_operation, str) or not identity_operation or identity_operation in ("character.voice", "character.voice.status"):
+        if not isinstance(identity_operation, str) or not identity_operation or identity_operation in (domain+".voice", domain+".voice.status"):
             _fail("unacquired_vocal_identity", "Vocal identity must bind a distinct actual owned performance-to-realization operation")
         if identity_operation not in result["mechanisms"]:
             result["mechanisms"].append(identity_operation)
@@ -62,7 +62,7 @@ def vocal_plan(voice, canonical_identity, evidence_roots):
         _fail("permission_denied", "Vocal acquisition cannot assert source evidence outside the authorized Character construction")
     content = bool(result["samples"] or result["mechanisms"])
     actual_state = "acquired" if result["samples"] and identity_operation else "partial" if content else "missing-evidence"
-    if actual_state == "acquired" and _missing_regimes(result):
+    if actual_state == "acquired" and _missing_regimes(result,domain=domain):
         actual_state = "partial"
     if declared == "unsupported":
         unsupported = result.get("unsupportedEvidence", ())
@@ -92,18 +92,18 @@ def attributed_sample(descriptor, canonical_identity, evidence_roots):
     return descriptor
 
 
-def vocal_availability(voice, *, sample_objects, mechanism_objects, public_operation, evidence_roots):
+def vocal_availability(voice, *, sample_objects, mechanism_objects, public_operation, evidence_roots, domain="character"):
     """Describe actual bound content; absence never creates a completion claim."""
     samples, mechanisms = list(sample_objects), list(mechanism_objects)
-    missing_regimes = _missing_regimes(voice)
+    missing_regimes = _missing_regimes(voice,domain=domain)
     complete = bool(samples and public_operation) and not missing_regimes
     state = "acquired" if complete else "partial" if samples or mechanisms else voice["state"]
     missing = list(missing_regimes)
     if not samples:
-        missing.append({"role": "character.voice.samples", "state": "missing-evidence",
+        missing.append({"role": domain+".voice.samples", "state": "missing-evidence",
             "reason": "No attributed playable recordings are retained in this Character revision."})
     if not public_operation:
-        missing.append({"role": "character.voice.mechanisms", "state": "not-acquired",
+        missing.append({"role": domain+".voice.mechanisms", "state": "not-acquired",
             "reason": "No acquired Character-owned performance-to-vocal realization is available in this revision."})
     if complete:
         summary = "Attributed recordings and an owned vocal realization are available. Independent vocal quality acceptance remains required."
@@ -117,7 +117,10 @@ def vocal_availability(voice, *, sample_objects, mechanism_objects, public_opera
         summary = "The retained evidence does not support vocal acquisition within its documented scope."
     else:
         summary = "Vocal evidence has not been acquired for this revision. Existing visual Character knowledge remains available."
-    return {"schema": "asterion.character-vocal-availability/1", "canonicalIdentity": voice["canonicalIdentity"],
+    if domain=="artist":
+        summary=summary.replace("Character","Artist").replace("visual Artist knowledge","musical Artist knowledge")
+        for row in missing: row["reason"]=row["reason"].replace("Character","Artist")
+    return {"schema": "asterion."+domain+"-vocal-availability/1", "canonicalIdentity": voice["canonicalIdentity"],
         "state": state, "summary": summary, "scope": "currently-retained-authorized-knowledge",
         "sampleObjects": samples, "mechanismObjects": mechanisms, "sampleCount": len(samples),
         "playbackAvailable": bool(samples), "identityRealizationAvailable": bool(public_operation),
@@ -128,7 +131,7 @@ def vocal_availability(voice, *, sample_objects, mechanism_objects, public_opera
         "reason": voice.get("reason"), "independentAcceptance": "required"}
 
 
-def compile_vocal_status(profile_id):
+def compile_vocal_status(profile_id, *, domain="character"):
     """Read the current retained state under the ordinary native authority."""
     from .knowledge_providers import Program, R, G, owned_profile_domain
-    return Program(R(availability=G(owned_profile_domain(profile_id, "character"), "/voice/availability")))
+    return Program(R(availability=G(owned_profile_domain(profile_id, domain), "/voice/availability")))

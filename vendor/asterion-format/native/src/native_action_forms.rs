@@ -658,6 +658,8 @@ impl NativeSession{
             let mut selected=Vec::new();
             for primary in available.iter().filter(|offer|offer["semanticRole"]==role&&
                 declaration["requiredProfile"].as_str().is_none_or(|profile|offer["profile"]==profile)&&
+                declaration["requiredAlternatives"].as_array().is_none_or(|alternatives|alternatives.iter().any(|pair|
+                    pair["profile"]==offer["profile"]&&pair["operation"]==offer["operation"]))&&
                 declaration["requiredOperation"].as_str().is_none_or(|operation|offer["operation"]==operation)&&
                 (declaration["profileObject"]!=true||offer["readableProfileObject"].is_string())&&
                 declaration["operation"].as_str().is_none_or(|operation|offer["operation"]==operation)&&

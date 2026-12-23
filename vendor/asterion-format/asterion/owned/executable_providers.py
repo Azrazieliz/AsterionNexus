@@ -2765,8 +2765,9 @@ class ExecutableNativeConstructor:
                     cooperation_slots=[style_slot(),theme_slot,articulation_slot()]
                 elif item.derivative=="E06":
                     from ..knowledge_providers import character_voice_contract
-                    cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character voice","semanticRole":"asterion:voice/performance",
-                        "requiredProfile":"K01","requiredOperation":"character.voice","requiredContract":character_voice_contract(),"multiple":False,"required":False}]
+                    cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character or Artist voice","semanticRole":"asterion:voice/performance",
+                        "requiredAlternatives":[{"profile":"K01","operation":"character.voice"},{"profile":"K05","operation":"artist.voice"}],
+                        "requiredContract":character_voice_contract(),"multiple":False,"required":False}]
                 elif item.derivative=="E08":
                     from .pregraph_identity_fit_native import pregraph_carrier_slot
                     cooperation_slots=[
