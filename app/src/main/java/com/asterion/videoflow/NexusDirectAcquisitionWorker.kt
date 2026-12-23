@@ -232,6 +232,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     exactBinding=shared?.let{plan->{folder->SharedDirectVideo.bind(app,plan,folder)}})
             }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
+            com.asterion.nexus.NexusLibraryOwnership.record(app,address,item)
             // Publication is separate from durable verified acquisition. A failure there
             // must not lose the saved original or force the source to be downloaded again.
             val location=NexusLibraryProvider.uriForItem(app,item).toString()

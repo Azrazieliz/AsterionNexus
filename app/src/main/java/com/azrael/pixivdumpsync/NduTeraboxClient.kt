@@ -193,24 +193,71 @@ class NduTeraboxClient(private val ndus: String,
         renewal.requirePublisher(authenticatedLogin())
     }
 
+    /** Use the donor Rounder authenticated HTML bootstrap, not the JSON
+     * request headers used by the API. Only the already authorized host and
+     * its canonical www alias are eligible for a credentialed redirect.
+     * API writes continue on the exact configured account host. */
+    private class BootstrapThrottled:java.io.IOException("TeraBox HTTP 429; upload bootstrap temporarily throttled")
+    private fun webBootstrap(start:String,agent:String):String{
+        var url=URL(base+start)
+        val trusted=if(domain=="nephobox.com")setOf("nephobox.com","www.nephobox.com")
+            else setOf("terabox.com","www.terabox.com")
+        repeat(4){
+            if(url.protocol!="https"||url.host.lowercase(Locale.ROOT) !in trusted||
+                url.userInfo!=null||url.port !in setOf(-1,443))throw java.io.IOException("Untrusted TeraBox web redirect")
+            val web=url.openConnection() as HttpURLConnection
+            web.instanceFollowRedirects=false
+            web.connectTimeout=10000;web.readTimeout=20000
+            web.setRequestProperty("Cookie","ndus=$ndus")
+            web.setRequestProperty("User-Agent",agent)
+            web.setRequestProperty("Referer",base+"/")
+            web.setRequestProperty("Accept","text/html,application/xhtml+xml,*/*")
+            web.setRequestProperty("Accept-Encoding","identity")
+            try{
+                val status=web.responseCode
+                if(status==429){
+                    remoteImportRateContext?.let{throw FgProviderRateGate.throttle(it,web.getHeaderField("Retry-After"))}
+                    throw BootstrapThrottled()
+                }
+                if(status in setOf(301,302,303,307,308)){
+                    val next=web.getHeaderField("Location")?.takeIf{it.length<=2048}
+                        ?:throw java.io.IOException("Invalid TeraBox web redirect")
+                    url=URL(url,next)
+                }else return read(web,5*1024*1024)
+            }finally{web.disconnect()}
+        }
+        throw java.io.IOException("TeraBox web bootstrap redirected repeatedly")
+    }
+
     fun connect() {
         val login=authenticatedLogin()
         jsToken=""
-        bdstoken=""
-        try{
-            val html=read(connection(base,"GET",true),5*1024*1024)
-            jsToken=com.openlocal.office.core.FgProviderWriteToken.extract(html,8)
-            bdstoken=listOf(
-                Regex("""(?i)["']bdstoken["']\s*:\s*["']([A-Za-z0-9_-]{8,1024})["']"""),
-                Regex("""(?i)bdstoken%22%3A%22([A-Za-z0-9_-]{8,1024})%22""")
-            ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }
-                ?: login.optJSONObject("data")?.optString("bdstoken").orEmpty()
-        }catch(throttle:FgProviderRateGate.RateLimitedException){throw throttle}
-        catch(e:Exception){
-            if(Thread.currentThread().isInterrupted)throw e
-            throw UploadBootstrapUnavailable(e)
+        bdstoken=login.optJSONObject("data")?.optString("bdstoken").orEmpty()
+        val agents=listOf(userAgent,"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+        var cause:Exception?=null
+        for(path in listOf("/","/disk/home"))for(agent in agents){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("TeraBox upload stopped")
+            try{
+                val html=webBootstrap(path,agent)
+                jsToken=com.openlocal.office.core.FgProviderWriteToken.extract(html,8)
+                bdstoken=listOf(
+                    Regex("""(?i)["']bdstoken["']\s*:\s*["']([A-Za-z0-9_-]{8,1024})["']"""),
+                    Regex("""(?i)bdstoken%22%3A%22([A-Za-z0-9_-]{8,1024})%22""")
+                ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }?:bdstoken
+                if(jsToken.isNotBlank())return
+            }catch(throttle:FgProviderRateGate.RateLimitedException){throw throttle}
+            catch(throttle:BootstrapThrottled){throw throttle}
+            catch(e:Exception){
+                if(Thread.currentThread().isInterrupted)throw e
+                cause=e
+            }
         }
-        if(jsToken.isBlank())throw UploadBootstrapUnavailable()
+        // Rounder already uses the verified cookie-only provider API when
+        // the web homepage is unavailable. Do not equate missing HTML with
+        // authorization failure: precreate/create still require explicit
+        // provider success and full independent remote verification. URL
+        // imports retain their own required bdstoken and bootstrap policy.
+        if(remoteImportRateContext!=null)throw UploadBootstrapUnavailable(cause)
     }
 
     fun createDirectory(path: String) {

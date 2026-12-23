@@ -650,6 +650,7 @@ object NexusCloudPublication {
             val item=NexusRegistry(context).ingestForPublication(
                 stream,name,mime,"downloader/"+category,requestedUploadScope ?: "device",source,length,sha)
             if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed before publication")
+            NexusLibraryOwnership.record(context,source,item)
             publicationGate(item){enqueueIfConnected(context,item)}
             return item
         }
@@ -680,6 +681,24 @@ object NexusCloudPublication {
         withArtworkIntakeLock(context){
             val registry=NexusRegistry(context)
             val item=registry.findSourceIdentity("downloader/"+category,scope,source)
+            if(item!=null&&!registry.localPresent(item)){
+                val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
+                val route=registry.galleryRouteForLocation(item.locationId)
+                val receipt=NduCloudQueue(context).use{queue->queue.receiptForPublication(uri,scope,category,item.displayName,
+                    route?.destination,route?.folderObject,route?.folderObject?.let{item.locationId})}
+                if(publicationProven(receipt,item.sha256,item.length)){
+                    val ownership=NexusLibraryOwnership.state(context,NexusLibraryOwnership.Request(category,source,name,name))
+                    if(ownership==NexusLibraryOwnership.State.OWNED){
+                        if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
+                        // Keep the source's grant/history in sync without
+                        // re-requesting or re-uploading its verified original.
+                        publicationGate(item){}
+                        return@withArtworkIntakeLock item
+                    }
+                    if(ownership in setOf(NexusLibraryOwnership.State.UNKNOWN,NexusLibraryOwnership.State.NAME_MATCH))
+                        throw ArtworkIngressDeferred("Waiting for the Library to reconcile the previously published original",true)
+                }
+            }
             if(item==null||!registry.localPresent(item)){
                 if(!registry.hasReadyArtworkIntake(category,scope,source))return@withArtworkIntakeLock null
                 // READY bytes were already verified before the interrupted

@@ -152,9 +152,12 @@ object NduUploadEngine {
             policy!=NduSettings.policyEpoch(context)||!NduSettings.allowsPass(context,oneOff,power)
         if(cancelled()||expired())return Result(0,0,0,continuation=true)
         com.asterion.videoflow.VideoDb(context).use{videos->
-        if(oneOff==0L)com.asterion.videoflow.VideoPublication.repair(context,videos)
+        // Each donor ledger repairs its own obligations. A broken or
+        // temporarily locked video/comic ledger must not prevent a manual
+        // file upload or any unrelated registered original from sending.
+        if(oneOff==0L)runCatching{com.asterion.videoflow.VideoPublication.repair(context,videos)}
         ChapterQueue(context).use{chapters->
-        if(oneOff==0L)ChapterPublication.repair(context,chapters)
+        if(oneOff==0L)runCatching{ChapterPublication.repair(context,chapters)}
         NovelEpubQueue(context).use{novels->
         if(oneOff==0L)runCatching{NovelPublication.repair(context,novels)}
         val accounts=NduSettings.uploadAccounts(context)
@@ -243,7 +246,10 @@ object NduUploadEngine {
                             queue.deferSource(job)
                             continue
                         }
-                        val client=clients[account.scope]?:NduTeraboxClient(account.token,account.host).also{
+                        // Retained originals require only a scoped readback.
+                        // A temporarily unavailable write bootstrap must not
+                        // prevent verifying an already transferred original.
+                        val client=if(retainedCopy!=null)null else clients[account.scope]?:NduTeraboxClient(account.token,account.host).also{
                             com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
                                 .requireScope(account.browserScope)
                             it.connect()
@@ -321,10 +327,10 @@ object NduUploadEngine {
                         if(retainedCopy!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
                             context,uri,account,retainedCopy,::stopped,::record,oneOff,::observe,edition)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
-                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
+                            context,checkNotNull(client),uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
                             oneOff,job.category=="phone-upload",::observe,edition)
                         else com.asterion.nexus.NexusCloudPublication.publishDonorRecorded(
-                            context,client,uri,job.name,path,account,::stopped,progress,::bind,::record)
+                            context,checkNotNull(client),uri,job.name,path,account,::stopped,progress,::bind,::record)
                         if(!accepted)continue
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")

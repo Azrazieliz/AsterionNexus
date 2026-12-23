@@ -3093,22 +3093,23 @@ object SourceIndex {
                 }
             }
             // Direct-file originals do not need another detail fetch.
-            for(item in SourceIndexDb(context).use{
-                it.pendingForSource(address,false,40)
-            }){
+            val pending=SourceIndexDb(context).use{it.pendingForSource(address,false,40)}
+                .filter{SourceIndexParser.autoOriginal(it)&&it.kind!="video"}
+            fun libraryRequest(item:IndexedItem)=com.asterion.nexus.NexusLibraryOwnership.Request(item.area,item.url,
+                runCatching{SourceIndexParser.stagingFilename(item)}.getOrDefault(""),item.title)
+            val library=com.asterion.nexus.NexusLibraryOwnership.states(context,pending.map(::libraryRequest))
+            for(item in pending){
                 if(stop() || !AppPower.enabled(context))return
-                if(!SourceIndexParser.autoOriginal(item)||item.kind=="video")continue
-                val ownership=if(item.area in setOf("BOOKS","COMICS"))
-                    com.asterion.nexus.NexusBookOwnership.state(context,item.area,
-                        runCatching{SourceIndexParser.stagingFilename(item)}.getOrDefault(""),item.title)
-                    else com.asterion.nexus.NexusBookOwnership.State.NOT_NUMBERED
-                if(ownership in setOf(com.asterion.nexus.NexusBookOwnership.State.OWNED,
-                        com.asterion.nexus.NexusBookOwnership.State.UNKNOWN)){
+                val ownership=library[libraryRequest(item)]
+                if(ownership in setOf(com.asterion.nexus.NexusLibraryOwnership.State.OWNED,
+                        com.asterion.nexus.NexusLibraryOwnership.State.NAME_MATCH,
+                        com.asterion.nexus.NexusLibraryOwnership.State.UNKNOWN)){
                     // Ownership or incomplete evidence is not a download
                     // receipt. Reconsider normally as the Library advances.
                     val owned=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
                     try{SourceIndexDb(context).use{it.deferLibraryOwnership(owned,
-                        ownership==com.asterion.nexus.NexusBookOwnership.State.OWNED)}}
+                        ownership==com.asterion.nexus.NexusLibraryOwnership.State.OWNED||
+                            ownership==com.asterion.nexus.NexusLibraryOwnership.State.NAME_MATCH)}}
                     finally{SourceIndexDb(context).use{it.releaseDirect(owned)}}
                     continue
                 }

@@ -1828,6 +1828,33 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return results;
     }
+    /** Every acquisition category can consult the same retained directory
+     * index. A name match is discovery evidence, not proof of equal bytes.
+     * This never lists the cloud or rebuilds the catalogue. */
+    public java.util.List<HomeMedia> retainedExactNames(java.util.List<String> names)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(names==null||names.isEmpty())return java.util.Collections.emptyList();
+        State snapshot=state(getReadableDatabase(),scope);
+        int gen=snapshot.active>0?snapshot.active:snapshot.building;
+        if(gen<=0)return java.util.Collections.emptyList();
+        java.util.ArrayList<HomeMedia> result=new java.util.ArrayList<>();
+        java.util.ArrayList<String> keys=new java.util.ArrayList<>(new java.util.LinkedHashSet<>(names));
+        for(int start=0;start<keys.size();start+=100){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Library lookup stopped");
+            java.util.List<String> batch=keys.subList(start,Math.min(start+100,keys.size()));
+            String[] args=new String[batch.size()+2];args[0]=scope;args[1]=Integer.toString(gen);
+            String marks=String.join(",",java.util.Collections.nCopies(batch.size(),"?"));
+            for(int i=0;i<batch.size();i++)args[i+2]=batch.get(i).toLowerCase(Locale.ROOT);
+            try(Cursor row=getReadableDatabase().rawQuery(
+                "SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects o "+
+                "WHERE scope=? AND generation=? AND needle IN ("+marks+") AND folder=0 AND size>0 AND fs_id>0 "+
+                "AND NOT EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope AND s.generation=o.generation AND s.path=o.path)",args)){
+                while(row.moveToNext())result.add(new HomeMedia(scope,row));
+            }
+        }
+        cloud.requireScope(scope);return result;
+    }
+
     /** Recent actual owned book names for private recommendation evidence.
      * Each media kind has an existing recency index; no folder enumeration. */
     public java.util.List<String> retainedRecentBookNames(int count)throws java.io.IOException{

@@ -410,9 +410,9 @@ object AsterionContentSuggestions {
             }.mapTo(hashSetOf()){it.url}
         }else emptySet()
         val eligibleRows=indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&eligible(it,mode,registered)}
-        fun bookRequest(row:IndexedItem)=com.asterion.nexus.NexusBookOwnership.Request(row.area,row.filename.orEmpty(),row.title)
-        val owned=com.asterion.nexus.NexusBookOwnership.ownedBatch(a,eligibleRows.map(::bookRequest),signal)
-        val admissible=eligibleRows.filterNot{bookRequest(it) in owned}
+        fun libraryRequest(row:IndexedItem)=com.asterion.nexus.NexusLibraryOwnership.Request(row.area,row.url,row.filename.orEmpty(),row.title)
+        val ownership=com.asterion.nexus.NexusLibraryOwnership.states(a,eligibleRows.map(::libraryRequest),signal)
+        val admissible=eligibleRows.filterNot{ownership[libraryRequest(it)]==com.asterion.nexus.NexusLibraryOwnership.State.OWNED}
         if(admissible.isEmpty())return emptyList()
         val checked=SearchResultsDb(a).use{saved->
             val submitted=saved.queuedKeys(admissible.map{it.url},signal)

@@ -114,6 +114,7 @@ internal object NexusDownloadStaging {
                             submit()
                         })
                 }
+                com.asterion.nexus.NexusLibraryOwnership.record(context,request.url,item)
                 val handoff=DirectPublicationHandoff.prepare(context,request,item,output.sourceSha,output.sourceBytes)
                 output.accepted()
                 return handoff
@@ -151,6 +152,7 @@ internal object NexusDownloadStaging {
                 source,length,requestedUploadScope=route.accountScope,
                 stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)})
         }
+        com.asterion.nexus.NexusLibraryOwnership.record(context,request.url,item)
         return DirectPublicationHandoff.prepare(context,request,item,item.sha256,length)
     }
 }

@@ -166,18 +166,24 @@ class NduCloudJobService : JobService() {
             fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!execution.current(this)
             fun sooner(delay:Long){next=minOf(next?:delay,delay)}
             try{
-                if(oneOff==0L&&!stopped())try{
-                    TeraBoxRemoteQueue(this).use{queue->
-                        queue.drain(this,24,::stopped)
-                        if(!stopped())queue.nextDueDelayMs()?.let{sooner(it.coerceAtLeast(30_000L))}
-                    }
-                }catch(_:Exception){if(!stopped())sooner(120_000L)}
-                if(!stopped()&&NduSettings.uploadAccounts(this).isNotEmpty()){
+                // Stage completed acquisitions and explicitly requested
+                // uploads before polling a backlog of server-side URL
+                // imports. Slow import polling must not consume every job
+                // lease before the ordinary uploader receives a chance.
+                var stagedPending=false
+                if(!stopped()&&NduSettings.uploadAccounts(this).isNotEmpty())try{
                     val staged=NduUploadEngine.drain(this,8,8*60_000L,stop=::stopped,scopedAll=true,oneOff=oneOff)
+                    stagedPending=staged.pending>0||staged.continuation
                     if(!stopped())staged.followUpMs()?.let(::sooner)
                     if(oneOff==0L&&!stopped())runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
                     if(oneOff==0L&&!stopped())runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
-                }
+                }catch(_:Exception){if(!stopped())sooner(120_000L)}
+                if(oneOff==0L&&!stopped())try{
+                    TeraBoxRemoteQueue(this).use{queue->
+                        queue.drain(this,if(stagedPending)4 else 24,::stopped)
+                        if(!stopped())queue.nextDueDelayMs()?.let{sooner(it.coerceAtLeast(30_000L))}
+                    }
+                }catch(_:Exception){if(!stopped())sooner(120_000L)}
             }catch(_:Exception){if(!stopped())sooner(120_000L)}
             finally{
                 main.post{
