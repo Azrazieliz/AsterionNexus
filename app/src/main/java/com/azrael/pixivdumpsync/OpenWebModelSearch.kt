@@ -344,7 +344,7 @@ internal object OpenWebModelSearch {
         }
         val q=URLEncoder.encode(phrase,"UTF-8")
         require(engine=="Bing"){"Unsupported search index"}
-        val target="https://www.bing.com/search?q="+q+"&count=50&first="+(page.toLong()*50L+1L)
+        val target="https://www.bing.com/search?q="+q+"&adlt=off&count=50&first="+(page.toLong()*50L+1L)
         val response=Jsoup.connect(target)
             .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
             .timeout(9_000).maxBodySize(2_000_000)

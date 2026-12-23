@@ -231,7 +231,7 @@ object MultiTorrentSearch {
     private fun searchWebIndex(q:String,duck:Boolean):List<CatalogHit>{
         val query=enc(q+" filetype:torrent")
         val address=if(duck)"https://html.duckduckgo.com/html/?q="+query
-            else "https://www.bing.com/search?q="+query+"&count=50"
+            else "https://www.bing.com/search?q="+query+"&adlt=off&count=50"
         val result=Jsoup.connect(address)
             .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
             .timeout(14_000).maxBodySize(2_000_000)

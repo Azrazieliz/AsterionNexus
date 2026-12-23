@@ -1094,7 +1094,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     var manageWatches by remember{mutableStateOf(false)}
     var watchRevision by remember{mutableIntStateOf(0)}
     if(manageWatches)WatchedSearchesDialog{manageWatches=false;watchRevision++}
-    val modes=listOf(8 to "Public web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Porn",2 to "Adult animation",3 to "Games",4 to "Books",
+    val modes=listOf(8 to "Web",NexusOnlineFederationPolicy.ALL to "All content",0 to "Videos",1 to "Adult videos",2 to "Animation videos",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.flatMap{it.sources}.distinct().sorted()
     val creators=remember(hits){
@@ -1114,60 +1114,80 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
     val selectionId=remember(requestGeneration,providerFilter,creatorFilter){java.util.UUID.randomUUID().toString()}
     val visibleSelectionId by rememberUpdatedState(selectionId)
     val visibleHits by rememberUpdatedState(shown)
+    fun submitOrStop(){
+        if(onlineSearching){onlineStop++}
+        else if(loading){
+            partialBefore?.takeIf{it.first==generation.get()}?.let{hits=it.second}
+            partialBefore=null
+            val stopped=generation.incrementAndGet()
+            activeSearch?.cancel();loading=false;status="Search stopped"
+            webAction=webAction?.copy(generation=stopped,retry=true)
+            webAction?.takeIf{it.matches(term,onlineMode,stopped)}?.let{retainWeb(it.query)}
+        }else{focus.clearFocus();submit()}
+    }
+    val searching=loading||onlineSearching
+    val currentMode=modes.firstOrNull{it.first==onlineMode}?.second?:"Web"
     Column(Modifier.fillMaxSize()){
-        Text(if(onlineMode==8)"Public web · an independent general index. No automatic registration or download."
-            else "Category providers · searches public provider indexes and saved website catalogues. Library search stays separate.",
-            color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
+        // One search bar with a visible scope and a single action. Technical
+        // coverage, filters and watches are secondary, not permanent chrome.
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
-                placeholder={Text(if(onlineMode==8)"Search public websites" else "Search category providers or enter a website",color=C_MUTED)},modifier=Modifier.weight(1f),
-                shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                keyboardActions=KeyboardActions(onSearch={if(!loading&&!onlineSearching){focus.clearFocus();submit()}}),
-                trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
-                    Box{
-                        NexusFloatingAction("Filter","Category providers or Public web"){modesOpen=true}
-                        DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
-                            DropdownMenuItem(text={Text("Watched searches")},onClick={modesOpen=false;manageWatches=true})
-                            modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
-                                if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
-                            })}
-                            if(providers.isNotEmpty()||creators.isNotEmpty()){
-                                HorizontalDivider()
-                                DropdownMenuItem(text={Text("Filter results")},onClick={modesOpen=false;sourcesOpen=true})
-                            }
-                        }
-                        DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
-                            DropdownMenuItem(text={Text("Clear filters")},onClick={
-                                providerFilter="";creatorFilter="";sourcesOpen=false
-                            })
-                            providers.forEach{provider->DropdownMenuItem(text={Text(provider)},onClick={providerFilter=provider;sourcesOpen=false})}
-                            creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={creatorFilter=NexusOnlineFederationPolicy.creditLabelKey(creator);sourcesOpen=false})}
-                        }
-                    }
-                    NexusFloatingAction(if(loading||onlineSearching)"Close" else "Search",if(loading||onlineSearching)"Stop search" else "Search once"){
-                        if(onlineSearching){onlineStop++}
-                        else if(loading){
-                            partialBefore?.takeIf{it.first==generation.get()}?.let{hits=it.second}
-                            partialBefore=null
-                            val stopped=generation.incrementAndGet()
-                            activeSearch?.cancel();loading=false;status="Search stopped"
-                            // Only a new explicit tap may replay the interrupted request.
-                            webAction=webAction?.copy(generation=stopped,retry=true)
-                            webAction?.takeIf{it.matches(term,onlineMode,stopped)}?.let{retainWeb(it.query)}
-                        }
-                        else{focus.clearFocus();submit()}
-                    }
-                }})
-        }
-        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(status.isNotBlank()){
-            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite}){
-                    if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp)
-                }
-                if(providerCount>0||providerErrors.isNotEmpty()||(onlineMode==8&&publicWebProblem!=null))
-                    TextButton(onClick={diagnostics=true}){Text("Sources")}
+                placeholder={Text(if(onlineMode==8)"Search the web" else "Search ${currentMode.lowercase()}",color=C_MUTED)},
+                modifier=Modifier.weight(1f),shape=RoundedCornerShape(16.dp),
+                colors=OutlinedTextFieldDefaults.colors(focusedBorderColor=C_SILVER,unfocusedBorderColor=C_BORDER,
+                    focusedTextColor=C_TEXT,unfocusedTextColor=C_TEXT,
+                    focusedContainerColor=C_CARD,unfocusedContainerColor=C_CARD),
+                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                keyboardActions=KeyboardActions(onSearch={if(!searching){focus.clearFocus();submit()}}),
+                trailingIcon=if(term.isNotBlank()&&!searching)@Composable{
+                    NexusFloatingAction("Close","Clear search"){term="";invalidateSearch()}
+                } else null)
+            Button(onClick=::submitOrStop,enabled=searching||term.isNotBlank(),
+                shape=RoundedCornerShape(14.dp),contentPadding=PaddingValues(horizontal=16.dp,vertical=14.dp),
+                modifier=Modifier.heightIn(min=52.dp)){
+                Text(if(searching)"Stop" else "Search",fontWeight=FontWeight.Medium)
             }
+        }
+        Row(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,bottom=6.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            Box{
+                OutlinedButton(onClick={modesOpen=true},shape=RoundedCornerShape(18.dp),
+                    border=BorderStroke(1.dp,C_BORDER),contentPadding=PaddingValues(horizontal=14.dp,vertical=7.dp)){
+                    Text(currentMode+" ▾",fontSize=13.sp,fontWeight=FontWeight.Medium)
+                }
+                DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
+                    modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
+                        if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
+                    },trailingIcon=if(onlineMode==mode)@Composable{Text("✓",color=C_SILVER)} else null)}
+                    HorizontalDivider()
+                    DropdownMenuItem(text={Text("Watched searches")},onClick={modesOpen=false;manageWatches=true})
+                }
+            }
+            if(providers.isNotEmpty()||creators.isNotEmpty()){
+                Box{
+                    TextButton(onClick={sourcesOpen=true}){
+                        Text(if(providerFilter.isNotBlank()||creatorFilter.isNotBlank())"Filtered ▾" else "Filter ▾",fontSize=13.sp)
+                    }
+                    DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
+                        DropdownMenuItem(text={Text("Clear filters")},onClick={
+                            providerFilter="";creatorFilter="";sourcesOpen=false
+                        })
+                        providers.forEach{provider->DropdownMenuItem(text={Text(provider)},onClick={providerFilter=provider;sourcesOpen=false})}
+                        creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={
+                            creatorFilter=NexusOnlineFederationPolicy.creditLabelKey(creator);sourcesOpen=false
+                        })}
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if((onlineQuery.isBlank()||onlineSession.isBlank())&&(providerCount>0||providerErrors.isNotEmpty()||publicWebProblem!=null))
+                TextButton(onClick={diagnostics=true}){Text("Sources",fontSize=12.sp)}
+        }
+        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=12.dp).height(2.dp))
+        if(status.isNotBlank()&&(onlineQuery.isBlank()||onlineSession.isBlank())){
+            Text(status,color=C_MUTED,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis,
+                modifier=Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=5.dp).semantics{liveRegion=LiveRegionMode.Polite})
         }
         if(onlineQuery.isNotBlank()&&onlineSession.isNotBlank()){
             Box(Modifier.weight(1f).fillMaxWidth()){
@@ -1206,9 +1226,20 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed,autoContinue){
             if(autoContinue&&lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading&&!nextPageFailed)nextPage()
         }
-        LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
-            contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
+        LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Adaptive(156.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement=Arrangement.spacedBy(10.dp),verticalItemSpacing=10.dp,
+            contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp)){
+            if(shown.isEmpty()&&!loading&&visibleWebAction==null&&!moreOnline)item(span=StaggeredGridItemSpan.FullLine){
+                Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=36.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally){
+                    Text(if(term.isBlank())"Search" else if(status.isBlank())"No results yet" else "No results to display",
+                        fontSize=20.sp,fontWeight=FontWeight.Medium,color=C_TEXT)
+                    Text(if(term.isBlank())"Choose a scope and enter a title, name or keyword."
+                        else if(status.isBlank())"Press Search to look for matching sources."
+                        else "You can change your query or search scope.",
+                        color=C_MUTED,fontSize=13.sp,modifier=Modifier.padding(top=6.dp))
+                }
+            }
             staggeredItems(shown,key={entry->
                 // A lazy item's saveable key must not retain an exact public link.
                 if(entry.kind=="public_web")NexusOriginalStore.sourceKey("public-web:"+entry.web.orEmpty()) else entry.web!!
@@ -1216,32 +1247,38 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit)
                 if(entry.kind=="public_web"||NexusOnlineFederationPolicy.video(entry))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
             }){item->
                 if(item.kind=="public_web"){
-                    Card(modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=C_CARD)){
-                        Column(Modifier.padding(12.dp)){
-                            Text(item.title,color=C_TEXT,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
-                            Text(if(item.source=="Brave Web")"Brave Web · public result" else Uri.parse(item.web.orEmpty()).host.orEmpty(),
-                                color=C_SILVER,fontSize=11.sp)
-                            Text(item.detail,color=C_MUTED,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
-                            val linked=remember(item){NexusPublicWebAction.linkedFile(item)}
-                            if(linked!=null)TextButton(enabled=!admission.pending,onClick={
-                                admission.submit(scope,ctx as Activity,NexusOriginalAdmission.Surface.Search,
-                                    linked,searchId=selectionId,stillCurrent={
-                                        generation.get()==requestGeneration&&visibleSelectionId==selectionId&&
-                                            onlineMode==8&&onlineSession.isBlank()&&item in visibleHits
-                                    }){onLibraryRefresh()}
-                            }){Text("Save "+linked.filename,maxLines=1,overflow=TextOverflow.Ellipsis)}
-                            Row{
-                                TextButton(onClick={
-                                    val destination=com.azrael.pixivdumpsync.KeywordSources.publicWebBrowserDestination(item.web.orEmpty(),item.source)
-                                    if(destination!=null)runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(destination)))}
-                                        .onFailure{status="No application can open this webpage"}
-                                }){Text("Open webpage")}
-                                if(ctx is NexusPremiumHomeActivity&&KeywordSources.generalPublisherUrl(item.web.orEmpty())!=null)TextButton(onClick={
-                                    val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
-                                    if(destination==null||destination.toByteArray(Charsets.UTF_8).size>=4096)
-                                        status="This complete link cannot be retained. Open the publisher page instead."
-                                    else ctx.reviewLink(destination)
-                                }){Text("Review link")}
+                    val publisher=remember(item){KeywordSources.generalPublisherUrl(item.web.orEmpty())}
+                    val destination=remember(item){KeywordSources.publicWebBrowserDestination(item.web.orEmpty(),item.source)}
+                    val linked=remember(item){NexusPublicWebAction.linkedFile(item)}
+                    fun openWeb(){
+                        if(destination!=null)runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(destination)))}
+                            .onFailure{status="No application can open this webpage"}
+                    }
+                    Surface(modifier=Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled=destination!=null,onClickLabel="Open webpage",onClick=::openWeb),
+                        color=C_CARD,shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,C_BORDER)){
+                        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                            Text(publisher?.let{Uri.parse(it).host}.orEmpty().ifBlank{"Brave Web"},
+                                color=C_MUTED,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(item.title,color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
+                                lineHeight=21.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+                            if(item.detail.isNotBlank())Text(item.detail,color=C_MUTED,fontSize=13.sp,
+                                lineHeight=18.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+                            if(linked!=null||publisher!=null&&ctx is NexusPremiumHomeActivity){
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                                    if(linked!=null)TextButton(enabled=!admission.pending,onClick={
+                                        admission.submit(scope,ctx as Activity,NexusOriginalAdmission.Surface.Search,
+                                            linked,searchId=selectionId,stillCurrent={
+                                                generation.get()==requestGeneration&&visibleSelectionId==selectionId&&
+                                                    onlineMode==8&&onlineSession.isBlank()&&item in visibleHits
+                                            }){onLibraryRefresh()}
+                                    }){Text("Save original",maxLines=1,overflow=TextOverflow.Ellipsis)}
+                                    if(publisher!=null&&ctx is NexusPremiumHomeActivity)TextButton(onClick={
+                                        if(publisher.toByteArray(Charsets.UTF_8).size>=4096)
+                                            status="Open the publisher page instead."
+                                        else ctx.reviewLink(publisher)
+                                    }){Text("Review link")}
+                                }
                             }
                         }
                     }
@@ -1338,10 +1375,11 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
         }else android.widget.Toast.makeText(activity,"Open the publisher and choose a current file in Add link.",
             android.widget.Toast.LENGTH_LONG).show()
     }
-    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).combinedClickable(
+    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(if(external)14.dp else 8.dp)).combinedClickable(
         onClick=::choose,onClickLabel=if(entry.reviewCurrentPost)"Review current files" else "Acquire original",
         onLongClick={menu=true},onLongClickLabel="Content options"),
-        color=C_CARD,shape=RoundedCornerShape(5.dp)){
+        color=C_CARD,shape=RoundedCornerShape(if(external)14.dp else 8.dp),
+        border=if(external)BorderStroke(1.dp,C_BORDER)else null){
         val visual=video||!entry.preview.isNullOrBlank()
         val hidden=visual&&entry.creatorCardHidden()
         @Composable fun preview(frame:Modifier){
@@ -1400,6 +1438,18 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
             Column(Modifier.padding(8.dp)){
                 Text(safeTitle,color=C_TEXT,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
+            }
+        }else if(external){
+            Column(Modifier.fillMaxWidth()){
+                if(visual)preview(Modifier.fillMaxWidth())
+                Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=10.dp),
+                    verticalArrangement=Arrangement.spacedBy(3.dp)){
+                    Text(safeTitle,color=C_TEXT,fontSize=14.sp,fontWeight=FontWeight.Medium,
+                        maxLines=3,overflow=TextOverflow.Ellipsis)
+                    Text(entry.source,color=C_MUTED,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(entry.detail.isNotBlank()&&entry.detail.length<80&&entry.detail!=entry.source)
+                        Text(entry.detail,color=C_SILVER,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
             }
         }else if(visual)preview(Modifier.fillMaxWidth())
         else Text(safeTitle,color=C_TEXT,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis,

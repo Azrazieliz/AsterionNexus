@@ -10,8 +10,8 @@ import java.util.Locale
  * remain first-party browser actions. They are never decoded, fetched in
  * the background, saved as a publisher URL, or treated as download bytes. */
 internal object PublicBraveSearch {
-    private const val HOST="safe.search.brave.com"
-    private val hosts=setOf(HOST,"search.brave.com")
+    private const val HOST="search.brave.com"
+    private val hosts=setOf(HOST)
     data class Hit(val title:String,val url:String,val snippet:String)
     data class Page(val hits:List<Hit>,val next:Long?)
     fun address(query:String,first:Long):String {

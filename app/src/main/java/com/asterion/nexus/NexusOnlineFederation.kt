@@ -602,9 +602,25 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                 displayed[category]?.contains(item)==true}){refresh()}
     }
     Column(Modifier.fillMaxSize()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Box(Modifier.weight(1f)){
-                TextButton(onClick={filterMenu=true}){Text(if(filter=="All sources")"All results ▾" else "$filter ▾")}
+        if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=12.dp).height(2.dp))
+        Row(Modifier.fillMaxWidth().padding(start=12.dp,end=8.dp,top=4.dp,bottom=4.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text(when{
+                    resultCount==0&&searching->"Searching…"
+                    resultCount==0&&coverageFailures>0&&scopedPublic.all{it.responded==0&&it.errors.isNotEmpty()}->
+                        "Search unavailable"
+                    resultCount==0&&summary.isNotEmpty()->"Search incomplete"
+                    resultCount==0->"No results"
+                    resultCount==1->"1 result"
+                    else->"$resultCount results"
+                },fontWeight=FontWeight.SemiBold,fontSize=16.sp)
+                if(summary.isNotEmpty())Text(if(stopped>0)"Search paused" else "Some sources are incomplete",
+                    fontSize=12.sp,color=NexusVisual.muted,maxLines=1)
+            }
+            Box{
+                TextButton(onClick={filterMenu=true}){Text(if(filter=="All sources")"All results ▾" else "$filter ▾",
+                    maxLines=1,fontSize=12.sp)}
                 DropdownMenu(filterMenu,{filterMenu=false}){
                     (listOf("All sources")+listOf("Connected websites").filter{showWebsiteOverview||filter==it}+
                         public.filter{it in publicOverview||filter==NexusOnlineFederationPolicy.label(it.mode)}
@@ -613,34 +629,52 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     }
                 }
             }
-            // Take only the current session's independent public responses,
-            // never the merged catalogue cards or a previous search.
-            key(session,query,mode){
-                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},keepable,
-                    incomplete=searching||coverageFailures>0||receiptErrors>0||stopped>0){onRoute("Suggestions")}
-            }
-        }
-        if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text(when{
-                    resultCount==0&&searching->"Looking for matches…"
-                    resultCount==0&&coverageFailures>0&&scopedPublic.all{it.responded==0&&it.errors.isNotEmpty()}->
-                        "Online search unavailable"
-                    resultCount==0&&summary.isNotEmpty()->"Search incomplete"
-                    resultCount==0->"No matches on these pages"
-                    resultCount==1->"1 result"
-                    else->"$resultCount results"
-                },fontWeight=FontWeight.Medium)
-                if(summary.isNotEmpty())Text(summary.joinToString(" · "),fontSize=12.sp,
-                    color=if(coverageFailures>0||receiptErrors>0||websites.problem.isNotBlank()&&includesRetained)
-                        MaterialTheme.colorScheme.error else NexusVisual.muted)
-            }
-            TextButton(onClick={showSources=true}){Text("Sources")}
+            TextButton(onClick={showSources=true}){Text("Sources",fontSize=12.sp)}
         }
         NexusOriginalNotice(admission,NexusOriginalAdmission.Surface.Search,onRoute,admissionId)
-        LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
+        LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Adaptive(156.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement=Arrangement.spacedBy(10.dp),verticalItemSpacing=10.dp,
+            contentPadding=PaddingValues(start=12.dp,end=12.dp,top=8.dp,bottom=36.dp)){
+            if(retainedRows.isNotEmpty()){
+                item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
+                    Text("Connected websites",modifier=Modifier.padding(vertical=4.dp),fontWeight=FontWeight.Medium,color=NexusVisual.muted,fontSize=13.sp)
+                }
+                items(retainedRows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                    NexusExternalSearchTile(item){acquire(-1,item)}
+                }
+                if(websites.more||retainedInterrupted)item(key="retained-more",span=StaggeredGridItemSpan.FullLine){
+                    TextButton(onClick={websites.load()},enabled=!websites.busy){Text(when{
+                        websites.problem.isNotBlank()->"Retry this catalogue page"
+                        websites.stopped->"Resume local search"
+                        websites.refreshing->"Continue local refresh"
+                        else->"More connected website results"
+                    })}
+                }
+            }
+            if(resultCount==0&&!searching&&failedPages==0&&hiddenNext.isEmpty()&&!localNext)item(
+                key="all-categories-empty",span=StaggeredGridItemSpan.FullLine){
+                Text(when{
+                    retainedInterrupted||stopped>0||receiptErrors>0->"Open Sources to resume or restore your search."
+                    coverageFailures>0->"Open Sources to see which pages failed or retry one page."
+                    scopedPublic.any{it.continuation!=null}||includesRetained&&websites.more->
+                        "Open Sources to search more pages."
+                    else->"Try another title or a shorter search."
+                },modifier=Modifier.padding(12.dp),color=NexusVisual.muted,fontSize=13.sp)
+            }
+            for(group in scopedPublic){
+                val label=NexusOnlineFederationPolicy.label(group.mode)
+                val visible=union[group.mode].orEmpty()
+                if(visible.isEmpty())continue
+                item(key="public-heading:"+group.mode,span=StaggeredGridItemSpan.FullLine){
+                    Text(label,modifier=Modifier.padding(vertical=4.dp),fontWeight=FontWeight.Medium,color=NexusVisual.muted,fontSize=13.sp)
+                }
+                items(visible,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
+                    NexusExternalSearchTile(item){acquire(group.mode,item)}
+                }
+                if(group.continuation!=null)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
+                    TextButton(onClick={group.advance()}){Text("More "+label.lowercase()+" results")}
+                }
+            }
             // Recovery belongs in the scrolling results, not in fixed chrome
             // that can push the whole results area off a short screen.
             if(failedPages>0||hiddenNext.isNotEmpty()||localNext)item(
@@ -684,44 +718,12 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     }
                 }
             }
-            if(retainedRows.isNotEmpty()){
-                item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
-                    Text("Connected websites · local index",modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
-                }
-                items(retainedRows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
-                    NexusExternalSearchTile(item){acquire(-1,item)}
-                }
-                if(websites.more||retainedInterrupted)item(key="retained-more",span=StaggeredGridItemSpan.FullLine){
-                    TextButton(onClick={websites.load()},enabled=!websites.busy){Text(when{
-                        websites.problem.isNotBlank()->"Retry this catalogue page"
-                        websites.stopped->"Resume local search"
-                        websites.refreshing->"Continue local refresh"
-                        else->"More connected website results"
-                    })}
-                }
-            }
-            if(resultCount==0&&!searching&&failedPages==0&&hiddenNext.isEmpty()&&!localNext)item(
-                key="all-categories-empty",span=StaggeredGridItemSpan.FullLine){
-                Text(when{
-                    retainedInterrupted||stopped>0||receiptErrors>0->"Open Sources to resume or restore your search."
-                    coverageFailures>0->"Open Sources to see which pages failed or retry one page."
-                    scopedPublic.any{it.continuation!=null}||includesRetained&&websites.more->
-                        "Open Sources to search more pages."
-                    else->"Try another title or a shorter search."
-                },modifier=Modifier.padding(12.dp),color=NexusVisual.muted,fontSize=13.sp)
-            }
-            for(group in scopedPublic){
-                val label=NexusOnlineFederationPolicy.label(group.mode)
-                val visible=union[group.mode].orEmpty()
-                if(visible.isEmpty())continue
-                item(key="public-heading:"+group.mode,span=StaggeredGridItemSpan.FullLine){
-                    Text(label+" · "+visible.size,modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
-                }
-                items(visible,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
-                    NexusExternalSearchTile(item){acquire(group.mode,item)}
-                }
-                if(group.continuation!=null)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
-                    TextButton(onClick={group.advance()}){Text("More "+label.lowercase()+" results")}
+            if(resultCount>0)item(key="search-watch",span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(vertical=10.dp),horizontalArrangement=Arrangement.Center){
+                    key(session,query,mode){
+                        SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},keepable,
+                            incomplete=searching||coverageFailures>0||receiptErrors>0||stopped>0){onRoute("Suggestions")}
+                    }
                 }
             }
         }

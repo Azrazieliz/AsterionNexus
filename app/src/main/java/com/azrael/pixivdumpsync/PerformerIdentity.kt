@@ -173,7 +173,7 @@ internal object PerformerIdentity {
 
     private fun searchProfileCandidates(name:String):ProfileIndexPage=runCatching {
         val query=URLEncoder.encode(profileQuery(name),"UTF-8")
-        val response=Jsoup.connect("https://www.bing.com/search?q="+query)
+        val response=Jsoup.connect("https://www.bing.com/search?q="+query+"&adlt=off")
             .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
             .followRedirects(false).ignoreHttpErrors(true)
             .timeout(4_500).maxBodySize(1_500_001).execute()

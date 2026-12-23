@@ -516,7 +516,7 @@ object KeywordSources {
     private fun generalWebAddress(query:String,first:Long):String {
         require(AsterionSearchHub.publicWebQuery(query.trim())&&first>0L)
         return "https://www.bing.com/search?q="+URLEncoder.encode(query.trim(),"UTF-8")+
-            "&adlt=strict&count=30&first="+first
+            "&adlt=off&count=30&first="+first
     }
 
     /** Decode a first-party public result wrapper once, never follow it. */
@@ -744,6 +744,9 @@ object KeywordSources {
         require(AsterionSearchHub.publicWebQuery(query))
         val response=Jsoup.connect(PublicBraveSearch.address(query,first))
             .userAgent("Asterion Nexus").header("Accept","text/html, application/xhtml+xml")
+            // The provider's documented anonymous display preference. No
+            // sign-in, age verification or publisher gate is circumvented.
+            .cookie("safesearch","off")
             .followRedirects(false).ignoreHttpErrors(true).ignoreContentType(true)
             .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(9000).execute()
         val status=response.statusCode()
@@ -794,7 +797,7 @@ object KeywordSources {
     private fun webIndexAddress(keyword:String,area:VideoSearchArea,first:Long):String{
         require(first>=1L)
         return "https://www.bing.com/search?q="+URLEncoder.encode(webQuery(keyword,area),"UTF-8")+
-            "&count=50&first="+first
+            "&adlt=off&count=50&first="+first
     }
     internal data class WebIndexPage(val hits:List<RankedHit>,val paged:Boolean,val step:SearchIndexStep?=null,
                                     val noMatch:Boolean=false){
