@@ -369,6 +369,7 @@ public final class FgTeraboxClient {
                 linkCache.clear();thumbUrls.clear();
                 requireScope(scope);
                 if(!replacement.equals(cookie()))throw new IOException("Could not verify renewed access");
+                FgSavedBrowseAccess.renewed(scope);
             }
         }
     }
@@ -1293,7 +1294,30 @@ public final class FgTeraboxClient {
                 requireScope(scope);
                 return cookie();
             }
-        },session->directoryRows(folder,page,session));
+        },session->{
+            if(page!=1||!"/".equals(folder))return directoryRows(folder,page,session);
+            final long observation=FgSavedBrowseAccess.beginRead();
+            try{
+                JSONArray rows=directoryRows(folder,page,session);
+                observeSavedRoot(scope,session,observation,false);
+                return rows;
+            }catch(MetadataFailure rejected){
+                if(rejected.sessionExpired)observeSavedRoot(scope,session,observation,true);
+                throw rejected;
+            }
+        });
+    }
+
+    private void observeSavedRoot(String scope,String session,long number,boolean rejected){
+        synchronized(SLOT_CHANGES){
+            try{
+                requireSameBrowseSession(scope,session);
+                FgSavedBrowseAccess.root(scope,number,rejected);
+            }catch(Exception changed){
+                // The caller's scoped read retries its exact request. Never
+                // display a disconnect based on a superseded credential.
+            }
+        }
     }
 
     private JSONArray currentDirectoryRows(String scope,String folder,int page,String session)throws Exception{

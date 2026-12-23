@@ -403,7 +403,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                         style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
                 }else FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     if(entry.reconnectPublication)
-                        TextButton(enabled=canAct,onClick={renewRequest=entry}){Text("Reconnect TeraBox")}
+                        TextButton(enabled=canAct,onClick={renewRequest=entry}){Text("Check TeraBox access")}
                     if(entry.canOpenPublication)
                         TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.OPEN)}){Text("Open")}
                     entry.actionLabel?.let{labelText->

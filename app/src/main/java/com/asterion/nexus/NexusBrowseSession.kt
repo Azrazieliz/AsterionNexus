@@ -16,11 +16,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgProviderRateGate
+import com.openlocal.office.core.FgSavedBrowseAccess
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.NduTeraboxClient
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -80,6 +83,37 @@ internal fun RecheckBrowseAccess(searches:List<ScopedFolderSearch>){
     }
 }
 
+/** Shared, account-scoped display evidence. Cached folders and provider
+ * outages never create a disconnect, nor does the presence of a saved slot. */
+@Composable
+internal fun rememberTeraBoxSessions(scopes:Set<String> = emptySet()):Map<String,FgSavedBrowseAccess.Observation>{
+    val app=LocalContext.current.applicationContext
+    val updates=remember{callbackFlow<Map<String,FgSavedBrowseAccess.Observation>>{
+        val changed=Runnable{trySend(FgSavedBrowseAccess.snapshot())}
+        FgSavedBrowseAccess.addListener(changed)
+        changed.run()
+        awaitClose{FgSavedBrowseAccess.removeListener(changed)}
+    }}
+    LaunchedEffect(app,scopes){
+        for(scope in scopes){
+            runInterruptible(Dispatchers.IO){
+                if(FgSavedBrowseAccess.claimInitialCheck(scope))try{
+                    FgTeraboxClient.forScope(app,scope).checkSavedBrowseRoot(scope)
+                }catch(failure:Exception){
+                    if(failure is CancellationException||failure is InterruptedException||
+                        Thread.currentThread().isInterrupted)throw failure
+                    // The client records only a positive root proof or a
+                    // known session rejection. No retry loop on this probe.
+                }
+            }
+        }
+    }
+    return updates.collectAsState(initial=FgSavedBrowseAccess.snapshot()).value
+}
+
+internal fun Map<String,FgSavedBrowseAccess.Observation>.disconnected(scope:String?):Boolean =
+    scope!=null&&get(scope)?.state==FgSavedBrowseAccess.State.DISCONNECTED
+
 /** Existing access only. A publication slot offers explicit same-account
  * renewal; a read-only slot can never acquire upload authority here. */
 @Composable
@@ -89,15 +123,16 @@ internal fun BrowseReconnectAction(
     connected: (String, FgTeraboxClient.Account) -> Unit
 ) {
     // Do not choose the first of two conflicting records for a retained slot.
-    val choices = accounts.filter { item -> accounts.count { it.scope==item.scope }==1 }
-    if (choices.isEmpty()) return
-    val keys = choices.map { it.scope }
+    val unique = accounts.filter { item -> accounts.count { it.scope==item.scope }==1 }
+    val sessions=rememberTeraBoxSessions(unique.map{it.scope}.toSet())
+    val choices=unique.filter{sessions.disconnected(it.scope)}
+    val keys = unique.map { it.scope }
     var choose by remember(keys) { mutableStateOf(false) }
     var selected by remember(keys) { mutableStateOf<String?>(null) }
-    TextButton(enabled=enabled, onClick={
+    if(choices.isNotEmpty())TextButton(enabled=enabled, onClick={
         if (choices.size == 1) selected = choices.single().scope else choose = true
     }) { Text("Reconnect TeraBox") }
-    if (choose) AlertDialog(
+    if (choose&&choices.isNotEmpty()) AlertDialog(
         title={ Text("Which TeraBox account?") },
         onDismissRequest={ choose=false },
         text={
@@ -111,7 +146,9 @@ internal fun BrowseReconnectAction(
         },
         confirmButton={ TextButton(onClick={ choose=false }) { Text("Cancel") } }
     )
-    choices.singleOrNull { it.scope==selected }?.let { target ->
+    // Keep an already-open form alive until its single validation callback
+    // completes; the list of visible buttons updates independently.
+    unique.singleOrNull { it.scope==selected }?.let { target ->
         BrowseReconnect(target,{ selected=null }) { verified ->
             selected=null
             connected(target.scope, verified)
@@ -144,8 +181,9 @@ internal fun NexusSavedReconnectDialog(close:()->Unit,renewed:()->Unit){
     var accounts by remember{mutableStateOf<List<FgTeraboxClient.Account>?>(null)}
     var failed by remember{mutableStateOf(false)}
     var selected by remember(attempt){mutableStateOf<String?>(null)}
+    val sessions=rememberTeraBoxSessions()
     LaunchedEffect(directory,attempt){
-        try{accounts=directory.checked().accounts}
+        try{accounts=directory.checked().accounts.filter{sessions.disconnected(it.scope)}}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){accounts=null;failed=true}
     }
@@ -174,7 +212,7 @@ internal fun NexusSavedReconnectDialog(close:()->Unit,renewed:()->Unit){
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
                 NexusSavedReconnectStep.RETRY->Text("Saved TeraBox accounts couldn’t be confirmed. Retry before reconnecting.")
-                NexusSavedReconnectStep.EMPTY->Text("No saved TeraBox account to reconnect. Use TeraBox to connect one first.")
+                NexusSavedReconnectStep.EMPTY->Text("No saved TeraBox account currently needs reconnecting.")
                 NexusSavedReconnectStep.CHOOSE_ACCOUNT->{
                     Text("Choose the original account to renew its NDUS session. Your folders and settings stay the same.")
                     observed.forEachIndexed{index,slot->
@@ -196,7 +234,8 @@ internal fun NexusSavedReconnectDialog(close:()->Unit,renewed:()->Unit){
 
 @Composable
 internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
-                             recheck:()->Unit={},connected:(FgTeraboxClient.Account)->Unit){
+                             recheck:()->Unit={},requireSavingProof:Boolean=false,
+                             connected:(FgTeraboxClient.Account)->Unit){
     val context=LocalContext.current.applicationContext
     val directory=remember(context){NexusCloudAccess(context,controls=false)}
     fun role():String{
@@ -231,6 +270,15 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
     var input by remember(account.scope){mutableStateOf("")}
     var busy by remember(account.scope){mutableStateOf(false)}
     var problem by remember(account.scope){mutableStateOf("")}
+    val sessions=rememberTeraBoxSessions()
+    var delivered by remember(account.scope){mutableStateOf(false)}
+    fun finish(verified:FgTeraboxClient.Account){
+        if(!delivered){delivered=true;connected(verified)}
+    }
+    LaunchedEffect(account.scope,sessions[account.scope]?.state,busy){
+        if(!busy&&!requireSavingProof&&sessions[account.scope]?.state==FgSavedBrowseAccess.State.CONNECTED)
+            finish(account)
+    }
     AlertDialog(onDismissRequest={if(!busy){input="";dismiss()}},
         title={Text("Reconnect TeraBox · "+account.label)},
         text={
@@ -246,18 +294,20 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
             }
         },
         confirmButton={TextButton(enabled=!busy,onClick={
+            if(busy)return@TextButton
             val supplied=input
             input="";busy=true;problem=""
             tasks.launch{
+                if(!FgSavedBrowseAccess.beginRenewal(account.scope)){busy=false;return@launch}
                 try{
                     val result=runInterruptible(Dispatchers.IO){
                         recheck()
                         if(role()!=expected)throw ChangedRole()
-                        val verified=NexusCloudPublication.renewAccount(context,account.scope,supplied,expected)
+                        val verified=NexusCloudPublication.renewAccount(context,account.scope,supplied,expected,requireSavingProof)
                         runCatching{NexusBookCloudReplay.afterReconnect(context,verified.scope)}
                         verified
                     }
-                    connected(result)
+                    finish(result)
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(_:ChangedPublication){
                     problem="The selected request changed. Close this dialog and refresh the saving history."
@@ -291,7 +341,7 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                 }
                 catch(_:Exception){problem=if(supplied.isBlank())"Saved access couldn’t be verified. Check your connection or paste a fresh session."
                     else "Couldn’t verify and save renewed access. Check the connection and try again."}
-                finally{busy=false}
+                finally{FgSavedBrowseAccess.endRenewal(account.scope);busy=false}
             }
         }){Text("Verify access")}},
         dismissButton={TextButton(enabled=!busy,onClick={input="";dismiss()}){Text("Cancel")}}
@@ -394,6 +444,7 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
         }
     }
     val observed=listing
+    val sessions=rememberTeraBoxSessions(observed?.slots.orEmpty().map{it.scope}.toSet())
     val account=renew
     if(account!=null){
         BrowseReconnect(account,{renew=null}){
@@ -432,7 +483,8 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
                     }else Text("Browsing only. Reconnecting doesn’t choose this account for downloads.")
                     // An existing browser-only slot can be renewed without
                     // selecting it or granting upload authority.
-                    TextButton(enabled=!busy,onClick={renew=slot}){Text("Reconnect TeraBox")}
+                    if(sessions.disconnected(slot.scope))
+                        TextButton(enabled=!busy,onClick={renew=slot}){Text("Reconnect TeraBox")}
                 }
             }
             if(busy||observed==null&&notice.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -443,6 +495,44 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
         if(observed!=null&&observed.saved.activeFor(observed.active))
             TextButton(enabled=!busy,onClick={confirm(observed)}){Text("Keep active account")}
     },dismissButton={TextButton(enabled=!busy,onClick=dismiss){Text("Cancel")}})
+}
+
+/** A saved upload hold may outlive the actual rejection. First validate
+ * the existing account, without asking the owner for a new credential. A
+ * true, current read/write login rejection is the only prompt for renewal. */
+@Composable
+private fun CheckTeraBoxSavingAccess(account:FgTeraboxClient.Account,close:()->Unit,
+                                   recheck:()->Unit,connected:()->Unit){
+    val app=LocalContext.current.applicationContext
+    val currentRecheck by rememberUpdatedState(recheck)
+    val currentConnected by rememberUpdatedState(connected)
+    val result by produceState<Result<Unit>?>(null,account.scope){
+        try{
+            runInterruptible(Dispatchers.IO){
+                currentRecheck()
+                if(!FgSavedBrowseAccess.beginRenewal(account.scope))
+                    throw IllegalStateException("A connection check is already running")
+                try{
+                    val role=NduSettings.checkedUploadDirectory(app,listOf(account.scope))
+                        .byBrowser[account.scope]?:throw SavedTeraBoxBindingChanged()
+                    NexusCloudPublication.renewAccount(app,account.scope,"",role,requireSavingProof=true)
+                }finally{FgSavedBrowseAccess.endRenewal(account.scope)}
+            }
+            value=Result.success(Unit)
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failed:Exception){value=Result.failure(failed)}
+    }
+    val outcome=result
+    val failure=outcome?.exceptionOrNull()
+    val disconnected=(failure is FgTeraboxClient.MetadataFailure&&failure.sessionExpired&&
+        failure.operation in setOf("directory listing","login"))||
+        (failure is NduTeraboxClient.SessionRejected&&failure.code in setOf(-6,-9,2))
+    if(disconnected)BrowseReconnect(account,close,recheck,requireSavingProof=true){currentConnected()}
+    else if(outcome?.isSuccess==true)LaunchedEffect(outcome){currentConnected()}
+    else AlertDialog(onDismissRequest=close,title={Text("Check TeraBox access")},text={
+        if(outcome==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        else Text("Couldn’t confirm saving access right now. Your account is unchanged. Check again from Downloads.")
+    },confirmButton={TextButton(onClick=close){Text(if(outcome==null)"Cancel" else "Close")}})
 }
 
 /** The held import names the existing account; never use the default slot
@@ -468,9 +558,9 @@ internal fun showRemoteImportReconnect(owner:android.app.Activity,
                         catch(failed:Exception){Result.failure(failed)}
                 }
                 val account=resolved?.getOrNull()
-                if(account!=null)BrowseReconnect(account,{sheet.dismiss()},recheck={target();Unit}){
+                if(account!=null)CheckTeraBoxSavingAccess(account,{sheet.dismiss()},recheck={target();Unit}){
                     sheet.dismiss()
-                }else AlertDialog(onDismissRequest={sheet.dismiss()},title={Text("Reconnect TeraBox")},text={
+                }else AlertDialog(onDismissRequest={sheet.dismiss()},title={Text("Check TeraBox access")},text={
                     if(resolved==null)LinearProgressIndicator(Modifier.fillMaxWidth())
                     else Text("This import or its original account changed. Refresh Downloads.")
                 },confirmButton={TextButton(onClick={sheet.dismiss()}){Text("Close")}})
@@ -558,6 +648,7 @@ private fun showSavedDownloadAccountAccess(owner:android.app.Activity,
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent{NexusSkin{
                 var reconnect by remember{mutableStateOf(false)}
+                var reconnected by remember{mutableStateOf(false)}
                 var retrying by remember{mutableStateOf(false)}
                 var note by remember{mutableStateOf("")}
                 val tasks=rememberCoroutineScope()
@@ -567,8 +658,10 @@ private fun showSavedDownloadAccountAccess(owner:android.app.Activity,
                         catch(failed:Exception){Result.failure(failed)}
                 }
                 val account=resolved?.getOrNull()
-                if(reconnect&&account!=null)BrowseReconnect(account,{reconnect=false},recheck={target();Unit}){
+                val sessions=rememberTeraBoxSessions(setOfNotNull(account?.scope))
+                if(reconnect&&account!=null)CheckTeraBoxSavingAccess(account,{reconnect=false},recheck={target();Unit}){
                     reconnect=false
+                    reconnected=true
                     note="Original account verified. Choose Retry original when ready."
                 }else AlertDialog(onDismissRequest={if(!retrying)sheet.dismiss()},
                     title={Text("Resume selected original")},text={
@@ -580,7 +673,9 @@ private fun showSavedDownloadAccountAccess(owner:android.app.Activity,
                         }
                     },confirmButton={
                         if(account!=null){
-                            TextButton(enabled=!retrying,onClick={reconnect=true}){Text("Reconnect TeraBox")}
+                            if(!reconnected)TextButton(enabled=!retrying,onClick={reconnect=true}){
+                                Text(if(sessions.disconnected(account.scope))"Reconnect TeraBox" else "Check account")
+                            }
                             TextButton(enabled=!retrying,onClick={
                                 retrying=true
                                 tasks.launch{
@@ -620,11 +715,11 @@ internal fun NexusPublicationReconnect(activity:android.app.Activity,
     }
     val account=target
     if(account==null){
-        AlertDialog(onDismissRequest=close,title={Text("Reconnect TeraBox")},text={
+        AlertDialog(onDismissRequest=close,title={Text("Check TeraBox access")},text={
             if(changed)Text("This request or its saved account changed. Refresh the saving history.")
             else LinearProgressIndicator(Modifier.fillMaxWidth())
         },confirmButton={TextButton(onClick=close){Text(if(changed)"Refresh" else "Cancel")}})
-    }else BrowseReconnect(account,close,recheck={
+    }else CheckTeraBoxSavingAccess(account,close,recheck={
         try{check(NexusPublicationSelection.reconnectTarget(activity,shown).scope==account.scope)}
         catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){throw ChangedPublication()}

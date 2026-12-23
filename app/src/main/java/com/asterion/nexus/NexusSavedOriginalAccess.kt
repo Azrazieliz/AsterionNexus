@@ -66,6 +66,7 @@ internal object NexusSavedOriginalAccess {
         var account by remember{mutableStateOf<FgTeraboxClient.Account?>(null)}
         var renewal by remember{mutableStateOf<NexusSavedOriginal.Binding?>(null)}
         var reconnect by remember{mutableStateOf(false)}
+        val sessions=rememberTeraBoxSessions(setOfNotNull(account?.scope))
         val signal=remember(check){CancellationSignal()}
         var interrupted by remember(check){mutableStateOf(false)}
         var explain by remember(check){mutableStateOf(!inlineReview)}
@@ -122,12 +123,19 @@ internal object NexusSavedOriginalAccess {
                 account=null;renewal=null
                 message="The saved selection changed. Close this check and reopen its record. Nothing was removed."
             }catch(e:FgTeraboxClient.MetadataFailure){
-                message=if(e.sessionExpired)"TeraBox rejected this session. Reconnect the original account. Receipt kept."
-                    else "TeraBox could not check this copy (code ${e.providerCode}). Receipt kept."
+                val browser=renewal?.browser
+                if(e.sessionExpired&&browser!=null){
+                    runInterruptible(Dispatchers.IO){
+                        try{FgTeraboxClient.forScope(app,browser).checkSavedBrowseRoot(browser)}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(failed:Exception){if(Thread.currentThread().isInterrupted)throw failed}
+                    }
+                }
+                message="TeraBox could not check this copy (code ${e.providerCode}). Receipt kept."
             }catch(_:FgProviderRateGate.RateLimitedException){
                 message="TeraBox is limiting checks. Try again later. Receipt kept."
             }catch(_:Exception){
-                message=if(renewal!=null)"Could not read the exact TeraBox copy. Check the connection or reconnect its account. Receipt kept."
+                message=if(renewal!=null)"Could not read the exact TeraBox copy. Retry the original check. Receipt kept."
                     else "Could not read the exact saved original. No other copy was opened. Receipt kept."
             }finally{if(!signal.isCanceled)busy=false}
         }
@@ -148,7 +156,7 @@ internal object NexusSavedOriginalAccess {
                         busy=true;account=null;renewal=null;message="Checking the selected original…";check++
                     }){Text("Check again")}
                 }
-                if(!busy&&!interrupted&&account!=null&&renewal!=null)OutlinedButton(onClick={reconnect=true}){Text("Reconnect original TeraBox account")}
+                if(!busy&&!interrupted&&renewal!=null&&sessions.disconnected(account?.scope))OutlinedButton(onClick={reconnect=true}){Text("Reconnect original TeraBox account")}
             }
         }
         if(reconnect){
@@ -158,7 +166,11 @@ internal object NexusSavedOriginalAccess {
                 if(current().binding!=expected||selected.scope!=expected.browser)throw NexusSavedOriginal.Changed()
             }){
                 reconnect=false
-                message="Account verified. Check this saved copy again. No download was started."
+                // Continue the explicit, exact open the owner started.
+                // This only rechecks the saved copy, not its remote source.
+                busy=true
+                message="Account verified. Reopening this saved original…"
+                check++
             }
         }
     }

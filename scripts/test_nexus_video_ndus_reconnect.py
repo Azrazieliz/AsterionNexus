@@ -67,13 +67,13 @@ class NativeVideoNDUSReconnect(unittest.TestCase):
         self.assertIn('singleOrNull{it.scope==browser}', video)
         self.assertIn('VideoEngine.retrySelectedVideo(app,shown)', video)
         generic = BROWSE.split('private fun showSavedDownloadAccountAccess', 1)[1].split('private class ChangedPublication', 1)[0]
-        self.assertIn('BrowseReconnect(account,{reconnect=false},recheck={target();Unit})', generic)
+        self.assertIn('CheckTeraBoxSavingAccess(account,{reconnect=false},recheck={target();Unit})', generic)
         self.assertIn('target();retry()', generic)
         on_renewal = generic.split('recheck={target();Unit}){', 1)[1].split('}else AlertDialog', 1)[0]
         self.assertNotIn('retry()', on_renewal)
         self.assertIn('showVideoAccountAccess(a,item,videoAccountHold)', BOARD)
         self.assertIn('showVideoAccountAccess(this,v,pin)', HOME)
-        self.assertIn('renewAccount(context,account.scope,supplied,expected)', BROWSE)
+        self.assertIn('renewAccount(context,account.scope,supplied,expected,requireSavingProof)', BROWSE)
         authentication = CLOUD.split('internal fun renewAccount', 1)[1].split('internal fun recoverUnassigned', 1)[0]
         self.assertLess(authentication.index('verifyRenewal(change)'), authentication.index('renewAuthorized(context,lease'))
         self.assertIn('stillAuthorized(context,renewed)&&cloud.sameAuthorizedSession(browserScope,renewed.token)', authentication)

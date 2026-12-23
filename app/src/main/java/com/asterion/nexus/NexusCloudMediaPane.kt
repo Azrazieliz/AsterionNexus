@@ -652,6 +652,15 @@ internal fun NexusCloudMediaPane(
     // A verified edit can finish while edge paging still owns the directory.
     // Ask this same folder to refresh when it is idle, not to replay the edit.
     var refreshAfterAction by remember(directory){mutableStateOf(false)}
+    val sessions=rememberTeraBoxSessions()
+    val currentRenewals=selectedIds.associateWith{sessions[it]?.renewal?:0L}
+    var appliedRenewals by remember(directory){mutableStateOf(currentRenewals)}
+    LaunchedEffect(directory,currentRenewals){
+        if(currentRenewals.any{(id,revision)->revision>(appliedRenewals[id]?:revision)}){
+            refreshAfterAction=true
+        }
+        appliedRenewals=currentRenewals
+    }
     LaunchedEffect(directory,busy,refreshAfterAction){
         if(refreshAfterAction&&!directory.busy){
             refreshAfterAction=false
@@ -901,9 +910,8 @@ internal fun NexusCloudMediaPane(
                         Text(if(busy)"Retrying…" else "Retry")
                     }
                     val denied=affected.filter{directory.needsAccess[it.scope]==true}
-                    if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy){previous,verified->
-                        if(previous==verified.scope)refreshAfterAction=true
-                    }
+                    if(denied.isNotEmpty())BrowseReconnectAction(denied,enabled=!busy){_,_->}
+
                     if(failed&&folderHasContent)Text(affected.mapNotNull{directory.failures[it.scope]}.distinct().joinToString(" "),
                         modifier=Modifier.fillMaxWidth(),color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                 }
@@ -1186,9 +1194,8 @@ internal fun NexusCloudMediaPane(
                                         trailingIcon=if((activeAccount.ifBlank{accountScope})==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
                                 }
                             }
-                            if(selected.isNotEmpty())BrowseReconnectAction(selected,enabled=!busy){previous,verified->
+                            if(selected.isNotEmpty())BrowseReconnectAction(selected,enabled=!busy){_,_->
                                 folderMenu=false
-                                if(previous==verified.scope)refreshAfterAction=true
                             }
                             DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
                             val creationScope=activeAccount.ifBlank{accountScope}.ifBlank{selected.singleOrNull()?.scope.orEmpty()}

@@ -1188,7 +1188,7 @@ object UnifiedDownloadsUi {
                     "ERROR"->record.error?:"Cloud import failed"
                     "PAUSED"->"Cloud request paused"
                     "HELD"->when{
-                        loginHeld&&record.loginRecovery==1->"Reconnect the original account. This import stays on hold until you choose to retry."
+                        loginHeld&&record.loginRecovery==1->"Check the original account. This import stays on hold until you choose to retry."
                         loginHeld&&record.storedState=="SUBMITTED"->"Account verified. Check this existing import without submitting it again."
                         loginHeld->"Account verified. Retry this exact request when ready."
                         mappingNeeded->record.error.orEmpty()
@@ -1203,7 +1203,7 @@ object UnifiedDownloadsUi {
                     saved!=null->"OPEN"
                     mappingNeeded&&account!=null->"MAP DESTINATION"
                     loginHeld&&record.loginRecovery==2&&account!=null->if(record.storedState=="SUBMITTED")"CHECK AGAIN" else "RETRY"
-                    loginHeld&&record.loginRecovery==1&&account!=null->"Reconnect TeraBox"
+                    loginHeld&&record.loginRecovery==1&&account!=null->"CHECK ACCOUNT"
                     loginHeld->null
                     record.taskId!=null->null
                     record.state=="ERROR"->"RETRY"
@@ -1220,7 +1220,7 @@ object UnifiedDownloadsUi {
                         when(actionText){
                             "OPEN"->if(saved!=null)open(a,saved,mime,record.filename)
                             "MAP DESTINATION"->if(account!=null)com.asterion.nexus.NexusPublicationFolders.showMappings(a,account.browserScope)
-                            "Reconnect TeraBox"->if(account!=null)com.asterion.nexus.showRemoteImportReconnect(a,record,account.browserScope)
+                            "CHECK ACCOUNT"->if(account!=null)com.asterion.nexus.showRemoteImportReconnect(a,record,account.browserScope)
                             "RETRY","RESUME","CHECK AGAIN"->{
                                 if(TeraBoxRemoteQueue(a).use{
                                     if(loginHeld)it.retryAfterReconnect(record) else it.resumeScoped(record.id,record.accountScope)

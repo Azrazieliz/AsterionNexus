@@ -264,6 +264,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
     var expanded by rememberSaveable{mutableStateOf(false)}
     var showReconnect by remember{mutableStateOf(false)}
     var reconnectNotice by remember{mutableStateOf(false)}
+    val teraBoxSessions=rememberTeraBoxSessions(cloud.map{it.scope}.toSet())
     if(showReconnect)NexusSavedReconnectDialog({showReconnect=false}){
         showReconnect=false;reconnectNotice=true
     }
@@ -296,7 +297,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         }
         if(cloudError)Text("Could not confirm the current TeraBox settings. Open Cloud settings to retry.",fontSize=12.sp,color=C_MUTED)
         else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
-        if(ready&&(cloud.isNotEmpty()||cloudError))TextButton(onClick={
+        if(ready&&cloud.any{teraBoxSessions.disconnected(it.scope)})TextButton(onClick={
             reconnectNotice=false;showReconnect=true
         }){Text("Reconnect TeraBox")}
         if(reconnectNotice)Text("TeraBox access verified. Organisation rules and folders are unchanged.",
@@ -2412,11 +2413,6 @@ private fun NexusUnifiedTransfers(){
     val requests=remember{Channel<Unit>(Channel.CONFLATED)}
     fun refresh(){requests.trySend(Unit)}
     var accountSheet by remember{mutableStateOf(false)}
-    var showReconnect by remember(openVersion){mutableStateOf(false)}
-    var reconnectNotice by remember(openVersion){mutableStateOf(false)}
-    if(showReconnect)NexusSavedReconnectDialog({showReconnect=false}){
-        showReconnect=false;reconnectNotice=true;refresh();historyEvents.trySend(Unit)
-    }
     if(accountSheet)NexusDownloadAccess({accountSheet=false}){
         accountSheet=false;actionError=null;refresh();historyEvents.trySend(Unit)
     }
@@ -2719,12 +2715,9 @@ private fun NexusUnifiedTransfers(){
                             Text("Needs action"+(needsAction?.let{" · "+it}?:""))
                         }
                         TextButton(onClick={selectView("Active")}){Text("Active work"+(activeCount?.let{" · "+it}?:""))}
-                        if(filter=="Board"||sourceView==NexusNoticeSource.UPLOADS)TextButton(onClick={
-                            reconnectNotice=false;showReconnect=true
-                        }){Text("TeraBox access")}
+                        if(filter=="Board"||sourceView==NexusNoticeSource.UPLOADS)
+                            TextButton(onClick={accountSheet=true}){Text("TeraBox access")}
                     }
-                    if(reconnectNotice)Text("TeraBox access verified. Download destinations and saving settings are unchanged.",
-                        modifier=Modifier.semantics{liveRegion=LiveRegionMode.Polite},fontSize=12.sp,color=C_MUTED)
                     if(filter=="Board"&&latestReadOk)snapshot.recentFailed()?.let{recentFailure->
                         val pending=recentFailure.key in pendingCommands
                         Column(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -2862,7 +2855,7 @@ private fun NexusUnifiedTransfers(){
                             TextButton(enabled=enabled,onClick={accountSheet=true}){Text("Download account")}
                         }
                         if(item.reconnectPublication){
-                            TextButton(enabled=enabled,onClick={renewRequest=item}){Text("Reconnect TeraBox")}
+                            TextButton(enabled=enabled,onClick={renewRequest=item}){Text("Check TeraBox access")}
                         }
                         if(item.canOpenPublication){
                             TextButton(enabled=enabled,onClick={savingAction(item,NexusPublicationSelection.Operation.OPEN)}){

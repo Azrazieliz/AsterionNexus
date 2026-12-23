@@ -151,8 +151,9 @@ object NexusCloudPublication {
      * account and both provider views first. An expired, unbound legacy slot
      * cannot be matched on a path or label and stays held for review. */
     internal fun renewAccount(context:Context,browserScope:String,input:String,
-            expectedUpload:String):FgTeraboxClient.Account{
+            expectedUpload:String,requireSavingProof:Boolean=false):FgTeraboxClient.Account{
         val publication=expectedUpload.isNotEmpty()
+        if(requireSavingProof&&!publication)throw SavedTeraBoxBindingChanged()
         val cloud=FgTeraboxClient.forScope(context,browserScope)
         val account=FgTeraboxClient.accounts(context).singleOrNull{it.scope==browserScope}
             ?:throw SavedTeraBoxBindingChanged()
@@ -176,7 +177,7 @@ object NexusCloudPublication {
             // A failed independent writer check neither revokes that read
             // nor authorizes clearing upload holds. Rotation still requires
             // both views to authenticate the exact replacement.
-            if(change.changesCredential()||failure !is java.io.IOException||
+            if(requireSavingProof||change.changesCredential()||failure !is java.io.IOException||
                 (failure is java.io.InterruptedIOException&&failure !is java.net.SocketTimeoutException)||
                 Thread.currentThread().isInterrupted)throw failure
             false
