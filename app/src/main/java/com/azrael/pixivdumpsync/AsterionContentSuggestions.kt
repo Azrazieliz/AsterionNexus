@@ -195,7 +195,15 @@ object AsterionContentSuggestions {
      * chunk and again on the final candidates. Never conflate an explicit
      * preference with a Library rating, creator identity or public watch. */
     private class Profile(interests:List<String>,coreTerms:List<String>,libraryTerms:List<String>,
-                          feedback:List<Choice>,personal:List<String>){
+                          feedback:List<Choice>,personal:List<String>,coreAvoid:List<String> = emptyList()){
+        private val avoided=coreAvoid.map{SearchExactness.terms(it)}.filter{it.isNotEmpty()}.distinct()
+        fun avoidance(fields:List<String>):Int{
+            if(avoided.isEmpty())return 0
+            val tokens=fields.map{SearchExactness.terms(it)}
+            return avoided.count{phrase->tokens.any{field->
+                field.indices.any{start->phrase.size<=field.size-start&&phrase.indices.all{phrase[it]==field[start+it]}}
+            }}
+        }
         private val local=personal.map{ExactInterest(it,SearchExactness.terms(it),words(it))}
             .filter{it.phrase.isNotEmpty()&&it.evidence.isNotEmpty()}.groupBy{it.phrase.first()}
         val follow=interests.flatMap{words(it)}.toSet()
@@ -263,7 +271,10 @@ object AsterionContentSuggestions {
                 val difference=(rejectedWords[term]?:0)-(acceptedWords[term]?:0)
                 if(term in confirmedFollow || term in core || difference<2) 0 else minOf(difference*4,16)
             }.coerceAtMost(32)
-            x.pick(reason,(followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0))
+            // Learned negative signals can reduce automatic suggestions,
+            // but never overrule a deliberate followed or declared interest.
+            val ratingPenalty=if(followScore>0||personal.isNotEmpty())0 else (avoidance(fields)*8).coerceAtMost(24)
+            x.pick(reason,(followScore+coreScore+libraryScore+publicScore-penalty-ratingPenalty).coerceAtLeast(0))
         }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})
             .toList()
     }
@@ -337,25 +348,28 @@ object AsterionContentSuggestions {
         scored(items,evidence.profile).filter{it.relevance>0}.distinctBy{SearchRanking.discoveryKey(it.url)}
 
     private class Evidence(val follows:List<String>,val core:List<String>,
-        val library:List<String>,val feedback:List<Choice>,val personal:List<String>){
-        val profile=Profile(follows,core,library,feedback,personal)
+        val library:List<String>,val feedback:List<Choice>,val personal:List<String>,coreAvoid:List<String> = emptyList()){
+        val profile=Profile(follows,core,library,feedback,personal,coreAvoid)
     }
-    private var coreCache:List<String> = emptyList()
+    private data class CoreTopics(val prefer:List<String> = emptyList(),val avoid:List<String> = emptyList())
+    private var coreCache=CoreTopics()
     private var coreCacheAt = -1L
     private var coreCacheRevision:String?=null
 
     // Never hold the owner preference monitor during optional Core I/O.
     private val coreLock=Any()
-    private fun coreTerms():List<String> = synchronized(coreLock){
+    private fun coreTerms():CoreTopics = synchronized(coreLock){
         // Core already has a managed startup. Do not initialize the neural
         // runtime concurrently from a catalogue page or trigger model loading.
-        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return@synchronized emptyList()
+        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return@synchronized CoreTopics()
         val now=android.os.SystemClock.elapsedRealtime()
         runCatching{
             val runtime=com.ailm.android.runtime.StandaloneRuntime
             val revision=runtime.nexusRecommendationRevision()
             if(coreCacheRevision==revision&&coreCacheAt>=0L&&now-coreCacheAt<120_000L)return@synchronized coreCache
-            val terms=runtime.nexusRecommendationTerms()
+            val learned=runtime.nexusLearnedRecommendationPreferences()
+            val terms=CoreTopics((learned["prefer"].orEmpty()+runtime.nexusRecommendationTerms()).distinct(),
+                learned["avoid"].orEmpty())
             check(revision==runtime.nexusRecommendationRevision())
             coreCache=terms
             coreCacheAt=now
@@ -363,9 +377,9 @@ object AsterionContentSuggestions {
             terms
         }.getOrElse{
             coreCacheRevision=null
-            coreCache=emptyList()
+            coreCache=CoreTopics()
             if(it is InterruptedException)throw it
-            emptyList()
+            CoreTopics()
         }
     }
 
@@ -376,8 +390,10 @@ object AsterionContentSuggestions {
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
         }.getOrDefault(emptyList())+
         runCatching{com.asterion.nexus.NexusBookOwnership.recentSeries(a)}.getOrDefault(emptyList())
-    private fun preferenceEvidence(a:Context):Evidence =
-        Evidence(following(a),coreTerms(),libraryEvidence(a),choices(a),interestTerms(interests(a).text))
+    private fun preferenceEvidence(a:Context):Evidence{
+        val topics=coreTerms()
+        return Evidence(following(a),topics.prefer,libraryEvidence(a),choices(a),interestTerms(interests(a).text),topics.avoid)
+    }
 
     /** Input comes only from discoveryRows. A missing discovery query means
      * the SQL exact active-registration check passed, never a public result. */

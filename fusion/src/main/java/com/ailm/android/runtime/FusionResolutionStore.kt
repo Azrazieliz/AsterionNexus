@@ -238,6 +238,7 @@ internal class FusionResolutionStore(
         sizeBytes: Long,
         sourceModifiedMs: Long? = null,
         capturedLocal: String? = null,
+        personalVisual: List<Double> = emptyList(),
         sourceCurrent:()->Boolean,
     ):Boolean {
         val digest=sha256.trim().lowercase()
@@ -251,6 +252,8 @@ internal class FusionResolutionStore(
             // Null (legacy) is distinct from a checked unknown timestamp.
             put("source_modified_ms", sourceModifiedMs?.takeIf{it>0}?:0L)
             put("captured_local",capturedLocal)
+            if(ArtworkVisualPreferenceModel.valid(personalVisual))
+                put("personal_visual_json",org.json.JSONArray(personalVisual).toString())
             put("updated_at_ms", System.currentTimeMillis())
         }
         // REPLACE may omit DELETE triggers when recursive_triggers is off.
@@ -260,9 +263,12 @@ internal class FusionResolutionStore(
             if(!sourceCurrent()) return@transaction false
             val table=FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS
             val args=arrayOf(imageId.toString())
-            val previous=rawQuery("SELECT sha256 FROM $table WHERE image_id=?",args).use{
-                if(it.moveToFirst())it.getString(0) else null
+            val retained=rawQuery("SELECT sha256,personal_visual_json FROM $table WHERE image_id=?",args).use{
+                if(it.moveToFirst())it.getString(0) to it.getString(1) else null
             }
+            val previous=retained?.first
+            if(!ArtworkVisualPreferenceModel.valid(personalVisual)&&(previous!=digest||retained?.second==null))
+                values.put("personal_visual_json","[]")
             if(previous?.matches(Regex("[0-9a-f]{64}"))==true&&previous!=digest){
                 ArtworkAutomaticEvidence.retire(this,imageId)
                 delete("thumbnail_cache","image_uri=(SELECT uri FROM images WHERE image_id=?)",args)

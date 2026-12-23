@@ -791,6 +791,7 @@ object FusionDatabaseSchema {
                 source_size_bytes INTEGER NOT NULL DEFAULT 0,
                 source_modified_ms INTEGER,
                 captured_local TEXT,
+                personal_visual_json TEXT,
                 updated_at_ms INTEGER NOT NULL,
                 FOREIGN KEY(image_id) REFERENCES images(image_id)
                     ON UPDATE RESTRICT ON DELETE CASCADE
@@ -810,6 +811,8 @@ object FusionDatabaseSchema {
                 db.execSQL("ALTER TABLE $TABLE_IMAGE_FINGERPRINTS ADD COLUMN source_modified_ms INTEGER")
             if("captured_local" !in columns)
                 db.execSQL("ALTER TABLE $TABLE_IMAGE_FINGERPRINTS ADD COLUMN captured_local TEXT")
+            if("personal_visual_json" !in columns)
+                db.execSQL("ALTER TABLE $TABLE_IMAGE_FINGERPRINTS ADD COLUMN personal_visual_json TEXT")
         }
         val ifNotExistsSql = if (ifNotExists) "IF NOT EXISTS " else ""
 

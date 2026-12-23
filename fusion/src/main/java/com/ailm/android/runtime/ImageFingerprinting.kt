@@ -15,6 +15,7 @@ internal data class ImageFingerprint(
     val height: Int,
     val sizeBytes: Long,
     val capturedLocal: String? = null,
+    val personalVisual: List<Double> = emptyList(),
 )
 
 internal data class ImageFingerprintInspection(
@@ -73,8 +74,10 @@ internal object ImageFingerprinting {
                     return ImageFingerprintInspection("unreadable", failureCode = "interrupted")
                 if (file.length() != length || file.lastModified() != modified)
                     return ImageFingerprintInspection("unreadable", failureCode = "source_changed_during_decode")
+                val descriptor=try{ArtworkTechnicalScorer.analyzeBitmap(bitmap).visualFeatures}
+                    catch(_:OutOfMemoryError){emptyList()}catch(_:Exception){emptyList()}
                 ImageFingerprintInspection("ready",ImageFingerprint(exact,perceptual,
-                    width,height,length,header.localDate()))
+                    width,height,length,header.localDate(),descriptor))
             }finally{bitmap.recycle()}
         }catch(error:Exception){
             Log.w("AsterionFingerprint","image_decoder_fallback_failed type=${error.javaClass.simpleName}")
@@ -174,8 +177,12 @@ internal object ImageFingerprinting {
             return ImageFingerprintInspection(status = "unreadable", failureCode = failureCode)
         } ?: return ImageFingerprintInspection(status = "invalid_image")
 
+        var descriptor=emptyList<Double>()
         val perceptualHash = try {
-            signature(bitmap)
+            val hash=signature(bitmap)
+            descriptor=try{ArtworkTechnicalScorer.analyzeBitmap(bitmap).visualFeatures}
+                catch(_:OutOfMemoryError){emptyList()}catch(_:Exception){emptyList()}
+            hash
         } catch (_: OutOfMemoryError) {
             return ImageFingerprintInspection("unreadable", failureCode = "decode_memory_limit")
         } finally {
@@ -191,6 +198,7 @@ internal object ImageFingerprinting {
                 height = bounds.outHeight,
                 sizeBytes = header.bytesRead.takeIf{it>0} ?: reportedSizeBytes.coerceAtLeast(0L),
                 capturedLocal = header.localDate(),
+                personalVisual = descriptor,
             ),
         )
     }

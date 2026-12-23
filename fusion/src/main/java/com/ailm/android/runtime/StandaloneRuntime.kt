@@ -949,7 +949,20 @@ object StandaloneRuntime {
         return ViewerDetails(favorite,subjects,evidence)
     }
 
-    fun nexusRecommendationRevision():String=artworkViewStamp()
+    fun nexusRecommendationRevision():String=artworkViewStamp()+":"+personalLearner(appContext).revision()
+
+    /** Actual learned preference associations, not a list of manually
+     * declared interests. Both high and low ratings can change ranking.
+     * Only confirmed repeated observations are admitted; topics stay local. */
+    fun nexusLearnedRecommendationPreferences():Map<String,List<String>> {
+        ensureInitialized()
+        val established=personalLearner(appContext).establishedFeatures()
+        fun topics(positive:Boolean)=established.asSequence().filter{
+            if(positive)it.meanDifference>=10.0 else it.meanDifference<=-10.0
+        }.mapNotNull{fusionTaxonomy.tagById(it.id)?.name?.trim()?.takeIf(String::isNotBlank)}
+            .distinct().take(100).toList()
+        return mapOf("prefer" to topics(true),"avoid" to topics(false))
+    }
 
     /** Bound the number of positive examples, not the number of rows inspected:
      * neither revoked folders nor an automatic score can occupy a preference slot.
@@ -3318,8 +3331,13 @@ object StandaloneRuntime {
         val candidates=database.readableDatabase.rawQuery("""SELECT i.image_id FROM images i
             WHERE i.image_id>? AND i.active=1 AND i.size_bytes>0 AND i.mime_type LIKE 'image/%'
               AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE} AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
-              AND NOT EXISTS(SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=i.image_id
-                  AND ${FusionArtworkOrder.currentFingerprint})"""+scope+" ORDER BY i.image_id LIMIT 8",
+              AND (NOT EXISTS(SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=i.image_id
+                  AND ${FusionArtworkOrder.currentFingerprint}) OR
+                  (EXISTS(SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=i.image_id
+                    AND ${FusionArtworkOrder.currentFingerprint} AND f.personal_visual_json IS NULL)
+                   AND EXISTS(SELECT 1 FROM fusion_image_profiles p WHERE p.image_id=i.image_id
+                    AND p.source_uri=i.uri AND p.rating BETWEEN 0 AND 100
+                    AND instr(p.metadata_json,'"precision_overall_set":true')>0)))"""+scope+" ORDER BY i.image_id LIMIT 8",
             args.toTypedArray()).use{r->buildList{while(r.moveToNext())add(r.getInt(0))}}
         fun current()=!stop()&&!Thread.currentThread().isInterrupted&&automationRunIsCurrent(generation)
         fun advance(id:Int)=commitAutomationResult(generation){check(prefs.edit().putInt("after",id).commit())}!=null
@@ -3359,7 +3377,10 @@ object StandaloneRuntime {
                     if(!current())null else commitAutomationResult(generation,publish)
                 }
                 val fresh=nexusRatingSource(id)
-                if(current()&&fresh!=null&&selected.matchesRevision(fresh)&&fresh.sha256!=null)completed++
+                if(current()&&fresh!=null&&selected.matchesRevision(fresh)&&fresh.sha256!=null){
+                    refreshArtworkPreference(id,expected=fresh,stillCurrent=::current)
+                    completed++
+                }
                 if(!advance(id))return IndependentFingerprintSlice(completed,false)
             }finally{
                 staged?.delete()
@@ -3590,7 +3611,7 @@ object StandaloneRuntime {
                 perceptualHash = fingerprint.perceptualHash,
                 width = fingerprint.width, height = fingerprint.height,
                 sizeBytes = fingerprint.sizeBytes,
-                sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
+                sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,personalVisual=fingerprint.personalVisual,
                 sourceCurrent={selected.matchesRevision(nexusRatingSource(imageId))},
             )) return automationFingerprintSourceChanged()
             val first=nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
@@ -3627,7 +3648,7 @@ object StandaloneRuntime {
             width = fingerprint.width,
             height = fingerprint.height,
             sizeBytes = fingerprint.sizeBytes,
-            sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
+            sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,personalVisual=fingerprint.personalVisual,
             sourceCurrent={selected.matchesRevision(nexusRatingSource(imageId))},
         )) return automationFingerprintSourceChanged()
         return null
@@ -6848,6 +6869,9 @@ object StandaloneRuntime {
         val library = libraryDatabase(context)
         val db = library.readableDatabase
         val owner=retainedOwnerArtworkRating(db,imageId,sourceUri)
+        personalEstimate(context,db,imageId,sourceUri)?.let{estimate->
+            return "Learned preference: ${estimate.score}/100 · ${estimate.examples} rated examples"
+        }
         fun checked(label:String):String{
             check(retainedOwnerArtworkRating(db,imageId,sourceUri)==owner){
                 "The approved Analysis evidence changed. Retry from the original."
@@ -6917,6 +6941,63 @@ object StandaloneRuntime {
             "visual_model_confidence" to pixels.confidence, "visual_training_examples" to pixels.examples,
             "visual_evidence_available" to visual.isNotEmpty(),
         )))
+    }
+
+    private data class PersonalInput(val source:NexusRatingSource,val manual:Int?,
+                                     val tags:List<String>,val pixels:List<Double>)
+    private fun personalLearner(context:Context)=ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
+        "asterion_personal_absolute_v1",Context.MODE_PRIVATE))
+
+    /** Read actual current original descriptors and explicit labels. The
+     * independent learner is not an alternate semantic Analysis executable;
+     * unverified automatic characteristics are never its supervision. */
+    private fun personalInput(db:SQLiteDatabase,imageId:Int,uri:String):PersonalInput?{
+        val source=readNexusRatingSource(db,imageId)?.takeIf{it.uri==uri&&it.sha256!=null}?:return null
+        data class Data(val manual:Int?,val pixels:List<Double>,val reviewed:Boolean)
+        val data=db.rawQuery("""SELECT p.rating,p.metadata_json,f.personal_visual_json,
+                ${FusionArtworkOrder.reviewedOriginal}
+            FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND ${FusionArtworkOrder.currentFingerprint}
+            LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id AND p.source_uri=i.uri
+            LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
+            WHERE i.image_id=? AND i.uri=? AND i.active=1 AND f.sha256=? AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""",
+            arrayOf(imageId.toString(),uri,checkNotNull(source.sha256))).use{row->
+            if(!row.moveToFirst())null else{
+                val json=runCatching{JSONObject(row.getString(1).orEmpty().ifBlank{"{}"})}.getOrNull()
+                val manual=if(row.isNull(0)||json==null)null else ArtworkAutomaticEvidence.currentOwnerScore(json,row.getInt(0))
+                val pixels=runCatching{
+                    val values=org.json.JSONArray(row.getString(2).orEmpty())
+                    List(values.length()){i->values.getDouble(i)}
+                }.getOrDefault(emptyList()).takeIf(ArtworkVisualPreferenceModel::valid)
+                    ?:json?.takeIf{row.getInt(3)==1}?.let(::artworkVisualFeatures).orEmpty()
+                Data(manual,pixels,row.getInt(3)==1)
+            }
+        }?:return null
+        val tags=db.rawQuery("""SELECT tag_id FROM fusion_image_canonical_tags
+            WHERE image_id=? AND tag_scope!='character_reference' AND tag_id NOT LIKE 'RT%'
+            AND (source='manual' OR (?=1 AND confidence BETWEEN 0.65 AND 1.0)) ORDER BY tag_id""",
+            arrayOf(imageId.toString(),if(data.reviewed)"1" else "0")).use{rows->
+            buildList{while(rows.moveToNext())add(rows.getString(0))}
+        }
+        if(readNexusRatingSource(db,imageId)!=source)return null
+        return PersonalInput(source,data.manual,tags,data.pixels)
+    }
+    private data class PreferenceEstimate(val score:Int,val examples:Int,val visualConfidence:Double,val confirmedTags:Int)
+    private fun personalEstimate(context:Context,db:SQLiteDatabase,imageId:Int,uri:String):PreferenceEstimate?{
+        val input=personalInput(db,imageId,uri)?:return null
+        val learner=personalLearner(context)
+        val (tags,pixels)=learner.predictionEvidence(input.tags,input.pixels,maximumTagAdjustment=50.0)
+        val tagReady=tags.establishedTags>0
+        val visualReady=pixels.examples>=ArtworkVisualPreferenceModel.MIN_EXAMPLES&&pixels.confidence>0.15
+        if(!tagReady&&!visualReady)return null
+        // Model target is the owner's rating centered at 50, NOT a made-up
+        // technical score. Combine the two actually supported channels.
+        val points=when{
+            tagReady&&visualReady->(tags.points+pixels.points)/2
+            tagReady->tags.points
+            else->pixels.points
+        }
+        check(personalInput(db,imageId,uri)==input){"Personal preference evidence changed"}
+        return PreferenceEstimate((50.0+points).toInt().coerceIn(0,100),learner.examples(),pixels.confidence,tags.establishedTags)
     }
 
     /** High-precision quality score, never confused with RT classification. */
@@ -7059,6 +7140,18 @@ object StandaloneRuntime {
             database.writableDatabase.transaction(exclusive=false){
                 val original=readNexusRatingSource(this,imageId)
                 val revision=ReviewProcessing.revision(imageId,original)
+                val personal=personalLearner(appContext)
+                if(edit?.score==-1)personal.revise(imageId,-1,null,emptyList(),reusePriorVisual=false)
+                else if(original!=null&&revision!=null&&stillCurrent()&&!Thread.currentThread().isInterrupted&&
+                    (expected==null||expected==original)&&(edit==null||edit.selected==original)){
+                    val sample=personalInput(this,imageId,original.uri)
+                    if(sample?.manual!=null&&(edit==null||sample.manual==edit.score)&&sample.source==original&&
+                        (sample.tags.isNotEmpty()||ArtworkVisualPreferenceModel.valid(sample.pixels))&&
+                        personalInput(this,imageId,original.uri)==sample){
+                        personal.revise(imageId,sample.manual,50,sample.tags,sample.pixels,
+                            reusePriorVisual=false,sourceRevision=revision)
+                    }else if(edit!=null)personal.retractSupersededEdit(imageId,edit.score,edit.sourceReplaced,revision)
+                }else if(edit!=null)personal.retractSupersededEdit(imageId,edit.score,edit.sourceReplaced,revision)
                 val learning by lazy { ArtworkPreferenceLearning(appContext.getSharedPreferences(
                     "asterion_art_preference_precision_v2",Context.MODE_PRIVATE)) }
                 fun defer(){

@@ -31,7 +31,8 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
         val examples: Int,
     )
 
-    fun evidence(features: Collection<String>): Evidence {
+    fun evidence(features: Collection<String>,maximumAdjustment:Double=15.0): Evidence {
+        require(maximumAdjustment in 0.0..50.0)
         val votes = features.asSequence().filter(canonical::matches)
             .distinct().mapNotNull { id ->
                 val count = prefs.getInt("count_" + id, 0)
@@ -40,7 +41,7 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
             }.toList()
         if (votes.isEmpty()) return Evidence(0.0, 0, 0, 0)
         return Evidence(
-            points = votes.map { it.second }.average().coerceIn(-15.0, 15.0),
+            points = votes.map { it.second }.average().coerceIn(-maximumAdjustment, maximumAdjustment),
             matchingTags = votes.size,
             establishedTags = votes.count { it.first >= 3 },
             maximumTagVotes = votes.maxOf { it.first },
@@ -49,6 +50,18 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
 
     fun adjustment(features: Collection<String>): Double = evidence(features).points
     fun examples(): Int = prefs.getInt("examples", 0).coerceAtLeast(0)
+
+    data class FeaturePreference(val id:String,val votes:Int,val meanDifference:Double)
+    fun revision():Long=prefs.getLong("feature_revision",0L)
+    /** Persisted sufficient statistics from all explicit ratings, including
+     * lower ratings and revised/cleared examples. No catalogue read. */
+    fun establishedFeatures():List<FeaturePreference> = synchronized(prefs){
+        prefs.getStringSet("feature_ids",emptySet()).orEmpty().filter(canonical::matches).mapNotNull{id->
+            val count=prefs.getInt("count_"+id,0)
+            if(count<3)null else FeaturePreference(id,count,prefs.getFloat("sum_"+id,0f)/count.toDouble())
+        }.sortedWith(compareByDescending<FeaturePreference>{kotlin.math.abs(it.meanDifference)*it.votes/(it.votes+4.0)}
+            .thenBy{it.id})
+    }
 
     /** One immutable local model for a page. Parsing all coefficients for
      * every candidate made a sparse gallery scan needlessly expensive. */
@@ -63,8 +76,8 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
     fun visualEvidence(features: List<Double>): VisualEvidence = visualPredictor()(features)
 
     /** Both channels describe the same retained owner-preference revision. */
-    fun predictionEvidence(tags:Collection<String>, pixels:List<Double>):Pair<Evidence,VisualEvidence> =
-        synchronized(prefs) { evidence(tags) to visualEvidence(pixels) }
+    fun predictionEvidence(tags:Collection<String>, pixels:List<Double>,maximumTagAdjustment:Double=15.0):Pair<Evidence,VisualEvidence> =
+        synchronized(prefs) { evidence(tags,maximumTagAdjustment) to visualEvidence(pixels) }
 
     private fun readJsonList(array: JSONArray?): List<Double> {
         if (array == null) return emptyList()
@@ -180,12 +193,16 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
                 model, currentVisual, (stars - baseline!!).toDouble(), 1)
         }
         val edit = prefs.edit()
+        val activeFeatures=prefs.getStringSet("feature_ids",emptySet()).orEmpty().toMutableSet()
         for ((id, delta) in corrections) {
             val count = (prefs.getInt("count_$id", 0) + delta.first).coerceAtLeast(0)
             val sum = prefs.getFloat("sum_$id", 0f).toDouble() + delta.second
             edit.putInt("count_$id", count)
                 .putFloat("sum_$id", if (count == 0) 0f else sum.toFloat())
+            if(count>0)activeFeatures.add(id)else activeFeatures.remove(id)
         }
+        edit.putStringSet("feature_ids",activeFeatures)
+        edit.putLong("feature_revision",Math.addExact(revision(),1L))
         val currentValid = tagValid || visualValid
         if (currentValid) {
             edit.putString(key, JSONObject()
@@ -197,9 +214,9 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
                 .toString())
         } else edit.remove(key)
         edit.putString(modelKey, visualModelJson(model))
-        edit.putInt("examples", (examples() +
+        check(edit.putInt("examples", (examples() +
             (if (currentValid) 1 else 0) -
             (if (old == null) 0 else 1)).coerceAtLeast(0))
-            .apply()
+            .commit()){"Personal preference update could not be retained"}
     }
 }

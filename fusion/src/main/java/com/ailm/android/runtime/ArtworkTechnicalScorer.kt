@@ -37,7 +37,7 @@ internal object ArtworkTechnicalScorer {
         }.getOrNull()
     }
 
-    private fun analyzeBitmap(bitmap: Bitmap): Analysis {
+    internal fun analyzeBitmap(bitmap: Bitmap): Analysis {
         val w = min(bitmap.width, 192)
         val h = min(bitmap.height, 192)
         val preview = Bitmap.createScaledBitmap(bitmap, w, h, true)
