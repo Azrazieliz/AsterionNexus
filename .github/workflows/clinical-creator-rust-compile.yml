@@ -1,0 +1,29 @@
+name: Clinical creator Rust compilation
+on:
+  push:
+    branches:
+      - verify/clinical-rust-20261223
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_INCREMENTAL: "false"
+      MALLOC_ARENA_MAX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 551974c525f3359d2decdac3d4bd2fd06e0e6929
+          persist-credentials: false
+      - name: Check exact source and toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "551974c525f3359d2decdac3d4bd2fd06e0e6929"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc +1.100.1 -vV
+      - name: Rust type and borrow check
+        run: cargo +1.100.1 check --locked --manifest-path vendor/asterion-format/native/Cargo.toml --lib -j 1
+      - name: Compile and link Rust library
+        run: cargo +1.100.1 build --locked --manifest-path vendor/asterion-format/native/Cargo.toml --lib -j 1
