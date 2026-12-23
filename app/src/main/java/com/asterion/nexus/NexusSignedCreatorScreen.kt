@@ -115,6 +115,11 @@ internal fun NexusSignedCreatorScreen(activity:NexusKnowledgeCreationActivity,pi
                 if(idle&&foreground())activity.startActivity(NexusFirstFilesActivity.firstCharacter(activity))
             }){Text("Create a Character")}
             Text("Start with a Character name and series, without an existing Knowledge file.")
+            OutlinedButton(enabled=idle,onClick={
+                if(idle&&foreground())activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java)
+                    .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_METHODOLOGY,true))
+            }){Text("Create a Methodology")}
+            Text("Use an authored Methodology document or independently approved comparative references. No existing K02 needed.")
             Text(NexusSignedCreatorTask.outputs.filterNot{it=="K06"}.joinToString(" · "){
                 NexusInitialBaselines.profiles.getValue(it)
             },style=MaterialTheme.typography.bodyMedium)

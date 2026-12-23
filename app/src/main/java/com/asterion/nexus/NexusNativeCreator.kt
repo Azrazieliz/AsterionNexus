@@ -301,6 +301,14 @@ internal object NexusNativeCreator {
     fun retainPublishedCharacter(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
                                  receipt:JSONObject,signal:CancellationSignal):JSONObject{
         require(grant.profile=="K01")
+        return retainPublishedKnowledge(c,g,grant,dependencies,receipt,signal)
+    }
+
+    /** K02 uses the same actual E09 independent review and readback
+     * boundary as K01, without requiring any pre-existing Knowledge file. */
+    fun retainPublishedKnowledge(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
+                                 receipt:JSONObject,signal:CancellationSignal):JSONObject{
+        require(grant.profile in setOf("K01","K02"))
         val host=hostRoot(c,g,grant)
         RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
             (handle.channel.tryLock()?:throw IOException("Creator job is active")).use{
@@ -313,7 +321,7 @@ internal object NexusNativeCreator {
                 val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes")
                 require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
                 val file=NexusPublishedRevisionStore.readback(root(c),P.digest(grant.namespace),sha,bytes)
-                return NexusKnowledgeFiles.retainIndependentCreatorCharacter(c,file,g,grant,actual,signal)
+                return NexusKnowledgeFiles.retainIndependentCreatorKnowledge(c,file,g,grant,actual,signal)
             }
         }
     }

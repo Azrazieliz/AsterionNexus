@@ -284,15 +284,18 @@ internal object NexusNativeAcquisition {
         // Save the independently reviewed K01 after closing the live E09
         // runtime, not after K07 canonical admission. If retention is
         // interrupted, the original publication and journal remain intact.
-        if(selection.grant.profile=="K01"&&result.optBoolean("published")&&
+        if(selection.grant.profile in setOf("K01","K02")&&result.optBoolean("published")&&
             result.optBoolean("publicationReadbackVerified")&&result.optString("phase")=="complete"){
             try{
-                val row=NexusNativeCreator.retainPublishedCharacter(c,g,selection.grant,dependencies,result,signal)
+                val row=NexusNativeCreator.retainPublishedKnowledge(c,g,selection.grant,dependencies,result,signal)
                 result.put("knowledgeFile",JSONObject().put("namespace",row.getString("namespace"))
                     .put("revision",row.getString("revision")).put("sha256",row.getString("sha256")))
-                    .put("identificationRegistrationPending",row.optJSONObject("identificationRegistration")?.optString("state")=="pending-k07-association")
+                if(selection.grant.profile=="K01")result.put("identificationRegistrationPending",
+                    row.optJSONObject("identificationRegistration")?.optString("state")=="pending-k07-association")
             }catch(cancel:android.os.OperationCanceledException){throw cancel}
-            catch(error:Exception){signal.throwIfCanceled();result.put("characterRetentionPending",error.message?:"Saved Character needs library retention")}
+            catch(error:Exception){signal.throwIfCanceled();result.put(
+                if(selection.grant.profile=="K01")"characterRetentionPending" else "methodologyRetentionPending",
+                error.message?:"Saved Knowledge needs library retention")}
         }
         result
     }
