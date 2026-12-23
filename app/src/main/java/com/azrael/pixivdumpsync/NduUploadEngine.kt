@@ -1,5 +1,6 @@
 package com.azrael.pixivdumpsync
 
+import com.openlocal.office.core.FgTeraboxClient
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
@@ -345,8 +346,16 @@ object NduUploadEngine {
                                 error=NexusPublicationIssue.explain(NduCloudQueue.PHONE_NAME_HOLD)
                             continue
                         }
-                        val reason=t.message?:t.javaClass.simpleName
-                        val throttle=(t as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
+                        val failure=if(t is FgTeraboxClient.MetadataFailure&&t.sessionExpired)try{
+                            // A rejected path or file does not expire the
+                            // account. Consult its exact live browse root.
+                            FgTeraboxClient.forScope(context,account.browserScope)
+                                .distinguishLocationFailure(account.browserScope,t)
+                        }catch(probe:Exception){probe}else t
+                        if(stopped()||failure is InterruptedException||
+                            (failure is java.io.InterruptedIOException&&failure !is java.net.SocketTimeoutException))continue
+                        val reason=failure.message?:failure.javaClass.simpleName
+                        val throttle=(failure as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
                         val reconnect=NexusPublicationIssue.needsReconnect(reason)
                         if(reconnect&&throttle==null){
                             if(!queue.failedScopedLogin(job,account,reason,oneOff))continue

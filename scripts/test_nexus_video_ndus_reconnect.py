@@ -81,12 +81,14 @@ class NativeVideoNDUSReconnect(unittest.TestCase):
     def test_initial_and_historical_folder_probes_share_typed_hold_not_provider_attempt(self):
         initial = PUB.split('fun prepare(', 1)[1].split('fun requireFetchTarget', 1)[0]
         pinned = PUB.split('fun requireFetchTarget', 1)[1].split('fun retained', 1)[0]
-        self.assertIn('val (selected,identity)=destinationRead{', initial)
+        self.assertIn('destinationRead(client,account.browserScope){', initial)
         self.assertIn('client.directoryIdentity(account.browserScope,folderPath)', initial)
-        self.assertIn('val folder=destinationRead{', pinned)
+        self.assertIn('val folder=destinationRead(cloud,account.browserScope){', pinned)
         typed = PUB.split('inline fun <T> destinationRead', 1)[1].split('fun installBrowserPin', 1)[0]
-        self.assertIn('if(failed.sessionExpired)throw NeedsDestination(ACCOUNT_REQUIRED)', typed)
-        self.assertIn('throw failed', typed)
+        self.assertIn('client.distinguishLocationFailure(scope,failed)', typed)
+        self.assertIn('root!==failed&&root.operation=="directory listing"&&root.sessionExpired', typed)
+        self.assertIn('throw NeedsDestination(ACCOUNT_REQUIRED)', typed)
+        self.assertIn('throw root', typed)
         handler = ENGINE.split('else if(t is VideoPublication.NeedsDestination)', 1)[1].split('else if(t is FullVersionUnavailable)',1)[0]
         self.assertIn('holdDestination(next,reason)', handler)
         self.assertNotIn('failClaim', handler)

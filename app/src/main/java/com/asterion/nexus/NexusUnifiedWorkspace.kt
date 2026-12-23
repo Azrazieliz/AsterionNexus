@@ -3113,7 +3113,8 @@ private fun NexusUnifiedCloud(
     val initialReconnect=remember{accounts.singleOrNull()?.scope?.takeIf{
         connectOnOpen&&access.retries==0&&uploadSettingsAvailable
     }}
-    var openingReconnect by remember{mutableStateOf(initialReconnect!=null)}
+    var checkingSavedConnection by remember(initialReconnect){mutableStateOf(initialReconnect!=null)}
+    var openingReconnect by remember(initialReconnect){mutableStateOf(false)}
     var connecting by remember{mutableStateOf(false)}
     var publicationProblem by remember{mutableStateOf(saved.attention)}
     var confirmStop by remember{mutableStateOf<Pair<String,Long>?>(null)}
@@ -3134,6 +3135,36 @@ private fun NexusUnifiedCloud(
     }
     var showSources by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
+    LaunchedEffect(initialReconnect){
+        val id=initialReconnect?:return@LaunchedEffect
+        if(!checkingSavedConnection)return@LaunchedEffect
+        status="Checking saved TeraBox access…"
+        try{
+            runInterruptible(Dispatchers.IO){
+                FgTeraboxClient.forScope(ctx,id).checkSavedBrowseRoot(id)
+            }
+            val current=access.snapshot?:return@LaunchedEffect
+            if(current.accounts.none{it.scope==id})return@LaunchedEffect
+            if(current.attention){
+                status="TeraBox connected. Automatic saving needs attention."
+                showSources=true
+            }else{
+                status=""
+                onReturn()
+            }
+        }catch(stopped:CancellationException){throw stopped}
+        catch(failed:FgTeraboxClient.MetadataFailure){
+            // Opening the connection flow is not evidence that the saved
+            // session needs renewal. Only a live, scoped root rejection is.
+            if(failed.sessionExpired&&failed.operation=="directory listing"&&
+                access.snapshot?.accounts?.any{it.scope==id}==true){
+                openingReconnect=true
+                status=""
+            }else status="TeraBox couldn’t check the account. Retry before changing access."
+        }catch(_:Exception){
+            status="Couldn’t reach TeraBox. Retry without changing the saved connection."
+        }finally{checkingSavedConnection=false}
+    }
     var folder by remember{mutableStateOf("/")}
     var page by remember{mutableIntStateOf(1)}
     var hasNextCloudPage by remember{mutableStateOf(false)}
@@ -3313,7 +3344,9 @@ private fun NexusUnifiedCloud(
         !addingAccount&&selected==null&&confirmStop==null){
         if(sourcePage!=null)leaveSource() else cloudUp()
     }
-    LaunchedEffect(accounts,accountScope,folder,page,selectedTree){refresh()}
+    LaunchedEffect(accounts,accountScope,folder,page,selectedTree,checkingSavedConnection,openingReconnect){
+        if(!checkingSavedConnection&&!openingReconnect)refresh()
+    }
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text(if(selectedTree==null)"TeraBox" else "Device folders",color=C_TEXT,
@@ -3328,7 +3361,7 @@ private fun NexusUnifiedCloud(
                 }
             }
         }
-        if(selectedTree==null&&!addingAccount&&uploadSettingsAvailable&&accounts.isNotEmpty()){
+        if(selectedTree==null&&!addingAccount&&!checkingSavedConnection&&!openingReconnect&&uploadSettingsAvailable&&accounts.isNotEmpty()){
             val eligible=accounts.filter{accountScope.isEmpty()||it.scope==accountScope}
             BrowseReconnectAction(eligible,enabled=!connecting){previous,verified->
                 reread{fresh->

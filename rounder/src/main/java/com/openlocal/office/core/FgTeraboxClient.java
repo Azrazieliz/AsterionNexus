@@ -26,6 +26,8 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class FgTeraboxClient {
     private static final String KEY_ALIAS="fg_terabox_ndus_v1";
     private static final String API="https://www.terabox.com";
+    private static final String READ_AGENT=
+        "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
     private static final int PAGE=100;
     private final Context app;
     private final SharedPreferences prefs;
@@ -340,6 +342,7 @@ public final class FgTeraboxClient {
             this.scope=scope;this.previous=previous;this.replacement=replacement;this.priorSubject=priorSubject;
             this.subject=subject;this.browsing=browsing;this.previousObservation=previousObservation;
         }
+        public boolean changesCredential(){return !previous.equals(replacement);}
         public void requirePublisher(JSONObject authenticatedLogin)throws Exception{
             FgProviderAccountProof.Observation publisher=FgProviderAccountProof.observe(authenticatedLogin);
             if((previousObservation!=null&&previousObservation.contradicts(publisher))||
@@ -653,7 +656,9 @@ public final class FgTeraboxClient {
         connection.setRequestProperty("Referer",API+"/");
         connection.setRequestProperty("X-Requested-With","XMLHttpRequest");
         connection.setRequestProperty("Accept","application/json, text/plain, */*");
-        connection.setRequestProperty("User-Agent",WRITE_AGENTS[0]);
+        // Preserve the established account-proof login profile, while
+        // directory and file reads use Rounder's working Android profile.
+        connection.setRequestProperty("User-Agent","/api/check/login".equals(endpoint)?WRITE_AGENTS[0]:READ_AGENT);
         try{
             int status=connection.getResponseCode();
             String retryAfter=connection.getHeaderField("Retry-After");
@@ -1271,6 +1276,11 @@ public final class FgTeraboxClient {
         if(!scope.equals(fixedScope))throw new IOException("Saved browsing account changed");
         currentDirectoryRows(scope,"/",1);
     }
+    /** A live location denial is not an account denial. Only an independent
+     * current-credential root rejection can be used to request reconnect. */
+    public Exception distinguishLocationFailure(String scope,MetadataFailure denied)throws Exception{
+        return FgDirectoryFailure.classifyLocation(denied,()->checkSavedBrowseRoot(scope));
+    }
 
     private JSONArray currentDirectoryRows(String scope,String folder,int page)throws Exception{
         // A single visible page or account root read may finish just
@@ -1591,7 +1601,6 @@ public final class FgTeraboxClient {
             if(session!=null)requireSameBrowseSession(expectedScope,session);
             // A filemetas rejection for a directory is ambiguous. A live
             // listing of its parent can still prove the exact directory id.
-            if(rejected.sessionExpired&&rejected.providerCode!=-9&&rejected.providerCode!=2)throw rejected;
         }
         String parent=cloudParent(folder);
         Set<String> seen=new java.util.HashSet<>();
@@ -1630,9 +1639,9 @@ public final class FgTeraboxClient {
             }
         }catch(MetadataFailure rejected){
             requireSameBrowseSession(scope,session);
-            if(rejected.sessionExpired)throw rejected;
-            // Do not assign undocumented errno values a missing-file meaning.
-            // Transport, rate-limit and account failures are not swallowed.
+            // Metadata can deny a folder even while its parent is readable.
+            // Let the exact authorized live parent determine its presence.
+            // Transport failures and rate limits are not caught here.
         }
         String parent=folder.substring(0,folder.lastIndexOf('/'));
         if(parent.isEmpty())parent="/";

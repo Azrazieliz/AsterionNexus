@@ -184,6 +184,8 @@ class NduTeraboxClient(private val ndus: String,
         return login
     }
 
+    internal fun verifyAccountAccess(){ authenticatedLogin() }
+
     /** Reconnect checks authenticated login on the exact upload host;
      * a temporary HTML/token failure isn't an account or credential failure.
      * No upload is sent, and writers still require their own fresh bootstrap. */

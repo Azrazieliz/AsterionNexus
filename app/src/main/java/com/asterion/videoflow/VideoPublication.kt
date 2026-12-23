@@ -117,10 +117,15 @@ internal object VideoPublication {
         return selection.takeIf{NexusCloudPublication.publicationScope(context)==browser}
     }
 
-    private inline fun <T> destinationRead(read:()->T):T=try{read()}
+    private inline fun <T> destinationRead(client:FgTeraboxClient,scope:String,read:()->T):T=try{read()}
         catch(failed:FgTeraboxClient.MetadataFailure){
-            if(failed.sessionExpired)throw NeedsDestination(ACCOUNT_REQUIRED)
-            throw failed
+            try{
+                throw client.distinguishLocationFailure(scope,failed)
+            }catch(root:FgTeraboxClient.MetadataFailure){
+                if(root!==failed&&root.operation=="directory listing"&&root.sessionExpired)
+                    throw NeedsDestination(ACCOUNT_REQUIRED)
+                throw root
+            }
         }
 
     internal fun installBrowserPin(db:SQLiteDatabase){
@@ -228,7 +233,7 @@ internal object VideoPublication {
         val account=account(app,target)
         val client=FgTeraboxClient.forScope(app,account.browserScope)
         val (selected,identity)=try{
-            destinationRead{
+            destinationRead(client,account.browserScope){
                 val folderPath=if(path.isBlank())NexusPublicationFolders.resolveForAccount(app,account,CATEGORY)
                     else NduSettings.validateDirectory(path).also{check(it==path){"Invalid reserved video destination"}}
                 // Prove both existence and the exact folder identity.
@@ -267,7 +272,7 @@ internal object VideoPublication {
             // A persisted pin must be verified for this attempt. A newly
             // checked folder from prepare already has that same witness.
             val cloud=FgTeraboxClient.forScope(app,account.browserScope)
-            val folder=destinationRead{cloud.directoryIdentity(account.browserScope,target.destination)}
+            val folder=destinationRead(cloud,account.browserScope){cloud.directoryIdentity(account.browserScope,target.destination)}
             if(folder!=target.folderId||folder<=0L)throw NeedsDestination(
                 "The selected TeraBox folder was replaced or moved. No original was redirected.",reconnect=false)
         }
@@ -363,8 +368,10 @@ internal object VideoPublication {
         if(!canStageWhileDiscovering(target,row.origin)||!db.allowed(row.origin))return null
         val selected=account(app,target)
         val cloud=FgTeraboxClient.forScope(app,selected.browserScope)
-        val path=NexusPublicationFolders.resolveForAccount(app,selected,CATEGORY)
-        val folder=destinationRead{cloud.directoryIdentity(selected.browserScope,path)}
+        val (path,folder)=destinationRead(cloud,selected.browserScope){
+            val mapped=NexusPublicationFolders.resolveForAccount(app,selected,CATEGORY)
+            mapped to cloud.directoryIdentity(selected.browserScope,mapped)
+        }
         if(folder<=0L||!NduSettings.stillAuthorized(app,selected))return null
         val pinned=ContentValues().apply{
             put("publication_destination",path);put("publication_folder_id",folder)

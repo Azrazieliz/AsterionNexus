@@ -31,10 +31,23 @@ public class FgDirectoryFailureTest {
     @Test public void rootOrDifferentFailureNeverBecomesLocal()throws Exception{
         Exception rejected=new FgTeraboxClient.MetadataFailure("directory listing",-9);
         assertSame(rejected,FgDirectoryFailure.classify("/",rejected,()->fail("recursive probe")));
-        for(Exception error:new Exception[]{new FgTeraboxClient.MetadataFailure("directory listing",-6),
+        for(Exception error:new Exception[]{new FgTeraboxClient.MetadataFailure("directory listing",1),
                 new FgTeraboxClient.MetadataFailure("file metadata",-9),new java.io.IOException()}){
             assertSame(error,FgDirectoryFailure.classify("/subfolder",error,()->fail("unexpected probe")));
         }
+    }
+
+    @Test public void validRootRejectsFalseReconnectForFolderMetadataOrListing()throws Exception{
+        int[] probes={0};
+        for(int code:new int[]{-6,-9,2}){
+            Exception listing=FgDirectoryFailure.classify("/retained/page",
+                new FgTeraboxClient.MetadataFailure("directory listing",code),()->{probes[0]++;});
+            Exception metadata=FgDirectoryFailure.classifyLocation(
+                new FgTeraboxClient.MetadataFailure("file metadata",code),()->{probes[0]++;});
+            assertTrue(listing instanceof FgDirectoryFailure.UnavailablePage);
+            assertTrue(metadata instanceof FgDirectoryFailure.UnavailablePage);
+        }
+        assertEquals(6,probes[0]);
     }
 
     @Test public void lostAuthorityOrFailedRootStopsScan()throws Exception{

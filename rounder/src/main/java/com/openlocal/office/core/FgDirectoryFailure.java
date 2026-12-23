@@ -15,12 +15,16 @@ final class FgDirectoryFailure {
         if(path==null||!path.startsWith("/")||"/".equals(path)||
             !(failure instanceof FgTeraboxClient.MetadataFailure))return failure;
         FgTeraboxClient.MetadataFailure rejected=(FgTeraboxClient.MetadataFailure)failure;
-        // Both -9 and 2 can reject this location while the very same
-        // saved account can still enumerate its root. Keep -6 as a session failure.
-        if((rejected.providerCode!=-9&&rejected.providerCode!=2)||
-                !"directory listing".equals(rejected.operation))return failure;
-        // Exactly one live probe. A denial, rate limit, transport failure,
-        // cancellation or scope change must stop this scan, not defer a page.
+        if(!"directory listing".equals(rejected.operation))return failure;
+        return classifyLocation(rejected,root);
+    }
+
+    /** Metadata and directory endpoints can reject one location while the
+     * account still works. Ask the exact authorised root, not the folder. */
+    static Exception classifyLocation(FgTeraboxClient.MetadataFailure rejected,LiveRoot root)throws Exception{
+        if(!rejected.sessionExpired||
+            !("directory listing".equals(rejected.operation)||"file metadata".equals(rejected.operation)))
+            return rejected;
         root.verify();
         return new UnavailablePage(rejected.providerCode);
     }

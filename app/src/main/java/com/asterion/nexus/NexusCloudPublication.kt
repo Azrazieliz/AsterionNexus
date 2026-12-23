@@ -105,7 +105,8 @@ object NexusCloudPublication {
         }
         // A stale account sheet must not replace a more recent selection.
         current()
-        NduTeraboxClient(account.token,account.host).connect()
+        browser.checkSavedBrowseRoot(browserScope)
+        NduTeraboxClient(account.token,account.host).verifyAccountAccess()
         current()
         val binding=context.getSharedPreferences(PREF,0)
         // Keep the previous binding intact until the validated new account
@@ -167,12 +168,28 @@ object NexusCloudPublication {
         }
         val token=supplied?:lease?.token
         val change=cloud.prepareRenewal(browserScope,token)
-        if(lease!=null)NduTeraboxClient(checkNotNull(token),lease.host).verifyRenewal(change)
+        val writerVerified=if(lease==null)false else try{
+            NduTeraboxClient(checkNotNull(token),lease.host).verifyRenewal(change)
+            true
+        }catch(failure:Exception){
+            // A lookup of the existing credential proved live browsing.
+            // A failed independent writer check neither revokes that read
+            // nor authorizes clearing upload holds. Rotation still requires
+            // both views to authenticate the exact replacement.
+            if(change.changesCredential()||failure !is java.io.IOException||
+                (failure is java.io.InterruptedIOException&&failure !is java.net.SocketTimeoutException)||
+                Thread.currentThread().isInterrupted)throw failure
+            false
+        }
         val renewed=synchronized(this){
             if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
-            if(lease==null){
-                // install() also checks the same saved browser credential
-                // and account identity immediately before writing.
+            if(lease==null||!writerVerified){
+                if(lease!=null){
+                    check(!change.changesCredential()&&NduSettings.stillAuthorized(context,lease)&&
+                        cloud.sameAuthorizedSession(browserScope,lease.token))
+                }
+                // Validate unchanged browsing access without rotating or
+                // acknowledging a writer lease that was not verified.
                 change.install()
                 null
             }else{
@@ -195,6 +212,13 @@ object NexusCloudPublication {
             runCatching{DirectDownloadRetry.destinationAvailable(context,renewed)}
         }
         cloud.requireScope(browserScope)
+        // The root has been verified on this exact account. A persisted
+        // catalogue login warning must not immediately ask to reconnect again.
+        runCatching{
+            com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,browserScope,null).use{
+                it.clearVerifiedBrowseLoginWarning()
+            }
+        }
         // Scoped previews and saved rows should not retain an expired
         // access result after the same account has been verified again.
         com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(context)

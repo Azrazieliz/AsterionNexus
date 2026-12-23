@@ -749,6 +749,20 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(pendingCount<=0)return providerRetryAt;
         return Math.max(Math.max(pageRetryAt,accountRetryAt),providerRetryAt);
     }
+    /** A positively verified account root can clear only the old login
+     * warning. The generation, next page, per-folder backoff, quota and
+     * pending operations are deliberately untouched. */
+    public void clearVerifiedBrowseLoginWarning()throws Exception{
+        if(boundScope==null||boundScope.isEmpty())return;
+        cloud.requireScope(boundScope);
+        android.content.ContentValues clear=new android.content.ContentValues();
+        clear.putNull("error");
+        getWritableDatabase().update("accounts",clear,"scope=? AND error IN (?,?,?)",
+            new String[]{boundScope,
+                new FgTeraboxClient.MetadataFailure("directory listing",-6).getMessage(),
+                new FgTeraboxClient.MetadataFailure("directory listing",-9).getMessage(),
+                new FgTeraboxClient.MetadataFailure("directory listing",2).getMessage()});
+    }
     private static String safeCatalogFailure(Exception error){
         if(error instanceof FgDirectoryFailure.UnavailablePage||error instanceof FgTeraboxClient.MetadataFailure||
                 error instanceof FgProviderRateGate.RateLimitedException||
