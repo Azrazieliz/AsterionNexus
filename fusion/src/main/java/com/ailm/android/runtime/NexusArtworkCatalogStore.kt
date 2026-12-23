@@ -392,6 +392,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         var conflicts = 0
         db.beginTransactionNonExclusive()
         try {
+            var stable=false
             val seenGeneration=if(targeted){
                 check(keepGoing()&& !Thread.currentThread().isInterrupted){"Selected artwork access changed"}
                 // A verified, currently connected provider can establish the
@@ -405,7 +406,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                     arrayOf(account, generation.toString(), after),
                 ).use { if (it.moveToFirst()) it.getString(0) else null }
                 check(intakePolicy != null) { "Catalogue cursor or authorization changed" }
-                val stable=intakePolicy.startsWith("stable-delta\n")
+                stable=intakePolicy.startsWith("stable-delta\n")
                 check(delta==(stable||intakePolicy.startsWith("partial-delta\n"))){"Catalogue cursor kind changed"}
                 val tail=intakePolicy.substringAfter('\n')
                 val policyRoots=if(intakePolicy.startsWith("complete\nsource_revision="))tail.substringAfter('\n') else tail
