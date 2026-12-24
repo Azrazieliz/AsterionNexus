@@ -52,19 +52,44 @@ internal object NexusAnimationStudioJobs {
         if(steps!=null)require(steps in 1..layout.getInt("maximumFlowSteps")){"The selected learned edition supports up to "+layout.getInt("maximumFlowSteps")+" integration steps"}
         val detail=resolution?.takeUnless{it.first==layout.getInt("width")&&it.second==layout.getInt("height")}
         detail?.let{val expanded=NexusAnimationDetail.layout(layout,it.first,it.second);require(expanded.memory()<Runtime.getRuntime().maxMemory()/2){"The selected resolution exceeds available working memory"}}
-        val guide=if(mode==NexusAnimationStudioPlan.Mode.RIG&&knowledge.none{it.optString("profile")=="K06"})
-            NexusAnimationRigGuide.create(c,producer,layout,requireNotNull(rigModel),project.orEmpty(),plan,knowledge,references,fps,loop,steps,signal)else null
-        val surface=if(mode==NexusAnimationStudioPlan.Mode.RIG)NexusAnimationRigMotion.construct(c,requireNotNull(rigModel),project.orEmpty(),knowledge,Math.multiplyExact(seconds,fps),fps,loop,signal,guide?.law)else null
-        val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id)
         require(format!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()){"Choose video format to keep the selected synchronized sound"}
         val chosen=JSONArray(knowledge.map{row->val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("manifest",row.getString("manifestChunk"))})
-        val key=NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take)
         val id=UUID.randomUUID().toString();val q=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
-            .put("take",key).put("project",project.orEmpty()).put("knowledge",chosen).put("format",format.name)
+            .put("project",project.orEmpty()).put("knowledge",chosen).put("format",format.name)
+        if(mode==NexusAnimationStudioPlan.Mode.RIG){
+            // Do not generate any motion synchronously in Create. Bind the
+            // exact selected rig and authored request before durable worker
+            // admission. The worker can pause and resume the same guide.
+            val model=requireNotNull(rigModel);require(model.profile=="E03")
+            val pending=JSONObject().put("model",NexusIntegratedResults.uri(c,model).toString()).put("modelSha256",model.sha)
+                .put("plan",plan).put("references",JSONArray(references.map{it.json()})).put("seconds",seconds).put("fps",fps).put("loop",loop)
+                .put("sounds",JSONArray(sounds.map{it.json()})).put("steps",steps).put("resolution",detail?.let{JSONArray(listOf(it.first,it.second))})
+            q.put("pendingRig",pending)
+        }else{
+            val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,null,layout.getInt("contextCapacity"),steps,detail)
+            q.put("take",NexusAnimationTakes.save(NexusAnimationTakes.base(c,producer),take))
+        }
         val row=JSONObject().put("schema","nexus.animation-studio-job/1").put("id",id).put("request",q).put("requestDigest",p.digest(q))
             .put("generation",1L).put("state","queued").put("message","Animation queued").put("updated",System.currentTimeMillis())
         signal.throwIfCanceled();write(c,row);schedule(c,row);return id
+    }
+    /** A prepared rig take is an immutable derived result of the original
+     * admitted request. Preparation does not mutate the signed job identity. */
+    internal fun takeKey(row:JSONObject):String?{
+        val q=row.getJSONObject("request");require(row.getString("requestDigest")==p.digest(q));val existing=q.optString("take").takeIf(p.sha::matches)
+        if(existing!=null)return existing
+        val prepared=row.optJSONObject("preparedTake")?:return null
+        val key=prepared.getString("take");require(p.sha.matches(key)&&q.has("pendingRig")&&prepared.getString("requestDigest")==row.getString("requestDigest")&&
+            prepared.getString("receipt")==p.digest(JSONObject(prepared.toString()).apply{remove("receipt")}))
+        return key
+    }
+    @Synchronized fun retainPreparedTake(c:Context,id:String,generation:Long,key:String):Boolean{
+        require(p.sha.matches(key));val row=current(c,id,generation)?:return false
+        takeKey(row)?.let{return it==key}
+        require(row.getJSONObject("request").has("pendingRig"))
+        val prepared=JSONObject().put("take",key).put("requestDigest",row.getString("requestDigest"));prepared.put("receipt",p.digest(prepared))
+        row.put("preparedTake",prepared).put("updated",System.currentTimeMillis());write(c,row);return true
     }
     fun latest(c:Context,project:String?)=root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}
         .mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
@@ -80,7 +105,7 @@ internal object NexusAnimationStudioJobs {
     internal class Busy:java.io.IOException("Animation production is already active")
     internal fun <T> locked(c:Context,id:String,run:()->T):T{require(p.uuid.matches(id));return RandomAccessFile(File(root(c),"$id.lock"),"rw").use{handle->val lock=try{handle.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null};(lock?:throw Busy()).use{run()}}}
     fun result(c:Context,row:JSONObject,signal:CancellationSignal):NexusDirectorResultOpen.Target?{
-        val q=row.getJSONObject("request");val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")));val key=q.getString("take")
+        val q=row.getJSONObject("request");val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")));val key=takeKey(row)?:return null
         if(!NexusAnimationTakes.published(NexusAnimationTakes.base(c,pin),key))return null
         val exact=NexusIntegratedResults.sequence(c,pin,key);NexusIntegratedResults.verify(exact.file,exact.saved,signal)
         require(exact.take.project==q.getString("project"));return NexusDirectorResultOpen.capture(pin,key,exact)
@@ -100,16 +125,35 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
         return try{setForegroundAsync(foreground(id)).get();NexusAnimationStudioJobs.locked(c,id){
             val row=NexusAnimationStudioJobs.current(c,id,generation)?:return@locked Result.success();val q=row.getJSONObject("request")
             fun progress(message:String){signal.throwIfCanceled();if(!NexusAnimationStudioJobs.update(c,id,generation,"running",message))throw android.os.OperationCanceledException()}
-            val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")));val key=q.getString("take");val base=NexusAnimationTakes.base(c,pin)
-            val take=NexusAnimationTakes.read(base,key);require(take.project==q.getString("project")&&take.studioBrief!=null)
-            fun exact(){
+            val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")));val base=NexusAnimationTakes.base(c,pin)
+            fun exactKnowledge():List<JSONObject>{
                 signal.throwIfCanceled();require(NexusAnimationStudioJobs.current(c,id,generation)!=null)
                 require(NexusControlAssetWork.general(c,"E04")==pin){"The approved Animation edition changed; the original take has been preserved"}
-                val sources=q.getJSONArray("knowledge");val hashes=(0 until sources.length()).map{i->
+                val sources=q.getJSONArray("knowledge");return (0 until sources.length()).map{i->
                     val entry=sources.getJSONObject(i);val source=NexusPrivateReviewSource.parse(c,Uri.parse(entry.getString("uri")))
-                    val metadata=NexusKnowledgeFiles.metadata(c,source);require(metadata.getString("manifestChunk")==entry.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,metadata);source.sha
-                };require(hashes==take.knowledge)
+                    val metadata=NexusKnowledgeFiles.metadata(c,source);require(metadata.getString("manifestChunk")==entry.getString("manifest"));NexusKnowledgeFiles.requireStudySelection(c,metadata);metadata
+                }
             }
+            val key=NexusAnimationStudioJobs.takeKey(row)?:run{
+                val request=q.getJSONObject("pendingRig");progress("Opening the selected model and preparing its motion")
+                val model=NexusIntegratedResults.resolve(c,Uri.parse(request.getString("model"))).first
+                require(model.profile=="E03"&&model.sha==request.getString("modelSha256"))
+                val selected=exactKnowledge();val refs=request.getJSONArray("references").let{a->List(a.length()){E04Original.read(a.getJSONObject(it))}}
+                val audio=request.getJSONArray("sounds").let{a->List(a.length()){E04Sound.read(a.getJSONObject(it))}}
+                val seconds=request.getInt("seconds");val fps=request.getInt("fps");val total=Math.multiplyExact(seconds,fps);val loop=request.getBoolean("loop")
+                val plan=request.getString("plan");val project=q.getString("project");val steps=request.optInt("steps").takeIf{request.has("steps")}
+                val detail=request.optJSONArray("resolution")?.let{it.getInt(0) to it.getInt(1)}
+                val layout=NexusVisualKnowledge.read(c,pin,signal){native->JSONObject(native.request(JSONObject().put("method","nativeAnimationSequence")
+                    .put("mode","inspect").put("studioControls",true).put("expected",pin.revision).toString())).also{require(it.getString("revision")==pin.revision&&it.getString("namespace")==pin.namespace)}}
+                val guide=if(selected.none{it.optString("profile")=="K06"})NexusAnimationRigGuide.create(c,pin,layout,model,project,plan,selected,refs,fps,loop,steps,total,signal,::progress)else null
+                progress("Solving the actual model's rig over the selected duration")
+                val surface=NexusAnimationRigMotion.construct(c,model,project,selected,total,fps,loop,signal,guide?.law)
+                val prepared=NexusAnimationStudioPlan.build(project,NexusAnimationStudioPlan.Mode.RIG,plan,selected,refs,seconds,fps,loop,audio,surface,layout.getInt("contextCapacity"),steps,detail,guide?.id)
+                val result=NexusAnimationTakes.save(base,prepared);signal.throwIfCanceled()
+                require(NexusAnimationStudioJobs.retainPreparedTake(c,id,generation,result)){"The Animation job no longer owns this preparation"};result
+            }
+            val take=NexusAnimationTakes.read(base,key);require(take.project==q.getString("project")&&take.studioBrief!=null)
+            fun exact(){require(exactKnowledge().map{it.getString("sha256")}==take.knowledge)}
             progress("Opening exact Animation take and Knowledge")
             if(!NexusAnimationTakes.published(base,key)){
                 exact();val completed=NexusAnimationSequence.run(c,pin,take,signal,consent=NexusDirectorReview.gate(pin,take),ordinaryCurrent=::exact,report=::progress)

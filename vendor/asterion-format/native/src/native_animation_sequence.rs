@@ -326,7 +326,7 @@ impl NativeSession{
                     let at=i*stride+(sy*w+sx)*4;plane.extend_from_slice(&raw[at..at+4]);}}
                 observed.push(plane);
             }
-            let (law,evidence)=crate::knowledge_media::observe(&observed,fps,q["loop"]==true,u16::MAX,b)?;
+            let (law,evidence)=crate::knowledge_media::observe_generated_guide(&observed,fps,b)?;
             result["motionGuide"]=json!({"schema":"asterion.e04-generated-motion-guide/1","sourceSha256":hash,"frames":count,
                 "fps":fps,"law":law,"evidence":evidence,"independentMotionCapture":false});
             b.output(&result)?;return Ok(result);

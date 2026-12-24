@@ -9,6 +9,21 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 class NexusAnimationRigMotionTest {
+    @Test fun generatedGuidesFollowTheFullRequestedActionClock(){
+        assertEquals(24 to 34560,NexusAnimationRigGuide.guideClock(34560,24,false))
+        assertEquals(24 to 17280,NexusAnimationRigGuide.guideClock(34560,24,true))
+        assertEquals(60 to 600,NexusAnimationRigGuide.guideClock(600,60,false))
+        assertEquals(240 to 240,NexusAnimationRigGuide.guideClock(480,480,false))
+    }
+    @Test fun preparedRigTakeCannotBeDetachedFromItsOriginalRequest(){
+        val request=JSONObject().put("pendingRig",JSONObject().put("model","bound"))
+        val hash=NexusCorpusProtocol.digest(request);val key="a".repeat(64)
+        val row=JSONObject().put("request",request).put("requestDigest",hash)
+        assertNull(NexusAnimationStudioJobs.takeKey(row))
+        val prepared=JSONObject().put("take",key).put("requestDigest",hash);prepared.put("receipt",NexusCorpusProtocol.digest(prepared))
+        row.put("preparedTake",prepared);assertEquals(key,NexusAnimationStudioJobs.takeKey(row))
+        prepared.put("take","b".repeat(64));assertTrue(runCatching{NexusAnimationStudioJobs.takeKey(row)}.isFailure)
+    }
     @Test fun differentialObservedMotionDerivesParentLocalRotationWithoutManualKeys(){
         // Verified palette format: root at rest, two separated children.
         val b=ByteBuffer.allocate(3*38).order(ByteOrder.LITTLE_ENDIAN)

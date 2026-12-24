@@ -120,6 +120,28 @@ fn path_driver_extent(target:&str,origin:[i32;2],path:&[[f64;2]],fps:u32,closed:
     driver
 }
 
+/// A generated guide is creative evidence, not an independent K06 capture.
+/// Preserve actual stationary holds and unknown correspondence without
+/// inventing movement or weakening the independent source-motion admission.
+pub(crate) fn observe_generated_guide(frames:&[Vec<u8>],fps:u32,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    if !(1..=240).contains(&fps)||frames.len()<4||frames.iter().any(|v|v.len()!=4096){return Err("E_SHAPE: generated motion guide observations".into());}
+    let mut tracks=Vec::new();let mut intervals=Vec::new();let mut phase=vec![0.];let mut total=0.;
+    for pair in frames.windows(2){b.check()?;let identical=pair[0]==pair[1];let mut vectors=Vec::new();let mut margins=Vec::new();let mut energy=0.;let mut support=0usize;
+        for k in 0..16{let(x,y)=(4+8*(k%4),4+8*(k/4));
+            // Exact repeated observed rasters already establish a visible
+            // hold. Do not spend search work on a synthetic correspondence.
+            let measured=if identical{None}else{motion_match::reciprocal(&pair[0],&pair[1],x,y,b)?};
+            let displacement=measured.map(|(step,_)|step.map(|v|v/32.)).or_else(||identical.then_some([0.,0.]));
+            if let Some([dx,dy])=displacement{energy+=dx*dx+dy*dy;support+=1;}
+            margins.push(measured.map(|(_,margin)|margin));vectors.push(displacement);
+        }
+        if support>0{total+=libm::sqrt(energy/support as f64);}
+        phase.push(total);intervals.push(json!({"knownRegions":support,"unknownRegions":16-support,"exactRasterHold":identical,"reciprocalMargins":margins}));tracks.push(vectors);
+    }
+    let end=phase.len()-1;for(i,v)in phase.iter_mut().enumerate(){*v=if total>0.{*v/total}else{i as f64/end as f64};}
+    Ok((json!({"kind":"Motion","fps":fps,"tracks":tracks,"phase":phase,"cycle":false}),json!({"schema":"asterion.generated-screen-motion-observation/1","intervals":intervals,"independentMotionCapture":false,"metricMotionEstablished":false})))
+}
+
 pub(crate) fn observe(frames:&[impl AsRef<[u8]>],fps:u32,endpoint_identity:bool,regions:u16,b:&mut Budget<'_>)->Result<(Motion,Value)>{
     let mut tracks=Vec::new();let mut phase=vec![0.];let mut total=0.;
     if regions==0||frames.len()<4||frames.iter().any(|v|v.as_ref().len()!=4096){return Err("E_SHAPE: motion projections".into())}
@@ -541,5 +563,22 @@ mod motion_stack_tests{
         other=row("b",9,[0.,0.,0.125]);
         other["model"]["fps"]=json!(12);
         assert!(compose(&[&first,&other],&mut b).is_err());
+    }
+}
+
+#[cfg(test)]
+mod generated_guide_tests{
+    use super::*;
+    #[test]
+    fn generated_static_holds_do_not_weaken_independent_motion_admission()->Result<()>{
+        let cancel=std::sync::atomic::AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:100_000_000,..Default::default()},&cancel);
+        let flat=vec![128u8;4096];let frames=vec![flat;4];
+        let (guide,proof)=observe_generated_guide(&frames,24,&mut b)?;
+        assert_eq!(guide["tracks"].as_array().unwrap().len(),3);assert_eq!(guide["tracks"][0][0],json!([0.,0.]));
+        assert_eq!(proof["intervals"][0]["exactRasterHold"],true);assert_eq!(proof["metricMotionEstablished"],false);
+        assert!(observe(&frames,24,false,u16::MAX,&mut b).is_err());
+        let changed=vec![vec![16u8;4096],vec![32u8;4096],vec![64u8;4096],vec![128u8;4096]];
+        let (unknown,proof)=observe_generated_guide(&changed,24,&mut b)?;assert_eq!(unknown["tracks"][0][0],Value::Null);assert_eq!(proof["intervals"][0]["knownRegions"],0);
+        Ok(())
     }
 }
