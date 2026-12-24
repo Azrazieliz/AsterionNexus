@@ -152,7 +152,7 @@ internal object NexusIntegratedResults {
             }
             require(privateFilename==null||pin.profile=="E03"&&privateFilename=="geometry-state.json")
             val filename=privateFilename?:("output-"+files.length()+when(mime){
-                "image/png"->".png";"image/apng"->".apng";"audio/wav","audio/x-wav"->".wav"
+                "image/png"->".png";"image/apng"->".apng";"audio/wav","audio/x-wav"->".wav";"audio/flac","audio/x-flac"->".flac"
                 "model/gltf-binary"->".glb";"text/plain"->".txt";else->".json"
             })
             val file=File(directory,filename)
@@ -347,7 +347,12 @@ internal object NexusIntegratedResults {
             if(delivery.signedIdentification!=null){
                 delivery.checkSignedIdentification()
                 checkNotNull(delivery.commitSignedIdentification).invoke{publish(c,directory,id,bytes)}
-            }else publish(c,directory,id,bytes)
+            }else{
+                publish(c,directory,id,bytes){if(pin.profile=="E05")NexusSoundLibrary.markPending(c,receipt)}
+                if(pin.profile=="E05")for(saved in receiptRows(File(root(c),id))){
+                    if(NexusSoundLibrary.audioMime(saved.mime)!=null)runCatching{NexusSoundLibrary.enqueue(c,saved)}
+                }
+            }
         }finally{if(directory.exists()&&!File(directory,"receipt.json").exists())directory.deleteRecursively()}
     }
     /** Open the verified result once for a review, then read one bounded
@@ -1153,7 +1158,7 @@ internal object NexusIntegratedResults {
             val file=f.getString("file")
             val bytes=f.getLong("bytes")
             val sha=f.getString("sha256")
-            require(file.matches(Regex("output-[0-9]+[.](png|apng|wav|glb|txt|json)"))&&
+            require(file.matches(Regex("output-[0-9]+[.](png|apng|wav|flac|glb|txt|json)"))&&
                 seen.add(file)&&bytes>0&&p.sha.matches(sha))
             Saved(id,profile,f.getString("name"),f.getString("mime"),file,bytes,sha,created,
                 project,namespace,revision,producer)
@@ -1209,7 +1214,7 @@ internal object NexusIntegratedResults {
                 var left=maximum
                 for(i in 0 until files.length()){
                     val f=files.getJSONObject(i);val name=f.getString("file")
-                    require(name.matches(Regex("output-[0-9]+\\.(png|apng|wav|glb|txt|json)")))
+                    require(name.matches(Regex("output-[0-9]+\\.(png|apng|wav|flac|glb|txt|json)")))
                     val item=Saved(id,row.getString("profile"),f.getString("name"),f.getString("mime"),name,
                         f.getLong("bytes"),f.getString("sha256"),row.getLong("created"))
                     require(item.bytes in 1..left);left-=item.bytes
@@ -1269,7 +1274,7 @@ internal object NexusIntegratedResults {
     fun resolve(c:Context,uri:Uri):Pair<Saved,File>{
         require(uri.scheme=="content"&&uri.authority==c.packageName+".generated-content"&&uri.pathSegments.size==3)
         val (profile,id,name)=uri.pathSegments
-        require(p.uuid.matches(id)&&name.matches(Regex("output-[0-9]+\\.(png|apng|wav|glb|txt|json)")))
+        require(p.uuid.matches(id)&&name.matches(Regex("output-[0-9]+\\.(png|apng|wav|flac|glb|txt|json)")))
         val directory=File(root(c),id)
         val saved=receiptRows(directory).single{it.profile==profile&&it.file==name}
         require(NexusIntegratedResults.uri(c,saved)==uri){"Expected the exact generated-content locator"}

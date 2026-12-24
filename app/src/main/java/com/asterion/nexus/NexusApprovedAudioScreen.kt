@@ -130,6 +130,12 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
                         .putExtra(NexusArrangementActivity.ELAPSED_SOUND,true))
                 }){Text("Effects / ambience")}
             }
+            if(!voice)TextButton(enabled=active==null,onClick={
+                if(!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@TextButton
+                activity.startActivity(Intent(activity,NexusNativeAsterionActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,pin)).putExtra("project",project)
+                    .putExtra("title","Native Sound studio"))
+            }){Text("Native Sound studio · retained multitrack outputs")}
             TextButton(enabled=active==null,onClick={
                 if(!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@TextButton
                 activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)

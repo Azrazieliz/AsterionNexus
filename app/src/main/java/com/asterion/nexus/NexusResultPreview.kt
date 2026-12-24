@@ -127,10 +127,10 @@ private fun inspect(c:Context,f:Artifact,compact:Boolean,signal:CancellationSign
             }
             Sample("$caption · $w × $h",preview,plan=plan,details=details)
         }
-        "audio/wav"->{
+        "audio/wav","audio/x-wav"->{
             val wave=NexusResultSamples.wave(source,signal::throwIfCanceled)
             val structure=when(schema){
-                "nexus.sound-arrangement/3"->"${meta.getInt("bars")} bars · ${meta.getInt("bpm")} bpm"+
+                "nexus.sound-arrangement/3"->if(meta.optString("clock")=="elapsed-sample/1")"Elapsed-time sound · ${meta.getJSONArray("plan").length()} section(s)" else "${meta.getInt("bars")} bars · ${meta.getInt("bpm")} bpm"+
                     (meta.optJSONObject("barDecisions")?.let{row->
                         " · bar memory used in ${row.getInt("selected")}/${row.getInt("compared")} comparisons"
                     }.orEmpty())
@@ -139,6 +139,19 @@ private fun inspect(c:Context,f:Artifact,compact:Boolean,signal:CancellationSign
             }
             Sample("$structure · "+String.format("%.2f s",wave.seconds)+" · ${wave.rate} Hz · ${wave.channels} ch · ${wave.bits}-bit",
                 wave=wave,details=details)
+        }
+        "audio/flac","audio/x-flac"->{
+            val extractor=android.media.MediaExtractor()
+            try{
+                extractor.setDataSource(source.path)
+                val format=(0 until extractor.trackCount).map{extractor.getTrackFormat(it)}
+                    .first{NexusSoundLibrary.audioMime(it.getString(android.media.MediaFormat.KEY_MIME).orEmpty())=="audio/flac"}
+                val rate=format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                val channels=format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                val time=if(format.containsKey(android.media.MediaFormat.KEY_DURATION))
+                    " · "+String.format("%.2f s",format.getLong(android.media.MediaFormat.KEY_DURATION)/1_000_000.0) else ""
+                Sample("Lossless FLAC · $rate Hz · $channels ch"+time,details=details)
+            }finally{extractor.release()}
         }
         "model/gltf-binary"->{
             val mesh=NexusResultSamples.mesh(source,signal::throwIfCanceled)

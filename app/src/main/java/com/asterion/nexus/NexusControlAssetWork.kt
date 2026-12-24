@@ -23,7 +23,7 @@ internal object NexusControlAssetWork {
     private val assets=NexusControlAssets
     private val p=NexusCorpusProtocol
     data class Note(val request:NexusControlAssets.Request,val previous:NexusControlAssets.Selected?)
-    data class Score(val brief:String,val parts:String,val bpm:Int,val beats:Int,val bars:Int)
+    data class Score(val brief:String,val parts:String,val bpm:Int?,val beats:Int?,val bars:Int?,val durationUs:Long?=null)
 
     fun score(c:Context,note:Note,local:String,signal:CancellationSignal):Score{
         val selection=checkNotNull(note.previous).saved
@@ -45,12 +45,17 @@ internal object NexusControlAssetWork {
         require(choices.length() in 1..128)
         val parts=List(choices.length()){choices.get(it) as String}
         require(parts.all{it.isNotBlank()&&it.none(Char::isISOControl)})
+        val brief=record.getString("brief")
+        require(brief.isNotBlank()&&p.utf8(brief).size<=94)
+        if(record.optString("clock")=="elapsed-sample/1"){
+            val duration=record.getLong("durationUsPerSection")
+            require(NexusSampleClock.elapsedEnds(record.getInt("sampleRate"),choices.length(),duration).last()==record.getLong("frames"))
+            return Score(brief,parts.joinToString("\n"),null,null,null,duration)
+        }
         val bars=record.getInt("bars")
         val beats=record.getInt("beats")
         val bpm=record.getInt("bpm")
         require(bars>0&&bars%choices.length()==0&&bars/choices.length() in 1..128&&bpm in 30..300&&beats in 1..16)
-        val brief=record.getString("brief")
-        require(brief.isNotBlank()&&p.utf8(brief).size<=94)
         return Score(brief,parts.joinToString("\n"),bpm,beats,bars/choices.length())
     }
 

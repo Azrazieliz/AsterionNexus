@@ -15,7 +15,7 @@ internal object NexusGeneratedAudioPlayback {
         uri.scheme=="content" && uri.authority==context.packageName+".generated-content"
 
     private fun identity(saved:NexusIntegratedResults.Saved,restored:String?):String {
-        require(saved.mime.startsWith("audio/") && saved.file.endsWith(".wav"))
+        require(saved.mime.startsWith("audio/") && (saved.file.endsWith(".wav")||saved.file.endsWith(".flac")))
         return NexusGeneratedAudioBinding(saved.profile,saved.locator,saved.producer,
             saved.revision,saved.sha,saved.bytes).admit(restored)
     }
@@ -27,7 +27,7 @@ internal object NexusGeneratedAudioPlayback {
     private fun pin(context:Context,saved:NexusIntegratedResults.Saved)=uri(context,saved,identity(saved,null))
 
     fun openUri(context:Context,saved:NexusIntegratedResults.Saved)=
-        if(saved.mime=="audio/wav"&&saved.profile in setOf("E05","E06"))pin(context,saved)
+        if(saved.mime in setOf("audio/wav","audio/x-wav","audio/flac","audio/x-flac")&&saved.profile in setOf("E05","E06"))pin(context,saved)
         else NexusIntegratedResults.uri(context,saved)
 
     fun selected(context:Context,requested:Uri):Pair<NexusIntegratedResults.Saved,File>{

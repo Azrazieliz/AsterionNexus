@@ -115,9 +115,11 @@ class NexusArrangementActivity:ComponentActivity(){
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
                     useScore={old->
                         if(brief.isBlank()&&score.isBlank()){
-                            brief=old.brief;score=old.parts;tempo=old.bpm.toString()
-                            beats=old.beats.toString();bars=old.bars.toString()
-                            status="Score and timing copied into this draft. Choose the seed and any approved Knowledge yourself."
+                            brief=old.brief;score=old.parts
+                            elapsed=old.durationUs!=null
+                            if(elapsed){seconds=java.math.BigDecimal.valueOf(checkNotNull(old.durationUs),6).stripTrailingZeros().toPlainString();barMemory=false}
+                            else{tempo=checkNotNull(old.bpm).toString();beats=checkNotNull(old.beats).toString();bars=checkNotNull(old.bars).toString()}
+                            status="Sound direction and timing copied into this draft. Choose the seed and any approved Knowledge yourself."
                         }else status="Your current draft is not blank. It was kept."
                     },allowScopedSound=true,soundBusyChanged={retaking=it})
                 if(permit==null){

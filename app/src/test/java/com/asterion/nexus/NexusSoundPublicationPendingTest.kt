@@ -34,4 +34,30 @@ class NexusSoundPublicationPendingTest{
             NexusSoundLibrary.pendingFromReceipt(receipt().put("project","another project"))
         }
     }
+    private fun artifacts():JSONObject{
+        val flac="f".repeat(64)
+        val stem="d".repeat(64)
+        val list=listOf(Triple("audio/wav",sha,100L),Triple("audio/flac",flac,200L),Triple("audio/wav",stem,300L))
+        val row=receipt().put("retention",JSONObject().put("schema","nexus.edition-output/1"))
+        row.put("nativeResult",JSONObject().put("artifacts",JSONArray(list.map{(mime,digest,size)->
+            JSONObject().put("mime",mime).put("sha256",digest).put("size",size)
+        })))
+        row.put("files",JSONArray(list.mapIndexed{index,(mime,digest,size)->
+            JSONObject().put("mime",mime).put("sha256",digest).put("bytes",size)
+                .put("file","output-$index."+if(mime=="audio/flac")"flac" else "wav")
+        }))
+        return row
+    }
+    @Test fun preservesRealMasterAndStemArtifactIdentities(){
+        val pending=NexusSoundLibrary.pendingArtifactsFromReceipt(artifacts())
+        assertEquals(listOf("output-0.wav","output-1.flac","output-2.wav"),pending.map{it.file})
+        assertEquals(3,pending.map{it.name()}.distinct().size)
+        assertEquals(listOf(sha,"f".repeat(64),"d".repeat(64)),pending.map{it.sha})
+    }
+    @Test fun rejectsArtifactMimeOrByteMismatch(){
+        val bad=artifacts().apply{getJSONArray("files").getJSONObject(1).put("bytes",201L)}
+        assertThrows(IllegalArgumentException::class.java){NexusSoundLibrary.pendingArtifactsFromReceipt(bad)}
+        val measured=artifacts().apply{getJSONObject("nativeResult").put("measuredProduction",JSONObject())}
+        assertTrue(NexusSoundLibrary.pendingArtifactsFromReceipt(measured).isEmpty())
+    }
 }

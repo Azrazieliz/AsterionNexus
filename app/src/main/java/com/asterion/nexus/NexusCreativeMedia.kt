@@ -74,17 +74,18 @@ internal object NexusCreativeMedia {
     private fun wave(native:JSONObject,sound:E04Sound):JSONObject{
         val detail=JSONObject().put("samples",sound.samples).put("sourceTick","1/sampleRate")
         if(sound.profile=="E05"){
-            val bars=native.getInt("bars");val beats=native.getInt("beats");val bpm=native.getInt("bpm")
             val sections=native.getJSONArray("plan").length()
-            require(sections>0&&bars>0&&bars%sections==0&&beats>0&&bpm>0)
-            val times=JSONArray()
-            for(i in 0..sections){
-                val ticks=Math.multiplyExact(Math.multiplyExact((bars/sections).toLong()*i,beats.toLong()),60L*sound.rate)
-                times.put(Math.addExact(ticks,bpm/2L)/bpm)
+            val times=if(native.optString("clock")=="elapsed-sample/1"){
+                val duration=native.getLong("durationUsPerSection")
+                detail.put("clock","elapsed-sample/1").put("durationUsPerSection",duration)
+                NexusSampleClock.elapsedEnds(sound.rate,sections,duration)
+            }else{
+                val bars=native.getInt("bars");val beats=native.getInt("beats");val bpm=native.getInt("bpm")
+                detail.put("bars",bars).put("beatsPerBar",beats).put("bpm",bpm)
+                NexusSoundRetake.boundaries(sound.rate,bpm,beats,bars,sections,sound.samples.toLong())
             }
-            require(times.getLong(sections)==sound.samples.toLong())
-            detail.put("bars",bars).put("beatsPerBar",beats).put("bpm",bpm)
-                .put("sectionBoundaries",times).put("knowledge",dependencies(native.getJSONArray("rules")))
+            require(times.last()==sound.samples.toLong())
+            detail.put("sectionBoundaries",JSONArray(times.toList())).put("knowledge",dependencies(native.getJSONArray("rules")))
         }else{
             val phrases=native.getJSONArray("phrases")
             val regions=JSONArray();var stop=0

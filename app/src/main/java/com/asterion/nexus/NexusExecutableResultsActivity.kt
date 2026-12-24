@@ -452,7 +452,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             openCreatorProposal=opensCreator)
                         Row{
                             TextButton(enabled=!busy&&pending==null,onClick={openRetained(file)}){Text(when(file.mime){
-                                "audio/wav"->"Listen"
+                                "audio/wav","audio/x-wav","audio/flac","audio/x-flac"->"Listen"
                                 "text/plain"->"Read"
                                 "model/gltf-binary"->"Inspect in 3D"
                                 else->"Open"
@@ -462,7 +462,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Export")}
                         }
-                        if(profile=="E05"&&file.mime=="audio/wav") TextButton(enabled=!busy&&pending==null,onClick={
+                        if(profile=="E05"&&NexusSoundLibrary.audioMime(file.mime)!=null) TextButton(enabled=!busy&&pending==null,onClick={
                             busy=true
                             val signal=android.os.CancellationSignal();exportSignal=signal
                             scope.launch{
