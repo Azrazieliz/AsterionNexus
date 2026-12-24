@@ -9,11 +9,11 @@ const REFINEMENT:&str="asterion.canvas-refinement/2";
 /// Learned context is reusable only within the exact pinned native session
 /// and exact construction digest, never across revisions or source changes.
 pub(super) struct ArtworkContextCache{
-    key:String,
-    primary:Value,
-    pages:Vec<Value>,
-    bytes:u64,
-    _reservation:memory::Reservation,
+    pub(super) key:String,
+    pub(super) primary:Value,
+    pub(super) pages:Vec<Value>,
+    pub(super) bytes:u64,
+    pub(super) _reservation:memory::Reservation,
 }
 
 

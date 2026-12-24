@@ -201,16 +201,17 @@ impl NativeSession{
         let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
-        let source_program=self.animation_head(&op("flow-source"),b)?;
-        let flow_program=self.animation_head(&op("flow"),b)?;
-        let inputs=&source_program["field"]["inputs"];
-        let latent=&inputs["state"]["shape"];
-        let ordinary=&flow_program["field"]["inputs"];
+        let mut source_program=self.animation_head(&op("flow-source"),b)?;
+        let mut flow_program=self.animation_head(&op("flow"),b)?;
         let default_steps=positive(&flow_program["integration"]["steps"])?;
         let maximum_steps=positive(&flow_program["integration"]["maximumSteps"])?;
         if default_steps>maximum_steps||source_program["integration"]["steps"]!=default_steps||source_program["integration"]["maximumSteps"]!=maximum_steps{
             return Err("E_MODEL: actual animation integration policies differ".into());
         }
+        let inputs=source_program["field"]["inputs"].take();
+        let ordinary=flow_program["field"]["inputs"].take();
+        drop(source_program);drop(flow_program);
+        let latent=&inputs["state"]["shape"];
         let steps=if q.get("steps").is_some(){positive(&q["steps"])?}else{default_steps};
         if steps>maximum_steps{return Err("E_RESOURCE: actual acquired animation integration extent".into());}
         let axes=latent.as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_SHAPE: E04 temporal latent")?;
@@ -218,7 +219,7 @@ impl NativeSession{
         let slots=positive(&inputs["native"]["shape"][1])?;
         let width=positive(&inputs["native"]["shape"][2])?;
         if frames<4||capacity<3||capacity>slots||ordinary["state"]["shape"]!=*latent||inputs["source"]["shape"]!=*latent||
-            [ ordinary,inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
+            [ &ordinary,&inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
                 entry["native_mask"]["shape"]!=json!([1,1,1,slots]))||
             self.animation_head(&op("source-encode"),b)?["inputs"]["media"]["shape"]!=json!([1,4,h,w])||
             self.animation_head(&op("decode"),b)?["inputs"]["latent"]["shape"]!=*latent||
@@ -320,6 +321,58 @@ impl NativeSession{
             }
             text
         };
+        let mut construction_pages=Vec::<Value>::new();
+        let mut _context_copy=None;
+        if let Some(construction)=q.get("animationConstruction"){
+            if q["mode"]!="generate"||q.get("writing").is_some(){return Err("E_SCOPE: native ordinary Animation scene construction".into());}
+            let construction_digest=operative::digest("animation-native-construction",construction)?;
+            let context_key=operative::digest_metered("asterion.animation-native-context/1",&json!({"source":self.source.revision(),"prompt":prompt,"construction":construction_digest}),&mut |n|b.charge(n,0))?;
+            let cached={let held=self.artwork_context_cache.borrow();if let Some(row)=held.as_ref().filter(|v|v.key==context_key){
+                _context_copy=Some(self.reserve_external(row.bytes)?);Some((row.primary.clone(),row.pages.clone()))
+            }else{None}};
+            if let Some((mut primary,pages))=cached{
+                text["context"]=primary["native"].take();text["mask"]=primary["native_mask"].take();
+                result["nativeConstructionPages"]=json!(pages.len()+1);result["nativeConstructionDigest"]=json!(construction_digest);
+                construction_pages=pages;
+            }else{
+            let graph=self.animation_head(&op("native-construction"),b)?;
+            let nodes=positive(&graph["inputs"]["labels"]["shape"][1])?;
+            let tokens=positive(&graph["inputs"]["labels"]["shape"][2])?;
+            if slots!=capacity+nodes{return Err("E_SHAPE: actual animation typed scene capacity".into());}
+            let profile=json!({"construction":{"nodes":nodes,"label_tokens":tokens}});
+            let encoder=self.animation_head(&op("context"),b)?;
+            let per_page=(slots*width+slots)as u64*40+8192;
+            let ceiling=b.limits.memory_bytes.saturating_sub(reserve)/3;
+            crate::native_session::initial_acquisition::visual_field_pages(construction,&profile,&encoder["tokenizer"]["merges"],b,|fields,b|{
+                let memory=per_page.checked_mul(construction_pages.len()as u64+1).ok_or("E_LIMIT: animation construction pages")?;
+                if memory>ceiling{return Err("E_RESOURCE_EXHAUSTED: actual animation construction context".into());}
+                let encoded=call("native-construction",fields,b)?;
+                let outputs=&encoded["outputs"];
+                if outputs["context"]["shape"]!=json!([1,nodes,width])||outputs["mask"]["shape"]!=json!([1,1,1,nodes]){
+                    return Err("E_SHAPE: acquired animation construction features".into());
+                }
+                let mut native=text["context"].clone();let mut mask=text["mask"].clone();
+                for(target,name,offset,count)in[(&mut native,"context",capacity*width,nodes*width),(&mut mask,"mask",capacity,nodes)]{
+                    let values=outputs[name]["values"].as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: actual typed animation context")?;
+                    let dest=target["values"].as_array_mut().ok_or("E_SHAPE: animation context page")?;
+                    dest[offset..offset+count].clone_from_slice(values);
+                }
+                construction_pages.push(json!({"native":native,"native_mask":mask}));Ok(())
+            })?;
+            let pages=construction_pages.len();
+            if pages==0{return Err("E_INTEGRITY: empty animation scene projection".into());}
+            result["nativeConstructionPages"]=json!(pages);
+            result["nativeConstructionDigest"]=json!(construction_digest);
+            let mut first=construction_pages.remove(0);
+            let bytes=construction_pages.iter().try_fold(crate::native_program::value_bytes(&first,b.limits.memory_bytes,0)?,|sum,v|->Result<u64>{
+                sum.checked_add(crate::native_program::value_bytes(v,b.limits.memory_bytes,0)?).ok_or_else(||"E_LIMIT: retained Animation context".into())})?;
+            *self.artwork_context_cache.borrow_mut()=None;
+            if let Ok(reservation)=self.reserve_external(bytes){
+                *self.artwork_context_cache.borrow_mut()=Some(super::canvas::ArtworkContextCache{key:context_key,primary:first.clone(),pages:construction_pages.clone(),bytes,_reservation:reservation});
+            }
+            text["context"]=first["native"].take();text["mask"]=first["native_mask"].take();
+            }
+        }
         if q["mode"]=="localize"{
             // The acquired BCE head estimates *editable* probability, not
             // protected ownership. An estimate grants no permission to alter
@@ -400,8 +453,11 @@ impl NativeSession{
             }
             args["source"]=projected;"flow-source"
         }else{"flow"};
-        if q.get("steps").is_some(){args["controls"]=json!({"steps":steps});result["integrationSteps"]=json!(steps);}
-        let mut evolved=call(field,args,b)?;
+        let mut controls=json!({});
+        if q.get("steps").is_some(){controls["steps"]=json!(steps);result["integrationSteps"]=json!(steps);}
+        if !construction_pages.is_empty(){controls["animationContexts"]=json!(construction_pages);}
+        let inputs=if controls.as_object().is_some_and(|m|!m.is_empty()){json!({"tensors":args,"controls":controls})}else{args};
+        let mut evolved=call(field,inputs,b)?;
         let mut decoded=call("decode",json!({"latent":evolved["outputs"]["state"].take()}),b)?;
         let clip=crate::knowledge_media::animation_plate(decoded["outputs"]["media"].take(),q,b)?;
         if clip["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: E04 NCTHW decoder extent".into())}

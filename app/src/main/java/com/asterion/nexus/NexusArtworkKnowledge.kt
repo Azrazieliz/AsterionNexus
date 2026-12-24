@@ -20,10 +20,10 @@ internal object NexusArtworkKnowledge {
     private fun pin(row:JSONObject)=JSONObject().also{j->
         for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))j.put(key,row.get(key))
     }
-    private fun source(c:Context,row:JSONObject,signal:CancellationSignal):Source{
+    private fun source(c:Context,row:JSONObject,signal:CancellationSignal,allowMethodology:Boolean=false):Source{
         val binding=NexusKnowledgeFiles.binding(row)
         val retained=NexusKnowledgeFiles.metadata(c,binding)
-        require(compatible(retained)&&retained.getString("manifestChunk")==row.getString("manifestChunk"))
+        require((compatible(retained)||allowMethodology&&retained.optString("profile")=="K02")&&retained.getString("manifestChunk")==row.getString("manifestChunk"))
         return NexusVisualKnowledge.read(c,binding,signal){native->
             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
                 .put("namespace",binding.namespace).put("revision",binding.revision)
@@ -128,10 +128,10 @@ internal object NexusArtworkKnowledge {
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
     fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01"):Prepared{
-        require(profile in setOf("E01","E02","E03"))
+        require(profile in setOf("E01","E02","E03","E04"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
-        val sources=selected.map{source(c,it,signal)}
+        val sources=selected.filter{profile!="E04"||it.optString("profile")!="K06"}.map{source(c,it,signal,allowMethodology=profile=="E04")}
         val evidence=JSONArray(sources.map{it.pin})
         val characters=JSONArray(sources.filter{it.pin.getString("profile")=="K01"}.map{character(c,it,signal)})
         val context=JSONObject()
@@ -201,7 +201,7 @@ internal object NexusArtworkKnowledge {
             }
         }
         if(scene!=null)context.put("scene",scene)
-        if(profile=="E03"){
+        if(profile in setOf("E03","E04")){
             // Preserve a selected Methodology's actual typed procedures;
             // it is not merely an instruction label supplied by the UI.
             sources.singleOrNull{it.pin.getString("profile")=="K02"}?.let{method->
@@ -218,6 +218,20 @@ internal object NexusArtworkKnowledge {
             if(rule.getString("profile")=="K03"&&scene==null){rule.optJSONObject("relations")?.let{context.put("observedRelations",it)}}
         }
         if(profile=="E03"&&rules.length()>0)context.put("observedConstructionRules",rules)
+        if(profile=="E04"){
+            // The real temporal law remains independently consumed by the
+            // E04 shot clock. Describe its measured scope, not every numeric
+            // sample twice as thousands of text/typed context pages.
+            val motion=JSONArray()
+            for(i in 0 until rules.length()){
+                val rule=rules.getJSONObject(i);if(rule.optString("profile")!="K06")continue
+                val law=rule.getJSONObject("model")
+                motion.put(JSONObject().put("source",rule.getString("sha256")).put("kind",law.getString("kind"))
+                    .put("fps",law.optInt("fps")).put("intervals",law.optJSONArray("tracks")?.length()?:0)
+                    .put("cycle",law.optBoolean("cycle",false)))
+            }
+            if(motion.length()>0)context.put("motionKnowledge",motion)
+        }
         return Prepared(rules,context,evidence)
     }
 }

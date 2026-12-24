@@ -550,8 +550,12 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             // scene. Combine velocities at the same latent/time, not pixels
             // from unrelated independent renders or oversized context tensors.
             let mut artwork_contexts=Vec::new();
-            if let Some(raw)=q["inputs"]["controls"].get("artworkContexts"){
-                if !matches!(source.reader.manifest().manifest.profile,Some(crate::neutral::identity::Profile::Executable(1|2))){
+            let animation_pages=q["inputs"]["controls"].get("animationContexts");
+            let artwork_pages=q["inputs"]["controls"].get("artworkContexts");
+            if animation_pages.is_some()&&artwork_pages.is_some(){return Err("E_TYPE: select one native visual page family".into());}
+            if let Some(raw)=animation_pages.or(artwork_pages){
+                let profile=source.reader.manifest().manifest.profile;
+                if if animation_pages.is_some(){profile!=Some(crate::neutral::identity::Profile::Executable(4))}else{!matches!(profile,Some(crate::neutral::identity::Profile::Executable(1|2)))}{
                     return Err("E_SCOPE: paged artwork context requires a signed image executable".into());
                 }
                 let expected_native=inputs.get("native").ok_or("E_TYPE: artwork native context")?;
@@ -639,7 +643,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 if time.values.iter().any(|v|*v!=t){return Err("E_SHAPE: synchronous lattice field time".into());}
                 calculate(original,t,&mut numeric)?
             }else if let Some(storage)=spill{
-                if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
+                if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1))||!artwork_contexts.is_empty(){
                     owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),&mut numeric,cancelled)?
                 }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
             }else{

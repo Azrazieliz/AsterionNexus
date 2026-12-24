@@ -32,6 +32,7 @@ internal object NexusAnimationSequence {
         require(request.has("transport")== (transport!=null))
         val key=p.digest(request)
         val index=File(store.directory(base,"index"),key)
+        val studio=request.has("animationConstruction")||request.has("steps")
         val blobs=store.directory(base,"plates")
         fun checked(data:ByteArray,id:String):Window {
             require(sha(data)==id&&data.size%stride==0){"A saved Animation window changed"}
@@ -50,6 +51,13 @@ internal object NexusAnimationSequence {
                 transport.observe(key,blob,request,row.getJSONObject("transport"))
                 writing?.observe(row.getJSONObject("writing"))
                 blob
+            }else if(studio&&writing==null){
+                require(index.length() in 1..8192L)
+                val row=JSONObject(index.readText());val receipt=row.remove("receipt")
+                require(row.getString("scope")==key&&receipt==p.digest(row))
+                if(request.has("steps"))require(row.getInt("steps")==request.getInt("steps"))
+                if(request.has("animationConstruction"))require(row.getInt("pages")>0&&p.sha.matches(row.getString("construction")))
+                row.getString("blob")
             }else if(writing==null){
                 require(index.length()==64L)
                 index.readText()
@@ -69,6 +77,8 @@ internal object NexusAnimationSequence {
             return checked(source.readBytes(),id)
         }
         val out=invoke(request)
+        if(request.has("steps"))require(out.getInt("integrationSteps")==request.getInt("steps"))
+        if(request.has("animationConstruction"))require(out.getInt("nativeConstructionPages")>0&&p.sha.matches(out.getString("nativeConstructionDigest")))
         if(request.has("motionClock"))require(p.same(request.getJSONObject("motionClock"),out.getJSONObject("motionClock"))){
             "The Animation runtime did not confirm the requested cut clock"
         }
@@ -91,6 +101,11 @@ internal object NexusAnimationSequence {
             }
             row.put("receipt",p.digest(row))
             store.write(index,p.utf8(p.canonical(row)))
+        }else if(studio&&writing==null){
+            val row=JSONObject().put("scope",key).put("blob",result.id)
+            if(request.has("steps"))row.put("steps",out.getInt("integrationSteps"))
+            if(request.has("animationConstruction"))row.put("pages",out.getInt("nativeConstructionPages")).put("construction",out.getString("nativeConstructionDigest"))
+            row.put("receipt",p.digest(row));store.write(index,p.utf8(p.canonical(row)))
         }else if(writing==null)store.write(index,p.utf8(result.id)) else{
             val evidence=out.getJSONObject("writing")
             writing.observe(evidence)
@@ -314,6 +329,12 @@ internal object NexusAnimationSequence {
                     // as a full run, never its own invented first frame.
                     val openingOnly=draft?.needsOpening(i,identity!=null)==true
                     if(draft!=null&&i!=draft.index&&!openingOnly)continue
+                    val semantic=if(take.studioBrief!=null&&selected.isNotEmpty()&&(prior==null||shot.id==take.reviseOnly)){
+                        val prepared=NexusArtworkKnowledge.prepare(c,selected,p.digest(take.seed+"/"+shot.id+"/construction"),NexusArtworkPlan(),signal,"E04")
+                        val construction=prepared.construction
+                        construction.put("shot",JSONObject().put("direction",shot.instruction).put("frames",shot.frames).put("fps",take.fps))
+                        construction
+                    }else null
                     val limit=if(openingOnly)1 else draft?.frames?:shot.frames
                     val promotion=if(openingOnly||prior!=null||approvedTask!=null)null else
                         NexusAnimationDraft.latest(base,key,shot,take.fps){signal.throwIfCanceled()}?.let{saved->
@@ -375,6 +396,7 @@ internal object NexusAnimationSequence {
                             .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
                             .put("seed",seed).put("knowledge",knowledge)
                         take.studioSteps?.let{source.put("steps",it)}
+                        semantic?.let{source.put("animationConstruction",it)}
                         if(take.shotMotion)source.put("motionClock",JSONObject().put("offset",offset)
                             .put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}
@@ -439,7 +461,8 @@ internal object NexusAnimationSequence {
                         .put("transport",transport?.finish())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
-                        .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())))
+                        .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
+                        .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))}}))
                 }
                 prior?.finish()
                 }
