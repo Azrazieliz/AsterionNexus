@@ -222,6 +222,16 @@ def artwork_corpus_original(operation, source, *, window, texture_scale=None):
     return {"operation":operation,"source":source,"selection":selection,"fields":fields}
 
 
+def artwork_corpus_observations(operation, *, window, texture_scale=None):
+    """Use one actual original and its own paired observed Nexus metadata.
+    Semantic direction is literal and source-bound; absent labels remain
+    unlabeled, not automatically a claimed Character or invented Theme.
+    """
+    return [artwork_corpus_original(operation,"original",window=window,texture_scale=texture_scale),
+        {"operation":"acquire/prepare/native-record","source":"metadata","selection":{},
+         "fields":{"artwork_metadata":"/native"}}]
+
+
 def learned_enlargement_preparations(operation, low_source, high_source, *, window,
                                      low_sha256, high_sha256, target_canvas, field_prefix="enlargement"):
     """Prepare distinct low and target originals on one declared target grid.

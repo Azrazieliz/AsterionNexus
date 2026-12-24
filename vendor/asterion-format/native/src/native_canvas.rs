@@ -534,6 +534,11 @@ impl NativeSession{
         }else{
         let text=operative::field(q,"instruction")?;
         if text.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
+        let ordinary=if studio&&artwork.is_some()&&text=="Original anime illustration"{
+            let context=self.canvas_program(&op("context"),b)?;
+            crate::owned_artwork_corpus::ordinary_direction(&q["artworkConstruction"],&context,b)?
+        }else{None};
+        let text=ordinary.as_deref().unwrap_or(text);
         let context_key=if (artwork.is_some()||correction) && q.get("artworkConstruction").is_some(){
             Some(operative::digest_metered("asterion.artwork-native-context/1",&json!({"revision":self.source.revision(),"instruction":text,
                 "construction":q["artworkConstruction"],"head":label}),&mut |n|b.charge(n,0))?)

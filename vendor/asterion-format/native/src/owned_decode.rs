@@ -463,6 +463,19 @@ fn token_pieces(tokenizer:&Value)->Result<BTreeMap<usize,Vec<u8>>>{
     }).collect()
 }
 
+/// Literal byte-complete tokens from an already validated acquired
+/// tokenizer. This is observation preparation, not a learned content
+/// classifier or a fabricated semantic label.
+pub(crate) fn literal_observed_tokens(raw:&[u8],tokenizer:&Value,budget:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    budget.with_live_scope(|b|{
+        let memory=crate::native_program::value_bytes(tokenizer,b.max_bytes,0)?;
+        b.reserve(memory.checked_mul(4).ok_or("E_LIMIT: actual tokenizer observation workspace")?)?;
+        b.charge(memory.div_ceil(16)+1,c)?;
+        let pieces=token_pieces(tokenizer)?;
+        encode_bytes(raw,tokenizer,&pieces,b,c)
+    })
+}
+
 /// Encode actual user text/captured input with the owning file's acquired
 /// tokenizer and intent network. Native knowledge must enter separate typed
 /// numeric/callable ports; this function is not inter-model prompt exchange.

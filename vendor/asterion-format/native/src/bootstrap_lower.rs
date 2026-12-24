@@ -31,6 +31,11 @@ mod image_genesis;
 pub(crate) fn artwork_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
     image_genesis::corpus_publication_heads(architecture,b)
 }
+pub(crate) fn artwork_corpus_tokenizer(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let source=&architecture["source"];
+    let vocabulary=source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: actual Artwork corpus tokenizer vocabulary")?;
+    Ok(tokenizer(&source["ownedAssets"],vocabulary,b)?.0)
+}
 pub(crate) fn artwork_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
     image_genesis::corpus_auxiliary_operations(architecture,b)
 }

@@ -167,6 +167,87 @@ fn exact_texture(row:&Value,hash:&str,architecture:&Value)->Result<()>{
     if found!=1{return Err("E_EVIDENCE: same-original Artwork texture conditioning needs its exact signed preparation".into());}
     Ok(())
 }
+fn observed_terms(source:&Value,b:&mut Budget<'_>)->Result<Vec<String>>{
+    let mut terms=Vec::new();
+    let mut seen=std::collections::BTreeSet::new();
+    // Real Fusion/Nexus source facts remain observations. Prefer literal
+    // character/series identities and the existing observed tag names.
+    // No filename guesses, new tag labels or canonical truth are asserted.
+    let mut add=|category:&str,value:&Value,b:&mut Budget<'_>|->Result<()>{
+        let Some(text)=value.as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control))else{return Ok(())};
+        let item=format!("{category} {}",text.trim());
+        b.charge(item.len()as u64+1,0)?;
+        if seen.insert(item.clone()){terms.push(item);}
+        Ok(())
+    };
+    for (table,field,category) in [("fusion_image_characters","character_id","character"),
+        ("fusion_image_series","series_code","series"),("fusion_image_outfits","outfit_id","outfit"),
+        ("fusion_image_artists","artist_id","artist"),("fusion_image_weapons","weapon_id","object")]{
+        for row in source["canonicalAssociations"].as_array().into_iter().flatten(){
+            b.branch()?;if row["scope"]=="image"&&row["sourceTable"]==table{add(category,&row["record"][field],b)?;}
+        }
+    }
+    for row in source["observations"].as_array().into_iter().flatten(){
+        b.branch()?;if row["scope"]!="image"{continue;}
+        if row["sourceTable"]=="fusion_image_canonical_tags"{
+            add("observed tag",&row["record"]["tag_name"],b)?;
+        }else if row["sourceTable"]=="fusion_image_subjects"&&matches!(row["record"]["status"].as_str(),Some("resolved"|"confirmed")){
+            add("character",&row["record"]["resolved_character_id"],b)?;
+        }
+    }
+    Ok(terms)
+}
+fn fit_literal(terms:&[String],tokenizer:&Value,capacity:usize,b:&mut Budget<'_>)->Result<Option<(String,Vec<usize>)>>{
+    if capacity<2{return Err("E_MODEL: actual Artwork context tokenizer extent".into());}
+    let mut text=String::new();let mut selected=None;
+    let c=b.cancellation();let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+    let outcome=(||->Result<()>{
+        for term in terms{
+            let trial=if text.is_empty(){term.clone()}else{format!("{text}; {term}")};
+            let tokens=crate::owned_decode::literal_observed_tokens(trial.as_bytes(),tokenizer,&mut numeric,c)?;
+            if tokens.len()<=capacity{text=trial;selected=Some(tokens);}
+        }
+        Ok(())
+    })();
+    b.record_observed(numeric.work,0,false)?;
+    outcome?;
+    Ok(selected.map(|mut tokens|{tokens.resize(capacity,0);(text,tokens)}))
+}
+fn metadata_direction(row:&Value,hash:&str,architecture:&Value,graph:&Value,b:&mut Budget<'_>)->Result<Option<(Value,Value)>>{
+    let Some(actual)=row["fields"].get("artwork_metadata")else{return Ok(None)};
+    let receipt=row["preparation"].as_array().into_iter().flatten().filter(|r|r["operation"]=="acquire/prepare/native-record"&&
+        r["fields"]["artwork_metadata"]=="/native").count();
+    let source=&actual["payload"]["source"];
+    if receipt!=1||actual["type"]!="acquisition:source-metadata"||actual["payload"]["schema"]!="asterion.nexus-source-metadata/1"||
+        actual["payload"]["epistemic"]!="observed"||actual["payload"]["claimsCanonicalTruth"]!=false||
+        source["contract"]!="asterion.nexus-corpus/1"||source["originalSha256"]!=hash{
+        return Err("E_EVIDENCE: Artwork source labels must come from the actual same-original Nexus metadata record".into());
+    }
+    let terms=observed_terms(source,b)?;
+    if terms.is_empty(){return Ok(None);}
+    let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
+    let capacity=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual Artwork brief capacity")? as usize;
+    let Some((text,ids))=fit_literal(&terms,&tokenizer,capacity,b)?else{return Ok(None)};
+    let proof=operative::digest_metered("artwork-observed-literal-direction",&json!({"original":hash,"literal":text,"metadata":source["metadataRevision"]}),&mut |n|b.charge(n,0))?;
+    Ok(Some((json!({"shape":[1,capacity],"dtype":"int32","values":ids}),json!({"schema":"asterion.observed-artwork-direction/1",
+        "originalSha256":hash,"metadataRevision":source["metadataRevision"],"literalDigest":proof,"claimsCanonicalTruth":false}))))
+}
+pub(crate) fn ordinary_direction(context:&Value,program:&Value,b:&mut Budget<'_>)->Result<Option<String>>{
+    let marker=&program["artworkCorpusFlowProjection"];
+    if marker["schema"]!=PROJECTION{return Ok(None);}
+    let mut terms=Vec::new();
+    for row in context["characters"].as_array().into_iter().flatten(){
+        if let Some(id)=row["id"].as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control)){
+            terms.push(format!("character {id}"));
+        }
+    }
+    // Typed native construction remains the complete authority. These
+    // literal labels use only the selected real identities, no new prompt.
+    let capacity=program["encoder"]["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: acquired Artwork context capacity")? as usize;
+    if let Some((text,_))=fit_literal(&terms,&program["tokenizer"],capacity,b)?{return Ok(Some(text));}
+    if marker["allowUnlabeled"]==true{return Ok(Some(String::new()));}
+    Ok(None)
+}
 /// Modify only the one actual admitted sample after its transport cache is
 /// closed, before the native optimizer receives the exact signed checkpoint.
 pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
@@ -251,6 +332,9 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             }
         }
         if row["fields"].get("brief_tokens").is_none(){
+            if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
+                additions.insert("brief_tokens",brief);row["artworkDirection"]=proof;
+            }else{
             if config["allowUnlabeled"]!=true||role!="image-flow"{
                 return Err("E_EVIDENCE: this Artwork conditioning role needs its actual source-bound observed direction".into());
             }
@@ -261,10 +345,12 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
             // Literal empty brief: no claimed identity, theme, category or
             // semantic label. Only real image distribution teaches this row.
             additions.insert("brief_tokens",json!({"shape":shape,"dtype":"int32","values":labels}));
+            }
         }
     }
     let fields=row["fields"].as_object_mut().ok_or("E_EVIDENCE: actual prepared Artwork fields")?;
     fields.remove("valid");
+    fields.remove("artwork_metadata");
     if role=="image-flow"{fields.remove("media");}
     for (key,value) in additions{
         if fields.insert(key.into(),value).is_some(){return Err("E_EVIDENCE: source-derived Artwork objective cannot be supplied by a corpus label".into());}

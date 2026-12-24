@@ -105,6 +105,7 @@ fn wrap_head(arch:&Value,profile:&Value,lex:&Value,domain:&str,name:&str,key:&st
                 let mut p = json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
                     "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex});
                 p["encoder"] = graph;
+                if domain=="e01"{if let Some(corpus)=profile.get("corpusFlowProjection"){p["artworkCorpusFlowProjection"]=corpus.clone();}}
                 (
                     p,
                     "sequence.encode",

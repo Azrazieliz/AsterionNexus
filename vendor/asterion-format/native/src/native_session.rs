@@ -68,7 +68,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_acquisition.rs"]mod acquisition;
 #[path="native_acquisition_storage.rs"]pub(crate) mod acquisition_storage;
 #[path="initial_acquisition.rs"]mod initial_acquisition;
-pub(crate) use initial_acquisition::{verify_artwork_corpus_heads,verify_artwork_corpus_texture};
+pub(crate) use initial_acquisition::{artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture};
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
