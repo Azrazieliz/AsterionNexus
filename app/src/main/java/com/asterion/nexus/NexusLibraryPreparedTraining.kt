@@ -16,6 +16,8 @@ internal object NexusLibraryPreparedTraining {
     private val p=NexusCorpusProtocol
     private const val schema="nexus.library-prepared-native-training/1"
     private const val maximum=2L*1024*1024
+    internal fun supportsPrivateMaterialization(derivative:String,mode:String)=
+        derivative in setOf("E01","E02")&&mode=="original"
     /** The optional separate file-owner approval stages a private candidate
      * after the numerical run. It is not a publication or evaluation grant. */
     data class Materialization(val grantUri:Uri,val keyUri:Uri,val grantPin:String){
@@ -28,7 +30,7 @@ internal object NexusLibraryPreparedTraining {
             }
         }
         fun publicGrant(c:Context,g:NexusNativeAcquisition.Grant,signal:CancellationSignal):NexusPrivateAcquiredCandidate.Grant{
-            require(g.request.getString("derivative") in setOf("E01","E02")&&g.request.getString("mode")=="original")
+            require(supportsPrivateMaterialization(g.request.getString("derivative"),g.request.getString("mode")))
             require(NexusRetainedRead.has(c,grantUri)){"Restore the selected Artwork candidate approval"}
             val text=NexusNativeMigration.readText(c,grantUri,signal)
             require(p.digest(JSONObject(text))==grantPin){"The selected Artwork candidate approval changed"}
@@ -41,7 +43,7 @@ internal object NexusLibraryPreparedTraining {
     }
     fun materialization(c:Context,g:NexusNativeAcquisition.Grant,grantUri:Uri,keyUri:Uri,signal:CancellationSignal):Materialization{
         val text=NexusNativeMigration.readText(c,grantUri,signal)
-        require(g.request.getString("derivative") in setOf("E01","E02")&&g.request.getString("mode")=="original")
+        require(supportsPrivateMaterialization(g.request.getString("derivative"),g.request.getString("mode")))
         NexusPrivateAcquiredCandidate.parse(text,g)
         return Materialization(grantUri,keyUri,p.digest(JSONObject(text)))
     }

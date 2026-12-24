@@ -13,6 +13,14 @@ class NexusLibraryPreparedTrainingTest{
     private fun draft()=JSONObject().put("schema","nexus.library-prepared-native-training/1").put("kind","acquisition")
         .put("id","c".repeat(64)).put("family","d".repeat(64)).put("libraryBinding",binding.json())
 
+    @Test fun bothImageExecutablesCanMaterializeTheirOwnOriginalTrainingCandidate(){
+        for(profile in listOf("E01","E02")){
+            assertTrue(NexusLibraryPreparedTraining.supportsPrivateMaterialization(profile,"original"))
+            assertFalse(NexusLibraryPreparedTraining.supportsPrivateMaterialization(profile,"other"))
+        }
+        assertFalse(NexusLibraryPreparedTraining.supportsPrivateMaterialization("E03","original"))
+    }
+
     @Test fun changingTheAccountConnectionOrObservedCatalogueCannotInheritPreparation(){
         assertTrue(NexusLibraryPreparedTraining.matches(draft(),binding,false))
         assertEquals(binding,NexusLibraryPreparedTraining.Binding.read(binding.json()))

@@ -242,7 +242,7 @@ internal object NexusNativeAcquisitionJobs {
             val saved=checkNotNull(NexusLibraryPreparedTraining.read(c,id))
             require(P.digest(saved)==it.identity)
             saved.optJSONObject("materialization")?.let{target->
-                require(g.request.getString("derivative")=="E01"&&creator==null)
+                require(NexusLibraryPreparedTraining.supportsPrivateMaterialization(g.request.getString("derivative"),g.request.getString("mode"))&&creator==null)
                 NexusLibraryPreparedTraining.Materialization.read(target)
                 j.put("materialization",target)
             }
