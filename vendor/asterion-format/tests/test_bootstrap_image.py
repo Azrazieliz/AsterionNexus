@@ -86,7 +86,11 @@ class ImageBootstrapTest(TestCase):
         self.assertEqual(len(verify_image_proposal(proposal,approval_binding=self.args['approval_binding'])),8)
         bad=deepcopy(proposal);bad['acquisition']['stages'][1]['objectives'][0]['target']='media'
         with self.assertRaises(OwnedFault):verify_image_proposal(bad,approval_binding=self.args['approval_binding'])
-        with self.assertRaises(OwnedFault):artwork_corpus_proposal(self.spec,self.profile,self.assets,corpora=names,**self.args)
+        weights={role:i+1 for i,role in enumerate(names)}
+        batched=artwork_corpus_proposal(self.spec,self.profile,self.assets,corpora=names,stage_weights=weights,**self.args)
+        self.assertEqual([row['weight'] for row in batched['acquisition']['stages']],list(weights.values()))
+        self.assertEqual(batched['acquisition']['checkpoint_every'],self.args['checkpoint_every'])
+        self.assertEqual(len(verify_image_proposal(batched,approval_binding=self.args['approval_binding'])),8)
 
     def test_production_shape_catalog_and_both_heun_fields_match(self):
         heads = verify_image_proposal(json.loads(canonical(self.proposal)),

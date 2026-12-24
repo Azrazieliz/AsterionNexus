@@ -11,8 +11,14 @@ const PROJECTION:&str="asterion.e01-native-corpus-codec-flow/1";
 fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     let Some(value)=architecture["source"]["imageProfile"].get("corpusFlowProjection")else{return Ok(None)};
     if architecture["profile"]!="E01"||value["schema"]!=PROJECTION||value["allowUnlabeled"].as_bool().is_none()||
-        value.as_object().is_none_or(|v|v.len()!=3)||value["corpora"].as_object().is_none_or(|v|v.len()!=5){
+        value.as_object().is_none_or(|v|v.len()!=3&&v.len()!=4||v.keys().any(|k|!matches!(k.as_str(),"schema"|"allowUnlabeled"|"corpora"|"stageWeights")))||value["corpora"].as_object().is_none_or(|v|v.len()!=5){
         return Err("E_MODEL: explicit E01 full-corpus source-derived flow curriculum".into());
+    }
+    if let Some(weights)=value.get("stageWeights"){
+        let rows=weights.as_object().filter(|v|v.len()==5).ok_or("E_MODEL: actual Artwork stage weights")?;
+        if rows.keys().any(|name|value["corpora"].get(name).is_none())||rows.values().any(|v|v.as_u64().is_none_or(|n|n==0)){
+            return Err("E_MODEL: actual positive Artwork stage allocation".into());
+        }
     }
     Ok(Some(value))
 }
@@ -20,7 +26,9 @@ pub(crate) fn enabled(architecture:&Value)->Result<bool>{Ok(marker(architecture)
 pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Value>,b:&mut Budget<'_>)->Result<()>{
     let Some(config)=marker(architecture)?else{return Ok(())};
     let stages=recipe["stages"].as_array().filter(|v|v.len()==5).ok_or("E_MODEL: full Artwork acquisition role roster")?;
-    if recipe["stepsPerCheckpoint"]!=1||stages[0]["graph"]!="codec"{
+    let total=stages.iter().try_fold(0u64,|sum,stage|sum.checked_add(stage["weight"].as_u64().unwrap_or(0)).ok_or("E_LIMIT: actual Artwork role schedule"))?;
+    if recipe["steps"].as_u64().is_none_or(|steps|steps<total){return Err("E_MODEL: actual Artwork curriculum cannot visit all its acquired roles".into());}
+    if recipe["stepsPerCheckpoint"].as_u64().is_none_or(|n|n==0)||stages[0]["graph"]!="codec"{
         return Err("E_MODEL: detach actual Artwork targets from a committed codec generation".into());
     }
     // The full production cuts and actual parameter correspondence must
@@ -32,6 +40,7 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
     for (index,role) in ["codec","image-flow","analytic-drawing","native-conditioning","edit-localization"].into_iter().enumerate(){
         b.branch()?;let stage=&stages[index];
         if stage["graph"]!=role||stage["corpus"]!=config["corpora"][role]||
+            config.get("stageWeights").is_some_and(|weights|stage["weight"]!=weights[role])||
             stage["corpus"].as_str().is_none_or(|v|v.trim().is_empty()){
             return Err("E_MODEL: exact Artwork corpus role and admitted bank".into());
         }
@@ -63,6 +72,34 @@ pub(crate) fn admit(architecture:&Value,recipe:&Value,graphs:&BTreeMap<String,Va
         }
     }
     Ok(())
+}
+/// A live codec target is detached from the signed generation at the
+/// beginning of a slice. Admit the entire contiguous native role wherever
+/// that codec cannot change; a source-conditioned step may update it and
+/// therefore publishes its own generation. Resource scheduling remains
+/// independently authoritative and may narrow further.
+pub(crate) fn slice_ceiling(architecture:&Value,recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>,b:&mut Budget<'_>)->Result<Option<u64>>{
+    if marker(architecture)?.is_none(){return Ok(None);}
+    let stages=recipe["stages"].as_array().ok_or("E_MODEL: actual Artwork schedule")?;
+    let mut total=0u64;let mut ordered=Vec::new();
+    for stage in stages{
+        b.branch()?;total=total.checked_add(stage["weight"].as_u64().filter(|n|*n>0).ok_or("E_MODEL: actual Artwork stage extent")?)
+            .ok_or("E_LIMIT: actual Artwork curriculum schedule")?;
+        ordered.push((total,stage));
+    }
+    if total==0{return Err("E_MODEL: empty Artwork curriculum".into());}
+    let start=if checkpoint.is_null(){0}else{checkpoint["step"].as_u64().ok_or("E_INTEGRITY: Artwork curriculum checkpoint")?};
+    let position=start%total;
+    let (end,stage)=ordered.into_iter().find(|(end,_)|position<*end).ok_or("E_INVARIANT: actual Artwork schedule")?;
+    let role=operative::field(stage,"graph")?;let mut count=end-position;
+    if role=="native-conditioning"{count=1;}
+    if role=="image-flow"{
+        // Different ordinals receive deterministic independent coordinates
+        // inside this committed codec generation, not a repeatedly reused
+        // noise draw caused by the bounded source window alias map.
+        count=count.min(*counts.get(operative::field(stage,"name")?).filter(|n|**n>0).ok_or("E_EVIDENCE: actual Artwork flow population")?);
+    }
+    Ok(Some(count))
 }
 fn actual_image(row:&Value,field:&str,valid:Option<&str>)->Result<String>{
     let mut matched=None;
@@ -135,9 +172,24 @@ fn exact_texture(row:&Value,hash:&str,architecture:&Value)->Result<()>{
 pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
     rows:&mut BTreeMap<(String,u64),Arc<Value>>,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
     let Some(config)=marker(architecture)?else{return Ok(0)};
-    if rows.len()!=1{return Err("E_INTEGRITY: actual detached Artwork curriculum advances one committed sample".into());}
-    let ((name,ordinal),shared)=rows.iter_mut().next().ok_or("E_EVIDENCE: actual Artwork sample")?;
-    let stage=checked.recipe["stages"].as_array().and_then(|v|v.iter().find(|r|r["name"]==name.as_str())).ok_or("E_MODEL: actual Artwork stage")?;
+    let stages=checked.recipe["stages"].as_array().ok_or("E_MODEL: actual Artwork stages")?;
+    let first=rows.keys().next().ok_or("E_EVIDENCE: actual Artwork sample")?.0.clone();
+    if rows.keys().any(|(name,_)|name!=&first){return Err("E_INTEGRITY: detached Artwork batch crossed a native role boundary".into());}
+    let stage=stages.iter().find(|r|r["name"]==first).ok_or("E_MODEL: actual Artwork stage")?;
+    let role=operative::field(stage,"graph")?;
+    if !matches!(role,"codec"|"image-flow"|"native-conditioning"){return Ok(0);}
+    if role=="native-conditioning"&&rows.len()!=1{return Err("E_INTEGRITY: source-conditioned codec update needs its own generation".into());}
+    let mut held=0u64;
+    for ((name,ordinal),shared) in rows.iter_mut(){
+        b.check()?;
+        let available=b.limits.memory_bytes.checked_sub(held).ok_or("E_RESOURCE_EXHAUSTED: completed Artwork sample batch")?;
+        let taken=b.with_memory_cap(available,|b|derive_one(architecture,checked,checkpoint,store,name,*ordinal,shared,stage,config,maximum,b))?;
+        held=held.checked_add(taken).filter(|n|*n<=b.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: actual detached Artwork sample batch")?;
+    }
+    Ok(held)
+}
+fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
+    name:&str,ordinal:u64,shared:&mut Arc<Value>,stage:&Value,config:&Value,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
     let role=operative::field(stage,"graph")?;
     if !matches!(role,"codec"|"image-flow"|"native-conditioning"){return Ok(0);}
     let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased acquired Artwork sample")?;

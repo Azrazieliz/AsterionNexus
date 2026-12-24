@@ -1604,7 +1604,10 @@ impl NativeSession{
                 let checkpoint=&state["acquisitionCheckpoint"];
                 let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
                     .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
-                let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,scheduling::capture_ceiling(state)?,b)?;
+                let capture=scheduling::capture_ceiling(state)?;
+                let artwork_ceiling=crate::owned_artwork_corpus::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;
+                let ceiling=match(capture,artwork_ceiling){(Some(a),Some(z))=>Some(a.min(z)),(a,None)|(None,a)=>a};
+                let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,ceiling,b)?;
                 let requested=expected_window_admitted(&checked.recipe,checkpoint,&counts,Some(&slice))?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
                 let mut prepared=BTreeMap::<(&str,u64),Arc<Value>>::new();

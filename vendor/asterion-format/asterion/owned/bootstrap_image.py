@@ -87,10 +87,12 @@ def _corpus_curriculum(profile, expected):
     if value is None:
         return None
     roles={'codec','image-flow','analytic-drawing','native-conditioning','edit-localization'}
-    _require(expected=='E01' and type(value) is dict and set(value)=={'schema','allowUnlabeled','corpora'} and
+    _require(expected=='E01' and type(value) is dict and set(value) in ({'schema','allowUnlabeled','corpora'},{'schema','allowUnlabeled','corpora','stageWeights'}) and
              value['schema']=='asterion.e01-native-corpus-codec-flow/1' and type(value['allowUnlabeled']) is bool and
              type(value['corpora']) is dict and set(value['corpora'])==roles and
-             all(isinstance(v,str) and v.strip() for v in value['corpora'].values()),
+             all(isinstance(v,str) and v.strip() for v in value['corpora'].values()) and
+             ('stageWeights' not in value or type(value['stageWeights']) is dict and set(value['stageWeights'])==roles and
+              all(type(w) is int and w>0 for w in value['stageWeights'].values())),
              'The full Artwork corpus must select its actual five independently admitted evidence banks')
     return deepcopy(value)
 
@@ -338,6 +340,7 @@ def _template(spec, resource_profile, expected):
         # Only valid source support participates in these numerical losses.
         for stage in stages:
             name=stage['entry'];stage['corpus']=corpus['corpora'][name]
+            if 'stageWeights' in corpus:stage['weight']=corpus['stageWeights'][name]
             for loss in stage['objectives']:
                 if name=='codec' and loss['output'] in ('reconstruction','row_delta','column_delta'):
                     loss['validity']={'reconstruction':'media_valid','row_delta':'row_delta_valid','column_delta':'column_delta_valid'}[loss['output']]
@@ -427,7 +430,9 @@ def _proposal(expected, spec, resource_profile, owned_assets, *, approval_bindin
     arch['source'].update(approvalBinding=approval_binding, ownedAssets=dict(tokenizer=dict(merges=deepcopy(merges))))
     corpus=_corpus_curriculum(resource_profile,expected)
     if corpus is not None:
-        _require(checkpoint_every==1 and 'initialImages' not in owned_assets and 'flowProjection' not in resource_profile,
+        _require(steps>=sum(corpus.get('stageWeights',dict.fromkeys(corpus['corpora'],1)).values()),
+                 'The actual granted schedule must reach all selected Artwork roles at least once')
+        _require('initialImages' not in owned_assets and 'flowProjection' not in resource_profile,
                  'The full native Artwork corpus detaches from its committed codec, not the private initial-image path')
     if 'initialImages' in owned_assets:
         # A projected journal can become an operative file. Do not spend
@@ -476,13 +481,14 @@ def image_proposal(spec, resource_profile, owned_assets, **policy):
     return _proposal('E01', spec, resource_profile, owned_assets, **policy)
 
 
-def artwork_corpus_proposal(spec, resource_profile, owned_assets, *, corpora, allow_unlabeled=True, **policy):
+def artwork_corpus_proposal(spec, resource_profile, owned_assets, *, corpora, allow_unlabeled=True, stage_weights=None, **policy):
     """E09-selectable full E01 architecture; known corpus IDs reference real
     already approved banks, never embed pixels, rights or optimized weights.
     Unlabeled observations teach only the actual visual distribution.
     """
     profile={**resource_profile,'corpusFlowProjection':{
         'schema':'asterion.e01-native-corpus-codec-flow/1','allowUnlabeled':allow_unlabeled,'corpora':deepcopy(corpora)}}
+    if stage_weights is not None: profile['corpusFlowProjection']['stageWeights']=deepcopy(stage_weights)
     return _proposal('E01',spec,profile,owned_assets,**policy)
 
 

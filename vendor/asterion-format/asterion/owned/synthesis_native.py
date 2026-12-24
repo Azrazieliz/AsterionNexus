@@ -11,7 +11,7 @@ from __future__ import annotations
 from .contracts import OwnedFault
 from .closure_native import DERIVATIVES, tree_functions
 from .graph_contract import OPERATORS
-from .resolver_native import const, var, record, get, bind, call, compare, merge, require, map_, at
+from .resolver_native import const, var, record, get, bind, call, compare, merge, require, map_, at, branch
 from .production_native import length, native_invocation, value_functions
 from .construction_native import and_
 from .identification_native import all_, keys
@@ -72,8 +72,9 @@ def artwork_corpus_architecture_program(namespace,plan):
     inputs={"op":"input","path":""}
     objective=get(inputs,"/objective")
     roles=("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")
-    binding=record(schema=const("asterion.e01-native-corpus-codec-flow/1"),allowUnlabeled=get(objective,"/allowUnlabeled"),
-        corpora=get(objective,"/corpora"))
+    binding=merge(record(schema=const("asterion.e01-native-corpus-codec-flow/1"),allowUnlabeled=get(objective,"/allowUnlabeled"),
+        corpora=get(objective,"/corpora")),branch(compare("eq",get(objective,"/stageWeights",None),const(None)),const({}),
+            record(stageWeights=get(objective,"/stageWeights"))))
     image=merge(const(architecture["source"]["imageProfile"]),record(corpusFlowProjection=binding))
     # Keep actual source roots, not an enormous duplicate of its pixels.
     evidence=map_(get(inputs,"/evidence"),"actual",record(root=get(var("actual"),"/root"),sha256=get(var("actual"),"/sha256"),
@@ -81,11 +82,14 @@ def artwork_corpus_architecture_program(namespace,plan):
     source=merge(const(architecture["source"]),record(namespace=const(namespace),revision=get(inputs,"/revision"),
         operation=const(plan["operation"]),seed=get(inputs,"/seed"),evidence=evidence,objective=objective,imageProfile=image))
     stages=map_(const(template["stages"]),"stage",merge(var("stage"),record(
-        corpus=at(get(objective,"/corpora"),get(var("stage"),"/entry")))))
-    schedule=record(steps=get(objective,"/steps"),seed=get(objective,"/numericalSeed"),checkpoint_every=const(1),
+        corpus=at(get(objective,"/corpora"),get(var("stage"),"/entry")),
+        weight=branch(compare("eq",get(objective,"/stageWeights",None),const(None)),get(var("stage"),"/weight"),
+            at(get(objective,"/stageWeights"),get(var("stage"),"/entry"))))))
+    schedule=merge(record(steps=get(objective,"/steps"),seed=get(objective,"/numericalSeed"),checkpoint_every=get(objective,"/stepsPerCheckpoint",1),
         learning_rate=get(objective,"/learningRate"),weight_decay=get(objective,"/weightDecay"),
         gradient_clip=get(objective,"/gradientClip"),maximum_sample_bytes=get(objective,"/maximumSampleBytes"),
-        device=get(objective,"/device"),stages=stages)
+        device=get(objective,"/device"),stages=stages),branch(compare("eq",get(objective,"/acceleration",None),const(None)),const({}),
+            record(acceleration=get(objective,"/acceleration"))))
     body=bind([("scope",require(and_(compare("eq",get(objective,"/schema"),const("asterion.e01-native-corpus-objective/1")),
         compare("eq",length(keys(get(objective,"/corpora"))),const(len(roles))),
         *[compare("ne",get(get(objective,"/corpora"),"/"+role,None),const(None)) for role in roles],
