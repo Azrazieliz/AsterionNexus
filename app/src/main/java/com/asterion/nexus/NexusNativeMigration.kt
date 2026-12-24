@@ -118,7 +118,7 @@ internal object NexusNativeMigration {
     }
 
     internal fun exactWorkingName(profile:String,revision:String):String{
-        require(profile in setOf("K07","E09","E01","E02","E03")&&digest.matches(revision))
+        require(profile in setOf("K07","E09","E01","E02","E03","E04")&&digest.matches(revision))
         return profile+"-"+revision+".asterion"
     }
     /** The internally signed image source is an exact private working file,
@@ -142,6 +142,15 @@ internal object NexusNativeMigration {
         val target=File(root(c),exactWorkingName("E03",revision))
         if(!target.exists())android.system.Os.link(stage.path,target.path)
         inspectBaseline(c,target,"E03",namespace,revision,trust,signal)
+        return target
+    }
+    @Synchronized internal fun commitAnimationSeed(c:Context,stage:File,namespace:String,revision:String,
+        trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File{
+        require(stage.parentFile==root(c)&&stage.isFile&&stage.canonicalFile==stage)
+        inspectBaseline(c,stage,"E04",namespace,revision,trust,signal)
+        val target=File(root(c),exactWorkingName("E04",revision))
+        if(!target.exists())android.system.Os.link(stage.path,target.path)
+        inspectBaseline(c,target,"E04",namespace,revision,trust,signal)
         return target
     }
     /** Existing private files can be selected automatically only after the

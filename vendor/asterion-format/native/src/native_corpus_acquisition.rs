@@ -41,7 +41,7 @@ pub(super) fn artwork_inheritance_pending(state:&Value)->bool{
 }
 fn incremental_parent<'a>(request:&'a Value,job:&str)->Result<Option<&'a Value>>{
     let Some(parent)=request.get("incrementalParent")else{return Ok(None)};
-    if !matches!(request["derivative"].as_str(),Some("E01"|"E02"))||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
+    if !matches!(request["derivative"].as_str(),Some("E01"|"E02"|"E04"))||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
         return Err("E_PERMISSION: exact incremental Artwork predecessor only".into());
     }
     let id=operative::field(parent,"job")?;Digest::from_str(operative::field(parent,"requestDigest")?)?;
@@ -63,7 +63,7 @@ fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
     for key in ["profile","version","kind","programs","parameters","boundaries","limits"]{
         if a.get(key).is_none()||a[key]!=z[key]{return Err("E_MODEL: incremental Artwork requires the actual previous topology and parameter identities".into());}
     }
-    if a["source"]["imageProfile"]!=z["source"]["imageProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
+    if a["source"]["imageProfile"]!=z["source"]["imageProfile"]||a["source"]["animationProfile"]!=z["source"]["animationProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
     for key in ["stages","learning_rate","weight_decay","gradient_clip","device","acceleration"]{
         if old["acquisition"].get(key)!=new["acquisition"].get(key){return Err("E_MODEL: Artwork successor altered its previous operative optimizer or graph objectives".into());}
     }
@@ -759,7 +759,7 @@ fn check_reused_original(existing:Option<&Value>,incoming:&Value,b:&mut Budget<'
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
-        let standalone=self.standalone_image_training_source().or_else(||self.standalone_geometry_training_source());
+        let standalone=self.standalone_image_training_source().or_else(||self.standalone_geometry_training_source()).or_else(||self.standalone_animation_training_source());
         let same_profile=standalone.as_ref().is_some_and(|profile|configuration["derivatives"]==json!([profile]));
         if configuration["executionAuthorized"]!=true||configuration["acquisitionAuthorized"]!=true||configuration["constructionGrant"]!=true||
             !self.compute||!self.edit||self.signing.is_none()||self.output_only||
@@ -951,6 +951,11 @@ impl NativeSession{
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/image/")&&(s.ends_with("/artwork-multiscale")||s.ends_with("/artwork-texture"))){
                     let seed=preparation["selection"]["artworkVisitSeed"].as_u64().ok_or("E_TYPE: signed Artwork visit seed")?;
                     preparation["selection"]["artworkVisitSeed"]=json!(seed^epoch.rotate_left(17));
+                }
+                if preparation["selection"]["animationVisitSchedule"]=="per-corpus-epoch"&&
+                    preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/video/")){
+                    let first=preparation["selection"]["animationVisit"].as_u64().ok_or("E_TYPE: signed animation visit")?;
+                    preparation["selection"]["animationVisit"]=json!(first.checked_add(epoch).ok_or("E_LIMIT: animation visit window")?);
                 }
                 if preparation["selection"]["geometryVisitSchedule"]=="per-corpus-epoch"&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/geometry/")){
@@ -1805,7 +1810,8 @@ impl NativeSession{
                 let capture=scheduling::capture_ceiling(state)?;
                 let artwork_ceiling=crate::owned_artwork_corpus::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;
                 let geometry_ceiling=crate::owned_geometry_corpus_flow::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;
-                let ceiling=[capture,artwork_ceiling,geometry_ceiling].into_iter().flatten().min();
+                let animation_ceiling=crate::owned_animation_corpus::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;
+                let ceiling=[capture,artwork_ceiling,geometry_ceiling,animation_ceiling].into_iter().flatten().min();
                 let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,ceiling,b)?;
                 let requested=expected_window_admitted(&checked.recipe,checkpoint,&counts,Some(&slice))?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
@@ -1825,7 +1831,7 @@ impl NativeSession{
                     held=held.checked_add(alias_bytes).filter(|n|*n<=b.limits.memory_bytes/8)
                         .ok_or("E_RESOURCE_EXHAUSTED: the admitted acquisition prefix exceeds actual stage-alias residency")?;
                     sample_memory.push(self.reserve_external(alias_bytes)?);
-                    let visit=if artwork||geometry{
+                    let visit=if artwork||geometry||crate::owned_animation_corpus::enabled(&proposal["architecture"]){
                         let cursor=if checkpoint.is_null(){0}else{checkpoint["cursors"][&name].as_u64().ok_or("E_INTEGRITY: exact Artwork visit cursor")?};
                         Some(artwork_visit_epoch(cursor,ordinal,*counts.get(&name).ok_or("E_INVARIANT: exact Artwork visit count")?)?)
                     }else{None};
@@ -1860,7 +1866,8 @@ impl NativeSession{
                 // can be rebound or write to a signed input generation.
                 let artwork_projection=crate::owned_artwork_corpus::enabled(&proposal["architecture"])?;
                 let geometry_projection=crate::owned_geometry_corpus_flow::enabled(&proposal["architecture"]);
-                let derived=if artwork_projection||geometry_projection{
+                let animation_projection=crate::owned_animation_corpus::enabled(&proposal["architecture"]);
+                let derived=if artwork_projection||geometry_projection||animation_projection{
                     let projection=acquisition_storage::Storage::open(&work.root,work.storage,(!inherited_checkpoint.is_null()).then_some(inherited_checkpoint),b)?;
                     let metadata=b.limits.memory_bytes/16;
                     let _index=self.reserve_external(metadata)?;projection.admit_metadata(metadata)?;
@@ -1870,7 +1877,7 @@ impl NativeSession{
                     let available=self.available_memory()?.min(b.limits.memory_bytes);
                     let result=b.with_memory_cap(available,|b|if geometry_projection{
                         crate::owned_geometry_corpus_flow::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)
-                    }else{crate::owned_artwork_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)});
+                    }else if animation_projection{crate::owned_animation_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)}else{crate::owned_artwork_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)});
                     b.record_observed(0,reads.used(),true)?;
                     b.output_bytes=b.output_bytes.checked_add(projection.written()).filter(|v|*v<=b.limits.output_bytes)
                         .ok_or("E_RESOURCE_EXHAUSTED: actual acquired codec projection scratch")?;

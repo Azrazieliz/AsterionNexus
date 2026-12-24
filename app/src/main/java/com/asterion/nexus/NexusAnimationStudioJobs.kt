@@ -40,11 +40,12 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null):String{
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
-        require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()){"Choose Knowledge, a plan or an original illustration"}
+        require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null){"Choose Knowledge, a plan or an original illustration"}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
-        val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds)
+        val surface=if(mode==NexusAnimationStudioPlan.Mode.RIG)NexusAnimationRigMotion.construct(c,requireNotNull(rigModel),project.orEmpty(),knowledge,Math.multiplyExact(seconds,fps),fps,loop,signal)else null
+        val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,surface)
         require(format!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()){"Choose video format to keep the selected synchronized sound"}
         val chosen=JSONArray(knowledge.map{row->val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("manifest",row.getString("manifestChunk"))})
@@ -107,7 +108,10 @@ class NexusAnimationStudioWorker(c:Context,p:WorkerParameters):Worker(c,p){
             val result=NexusIntegratedResults.sequence(c,pin,key);require(result.take==take);NexusIntegratedResults.verify(result.file,result.saved,signal)
             progress("Saving the completed animation to Library")
             NexusAnimationLibrary.publish(c,pin,result,NexusAnimationStudioPlan.Format.valueOf(q.getString("format")),signal)
-            NexusAnimationStudioJobs.update(c,id,generation,"complete","Animation saved to Library");Result.success()
+            val rigs=if(take.shots.any{it.surface?.skin!=null}){
+                progress("Saving the reusable animated model to Library");NexusAnimationLibrary.publishRig(c,pin,result,signal)
+            }else emptyList()
+            NexusAnimationStudioJobs.update(c,id,generation,"complete",if(rigs.isEmpty())"Animation saved to Library" else "Video and animated model saved to Library");Result.success()
         }}catch(e:NexusAnimationStudioJobs.Busy){Result.retry()}catch(e:Exception){
             if(isStopped||signal.isCanceled||NexusAnimationStudioJobs.current(c,id,generation)==null)Result.success()
             else{NexusAnimationStudioJobs.update(c,id,generation,"blocked",e.message?:"Animation production unavailable");Result.failure()}

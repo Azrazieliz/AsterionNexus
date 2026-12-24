@@ -260,3 +260,50 @@ pub(super) fn compile(
         c,
     )
 }
+
+/// Exact inference cuts from the optimizer's seven owned training graphs.
+pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if !crate::owned_animation_corpus::enabled(arch){return Err("E_SCOPE: actual animation corpus heads".into());}
+    let source=&arch["source"];let profile=&source["animationProfile"];
+    let label=nonempty(profile,"id")?;let steps=bound(&profile["steps"])?;let maximum=bound(&profile["maximum_steps"])?;
+    if steps>maximum{return Err("E_MODEL: animation flow step range".into());}
+    let lex=super::tokenizer(&source["ownedAssets"],source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: animation vocabulary")?,b)?.0;
+    let mut out=serde_json::Map::new();
+    for (role,graph) in graphs::recover(arch,b)?{
+        b.branch()?;let name=format!("owned/{label}/{role}");
+        let boundary=|inputs:&[&str],outputs:&[&str]|contract("e04",&name,inputs,outputs);
+        let ports=|k:&str|->Result<Vec<&str>>{Ok(object(&graph,k)?.keys().map(String::as_str).collect())};
+        let (program,kernel,c)=match role{
+            "context"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex,"encoder":graph}),
+                "sequence.encode",boundary(&["text"],&["context","mask","tokenCount"])),
+            "flow"|"flow-source"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","owned_architecture":graph["owned_architecture"],
+                "integration":{"state":"state","time":"time","timeShape":[1],"velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"},"field":graph}),
+                "tensor.flow",boundary(&ports("inputs")?,&["state"])),
+            _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
+        };
+        out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));
+    }Ok(Value::Object(out))
+}
+pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let source=&arch["source"];let profile=&source["animationProfile"];let label=nonempty(profile,"id")?;
+    let namespace=nonempty(source,"namespace")?;let count=bound(&profile["context_capacity"])?;
+    let nodes=bound(&profile["construction"]["nodes"])?;let width=bound(&source["ownedArchitecture"]["context_width"])?;
+    let prefix="animation-acquired:animation-production/";
+    let mut refs=json!({"owner":namespace,"latent":arch["programs"]["temporal-flow"]["inputs"]["state"]["shape"],
+        "contextShape":[1,count+nodes,width],"contextPad":nodes*width,"maskShape":[1,1,1,count+nodes],"maskPad":nodes});
+    for k in ["context","flow","decode","export"]{refs[k]=json!({"nativeRef":format!("{prefix}{k}")});}
+    for(i,k)in["frames","height","width"].iter().enumerate(){refs[*k]=profile["extent"][i].clone();}
+    let mut templates=parse(include_bytes!("bootstrap_animation.json"),b)?;
+    let mut controller=templates["animation"].take();symbolically_bind(&mut controller,&refs)?;
+    let mut boundary=templates["productionContract"].take();
+    crate::knowledge_media::bind(&mut controller,&mut boundary,contract("e04","produce/animation",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),"clip","animation.transfer")?;
+    let name=format!("owned/{label}/export");
+    let op=|name:&str,kernel:&str,program:Value,c:Value,deps:Vec<String>,mode:&str|json!({
+        "schema":"asterion.acquired-animation-production-operation/1","operation":name,"kernel":kernel,"program":program,"contract":c,"dependencies":deps,"mode":mode});
+    Ok(json!({
+        "export":op(&name,"media.encode",json!({"schema":"asterion.codec/1","format":"apng","layout":"NCTHW","sampleDomain":"signed-unit","plays":1,"input":"media"}),
+            contract("e04",&name,&["media","durations"],&["bytes","mime","sha256","format","metadata"]),vec![],"deterministic"),
+        "producer":op("produce/animation","native.program",controller,boundary,["context","flow","decode","export"].iter().map(|k|format!("{prefix}{k}")).collect(),"creative")
+    }))
+}

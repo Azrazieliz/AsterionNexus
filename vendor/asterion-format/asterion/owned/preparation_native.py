@@ -504,6 +504,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             index=const(0)
             for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("artworkVisit"),const(i)))
             ordinal=branch(mixed,integer("rem",index,var("count")),ordinal)
+        if modality=="video" and plan.get("animation_corpus_windows") is True:
+            ordinal=integer("rem",get(selection,"/animationVisit",0),var("count"))
         prefix.extend([("count", count), ("ordinal", ordinal),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
                 ordinary, "actual-acquisition-window"))])

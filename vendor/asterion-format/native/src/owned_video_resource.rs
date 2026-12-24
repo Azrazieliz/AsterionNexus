@@ -221,4 +221,33 @@ mod tests{
         let mut wrong=info.clone();wrong["sha256"]=serde_json::json!("0".repeat(64));
         assert!(condition(&q,&wrong,&mut b,read).is_err());Ok(())
     }
+    #[test]
+    fn actual_gif_temporal_windows_preserve_unequal_presentation_and_disposal()->Result<()>{
+        // Actual GIF89a with offset patches, a transparent index, and restore
+        // to previous between unequal 40, 120 and 80 ms frame durations.
+        let raw=b"\x47\x49\x46\x38\x39\x61\x03\x00\x02\x00\x81\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x21\xff\x0b\x4e\x45\x54\x53\x43\x41\x50\x45\x32\x2e\x30\x03\x01\x00\x00\x00\x21\xf9\x04\x04\x04\x00\x00\x00\x2c\x00\x00\x00\x00\x03\x00\x02\x00\x00\x08\x06\x00\x01\x08\x1c\x18\x10\x00\x21\xf9\x04\x0d\x0c\x00\x02\x00\x2c\x01\x00\x00\x00\x01\x00\x01\x00\x81\xff\x00\x00\x00\xff\x00\x00\x00\x00\x00\x00\x00\x08\x04\x00\x03\x04\x04\x00\x21\xf9\x04\x05\x08\x00\x02\x00\x2c\x01\x00\x00\x00\x02\x00\x02\x00\x81\xff\x00\x00\x00\x00\xff\x00\x00\x00\x00\x00\x00\x08\x07\x00\x01\x08\x10\x10\x20\x20\x00\x3b";
+        let info=serde_json::json!({"size":raw.len(),"sha256":format!("{:x}",Sha256::digest(raw)),"mime":"image/gif"});
+        let mut q=serde_json::json!({"mode":"describe","maximumSourceBytes":65536,"maximumFrames":4,"maximumPixels":64,
+            "maximumFramePixels":16,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:16<<20,..Default::default()},&c);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+        let desc=condition(&q,&info,&mut budget(),read)?;
+        let seconds=|r:&Value|r["numerator"].as_f64().unwrap()/r["denominator"].as_f64().unwrap();
+        assert_eq!(desc["positions"].as_array().unwrap().iter().map(seconds).collect::<Vec<_>>(),vec![0.,0.04,0.16]);
+        assert_eq!(desc["durations"].as_array().unwrap().iter().map(seconds).collect::<Vec<_>>(),vec![0.04,0.12,0.08]);
+        q["mode"]=serde_json::json!("window");q["origin"]=serde_json::json!([0,1,0,0]);q["conditioningExtent"]=serde_json::json!([4,2,2,3]);q["clockWindowOnly"]=serde_json::json!(true);
+        let window=condition(&q,&info,&mut budget(),read)?;
+        assert_eq!(window["positions"],serde_json::json!([desc["positions"][1],desc["positions"][2]]));
+        assert_eq!(window["native"]["frameClockDigest"],desc["native"]["frameClockDigest"]);
+        let pixels=window["frames"]["values"].as_array().unwrap();
+        // Frame 1 has one green pixel. Frame 2 restores its old red pixel
+        // before the final blue patch. The stored data are signed-unit RGBA.
+        assert_eq!(pixels[1],-1.0);assert_eq!(pixels[12+1],1.0);
+        assert_eq!(pixels[6+1],1.0);assert_eq!(pixels[12+6+1],-1.0);
+        assert_eq!(pixels[24+6+5],1.0);
+        assert_eq!(window,condition(&q,&info,&mut budget(),read)?);
+        Ok(())
+    }
+
 }

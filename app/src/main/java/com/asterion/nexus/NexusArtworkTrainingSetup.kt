@@ -32,7 +32,7 @@ internal object NexusArtworkTrainingSetup {
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-artwork-first-use").also{
         check(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
-    private fun approval(c:Context,profile:String)=AtomicFile(File(root(c),when(profile){"E01"->"approval.json";"E02"->"approval-e02.json";"E03"->"approval-e03.json";else->error("Unknown training source")}))
+    private fun approval(c:Context,profile:String)=AtomicFile(File(root(c),when(profile){"E01"->"approval.json";"E02"->"approval-e02.json";"E03"->"approval-e03.json";"E04"->"approval-e04.json";else->error("Unknown training source")}))
     private fun read(f:AtomicFile):JSONObject?=try{f.openRead().use{input->
         require(input.channel.size() in 1..8*MIB);JSONObject(input.readBytes().toString(Charsets.UTF_8))
     }}catch(e:FileNotFoundException){if(f.baseFile.exists())throw e else null}
@@ -44,7 +44,7 @@ internal object NexusArtworkTrainingSetup {
     private fun signed(body:JSONObject)=JSONObject().put("body",body).put("operator",p.hex(NexusExecutableKeys.operator().encoded))
         .put("signature",p.hex(NexusExecutableKeys.sign(payload(body))))
     private fun verified(row:JSONObject):JSONObject{
-        val body=row.getJSONObject("body");require(body.getString("schema")==APPROVAL&&body.getString("purpose")=="train_owned_candidate"&&body.optString("profile","E01") in setOf("E01","E02","E03"))
+        val body=row.getJSONObject("body");require(body.getString("schema")==APPROVAL&&body.getString("purpose")=="train_owned_candidate"&&body.optString("profile","E01") in setOf("E01","E02","E03","E04"))
         val operator=NexusExecutableKeys.retainedOperator();require(row.getString("operator")==p.hex(operator.encoded))
         val hex=row.getString("signature");require(hex.length in 2..512&&hex.length%2==0&&hex.all{it in "0123456789abcdef"})
         val sig=ByteArray(hex.length/2){hex.substring(it*2,it*2+2).toInt(16).toByte()}
@@ -56,7 +56,7 @@ internal object NexusArtworkTrainingSetup {
      * new teaching authority. An absent account may be connected later once;
      * an existing exact account is never silently switched. */
     @Synchronized fun request(c:Context,account:String?=null,profile:String="E01"){
-        require(profile in setOf("E01","E02","E03"))
+        require(profile in setOf("E01","E02","E03","E04"))
         val selected=account?.takeIf{it.isNotBlank()}?:singleAccount(c).orEmpty()
         require(selected.isEmpty()||p.uuid.matches(selected))
         if(selected.isNotEmpty())require(FgTeraboxClient.accounts(c).any{it.scope==selected}){"Reconnect your Library"}
@@ -171,11 +171,12 @@ internal object NexusArtworkTrainingSetup {
         if(uri.authority!=c.packageName+".artwork-training"||uri.pathSegments.size!=2)null
         else stored(c,uri.pathSegments.first()).getJSONObject("identity").optJSONObject("trainingSource")
     }.getOrNull()
+    internal fun animationSelection()=JSONObject().put("kind","animation-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.animationMimes))
     private fun sameSelection(c:Context,row:JSONObject,profile:String,account:String):Boolean=
-        row.optString("sourceProfile","E09")==profile&&recordedSelection(c,row)?.let{p.same(it,NexusArtworkTrainingFolder.selection(c,profile,account))}==true
+        row.optString("sourceProfile","E09")==profile&&recordedSelection(c,row)?.let{p.same(it,if(profile=="E04")animationSelection()else NexusArtworkTrainingFolder.selection(c,profile,account))}==true
     internal fun matchesSelection(c:Context,g:NexusNativeAcquisition.Grant,profile:String,account:String):Boolean{
         if(g.request.optString("derivative")!=profile||g.sourceProfile!=profile)return false
-        val expected=NexusArtworkTrainingFolder.selection(c,profile,account)
+        val expected=if(profile=="E04")animationSelection()else NexusArtworkTrainingFolder.selection(c,profile,account)
         val frontiers=NexusNativeAcquisition.frontiers(c,g)
         return frontiers.length()>0&&frontiers.keys().asSequence().all{name->
             frontiers.getJSONObject(name).getJSONObject("admission").optJSONObject("artworkPartition")
@@ -183,7 +184,7 @@ internal object NexusArtworkTrainingSetup {
         }
     }
     internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal,profile:String="E01"):Prior?{
-        require(profile in setOf("E01","E02"))
+        require(profile in setOf("E01","E02","E04"))
         val row=NexusNativeAcquisitionJobs.records(c).firstOrNull{
             it.optString("targetDerivative")==profile&&it.optJSONObject("preparedLibrary")?.optString("account")==account&&
             (it.optJSONObject("preparedLibrary")?.optString("capturePin")!=capturePin||!sameSelection(c,it,profile,account))&&it.optString("state")=="boundary"&&
@@ -339,6 +340,71 @@ internal object NexusArtworkTrainingSetup {
             .put("maximumOriginalCacheBytes",store).put("maximumOriginalReadWork",resources.getLong("work")).put("maximumOpenOriginals",1)
             .put("evaluationBindings",JSONObject().put("development",development).put("sealed",sealed))
         val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile","E03").put("trust",JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer))))
+            .put("maximumCandidateBytes",seed.admission.maximumStoreBytes).put("authorityEpoch",requestedAt)
+        val row=JSONObject().put("schema",RECORD).put("id",id).put("identity",identity).put("approval",approved).put("grant",grant).put("grantDigest",p.digest(grant)).put("target",material).put("targetDigest",p.digest(material))
+        val dir=directory(c,id);check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+        val previous=read(record(c,id));if(previous!=null)require(p.same(previous,row))else{write(AtomicFile(partFile(c,id,"grant")),grant);write(AtomicFile(partFile(c,id,"target")),material);write(record(c,id),row)}
+        val parsed=NexusNativeAcquisition.parse(grant.toString());val roster=NexusNativeAcquisition.reviewRoster(c,parsed,signal);val key=uri(c,id,"key");val grantUri=uri(c,id,"grant")
+        val candidate=NexusLibraryPreparedTraining.materialization(c,parsed,uri(c,id,"target"),key,signal)
+        NexusLibraryPreparedTraining.save(c,seed.file,parsed,grantUri,key,emptyList(),roster,signal,candidate)
+        return State.PREPARED
+    }
+
+    @Synchronized fun prepareAnimation(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,
+        seed:NexusIndependentAnimationSeed.Edition,bound:Map<String,JSONObject>,signal:CancellationSignal,prior:Prior?=null):State{
+        val approved=consent(c,scope.account,"E04")?:return State.NO_CONSENT
+        val requestedAt=verified(approved).getLong("requestedAt")
+        val stages=listOf("temporal-codec","temporal-flow","native-conditioning","spatial-motion","spatial-construction","artwork-correspondence","edit-localization")
+        require(bound.keys==roles.toSet())
+        val keys=seed.admission.trust.getJSONObject("trustedKeys").getJSONArray(seed.namespace);require(keys.length()==1)
+        val signer=keys.getString(0);require(NexusExecutableKeys.retainedPublicKey(c)==signer)
+        if(prior!=null)require(prior.namespace==seed.namespace&&prior.revision==seed.revision&&prior.creator==seed.sha){"The earlier animation checkpoint has a different signed topology"}
+        val target=prior?.target?:NexusIntegratedExecutables.identity(c,"E04")
+        val bindings=JSONObject().put("animation",bound.getValue("construction"))
+        val development=JSONObject().put("animation",bound.getValue("development"))
+        val sealed=JSONObject().put("animation",bound.getValue("sealed"))
+        val corpora=JSONObject().also{j->stages.forEach{j.put(it,"animation")}}
+        val count=bound.getValue("construction").getLong("selectionCount");require(count>0)
+        val fresh=if(prior==null)count else checkNotNull(NexusNativePreparation.read(c,bound.getValue("construction").getString("jobId")))
+            .getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getLong("freshConstructionCount")
+        if(fresh==0L)return State.NO_NEW_ORIGINALS
+        val evidence=JSONArray();val references=minOf(8L,fresh)
+        for(i in 0 until references)evidence.put(JSONObject().put("corpus","animation").put("ordinal",i*(fresh/references)+minOf(i,fresh%references)))
+        val original=JSONObject().put("operation",seed.profile.getString("preparation")).put("source","original")
+            .put("selection",JSONObject().put("animationVisit",0).put("animationVisitSchedule","per-corpus-epoch"))
+            .put("fields",JSONObject().put("media","/media").put("valid","/valid"))
+        val declarations=JSONObject().put("animation",JSONObject().put("kind","nexus-snapshot").put("rightsReceipt",p.digest(approved))
+            .put("purposes",JSONArray().put("train_owned_candidate")).put("notBefore",requestedAt/1000).put("expires",Long.MAX_VALUE)
+            .put("preparations",JSONArray().put(original)))
+        val identity=JSONObject().put("schema",RECORD).put("sourceProfile","E04").put("approval",p.digest(approved)).put("account",scope.account)
+            .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",seed.sha).put("revision",seed.revision).put("signer",signer).put("target",target)
+            .put("construction",bindings).put("development",development).put("sealed",sealed).put("trainingSource",animationSelection())
+        if(prior!=null)identity.put("incrementalParent",prior.proof).put("freshConstructionCount",fresh)
+        val id=p.digest(identity);val job="animation-"+id;val family=NexusAcquisitionReceipts.identity(seed.namespace,seed.revision,job,seed.file.name)
+        if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
+        val trust=trust(seed.admission);val resources=trust.getJSONObject("resources");val store=trust.getLong("maximumStoreBytes");val sampleBytes=resources.getLong("memory_bytes")/4
+        val steps=Math.multiplyExact(Math.multiplyExact(if(prior==null)count else fresh.coerceAtLeast(count),stages.size.toLong()),if(prior==null)4L else 1L)
+        val optimizer=seed.profile.getJSONObject("optimizer");require(optimizer.getString("kind")=="adamw")
+        val rate=optimizer.getDouble("learningRate");val decay=optimizer.getDouble("weightDecay");val clip=optimizer.getDouble("gradientClip");val numericalSeed=id.take(15).toLong(16)
+        fun range(v:Double)=JSONArray().put(v).put(v)
+        val configuration=JSONObject().put("executionAuthorized",true).put("acquisitionAuthorized",true).put("constructionGrant",true).put("corpora",declarations).put("protectedGroups",JSONArray())
+            .put("graphAcquisition",JSONObject().put("architectureLimits",seed.profile.getJSONObject("architectureLimits")).put("devices",JSONArray().put("native"))
+                .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",stages.size)
+                .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
+            .put("derivatives",JSONArray().put("E04")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
+        val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
+            .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
+        val request=JSONObject().put("derivative","E04").put("namespace",target).put("identity","Animation").put("mode","original")
+            .put("architectureOperation",seed.profile.getString("architecture")).put("constructionOperation",seed.profile.getString("construction")).put("acquisitionOperation","asterion.acquire.architecture")
+            .put("architectureObjective",JSONObject().put("goals",goals).put("constraints",JSONObject())).put("constructionObjective",JSONObject().put("namespace",target).put("identity","Animation")
+                .put("profile_contract",seed.profile.getJSONObject("profileContract")).put("export_policy",seed.profile.getJSONObject("exportPolicy")).put("goals",JSONObject().put("profile","E04")).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
+            .put("seed",numericalSeed).put("evidence",evidence)
+        prior?.let{request.put("incrementalParent",it.request())}
+        val grant=JSONObject().put("trust",trust).put("namespace",seed.namespace).put("revision",seed.revision).put("acquisition",configuration).put("sourceProfile","E04")
+            .put("preparedBindings",bindings).put("job",job).put("request",request).put("pageSize",64).put("sourceChunkBytes",MIB)
+            .put("maximumOriginalCacheBytes",store).put("maximumOriginalReadWork",resources.getLong("work")).put("maximumOpenOriginals",1)
+            .put("evaluationBindings",JSONObject().put("development",development).put("sealed",sealed))
+        val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile","E04").put("trust",JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer))))
             .put("maximumCandidateBytes",seed.admission.maximumStoreBytes).put("authorityEpoch",requestedAt)
         val row=JSONObject().put("schema",RECORD).put("id",id).put("identity",identity).put("approval",approved).put("grant",grant).put("grantDigest",p.digest(grant)).put("target",material).put("targetDigest",p.digest(material))
         val dir=directory(c,id);check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)

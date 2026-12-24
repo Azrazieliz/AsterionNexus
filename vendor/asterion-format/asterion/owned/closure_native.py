@@ -337,16 +337,17 @@ def full_file_program(namespace, plan, operations):
     if derivative not in DERIVATIVES:
         raise OwnedFault("invalid_derivative", "Full native file construction derivative")
     standalone_geometry=plan.get("standalone_geometry_training") is True
-    standalone=plan.get("standalone_image_training") is True or standalone_geometry
-    if standalone and derivative not in (("E03",) if standalone_geometry else ("E01","E02")):
+    standalone_animation=plan.get("standalone_animation_training") is True
+    standalone=plan.get("standalone_image_training") is True or standalone_geometry or standalone_animation
+    if standalone and derivative not in (("E04",) if standalone_animation else ("E03",) if standalone_geometry else ("E01","E02")):
         raise OwnedFault("invalid_derivative","Standalone owned training closure")
-    geometry_card=plan.get("geometry_production_card") if standalone_geometry else None
-    ordinary_operations=[geometry_card["actions"]["produce"]["operation"]] if standalone_geometry else ["produce/image","produce/image-edit"]
-    head_prefix="geometry-acquired:" if standalone_geometry else "artwork-acquired:"
-    study_prefix="geometry-study:" if standalone_geometry else "artwork-study:"
-    interface_key="geometry-corpus-ordinary-interface" if standalone_geometry else "artwork-corpus-ordinary-interface"
-    pub_head="asterion.acquired-geometry-production-head/1" if standalone_geometry else "asterion.acquired-artwork-production-head/1"
-    pub_operation="asterion.acquired-geometry-production-operation/1" if standalone_geometry else "asterion.acquired-artwork-production-operation/1"
+    geometry_card=plan.get("animation_production_card") if standalone_animation else plan.get("geometry_production_card") if standalone_geometry else None
+    ordinary_operations=[geometry_card["actions"]["produce"]["operation"]] if standalone_geometry or standalone_animation else ["produce/image","produce/image-edit"]
+    head_prefix="animation-acquired:" if standalone_animation else "geometry-acquired:" if standalone_geometry else "artwork-acquired:"
+    study_prefix="animation-study:" if standalone_animation else "geometry-study:" if standalone_geometry else "artwork-study:"
+    interface_key="animation-corpus-ordinary-interface" if standalone_animation else "geometry-corpus-ordinary-interface" if standalone_geometry else "artwork-corpus-ordinary-interface"
+    pub_head="asterion.acquired-animation-production-head/1" if standalone_animation else "asterion.acquired-geometry-production-head/1" if standalone_geometry else "asterion.acquired-artwork-production-head/1"
+    pub_operation="asterion.acquired-animation-production-operation/1" if standalone_animation else "asterion.acquired-geometry-production-operation/1" if standalone_geometry else "asterion.acquired-artwork-production-operation/1"
     decoder = None if standalone else operations[plan["entries"]["construction"]]
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
@@ -379,7 +380,7 @@ def full_file_program(namespace, plan, operations):
     artwork_publication_setup=[]
     artwork_publication=None
     available_assets=call("closure.catalog")
-    if derivative in ("E01","E02") or standalone_geometry:
+    if derivative in ("E01","E02") or standalone_geometry or standalone_animation:
         acquired_graphs=get(inputs,"/acquiredGraphs",{})
         actual_entries={"op":"entries","value":acquired_graphs}
         actual_pair=var("actual_graph_pair");graph=at(actual_pair,const(1))
@@ -426,7 +427,7 @@ def full_file_program(namespace, plan, operations):
             mechanism=array(record(nativeRef=get(declaration,"/key"))),evidence=map_(get(inputs,"/evidence"),"observed",get(var("observed"),"/root")),
             status=const("construction-evidence"),demonstrations=const([]),artisticAcceptance=const("unreviewed"))))
         production_interface=record(key=const(interface_key),type=const("owned:production-interface"),
-            payload=const(geometry_card if standalone_geometry else {"title":"Artwork","actions":{"produce":{"operation":"produce/image","mode":"creative"}},
+            payload=const(geometry_card if standalone_geometry or standalone_animation else {"title":"Artwork","actions":{"produce":{"operation":"produce/image","mode":"creative"}},
                 "actionLabels":{"produce":"Create artwork"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
                 "visualKnowledge":"asterion.visual-transfer/1","gridCorrection":{"operation":"produce/image-edit","source":"signed-unit-NCHW",
                     "authorizedMask":"editable","preserveAlpha":True,"fields":["labels","fields","adjacency","valid"],"localization":"proposal-only"}}))
@@ -707,12 +708,12 @@ def full_file_program(namespace, plan, operations):
             compare("eq",get(var("retained_voice"),"/currentIndependentAcceptance"),const("required")),
             compare("eq",get(var("retained_voice"),"/closure/complete"),const(True))),const(True)),const(True),"actual-retained-Character-vocal-owner-scope")),
         *([("proposal",const({
-            "derivative":derivative,"objects":[{"key":"standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution","type":"owned:evolution-evidence",
-                "payload":{"title":"First acquired geometry edition" if standalone_geometry else "First acquired image edition","status":"trained-candidate","independentAcceptance":"pending"}}],
+            "derivative":derivative,"objects":[{"key":"standalone-animation-evolution" if standalone_animation else "standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution","type":"owned:evolution-evidence",
+                "payload":{"title":"First acquired animation edition" if standalone_animation else "First acquired geometry edition" if standalone_geometry else "First acquired image edition","status":"trained-candidate","independentAcceptance":"pending"}}],
             "assertions":[],"relations":[],"mechanisms":[],
-            "content":{"executable.evolution":[{"nativeRef":"standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution"}]},
-            "operations":{},"exports":{},"data":{("standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True},
-            "uncertainty":["Actual learned geometry quality requires independent review" if standalone_geometry else "Actual learned image quality requires independent review"],"discovery":{("standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True}
+            "content":{"executable.evolution":[{"nativeRef":"standalone-animation-evolution" if standalone_animation else "standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution"}]},
+            "operations":{},"exports":{},"data":{("standaloneAnimationTraining" if standalone_animation else "standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True},
+            "uncertainty":["Actual learned animation quality requires independent review" if standalone_animation else "Actual learned geometry quality requires independent review" if standalone_geometry else "Actual learned image quality requires independent review"],"discovery":{("standaloneAnimationTraining" if standalone_animation else "standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True}
         }))] if standalone else [
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
             availableAssets=available_assets, availableResources=call("closure.media-catalog"),

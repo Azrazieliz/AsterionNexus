@@ -329,6 +329,45 @@ internal object NexusArtworkPartitions {
         }}
     }
 
+    data class AnimationProgress(val message:String,val bindings:Map<String,JSONObject>?=null)
+    /** Video and GIF originals are grouped by actual source work and original
+     * identity, just as image/geometry banks are. The three roles remain
+     * separate through native observed admission; no training happens here. */
+    @Synchronized fun advanceAnimation(c:Context,parentJob:JSONObject,signal:CancellationSignal,prior:NexusArtworkTrainingSetup.Prior?=null):AnimationProgress{
+        require(parentJob.optBoolean("animationOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
+        NexusNativePreparation.requireLiveConnection(c,parentJob,true)
+        val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        val selection=NexusArtworkTrainingSetup.animationSelection()
+        retained(c,parentJob,prior,selection)?.let{frontiers->
+            val rows=NexusNativePreparation.records(c).filter{it.optString("artworkPartitionParent")==parentJob.getString("id")&&it.optString("state")=="prepared"&&
+                it.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.let{q->
+                    q.optJSONObject("sourceSelection")?.let{r->p.same(r,selection)}==true&&
+                        (if(prior==null)q.optJSONObject("incrementalParent")==null else q.optJSONObject("incrementalParent")?.let{r->p.same(r,prior.proof)}==true)
+                }==true}
+            if(rows.size==3&&rows.map{it.getString("artworkPartitionRole")}.toSet()==roles.toSet())
+                return AnimationProgress("Independent video and GIF originals retained",rows.associate{it.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(it)})
+        }
+        NexusNativeHost.initialize(c)
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+            val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
+            if(plan.phase<0)return AnimationProgress("Comparing new videos and GIFs with the retained training population")
+            if(plan.phase<5)return AnimationProgress("Grouping original moving images for independent learning and evaluation")
+            current(c,plan);val targets=JSONObject()
+            try{for(role in roles){signal.throwIfCanceled();val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,plan.requests.getString(role),null);targets.put(role,pin.getString("id"))}}
+            catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return AnimationProgress("Retaining independent animation populations");throw e}
+            val admission=Database(c).use{helper->val db=helper.readableDatabase
+                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,selection,{asset->
+                    db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END,a.fresh FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{require(it.moveToFirst());val role=it.getString(0);if(prior!=null&&role=="construction")if(it.getInt(1)==1)"construction-new" else "construction-replay" else role}
+                },64,8,signal)}
+            if(!admission.getBoolean("complete"))return AnimationProgress("Admitting the exact moving-image populations")
+            current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",plan.requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
+            audit(c,client,store,frontiers,signal);current(c,plan)
+            Database(c).use{helper->val db=helper.writableDatabase;transaction(db){val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND h.role<>c.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()};require(!conflict);db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))}}
+            NexusNativePreparation.retainArtworkPartitions(c,parentJob,plan.id,frontiers,animation=true)
+            return AnimationProgress("Independent video and GIF originals retained")
+        }}
+    }
+
     /** A bounded activation advances actual metadata, no image pixels are
      * read again and no learning starts. Evaluation remains independently
      * audited by the already existing native acquisition gate. */

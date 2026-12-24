@@ -17,7 +17,7 @@ internal object NexusLibraryPreparedTraining {
     private const val schema="nexus.library-prepared-native-training/1"
     private const val maximum=2L*1024*1024
     internal fun supportsPrivateMaterialization(derivative:String,mode:String)=
-        derivative in setOf("E01","E02","E03")&&mode=="original"
+        derivative in setOf("E01","E02","E03","E04")&&mode=="original"
     /** The optional separate file-owner approval stages a private candidate
      * after the numerical run. It is not a publication or evaluation grant. */
     data class Materialization(val grantUri:Uri,val keyUri:Uri,val grantPin:String){

@@ -534,6 +534,36 @@ impl NativeSession{
                     "state":"source-constructed","publication":publication}));
             }
         }
+        if crate::owned_animation_corpus::enabled(architecture){
+            let heads=crate::native_session::initial_acquisition::animation_corpus_publication_heads(architecture,b)?;
+            let workspace=crate::native_program::value_bytes(&heads,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual animation production projection")?;
+            let _head_workspace=self.reserve_external(workspace)?;
+            for(name,head)in heads.as_object().ok_or("E_MODEL: actual acquired animation production roster")?{
+                b.branch()?;let mut graph=head["graph"].clone();let mut program=head["program"].clone();
+                let kernel=operative::field(head,"kernel")?;
+                let book=match kernel{"tensor.program"=>&mut program,"tensor.flow"=>&mut program["field"],"sequence.encode"=>&mut program["encoder"],
+                    "sequence.decode"=>&mut program["forward"],_=>return Err("E_MODEL: actual animation production kernel".into())};
+                for target in [&mut graph,book]{
+                    for(parameter,value)in target["parameters"].as_object_mut().ok_or("E_MODEL: actual animation production parameter")?{
+                        let key=format!("{model}/{parameter}");
+                        if !assets.contains_key(&key){return Err("E_INTEGRITY: animation production head requires an unacquired parameter".into());}
+                        *value=json!({"ownedAsset":key});
+                    }
+                }
+                let entry=format!("animation-production/{name}");
+                graphs.insert(format!("{model}/{entry}"),json!({"program":graph,"contract":head["contract"],"model":model,
+                    "architecture":operative::digest("native-owned-architecture",architecture)?,"entry":entry,"state":"trained_candidate",
+                    "publication":{"schema":"asterion.acquired-animation-production-head/1","operation":head["operation"],"kernel":kernel,
+                        "program":program,"contract":head["contract"]}}));
+            }
+            let auxiliaries=crate::native_session::initial_acquisition::animation_corpus_auxiliary_operations(architecture,b)?;
+            for(name,publication)in auxiliaries.as_object().ok_or("E_MODEL: actual animation ordinary production operations")?{
+                let entry=format!("animation-production/{name}");
+                graphs.insert(format!("{model}/{entry}"),json!({"program":publication["program"],"contract":publication["contract"],
+                    "model":model,"architecture":operative::digest("native-owned-architecture",architecture)?,"entry":entry,
+                    "state":"source-constructed","publication":publication}));
+            }
+        }
         Ok((Value::Object(assets),Value::Object(graphs)))
     }
 

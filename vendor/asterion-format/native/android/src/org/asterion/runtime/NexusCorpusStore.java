@@ -165,6 +165,8 @@ public final class NexusCorpusStore implements Closeable {
         // Geometry starts from its exact original-model admission, not an
         // Artwork/Cosplay folder. Role eligibility is separately witnessed.
         if("geometry-curriculum".equals(kind)||"geometry-role".equals(kind))return true;
+        if("animation-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
+            return mime.startsWith("video/")||mime.equals("image/gif")||mime.equals("image/apng");}
         JSONObject metadata=asset.optJSONObject("metadata");
         if(metadata==null||!"terabox".equals(metadata.optString("sourceKind")))return false;
         String path=metadata.optString("relativePath");

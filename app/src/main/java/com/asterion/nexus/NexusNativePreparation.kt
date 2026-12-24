@@ -86,7 +86,7 @@ internal object NexusNativePreparation {
     }
     private fun schedule(c:Context,id:String,generation:Long){
         val conditions=Constraints.Builder().setRequiresStorageNotLow(true)
-        if(read(c,id)?.optBoolean("automaticArtwork")==true)conditions.setRequiresBatteryNotLow(true)
+        if(read(c,id)?.let{it.optBoolean("automaticArtwork")||it.optBoolean("animationOriginalPreparation")}==true)conditions.setRequiresBatteryNotLow(true)
             .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
@@ -142,15 +142,16 @@ internal object NexusNativePreparation {
     /** E01's standing Library learning switch also authorizes preparing the
      * actual verified image population. This never creates, expands or
      * replaces an acquisition/teaching grant. Do not resume a manual stop. */
-    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject,geometry:Boolean=false){
-        require((if(geometry)parent.optBoolean("geometryOriginalPreparation") else NexusArtworkLearning.anyEnabled(c))&&NexusCorpusProtocol.sha.matches(plan))
+    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject,geometry:Boolean=false,animation:Boolean=false){
+        require(!geometry||!animation)
+        require((if(geometry)parent.optBoolean("geometryOriginalPreparation") else if(animation)parent.optBoolean("animationOriginalPreparation") else NexusArtworkLearning.anyEnabled(c))&&NexusCorpusProtocol.sha.matches(plan))
         val current=read(c,parent.getString("id"))?:error("Artwork preparation no longer retained")
         require(current.getString("state")=="prepared"&&NexusCorpusProtocol.same(current.getJSONObject("frontier"),parent.getJSONObject("frontier")))
         requireLiveConnection(c,current,true)
         for(role in listOf("construction","development","sealed")){
             val f=frontiers.getJSONObject(role);val proof=f.getJSONObject("admission").getJSONObject("artworkPartition")
             require(proof.getString("role")==role&&proof.getString("plan")==plan&&proof.getBoolean("complete")&&f.getBoolean("complete"))
-            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("${if(geometry)"E03" else "E01"}-native-partition/$plan/$role")).toString()
+            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("${if(geometry)"E03" else if(animation)"E04" else "E01"}-native-partition/$plan/$role")).toString()
             val saved=read(c,id)
             if(saved!=null){require(NexusCorpusProtocol.same(saved.getJSONObject("frontier"),f));continue}
             val row=JSONObject(current.toString()).put("id",id).put("generation",1L).put("state","prepared")
@@ -190,9 +191,17 @@ internal object NexusNativePreparation {
         val observation=review.observation?.takeIf{it.capture!=null&&"model/*" in it.mediaTypes}?:return null
         return start(c,review,listOf("model/gltf-binary"),automaticGeometry=true)
     }
-    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false,automaticGeometry:Boolean=false):String{
+    /** Select original moving-image files directly from the maintained exact
+     * catalogue, never every still photograph or a manually authored clip. */
+    internal val animationMimes=listOf("image/apng","image/gif","video/*")
+    @Synchronized fun startAnimation(c:Context,review:SourceReview):String?{
+        review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m=="video/*"||m=="image/*"}}?:return null
+        return start(c,review,animationMimes,automaticAnimation=true)
+    }
+    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false,automaticGeometry:Boolean=false,automaticAnimation:Boolean=false):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
         if(automaticArtwork)require(NexusArtworkLearning.anyEnabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
+        require(!automaticAnimation||!automaticArtwork&&!automaticGeometry&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null&&mimes==animationMimes)
         require(!automaticGeometry||!automaticArtwork&&review.scope.kind=="terabox"&&review.scope.inherited&&
             review.scope.root=="/"&&review.observation?.capture!=null&&mimes==listOf("model/gltf-binary"))
         val collection=review.scope.id
@@ -215,12 +224,13 @@ internal object NexusNativePreparation {
             if(automaticGeometry&&!it.optBoolean("geometryOriginalPreparation")){
                 it.put("geometryOriginalPreparation",true);write(c,it)
             }
+            if(automaticAnimation&&!it.optBoolean("animationOriginalPreparation")){it.put("animationOriginalPreparation",true);write(c,it)}
             if(it.getString("state")!="prepared"&&!automaticArtwork)resume(c,id)
             return id
         }
         if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key&&
             (!automaticArtwork||it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION)&&
-            (!automaticGeometry||it.getJSONArray("mimes").toString()==encoded)}){
+            (!(automaticGeometry||automaticAnimation)||it.getJSONArray("mimes").toString()==encoded)}){
             "The retained inventory already has a native selection; recover that exact selection instead of repeating discovery"
         }
         requireReviewActive()
@@ -231,6 +241,7 @@ internal object NexusNativePreparation {
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
         if(automaticArtwork)job.put("automaticArtwork",true).put("artworkRecipeRevision",ARTWORK_RECIPE_REVISION)
         if(automaticGeometry)job.put("geometryOriginalPreparation",true)
+        if(automaticAnimation)job.put("animationOriginalPreparation",true)
         if(previous!=null){
             job.put("reviewedInventoryId",previous.id)
             previous.capture?.let{job.put("reviewedCatalogue",it.json())}

@@ -33,10 +33,10 @@ def _require(ok, message):
         raise OwnedFault('invalid_animation_bootstrap', message)
 
 
-def _inputs(spec, profile):
+def _inputs(spec, profile, limits=_LIMITS):
     _require(type(spec) is Architecture and spec.profile == 'E04' and not spec.context_width % 2,
              'Expected the E04 owned architecture with paired positional channels')
-    cap = _LIMITS['maximum_tensor_elements']
+    cap = limits['maximum_tensor_elements']
     _require(spec.depth <= 100 and len(spec.codec_widths) <= 16 and
              all(n <= cap for n in (spec.memory_slots, spec.window, spec.sample_rate, spec.region_classes,
                                      spec.landmarks, spec.instances, spec.source_audio_channels)) and
@@ -70,14 +70,14 @@ def _inputs(spec, profile):
     return shapes
 
 
-def _product(spec, profile):
+def _product(spec, profile, limits=_LIMITS):
     """Lower the weighted interiors of ExecutableNativeConstructor entries.
 
     The one-frame artwork projection and the repeated-source flow projection
     intentionally differ. Neither passes a future video frame to the model.
     The input clip encoder is used only for the reconstruction curriculum.
     """
-    s = _inputs(spec, profile)
+    s = _inputs(spec, profile, limits)
     slots = media_shapes(spec, roots=[row[1] for row in _PLANNERS], stem='', dimensions=3, edit=True)
     slots['artwork_source_context.weight'] = dict(shape=[spec.context_width, spec.latent_channels], dtype='f32le')
     slots['artwork_source_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
@@ -100,15 +100,16 @@ def _product(spec, profile):
         heads[entry] = portable.lower(source, 'sequence', dict(tokens=s['tokens'],
                 native=[1, count, spec.context_width], native_mask=[1, 1, 1, count]), root=root)
     for graph in heads.values():
-        validate_graph(graph, **_LIMITS)
+        validate_graph(graph, **limits)
     _require({d['owned_name'] for g in heads.values() for d in g['parameters'].values()} == set(slots),
              'The selected E04 slots and the ordinary production graphs disagree')
     return source, heads, s
 
 
-def animation_template(spec, resource_profile):
+def animation_template(spec, resource_profile, *, architecture_limits=None, maximum_proposal_bytes=1<<20):
     """Pure reusable topology; no learned parameters, sample bytes or permissions."""
-    source, heads, shapes = _product(spec, resource_profile)
+    limits = _LIMITS if architecture_limits is None else architecture_limits
+    source, heads, shapes = _product(spec, resource_profile, limits)
     components, stages, graphs = [], [], {}
 
     def begin(*names):
@@ -193,9 +194,9 @@ def animation_template(spec, resource_profile):
                    ownedArchitecture=spec.record(), acquisitionComponents=components,
                    parameterNames={k: k.removeprefix('parameter/') for k in table})
     arch = GraphArchitecture('E04', graphs, table, {k: boundary('E04', k, g) for k, g in graphs.items()},
-                             lineage, _LIMITS)
+                             lineage, limits)
     result = dict(architecture=arch.record(), stages=stages)
-    _require(len(canonical(result)) < 1 << 20, 'The E04 topology cannot fit its signed request')
+    _require(len(canonical(result)) < maximum_proposal_bytes, 'The E04 topology cannot fit its signed request')
     return result
 
 

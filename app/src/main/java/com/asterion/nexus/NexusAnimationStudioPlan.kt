@@ -8,7 +8,7 @@ import java.util.UUID
  * independently of the bounded per-shot directions. This is a timeline
  * compiler; native learned scene construction remains in E04. */
 internal object NexusAnimationStudioPlan {
-    enum class Mode(val label:String){PLANNED("Planned animation"),REFERENCE("Animate an illustration")}
+    enum class Mode(val label:String){PLANNED("Planned animation"),REFERENCE("Animate an illustration"),RIG("Animate a 3D model")}
     enum class Format(val label:String){VIDEO("Video"),APNG("Animated image (APNG)")}
     private val p=NexusCorpusProtocol
     private val paragraph=Regex("\\r?\\n\\s*\\r?\\n|(?m)\\r?\\n(?=\\s*(?:Shot|Scene|Cut)\\s+\\d+\\s*[:.—-])",RegexOption.IGNORE_CASE)
@@ -30,19 +30,20 @@ internal object NexusAnimationStudioPlan {
             .also{require(it.sumOf(Int::toLong)==total.toLong())}
     }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList()):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
-        require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
+        require((mode==Mode.RIG)==(surface!=null));require(mode!=Mode.REFERENCE||references.isNotEmpty()){ "Choose at least one illustration to animate" }
         val labels=knowledge.joinToString("; "){it.optString("title").ifBlank{it.getString("profile")}}
         val authored=plan.trim();val brief=when{
             authored.isNotEmpty()->authored
             mode==Mode.REFERENCE->"Animate the action and character shown in the selected original illustration${if(references.size>1)"s" else ""}."
+            mode==Mode.RIG->"Animate the selected 3D model from observed Motion Knowledge."
             else->"Create an animated scene from the selected Knowledge."
         }
         val direction=if(labels.isBlank())"" else " Selected Knowledge: $labels."
-        val sections=if(mode==Mode.REFERENCE)listOf(brief) else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
+        val sections=if(mode!=Mode.PLANNED)listOf(brief) else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
         // actual reference moments over the shots, and retain every source.
@@ -59,7 +60,7 @@ internal object NexusAnimationStudioPlan {
             val items=assigned[i]
             val keys=if(lastExtra&&i==sections.lastIndex&&items.size==1){listOf(E04OriginalKey(0,items[0]),E04OriginalKey(frames[i]-1,items[0]))}
                 else referenceKeys(items,frames[i],sections.size==1&&loop)
-            E04Shot(instruction=section+direction,frames=frames[i],originalKeys=keys)
+            E04Shot(instruction=section+direction,frames=frames[i],originalKeys=keys,surface=surface)
         }
         // Retained sound is explicitly selected. Place each cue on an actual
         // cut, preserving its samples; an overlong input is a visible timing
@@ -67,8 +68,8 @@ internal object NexusAnimationStudioPlan {
         var start=0;val starts=shots.map{val n=start;start=Math.addExact(start,it.frames);n}
         val cues=sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
             (i.toLong()*(starts.size-1)/(sounds.size-1)).toInt()])}
-        val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration"},
-            shots=shots,knowledge=exact,cues=cues,shotMotion=knowledge.any{it.optString("profile")=="K06"},
+        val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
+            shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
             studioBrief=brief,studioLoop=loop)
         require(take.check()==total);return take
     }

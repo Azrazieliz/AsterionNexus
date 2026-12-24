@@ -844,6 +844,10 @@ pub(crate) fn stage_clinical_panel(q:&Value,marker:&Value,cancel:&AtomicBool,bud
     })
 }
 fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["standaloneAnimationTrainingSeed"]==true{
+        let prepared=crate::native_session::standalone_animation_seed_plan(q,budget).map_err(|e|format!("E04 signed source planning: {e}"))?;
+        return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("E04 signed source materialization: {e}").into());
+    }
     if q["standaloneGeometryTrainingSeed"]==true{
         let prepared=crate::native_session::standalone_geometry_seed_plan(q,budget).map_err(|e|format!("E03 signed source planning: {e}"))?;
         return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("E03 signed source materialization: {e}").into());
@@ -960,6 +964,32 @@ mod stage_visibility_tests{
         assert_eq!(result["empiricalReleaseVerified"],false);
         let malicious=json!({"standaloneGeometryTrainingSeed":true,"profile":"E03","namespace":namespace,"records":{}});
         assert!(crate::native_session::standalone_geometry_seed_plan(&malicious,&mut budget).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_animation_seed_signs_actual_seven_role_source_without_publishing_a_model()->Result<()>{
+        let cancel=AtomicBool::new(false);let directory=tempfile::tempdir()?;
+        let namespace="12345678-1234-4234-8234-123456789abc";
+        let key=SigningKey::from_bytes(&[17u8;32]);
+        let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
+        let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E04",
+            "standaloneAnimationTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
+            "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
+            "stagingPath":directory.path().join("private.asterion")});
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let prepared=crate::native_session::standalone_animation_seed_plan(&q,&mut budget).map_err(|e|format!("E04 actual source plan test: {e}"))?;
+        assert_eq!(prepared["discovery"]["standaloneAnimationSeed"]["profile"],"E04");
+        assert!(prepared["exports"].get("construct/architecture/E04/main/animation-corpus").is_some());
+        assert!(prepared["exports"].get("acquire/prepare/observe/video/main/animation-corpus").is_some());
+        assert!(prepared["exports"].get("produce/animation").is_none());
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
+        let result=stage_candidate_owned_metered(&q,&cancel,&key,&mut budget)?;
+        assert_eq!(result["profile"],"E04");assert_eq!(result["nativeProfileValid"],true);
+        assert_eq!(result["published"],false);assert_eq!(result["closureVerified"],true);
+        assert_eq!(result["empiricalReleaseVerified"],false);
+        let malicious=json!({"standaloneAnimationTrainingSeed":true,"profile":"E04","namespace":namespace,"records":{}});
+        assert!(crate::native_session::standalone_animation_seed_plan(&malicious,&mut budget).is_err());
         Ok(())
     }
 

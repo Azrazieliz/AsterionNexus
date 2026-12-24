@@ -33,7 +33,13 @@ def video_window_functions(plan):
     shape = get(desc,"/frames/shape")
     axes = [at(shape,const(i+1)) for i in range(4)]
     counts = [integer("div",integer("add",axis,const(size-1)),const(size)) for axis,size in zip(axes,extent)]
-    origin = array(*(integer("mul",integer("rem",integer("div",ordinal,product(counts[i+1:])),counts[i]),const(extent[i])) for i in range(4)))
+    origin_axes = [integer("mul",integer("rem",integer("div",ordinal,product(counts[i+1:])),counts[i]),const(extent[i])) for i in range(4)]
+    if plan.get("animation_corpus_windows") is True:
+        # The final temporal tile overlaps the preceding one rather than
+        # presenting a synthetic still made of one real frame and padding.
+        last = branch(compare("gt",axes[1],const(extent[1])),integer("sub",axes[1],const(extent[1])),const(0))
+        origin_axes[1] = branch(compare("gt",origin_axes[1],last),last,origin_axes[1])
+    origin = array(*origin_axes)
     tile = var("tile")
     native = var("tileNative")
     valid = get(native,"/conditioning/validExtent")

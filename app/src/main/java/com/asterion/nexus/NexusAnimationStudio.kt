@@ -48,9 +48,10 @@ import org.json.JSONObject
         }catch(e:Exception){status=e.message?:"Original unavailable"}finally{if(busy===signal)busy=null}}
     }
     fun label(row:JSONObject)=row.optString("title").ifBlank{labels[row.optString("profile")].orEmpty()}
+    var rigModel by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     fun create(){if(!idle)return;val n=seconds.toIntOrNull();val rate=fps.toIntOrNull();if(n==null||rate==null||n<=0||rate<=0){status="Enter a positive duration and frame rate";return}
-        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=plan;val selectedMode=mode;val selectedFormat=format;val repeat=loop
-        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal)}
+        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=plan;val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
+        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig)}
             job=id;state="queued";status="Animation queued";refresh++
         }catch(e:Exception){status=e.message?:"Animation unavailable"}catch(e:LinkageError){status="The matching native Animation runtime is unavailable"}finally{if(busy===signal)busy=null}}
     }
@@ -58,7 +59,12 @@ import org.json.JSONObject
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
-        else Text("Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
+        else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)Text("Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
+        else{
+            Text("Select a rigged 3D model and Motion Knowledge. E04 derives the supported local joint motion automatically.")
+            CreativeResultPicker(listOf("E03"),"model/gltf-binary",idle,project){item->rigModel=item}
+            rigModel?.let{Text(it.name);TextButton(enabled=idle,onClick={rigModel=null}){Text("Remove model")}}
+        }
         OutlinedButton(enabled=idle,onClick={images.launch(arrayOf("image/*"))},modifier=Modifier.fillMaxWidth()){Text("Choose illustrations · ${references.size}")}
         if(references.isNotEmpty()){
             Text("References follow the selected order, first to last.",style=MaterialTheme.typography.bodySmall)
@@ -77,7 +83,7 @@ import org.json.JSONObject
         };sounds.forEach{sound->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("${sound.profile} · ${sound.sha.take(8)}");TextButton(enabled=idle,onClick={sounds=sounds.filterNot{it.sha==sound.sha}}){Text("Remove")}}}}
         if(running)OutlinedButton(onClick={val id=job?:return@OutlinedButton;scope.launch{withContext(Dispatchers.IO){NexusAnimationStudioJobs.pause(app,id)};refresh++}},modifier=Modifier.fillMaxWidth()){Text("Pause")}
         else if(busy!=null)OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
-        else Button(onClick=::create,enabled=idle&&(if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)references.isNotEmpty()else selected.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()),modifier=Modifier.fillMaxWidth()){Text("Create animation")}
+        else Button(onClick=::create,enabled=idle&&(when(mode){NexusAnimationStudioPlan.Mode.REFERENCE->references.isNotEmpty();NexusAnimationStudioPlan.Mode.RIG->rigModel!=null&&selected.values.any{it.optString("profile")=="K06"};else->selected.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()}),modifier=Modifier.fillMaxWidth()){Text("Create animation")}
         if(state in setOf("paused","blocked")&&job!=null)TextButton(enabled=idle,onClick={val id=job?:return@TextButton;scope.launch{withContext(Dispatchers.IO){NexusAnimationStudioJobs.resume(app,id)};refresh++}}){Text("Continue same animation")}
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
         output?.let{result->Button(enabled=idle,onClick={activity.startActivity(result.intent(activity))},modifier=Modifier.fillMaxWidth()){Text("Play and inspect animation")}}

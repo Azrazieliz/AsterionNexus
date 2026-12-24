@@ -26,4 +26,22 @@ internal object NexusAnimationLibrary {
         }
         signal.throwIfCanceled();NexusCloudPublication.enqueueIfConnected(c,item);return item
     }
+    /** Export the exact skinned model and evaluated local joint clock of each
+     * finished 3D shot, not a reconstruction from the rendered video. */
+    @Synchronized fun publishRig(c:Context,pin:NexusPrivateReviewSource.Binding,result:NexusAnimationResult,signal:CancellationSignal):List<NexusRegistry.Item>{
+        val saved=result.saved;require(saved.profile=="E04"&&saved.producer==pin.sha)
+        val registry=NexusRegistry(c);val plan=result.record.getString("plan")
+        return result.take.shots.filter{it.surface?.skin!=null&&it.surface.motionMap==null}.map{shot->
+            signal.throwIfCanceled()
+            val clip=NexusAnimationRigClip.open(c,pin,plan,shot.id,signal)
+            val key="animation-rig/1/"+saved.locator+"/"+shot.id+"/"+clip.sha
+            val item=registry.findSourceIdentity("nexus-animation","device",key)?.also{
+                require(it.mime==NexusAnimationRigClip.MIME&&it.sha256==clip.sha&&registry.verifyOriginal(it))
+            }?:clip.file.inputStream().use{registry.ingest(it,"Animation-"+clip.sha.take(12)+".glb",NexusAnimationRigClip.MIME,
+                "nexus-animation","device",key,clip.bytes,clip.sha)}
+            require(item.length==clip.bytes&&item.sha256==clip.sha&&registry.verifyOriginal(item))
+            NexusCloudPublication.enqueueIfConnected(c,item);item
+        }
+    }
+
 }
