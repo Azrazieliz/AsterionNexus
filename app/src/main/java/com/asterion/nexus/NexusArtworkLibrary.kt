@@ -60,19 +60,22 @@ internal object NexusArtworkLibrary {
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).setRequiresBatteryNotLow(true).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("artwork-library-${saved.id}",ExistingWorkPolicy.KEEP,job)
     }
-    fun recover(c:Context){
-        // Reconcile publication only. Do not reread or reindex the Library's
-        // entire corpus, and do not open non-Artwork producer files.
-        val registry=NexusRegistry(c)
-        NexusIntegratedResults.visitReceipts(c){directory->
-            runCatching{
-                NexusIntegratedResults.receiptRows(directory).filter{it.profile=="E01"&&it.mime=="image/png"}.forEach{saved->
-                    receipt(c,saved)
-                    if(registry.findSourceIdentity(KIND,"device",identity(saved))==null)enqueue(c,saved)
-                }
-            }
-        }
+    data class Review(val native:JSONObject,val raw:File?)
+    fun review(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Review{
+        val (file,native)=receipt(c,saved)
+        NexusIntegratedResults.verify(file,saved,signal)
+        val raw=native.optJSONObject("artworkRawWinner")
+        val work=native.getString("canvasWork")
+        require(NexusCorpusProtocol.sha.matches(work))
+        val rawFile=File(File(c.noBackupFilesDir.canonicalFile,"nexus-canvas/$work"),"artwork-raw-winner.png")
+        val verified=if(raw!=null&&rawFile.isFile&&rawFile.canonicalFile==rawFile.absoluteFile&&rawFile.length()==raw.getLong("bytes")){
+            val hash=java.security.MessageDigest.getInstance("SHA-256")
+            rawFile.inputStream().use{input->val bytes=ByteArray(65536);while(true){signal.throwIfCanceled();val n=input.read(bytes);if(n<0)break;hash.update(bytes,0,n)}}
+            rawFile.takeIf{NexusCorpusProtocol.hex(hash.digest())==raw.getString("sha256")}
+        }else null
+        return Review(native,verified)
     }
+
 }
 class NexusArtworkPublicationWorker(c:Context,p:WorkerParameters):Worker(c,p){
     private val signal=CancellationSignal()

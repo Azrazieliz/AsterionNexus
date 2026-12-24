@@ -21,8 +21,9 @@ internal object NexusArtworkKnowledge {
         for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))j.put(key,row.get(key))
     }
     private fun source(c:Context,row:JSONObject,signal:CancellationSignal):Source{
-        val binding=NexusKnowledgeFiles.requireStudySelection(c,row)
-        require(compatible(row))
+        val binding=NexusKnowledgeFiles.binding(row)
+        val retained=NexusKnowledgeFiles.metadata(c,binding)
+        require(compatible(retained)&&retained.getString("manifestChunk")==row.getString("manifestChunk"))
         return NexusVisualKnowledge.read(c,binding,signal){native->
             fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
                 .put("namespace",binding.namespace).put("revision",binding.revision)

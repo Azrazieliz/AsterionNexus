@@ -1,0 +1,187 @@
+package com.asterion.nexus
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/** Artwork is a resumable native production, not a screen coroutine. Its
+ * immutable request binds the exact producer, every selected Knowledge and
+ * actual controls. Closing the studio cannot lose a lengthy raster run. */
+internal object NexusArtworkJobs {
+    private val p=NexusCorpusProtocol
+    private const val schema="nexus.artwork-job/1"
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-artwork-jobs").also{
+        check(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    private fun file(c:Context,id:String):AtomicFile{
+        require(p.sha.matches(id));return AtomicFile(File(root(c),"$id.json"))
+    }
+    @Synchronized fun read(c:Context,id:String):JSONObject?{
+        val f=file(c,id)
+        if(!f.baseFile.exists()&&!File(f.baseFile.path+".bak").exists())return null
+        return JSONObject(f.readFully().toString(Charsets.UTF_8)).also{
+            require(it.getString("schema")==schema&&it.getString("id")==id&&p.digest(it.getJSONObject("request"))==id)
+        }
+    }
+    @Synchronized private fun write(c:Context,row:JSONObject){
+        val f=file(c,row.getString("id"));val bytes=p.utf8(row.toString());val out=f.startWrite()
+        try{out.write(bytes);f.finishWrite(out)}catch(e:Throwable){f.failWrite(out);throw e}
+    }
+    private fun name(id:String,generation:Long)="e01-artwork-$id-$generation"
+    private fun schedule(c:Context,row:JSONObject){
+        val id=row.getString("id");val generation=row.getLong("generation")
+        val request=OneTimeWorkRequestBuilder<NexusArtworkWorker>()
+            .setInputData(workDataOf("id" to id,"generation" to generation))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+            .build()
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
+    }
+    fun latest(c:Context,project:String?):JSONObject?=root(c).listFiles().orEmpty()
+        .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
+        .filter{it.getJSONObject("request").optString("project")==project.orEmpty()}
+        .maxByOrNull{it.optLong("updated")}
+    @Synchronized fun enqueue(c:Context,pin:NexusPrivateReviewSource.Binding,selected:List<JSONObject>,w:Int,h:Int,seed:String,
+                              project:String?,plan:NexusArtworkPlan,signal:CancellationSignal):String{
+        require(pin.profile=="E01"&&pin.kind=="integrated")
+        NexusCanvasCapacity.pixels(w,h)
+        val knowledge=JSONArray(selected.map{row->
+            val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
+            JSONObject().put("uri",NexusPrivateReviewSource.uri(c,exact).toString()).put("manifest",row.getString("manifestChunk"))
+        })
+        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true)
+        // Request identity excludes mutable progress and must survive restart.
+        val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString())
+            .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
+            .put("plan",plan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
+        val id=p.digest(request);val old=read(c,id)
+        if(old!=null&&old.getString("state") in setOf("queued","running","complete"))return id
+        val next=JSONObject().put("schema",schema).put("id",id).put("request",request)
+            .put("generation",Math.addExact(old?.optLong("generation")?:0L,1L)).put("state","queued")
+            .put("message","Artwork queued").put("updated",System.currentTimeMillis())
+        write(c,next);schedule(c,next);return id
+    }
+    @Synchronized fun pause(c:Context,id:String){
+        val row=read(c,id)?:return
+        if(row.optString("state") !in setOf("queued","running"))return
+        val previous=row.getLong("generation")
+        row.put("state","paused").put("generation",Math.addExact(previous,1L))
+            .put("message","Paused · progress retained").put("updated",System.currentTimeMillis())
+        write(c,row);WorkManager.getInstance(c).cancelUniqueWork(name(id,previous))
+    }
+    @Synchronized fun resume(c:Context,id:String){
+        val row=read(c,id)?:return
+        require(row.optString("state") in setOf("paused","blocked"))
+        row.put("state","queued").put("generation",Math.addExact(row.getLong("generation"),1L))
+            .put("message","Resuming artwork").put("updated",System.currentTimeMillis())
+        write(c,row);schedule(c,row)
+    }
+    @Synchronized fun current(c:Context,id:String,generation:Long):JSONObject?=read(c,id)?.takeIf{
+        it.getLong("generation")==generation&&it.getString("state") in setOf("queued","running")
+    }
+    @Synchronized fun update(c:Context,id:String,generation:Long,state:String,message:String,token:String?=null):Boolean{
+        val row=current(c,id,generation)?:return false
+        row.put("state",state).put("message",message.take(300)).put("updated",System.currentTimeMillis())
+        token?.let{row.put("result",it)};write(c,row);return true
+    }
+    fun result(c:Context,row:JSONObject):NexusIntegratedResults.Saved?{
+        val token=row.optString("result").takeIf{it.isNotBlank()}?:return null
+        val saved=NexusResultReference.reopen(c,"E01",token)
+        val request=row.getJSONObject("request")
+        val pin=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(request.getString("producer")))
+        require(saved.producer==pin.sha&&saved.revision==pin.revision&&saved.namespace==pin.namespace&&saved.project.orEmpty()==request.optString("project"))
+        return saved
+    }
+    fun recover(c:Context){
+        root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.forEach{f->
+            runCatching{val row=read(c,f.name.removeSuffix(".json"))?:return@runCatching
+                if(row.getString("state") in setOf("queued","running"))schedule(c,row)}
+        }
+    }
+    fun plan(raw:JSONObject):NexusArtworkPlan{
+        require(raw.getString("schema")=="nexus.artwork-five-phases/1")
+        val score=raw.optJSONObject("themeScores")?:JSONObject()
+        return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
+            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)})
+    }
+}
+class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    private fun foreground(id:String):ForegroundInfo{
+        val manager=applicationContext.getSystemService(NotificationManager::class.java)
+        val channel="nexus-artwork-production"
+        manager.createNotificationChannel(NotificationChannel(channel,"Artwork creation",NotificationManager.IMPORTANCE_LOW))
+        val notification=Notification.Builder(applicationContext,channel).setSmallIcon(android.R.drawable.ic_menu_gallery)
+            .setContentTitle("Asterion Artwork").setContentText("Creating your illustration").setOngoing(true).build()
+        return ForegroundInfo(maxOf(1,id.take(7).toInt(16)),notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+    override fun doWork():Result{
+        val c=applicationContext
+        val id=inputData.getString("id")?:return Result.failure()
+        val generation=inputData.getLong("generation",-1)
+        val initial=NexusArtworkJobs.current(c,id,generation)?:return Result.success()
+        return try{
+            setForegroundAsync(foreground(id)).get()
+            if(!NexusArtworkJobs.update(c,id,generation,"running","Opening Artwork"))return Result.success()
+            val q=initial.getJSONObject("request")
+            val pin=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(q.getString("producer")))
+            val retained=NexusIntegratedExecutables.retained(c,pin)
+            require(!retained.candidate&&retained.binding==pin){"The exact selected Artwork edition is unavailable"}
+            NexusMeasuredProduction.current(c,pin,null)
+            val refs=q.getJSONArray("knowledge")
+            val knowledge=(0 until refs.length()).map{i->
+                signal.throwIfCanceled()
+                val ref=refs.getJSONObject(i)
+                val source=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(ref.getString("uri")))
+                val row=NexusKnowledgeFiles.metadata(c,source)
+                require(row.getString("manifestChunk")==ref.getString("manifest")&&NexusKnowledgeFiles.binding(row)==source)
+                NexusKnowledgeFiles.file(c,source)
+                row
+            }
+            val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
+            val width=q.getInt("width");val height=q.getInt("height")
+            val grid=NexusCanvasCapacity.Grid(pin.revision,q.getInt("gridWidth"),q.getInt("gridHeight"),q.getString("head"))
+            val frame=NexusCanvasCapacity.Plan(grid,width,height,false,plan)
+            val project=q.optString("project").takeIf{it.isNotBlank()}
+            var saved:NexusIntegratedResults.Saved?=null
+            var last=0L
+            NexusIntegratedExecutables.learningLease(c,"E01"){
+                NexusProgressiveCanvas.run(c,pin,"Original anime illustration",width,height,q.getString("seed"),knowledge,null,null,signal,
+                    approved=frame,project=project,artwork=plan,onSaved={saved=it}){message->
+                    signal.throwIfCanceled()
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(now-last>1000L){
+                        check(NexusArtworkJobs.update(c,id,generation,"running",message)){"Artwork paused"}
+                        last=now
+                    }
+                }
+            }
+            signal.throwIfCanceled()
+            val complete=checkNotNull(saved)
+            val delivery=NexusArtworkLibrary.publish(c,complete,signal)
+            val token=NexusResultReference.save(c,complete)
+            NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"Saved to Library · TeraBox sync queued" else "Saved to Library",token)
+            Result.success()
+        }catch(e:Exception){
+            if(isStopped||signal.isCanceled||NexusArtworkJobs.current(c,id,generation)==null)Result.success()
+            else{NexusArtworkJobs.update(c,id,generation,"blocked",e.message?:"Artwork could not finish");Result.failure()}
+        }catch(failure:LinkageError){
+            NexusArtworkJobs.update(c,id,generation,"blocked","Native Artwork runtime unavailable");Result.failure()
+        }
+    }
+}

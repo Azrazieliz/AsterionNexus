@@ -3,6 +3,8 @@ package com.asterion.nexus
 import android.app.Activity
 import android.os.CancellationSignal
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,10 +34,16 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var versions by remember{mutableStateOf<List<NexusArtworkKnowledge.Version>>(emptyList())}
     var versionId by remember{mutableStateOf<String?>(null)}
     var scoreValues by remember{mutableStateOf<Map<String,String>>(emptyMap())}
+    var view by rememberSaveable(project){mutableStateOf("Create")}
     var picker by remember{mutableStateOf<String?>(null)}
     var query by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf<CancellationSignal?>(null)}
+    var currentJob by rememberSaveable(project){mutableStateOf<String?>(null)}
+    var jobState by remember{mutableStateOf("")}
+    var jobEpoch by remember{mutableIntStateOf(0)}
+    var discovered by rememberSaveable(project){mutableStateOf(false)}
+    val running=jobState in setOf("queued","running")
     var status by remember{mutableStateOf("")}
     var output by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var automatic by remember{mutableStateOf(NexusArtworkLearning.enabled(app))}
@@ -46,7 +54,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var steps by rememberSaveable{mutableStateOf("")}
     // Same exact inputs/seed resume the interrupted native window journal.
     var seed by rememberSaveable{mutableStateOf(UUID.randomUUID().toString())}
-    val idle=busy==null&&hostIdle
+    val idle=busy==null&&!running&&hostIdle
     val profileLabels=linkedMapOf("K01" to "Character", "K03" to "Theme", "K04" to "Art style", "K02" to "Methodology (optional)")
     val access=remember(project,refresh){CancellationSignal()}
     DisposableEffect(access){onDispose{access.cancel();busy?.cancel()}}
@@ -66,6 +74,20 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(_:Exception){versions=emptyList()}
         }
     }
+    LaunchedEffect(project,currentJob,jobEpoch){
+        if(currentJob==null&&!discovered){discovered=true;currentJob=withContext(Dispatchers.IO){NexusArtworkJobs.latest(app,project)?.getString("id")}}
+        val id=currentJob?:return@LaunchedEffect
+        while(true){
+            val row=withContext(Dispatchers.IO){NexusArtworkJobs.read(app,id)}?:break
+            jobState=row.getString("state");status=row.optString("message")
+            if(jobState=="complete"){
+                output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
+                break
+            }
+            if(jobState in setOf("paused","blocked"))break
+            delay(700)
+        }
+    }
     fun title(row:JSONObject)=row.optString("title").ifBlank{NexusInitialBaselines.profiles.getValue(row.getString("profile"))}
     fun run(){
         if(!idle)return
@@ -83,31 +105,36 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores)
                     val pin=NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    // Internal direction comes from the chosen immutable file identities.
-                    // Neither an external text prompt nor raw proxy images are used.
-                    val direction="Original anime illustration"
-                    val grid=NexusCanvasCapacity.inspect(app,pin,signal,artwork=true)
-                    val capacity=NexusCanvasCapacity.Plan(grid,w,h,false,plan)
-                    var saved:NexusIntegratedResults.Saved?=null
-                    NexusIntegratedExecutables.learningLease(app,"E01"){
-                        NexusProgressiveCanvas.run(app,pin,direction,w,h,seed,exact,null,null,signal,
-                            approved=capacity,project=project,artwork=plan,onSaved={saved=it}){message->
-                            scope.launch(Dispatchers.Main){if(busy===signal)status=message}
-                        }
-                    }
-                    val complete=checkNotNull(saved)
-                    signal.throwIfCanceled()
-                    val delivery=NexusArtworkLibrary.publish(app,complete,signal)
-                    complete to delivery
+                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,seed,project,plan,signal)
                 }
                 signal.throwIfCanceled()
-                output=result.first
-                status=if(result.second.cloudQueued)"Saved to Library · TeraBox sync queued" else "Saved to Library"
+                currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
             }catch(cancel:CancellationException){signal.cancel();throw cancel} catch (stopped:android.os.OperationCanceledException){status="Paused. Run again to resume the same artwork."} catch (e:NexusOrdinaryVisualEdition.Unavailable){status=e.message.orEmpty()} catch (e:Exception){status=if(signal.isCanceled)"Paused. Run again to resume." else e.message?:"Artwork could not finish."} catch (failure:LinkageError){status="The native Artwork runtime is unavailable."} finally {if(busy===signal)busy=null}
         }
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Text("Artwork",style=MaterialTheme.typography.headlineSmall)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            for(tab in listOf("Create","Laboratory","Intelligence","Evolution"))FilterChip(selected=view==tab,onClick={view=tab},label={Text(tab)})
+        }
+        if(view!="Create"){
+            when(view){
+                "Laboratory"->NexusArtworkLaboratory(activity,project,output)
+                "Intelligence"->NexusArtworkIntelligence(activity)
+                "Evolution"->{
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text("Automatic Library training",style=MaterialTheme.typography.titleMedium)
+                            Text(if(automatic)NexusArtworkLearning.status(app) else "Off",style=MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked=automatic,onCheckedChange={on->automatic=on;scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}})
+                    }
+                    Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Training and improvement")}
+                }
+            }
+            if(running)Text(status,style=MaterialTheme.typography.bodySmall)
+            return@Column
+        }
         Text("Select Knowledge to direct the illustration.",style=MaterialTheme.typography.bodyMedium)
         for((role,label) in profileLabels){
             val subjects=selected.values.filter{it.getString("profile")==role}
@@ -152,11 +179,23 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
             }
             Text("Five internal passes. PNG preserves the complete original.",style=MaterialTheme.typography.bodySmall)
-            TextButton(enabled=idle,onClick={seed=UUID.randomUUID().toString();output=null;status="New variation ready"}){Text("New variation")}
+            TextButton(enabled=idle,onClick={seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
         }
         val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
-        Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text("Run")}
-        if(busy!=null){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={busy?.cancel()}){Text("Pause")}}
+        if(currentJob!=null&&jobState in setOf("paused","blocked")){
+            Button(enabled=idle,onClick={
+                val id=checkNotNull(currentJob)
+                scope.launch{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
+            },modifier=Modifier.fillMaxWidth()){Text("Resume")}
+            TextButton(enabled=idle,onClick={currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
+        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text("Run")}
+        if(busy!=null||running){
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            TextButton(onClick={
+                busy?.cancel()
+                currentJob?.let{id->scope.launch(Dispatchers.IO){NexusArtworkJobs.pause(app,id)}}
+            }){Text("Pause")}
+        }
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
         output?.let{result->
             val uri=NexusIntegratedResults.uri(app,result)
@@ -167,17 +206,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             NexusSharedArtworkPreview(uri.toString(),result.name,Modifier.fillMaxWidth().height(280.dp).clickable(enabled=idle,onClick=::open),ContentScale.Fit,true,null)
             OutlinedButton(enabled=idle,onClick=::open){Text("Open artwork")}
         }
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text("Automatic Library training",style=MaterialTheme.typography.titleMedium)
-                Text(if(automatic)NexusArtworkLearning.status(app) else "Off",style=MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked=automatic,enabled=idle,onCheckedChange={on->
-                automatic=on
-                scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}
-            })
-        }
-        TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Learning & evolution")}
+
     }
     picker?.let{role->
         AlertDialog(onDismissRequest={picker=null},title={Text(profileLabels.getValue(role))},text={

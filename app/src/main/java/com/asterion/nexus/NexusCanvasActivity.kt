@@ -34,6 +34,7 @@ internal class NexusCanvasDraft:androidx.lifecycle.ViewModel(){
 private data class CanvasKnowledgeListing(val rows:List<JSONObject>,val complete:Boolean)
 
 class NexusCanvasActivity:ComponentActivity(){
+    companion object{const val ARTWORK_RESULT="artworkCorrectionResult"}
     private val draft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusCanvasDraft::class.java]}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
@@ -178,7 +179,18 @@ class NexusCanvasActivity:ComponentActivity(){
                 finally{if(openingOutput===signal)openingOutput=null}
             }
         }
-        LaunchedEffect(Unit){sourceKey?.let{bind(null,it)}}
+        LaunchedEffect(Unit){
+            if(sourceKey!=null){sourceKey?.let{bind(null,it)}}else if(permit==null&&pin.profile=="E01"){
+                intent.getStringExtra(ARTWORK_RESULT)?.let{token->
+                    try{
+                        val saved=withContext(Dispatchers.IO){NexusResultReference.reopen(applicationContext,"E01",token)}
+                        require(saved.mime=="image/png"&&saved.project.orEmpty()==project.orEmpty())
+                        if(brief.isBlank())brief="Refine the selected region while preserving established identity, design, materials and composition."
+                        bind(NexusIntegratedResults.uri(applicationContext,saved),null,earlier=saved)
+                    }catch(e:Exception){status="The exact artwork could not be reopened for correction."}
+                }
+            }
+        }
         val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(idle){requestedCrop=null;earlierOutput=null;pending=it}}
         pending?.let{uri->
             val capacity by produceState<Long?>(null,uri){

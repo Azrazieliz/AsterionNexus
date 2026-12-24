@@ -27,6 +27,72 @@ fn component(start:usize,seen:&mut [bool],w:usize,h:usize,allow:impl Fn(usize)->
     }
     Ok(q)
 }
+/// Keep the rich leave-one-region geometry witness as structured evidence.
+/// Only actual scalar residuals may enter the comparison map; previously
+/// treating the nested geometry object as a number made every K01 review fail.
+fn identity_errors(identity:&Value,prefix:&str,errors:&mut BTreeMap<String,f64>)->Result<()> {
+    for key in ["missingStableRegions","lostContacts","maxCenterDrift","excessColorDistance"]{
+        errors.insert(format!("{prefix}/{key}"),super::sample(&identity[key])?);
+    }
+    let geometry=&identity["geometry"];
+    if geometry.is_object(){
+        errors.insert(format!("{prefix}/geometry-disagreements"),super::sample(&geometry["disagreements"])?);
+        errors.insert(format!("{prefix}/geometry-unresolved"),geometry["nonReciprocalOrMissing"].as_array().ok_or("E_TYPE: Character geometry evidence")?.len()as f64);
+    }
+    Ok(())
+}
+/// A planned subject region must explicitly bind the K01 identity. Never
+/// guess the left or right character because of selection order or colour.
+fn subject_bounds(scene:&Value,identity:&str,b:&mut Budget<'_>)->Result<Option<[f64;4]>>{
+    let mut pending=vec![scene];let mut matches=Vec::new();
+    while let Some(node)=pending.pop(){
+        b.charge(1,0)?;
+        if let Some(fields)=node.as_object(){
+            let same=["characterIdentity","character","subject","identity"].iter().any(|key|node[*key].as_str()==Some(identity));
+            if same{if let Some(bounds)=node["bounds"].as_array().filter(|v|v.len()==4){
+                let Ok(a)=bounds.iter().map(|v|v.as_f64().ok_or("E_TYPE: subject bound")).collect::<std::result::Result<Vec<_>,_>>().and_then(|v|v.try_into().map_err(|_|"E_SHAPE: subject bound"))else{continue};
+                let a:[f64;4]=a;
+                if a.iter().all(|v|(0.0..=1.0).contains(v))&&a[0]<a[2]&&a[1]<a[3]&&!matches.contains(&a){matches.push(a);}
+            }}
+            pending.extend(fields.values());
+        }else if let Some(rows)=node.as_array(){pending.extend(rows);}
+    }
+    Ok(if matches.len()==1{matches.pop()}else{None})
+}
+fn subject_audit(q:&Value,pixels:&[Rgb],w:usize,h:usize,b:&mut Budget<'_>,errors:&mut BTreeMap<String,f64>)->Result<Value>{
+    let Some(characters)=q["artworkConstruction"]["characters"].as_array()else{return Ok(Value::Null)};
+    if characters.len()<2{return Ok(Value::Null)}
+    let scene=&q["artworkConstruction"]["scene"];
+    let mut observed=Vec::new();
+    for (i,subject) in characters.iter().enumerate(){
+        b.check()?;
+        let identity=crate::operative::field(subject,"id")?;
+        let Some(bounds)=subject_bounds(scene,identity,b)?else{observed.push(json!({"identity":identity,"state":"unlocalized"}));continue};
+        if subject["appearance"].is_null(){observed.push(json!({"identity":identity,"state":"no-measured-appearance","bounds":bounds}));continue;}
+        let x=(bounds[0]*w as f64).floor()as usize;let y=(bounds[1]*h as f64).floor()as usize;
+        let right=((bounds[2]*w as f64).ceil()as usize).min(w);let bottom=((bounds[3]*h as f64).ceil()as usize).min(h);
+        if right-x<2||bottom-y<2{observed.push(json!({"identity":identity,"state":"unresolved-raster-support","bounds":bounds}));continue}
+        let mut crop=Vec::with_capacity((right-x)*(bottom-y));
+        for yy in y..bottom{b.check()?;crop.extend_from_slice(&pixels[yy*w+x..yy*w+right]);}
+        let expected=crate::knowledge_appearance::audit(&crop,right-x,bottom-y,&json!({"model":subject["appearance"],"strength":1}),b)?;
+        identity_errors(&expected,&format!("identity/subject-{i}"),errors)?;
+        // Every selected Character's appearance is a competing interpretation
+        // of this same bounded observed region. Report ambiguity, never claim
+        // that a colour correspondence proves canonical identity.
+        let loss=|row:&Value|->Result<f64>{Ok(super::sample(&row["missingStableRegions"])?+super::sample(&row["lostContacts"])?+
+            super::sample(&row["excessColorDistance"])?+super::sample(&row["maxCenterDrift"])?) };
+        let base=loss(&expected)?;let mut alternatives=Vec::new();let mut competing=false;
+        for (j,other) in characters.iter().enumerate(){if i==j||other["appearance"].is_null(){continue}
+            let competing_audit=crate::knowledge_appearance::audit(&crop,right-x,bottom-y,&json!({"model":other["appearance"],"strength":1}),b)?;
+            let residual=loss(&competing_audit)?;competing|=residual<=base;
+            alternatives.push(json!({"identity":other["id"],"residual":residual}));
+        }
+        errors.insert(format!("identity/subject-{i}/competing-region"),if competing{1.}else{0.});
+        observed.push(json!({"identity":identity,"bounds":bounds,"observed":expected,"alternatives":alternatives,
+            "state":if competing{"ambiguous-appearance"}else{"bounded-appearance-observed"},"canonicalIdentityProved":false}));
+    }
+    Ok(json!(observed))
+}
 pub(super) fn workspace(q:&Value)->Result<u64>{
     let dimension=|key:&str|q[key].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: scene resolution");
     let pixels=dimension("width")?.checked_mul(dimension("height")?).ok_or("E_LIMIT: scene extent")?;
@@ -34,7 +100,10 @@ pub(super) fn workspace(q:&Value)->Result<u64>{
     let links=q["scene"]["links"].as_array().ok_or("E_TYPE: scene links")?.len()as u64;
     // Includes both decoded originals, labels, connected-component queues,
     // scratch visitation, per-part observations and returned region records.
-    pixels.checked_mul(SCENE_PIXEL_BYTES).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_mul(SCENE_ITEM_BYTES)?))
+    let subjects=q["artworkConstruction"]["characters"].as_array().map_or(0,Vec::len);
+    let appearance=q["knowledge"].as_array().is_some_and(|rows|rows.iter().any(|r|r["profile"]=="K01"));
+    let pixel_bytes=SCENE_PIXEL_BYTES+if subjects>0||appearance{96}else{0};
+    pixels.checked_mul(pixel_bytes).and_then(|v|v.checked_add(parts.checked_add(links)?.checked_mul(SCENE_ITEM_BYTES)?))
         .and_then(|v|v.checked_add(FIXED_BYTES)).ok_or_else(||"E_LIMIT: complete scene review allocation".into())
 }
 pub(super) fn raster_workspace(q:&Value)->Result<u64>{
@@ -319,10 +388,9 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut identity=Value::Null;
     if let Some(row)=q["knowledge"].as_array().and_then(|a|a.iter().find(|r|r["profile"]=="K01")){
         identity=crate::knowledge_appearance::audit(&pixels,w,h,row,b)?;
-        for (k,v) in identity.as_object().ok_or("E_TYPE: identity")?{
-            errors.insert(format!("identity/{k}"),super::sample(v)?);
-        }
+        identity_errors(&identity,"identity",&mut errors)?;
     }
+    let subjects=subject_audit(q,&pixels,w,h,b,&mut errors)?;
     let hierarchy=cells.iter().map(|v|(v[0]/energy[0].max(1e-8)-v[2]/energy[2].max(1e-8)).abs()).sum::<f64>()*0.5;
     let sampling=q.get("observationSampling").map(|v|v.as_str().ok_or("E_TYPE: canvas observation sampling")).transpose()?;
     let coverage=match sampling{
@@ -344,10 +412,25 @@ pub(super) fn inspect(q:&Value,b:&mut Budget<'_>)->Result<Value>{
         if !causes.is_empty(){corrections.push(json!({"part":k,"box":part["box"],"causes":causes,
             "scope":if part.is_null(){"unlocalized-missing-support"}else{"observed-regional-support"}}));}
     }
-    Ok(json!({"layoutDifferences":differentiation,"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,
+    Ok(json!({"layoutDifferences":differentiation,"errors":errors,"parts":observed,"ambiguous":uncertain,"identity":identity,"subjectObservations":subjects,
         "bridges":chains,"contacts":contacts,"scales":energy.map(|v|v/n as f64),
         "detailRedistribution":hierarchy,"mirrorDifference":mirror/n as f64,"regime":regime,
         "correctionRegions":corrections,"observedResolution":[w,h],
         "scaleRadiiPixels":[1,(w.min(h)/12).max(2),(w.min(h)/4).max(3)],
         "saturationBoundary":clipping as f64/n as f64,"qualityAccepted":false}))
+}
+
+#[cfg(test)]
+mod e01_identity_observation_fixtures {
+    use super::*;
+    #[test]
+    fn structured_geometry_is_retained_and_scalar_residuals_are_independent() -> Result<()> {
+        let identity=json!({"missingStableRegions":1,"lostContacts":2,"maxCenterDrift":0.05,"excessColorDistance":0.01,
+            "geometry":{"disagreements":1,"nonReciprocalOrMissing":[0,3],"trials":[{"region":2,"state":"ambiguous"}]}});
+        let mut errors=BTreeMap::new();identity_errors(&identity,"identity",&mut errors)?;
+        assert_eq!(errors["identity/geometry-unresolved"],2.);
+        assert_eq!(errors["identity/geometry-disagreements"],1.);
+        assert!(!errors.contains_key("identity/geometry"));
+        Ok(())
+    }
 }

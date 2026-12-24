@@ -12,7 +12,7 @@ import math
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, get, at, bind, call, compare, branch, map_, array, merge, require, native_role
 from .production_native import length, integer, native_invocation, resource_functions, scoped_request
-from .construction_native import and_, range_
+from .construction_native import and_, or_, range_
 from .observation_native import window_functions, product
 from .image_window_native import image_window_functions
 from .audio_window_native import audio_window_functions
@@ -204,6 +204,16 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         reconstruction = get(selection, "/reconstructionPair", None)
         paired = compare("ne", reconstruction, const(None))
         if modality == "image":
+            artwork_multiscale=plan.get("artwork_multiscale") is True
+            if artwork_multiscale:
+                scale=get(selection,"/artworkScale","detail")
+                is_overview=compare("eq",scale,const("overview"))
+                is_detail=compare("eq",scale,const("detail"))
+                prefix.append(("artworkStudyAdmission",require(and_(or_(is_overview,is_detail),
+                    compare("eq",reconstruction,const(None)),compare("eq",get(selection,"/imageProtection",None),const(None))),
+                    const(True),"Artwork-study-uses-one-actual-original-and-an-explicit-scale")))
+                count=branch(is_overview,const(1),count)
+                ordinary=branch(is_overview,call("image.overview",handle,var("decoded")),ordinary)
             prefix.append(("pairAdmission", require(branch(paired,
                 compare("eq",get(selection,"/imageProtection",None),const(None)),const(True)),const(True),
                 "candidate-independent-original-protection-cannot-share-a-scaled-pair-window")))
@@ -226,6 +236,16 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 "start": get(authenticated, "/selection/start"), "validExtent": get(authenticated, "/selection/validExtent"),
                 "viewExtent": get(authenticated, "/selection/viewExtent")}
             fields = branch(compare("eq", protection, const(None)), fields, merge(fields, record(protected=mask)))
+            if artwork_multiscale:
+                # Global context and its local native detail belong to the same
+                # independently authenticated source, with exact coordinates.
+                # A codec or flow loss can bind both; no semantic label or
+                # supposed target is invented for an unlabeled artwork.
+                prefix.append(("global",branch(is_overview,var("window"),call("image.overview",handle,var("decoded")))))
+                fields=merge(fields,record(globalMedia=get(var("global"),"/tensor"),
+                    globalValid=record(shape=const([1,*extent]),dtype=const("f32"),values=map_(range_(product([const(n) for n in extent])),"index",const(1.0))),
+                    originalShape=get(var("window"),"/selection/sourceShape"),windowStart=get(var("window"),"/selection/start"),
+                    windowValidExtent=get(var("window"),"/selection/validExtent")))
         if modality == "audio":
             fields = merge(fields, record(sampleLengths=record(shape=const([1]), dtype=const("int64"), values=array(at(get(var("window"), "/selection/validExtent"), const(1)))),
                 sampleRate=record(shape=const([1]), dtype=const("int64"), values=array(get(var("decoded"), "/sampleRate")))))
@@ -239,6 +259,9 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             paddingIsObserved=const(False), clock=clock))
         if modality == "image":
             source = branch(paired,merge(source,record(reconstructionPair=reconstruction)),source)
+            if artwork_multiscale:
+                source=merge(source,record(artworkScale=scale,globalObservation=get(var("global"),"/native"),
+                    globalSourceSha256=get(var("global"),"/sourceSha256"),nativeWindowPreserved=is_detail))
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")

@@ -518,6 +518,21 @@ class OwnedNeutralMaterializer:
                 prepared[name] = {"mechanism": identity, "modality": descriptor["modality"], "canonicalWrite": False}
                 operation_exports[name] = {"object": identity, "contract": contract_, "policy": descriptor["export_policy"],
                     "closureRoots": [{"table": "mechanisms", "id": identity}]}
+                if descriptor["modality"]=="image":
+                    # E01's actual corpus can learn global composition and
+                    # native detail from the same authorized original. This is
+                    # a separate operative preparation, not a metadata flag
+                    # weakening the existing original-window contract.
+                    artwork_name=name+"/artwork-multiscale"
+                    artwork_contract=preparation_contract(artwork_name)
+                    artwork_program=source_program(self.namespace,{**descriptor,"artwork_multiscale":True},operations)
+                    artwork_identity=mechanism(artwork_program,"native.program",artwork_contract,descriptor["max_input_bytes"])
+                    operations[artwork_name]=artwork_identity
+                    prepared[artwork_name]={"mechanism":artwork_identity,"modality":"image","canonicalWrite":False,
+                        "derivative":"E01","artworkScales":["overview","detail"],"sourceExtent":descriptor["source_extent"],
+                        "fields":["media","valid","globalMedia","globalValid","originalShape","windowStart","windowValidExtent"]}
+                    operation_exports[artwork_name]={"object":artwork_identity,"contract":artwork_contract,"policy":descriptor["export_policy"],
+                        "closureRoots":[{"table":"mechanisms","id":artwork_identity}]}
             if prepared:
                 name = "acquire/prepare/native-record"
                 contract_ = preparation_contract(name)

@@ -94,7 +94,25 @@ def image_window_functions(plan):
                 originalSourceShape=shape,paddingIsObserved=const(False),coordinateSystem=const("paired-target-oriented-pixel-index")),
             sourceSha256=source_digest,native=get(var("projected"),"/native")),
         "actual-low-original-projection-on-exact-paired-target-grid"))
+    # The complete oriented original is independently projected into the
+    # acquired composition grid. This is not a crop masquerading as a scene.
+    # The same immutable original supplies both overview and native details.
+    overview_query=query("conditionImage", codec=bounded_image_codec(get(description,"/metadata/mime")),
+        mode=const("conditioning"),conditioningExtent=const([width,height]),conditioningChannels=const(channels),
+        maximumPixels=const(maximum),maximumSourceBytes=const(plan["maximum_source_bytes"]),window=const(None))
+    overview=var("overview")
+    overview_body=bind([("overview",overview_query)],require(and_(
+        compare("eq",get(overview,"/sourceSha256"),get(description,"/sourceSha256")),
+        compare("eq",get(overview,"/native/width"),source_w),compare("eq",get(overview,"/native/height"),source_h),
+        compare("eq",get(overview,"/native/conditioning/sourceWindow"),array(const(0),const(0),source_w,source_h)),
+        compare("eq",get(overview,"/pixels/shape"),const([1,channels,height,width]))),
+        record(tensor=merge_dtype(get(overview,"/pixels")),selection=record(start=const([0,0,0]),
+            validExtent=const([channels,height,width]),viewExtent=const([channels,height,width]),sourceShape=shape,
+            paddingIsObserved=const(False),coordinateSystem=const("whole-original-projection")),
+            sourceSha256=get(overview,"/sourceSha256"),native=get(overview,"/native")),
+        "actual-original-full-frame-overview"))
     return {
+        "image.overview":function(["handle","description"],overview_body),
         "image.describe": function(["handle"], bind([
             ("info", get(query("resourceInfo"), "/info")),
             # Authenticate oriented dimensions separately from raster

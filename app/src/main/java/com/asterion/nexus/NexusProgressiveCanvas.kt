@@ -49,13 +49,17 @@ internal object NexusProgressiveCanvas {
             val header=template.toString().toByteArray(Charsets.UTF_8).size.toLong()+1024
             val encoded=if(preservation)18L else 8L
             val fixed=positive("fixedBytes")+if(rasterOnly)0L else (parts.toLong()+links)*positive("sceneBytesPerItem")
-            val scratch=positive(if(rasterOnly)"rasterBytesPerPixel" else "sceneBytesPerPixel")
+            val subjects=template.optJSONObject("artworkConstruction")?.optJSONArray("characters")?.length()?.toLong()?:0L
+            val legacy=template.optJSONArray("knowledge")?.let{rules->(0 until rules.length()).count{rules.getJSONObject(it).optString("profile")=="K01"}.toLong()}?:0L
+            val appearance=maxOf(subjects,legacy)
+            val scratch=positive(if(rasterOnly)"rasterBytesPerPixel" else "sceneBytesPerPixel")+if(!rasterOnly&&appearance>0)96L else 0L
             val native=positive("maximumWorkingBytes")-fixed-header*16
             val runtime=Runtime.getRuntime()
             val headroom=runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())
             val java=headroom/4-fixed-header*16
             val work=(if(rasterOnly)0L else positive("sceneBaseWorkPerPixel")+
-                parts*positive("scenePartWorkPerPixel")+links*positive("sceneLinkWorkPerPixel"))+
+                parts*positive("scenePartWorkPerPixel")+links*positive("sceneLinkWorkPerPixel")+
+                appearance*appearance*8192L)+
                 if(preservation)preservationWork(axis) else 0L
             val capacity=minOf((JNI_REQUEST_BYTES-header)/encoded,native/(scratch+encoded*16),
                 java/(scratch+encoded*16),positive("maximumWork")/work.coerceAtLeast(1),Int.MAX_VALUE.toLong())
@@ -549,6 +553,7 @@ internal object NexusProgressiveCanvas {
                         val q=request("review").put("scene",scene).put("knowledge",rules)
                             .put("regime",if(source==null)"original-creation" else "selective-transformation")
                             .put("sourceResolution",JSONArray(listOf(layer.w,layer.h))).put("rgba","")
+                        if(nativeArtwork!=null)q.put("artworkConstruction",nativeArtwork.construction)
                         if(reference!=null)q.put("referenceRgba","").put("editableMask","")
                         if(compare!=null)q.put("compare",JSONObject().put("parts",compare.getJSONArray("parts")))
                         val capacity=resources.pixels(q,scene.getJSONArray("parts").length(),scene.getJSONArray("links").length(),
@@ -801,7 +806,7 @@ internal object NexusProgressiveCanvas {
                                 signal.throwIfCanceled()
                                 route?.check(c)
                                 checkSignedTask?.invoke(native)
-                                if(artwork!=null)selected.forEach{NexusKnowledgeFiles.requireStudySelection(c,it)}
+                                if(artwork!=null)selected.forEach{row->NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(row),signal){Unit}}
                                 signal.throwIfCanceled()
                                 record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
                                 val retained=if(previousPublication==null){
