@@ -35,7 +35,7 @@ internal object NexusArtworkPartitions {
         if(!NexusArtworkLearning.enabled(c))return
         val id=parent.getString("id")
         val request=OneTimeWorkRequestBuilder<NexusArtworkPartitionWorker>().setInputData(workDataOf("parent" to id))
-            .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
                 .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork(job(id),ExistingWorkPolicy.KEEP,request)
     }
@@ -166,7 +166,7 @@ internal object NexusArtworkPartitions {
     }
     private fun populationStatus(frontiers:JSONObject):String{
         val deferred=frontiers.getJSONObject("construction").getJSONObject("admission").getJSONObject("artworkPartition").optLong("deferredCount")
-        return "Independent Artwork populations ready · "+(if(deferred>0)"$deferred awaiting actual source grouping · " else "")+"waiting for the approved E09 teaching setup"
+        return "Independent Artwork populations ready · "+(if(deferred>0)"$deferred awaiting actual source grouping · " else "")+"preparing Artwork engine setup"
     }
     private fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,signal:CancellationSignal){
         NexusCorpusPartition.audit(c,client,store,JSONObject().put("artwork",frontiers.getJSONObject("construction")),JSONArray(),signal,
@@ -242,7 +242,7 @@ class NexusArtworkPartitionWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val parent=NexusNativePreparation.read(c,id)?:return Result.failure()
                 val progress=NexusArtworkPartitions.advance(c,parent,signal)
                 NexusArtworkLearning.update(c,progress.status)
-                if(progress.complete)return Result.success()
+                if(progress.complete){NexusArtworkLearning.kick(c);return Result.success()}
                 Thread.sleep(1000)
             }
             if(isStopped||!NexusArtworkLearning.enabled(c))Result.success()else Result.retry()

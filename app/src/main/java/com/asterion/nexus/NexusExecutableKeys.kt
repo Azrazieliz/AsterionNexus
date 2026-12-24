@@ -109,6 +109,12 @@ internal object NexusExecutableKeys {
         } finally { raw.fill(0) }
     }
     fun publicKey(c: Context): String = seed(c).let { (public, raw) -> raw.fill(0); public }
+    /** Inspect an existing local producer without silently enrolling a substitute. */
+    @Synchronized fun retainedPublicKey(c:Context):String? {
+        val file=AtomicFile(File(root(c),"signer.json"))
+        if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
+        return seed(c).let{(public,raw)->raw.fill(0);public}
+    }
     fun <T> withSigner(c: Context, action: (File) -> T): T = withKey(c,false,action)
     fun evaluatorKey(c:Context):String=seed(c,true).let{(key,raw)->raw.fill(0);require(key!=publicKey(c));key}
     // The evaluator has no arbitrary sign operation or caller-supplied callback.

@@ -163,7 +163,10 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                             val population by produceState<String?>(null,currentTraining){value=withContext(Dispatchers.IO){NexusArtworkLearning.populationSummary(app)}}
                             population?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                         }
-                        Switch(checked=automatic,onCheckedChange={on->automatic=on;scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}})
+                        Switch(checked=automatic,onCheckedChange={on->scope.launch{
+                            try{withContext(Dispatchers.IO){NexusArtworkLearning.set(app,on)};automatic=NexusArtworkLearning.enabled(app)}
+                            catch(e:Exception){status=e.message?:"Training unavailable";automatic=NexusArtworkLearning.enabled(app)}
+                        }})
                     }
                     val pendingCandidate by produceState<NexusArtworkLearning.PendingCandidate?>(null,automatic){
                         while(true){value=withContext(Dispatchers.IO){NexusArtworkLearning.pendingCandidate(app)};delay(1500)}
@@ -196,7 +199,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                         while(true){value=withContext(Dispatchers.IO){NexusArtworkPreference.collectionStatus(app)};delay(1500)}
                     }
                     collection?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
-                    Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Training and improvement")}
+                    Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Train")}
                 }
             }
             if(running||view=="Evolution"&&status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
@@ -272,7 +275,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 scope.launch{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
             },modifier=Modifier.fillMaxWidth()){Text("Resume")}
             TextButton(enabled=idle,onClick={variation=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
-        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(privateReviewJob!=null)"Generate private review" else if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Run")}
+        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(privateReviewJob!=null)"Generate private review" else if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Create Artwork")}
         if(privateReviewJob==null)TextButton(enabled=idle,onClick={
             val signal=CancellationSignal();busy=signal
             scope.launch{

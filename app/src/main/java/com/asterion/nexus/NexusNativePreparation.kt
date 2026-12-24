@@ -30,6 +30,7 @@ internal object NexusNativePreparation {
     private const val PREF="nexus_native_preparation_v1"
     private const val KEY="job:"
     private const val MAX_METADATA_BYTES=2L*1024*1024*1024
+    internal const val ARTWORK_RECIPE_REVISION=2
     private val storeLock=Any()
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,Context.MODE_PRIVATE)
     private fun name(id:String,generation:Long)="nexus-native-preparation:"+id+":"+generation
@@ -85,7 +86,7 @@ internal object NexusNativePreparation {
     }
     private fun schedule(c:Context,id:String,generation:Long){
         val conditions=Constraints.Builder().setRequiresStorageNotLow(true)
-        if(read(c,id)?.optBoolean("automaticArtwork")==true)conditions.setRequiresCharging(true).setRequiresBatteryNotLow(true)
+        if(read(c,id)?.optBoolean("automaticArtwork")==true)conditions.setRequiresBatteryNotLow(true)
             .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
             .setInputData(workDataOf("id" to id,"generation" to generation))
@@ -162,7 +163,7 @@ internal object NexusNativePreparation {
     @Synchronized fun startArtwork(c:Context,review:SourceReview):String?{
         require(NexusArtworkLearning.enabled(c))
         val observation=review.observation?.takeIf{it.capture!=null&&"image/*" in it.mediaTypes}?:return null
-        if(records(c).any{it.optString("inventoryKey")==observation.key})return null
+        if(records(c).any{it.optString("inventoryKey")==observation.key&&it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION})return null
         return start(c,review,listOf("image/*"),automaticArtwork=true)
     }
     @Synchronized fun stopArtwork(c:Context){
@@ -196,6 +197,7 @@ internal object NexusNativePreparation {
         val encoded=JSONArray(policy).toString()
         records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.getString("collection")==collection&&it.getJSONArray("mimes").toString()==encoded&&
             it.getString("state") in setOf("queued","running","paused","blocked","prepared")&&
+            (!automaticArtwork||it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION)&&
             (previous==null||it.getString("inventoryKey")==previous.key)&&
             runCatching{requireLiveConnection(c,it,it.getString("state")=="prepared",previous?.id,previous?.capture)}.isSuccess}?.let{
             requireReviewActive()
@@ -204,7 +206,8 @@ internal object NexusNativePreparation {
             if(it.getString("state")!="prepared"&&!automaticArtwork)resume(c,id)
             return id
         }
-        if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key}){
+        if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key&&
+            (!automaticArtwork||it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION)}){
             "The retained inventory already has a native selection; recover that exact selection instead of repeating discovery"
         }
         requireReviewActive()
@@ -213,7 +216,7 @@ internal object NexusNativePreparation {
         val job=JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
             .put("inventoryKey",previous?.key?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
-        if(automaticArtwork)job.put("automaticArtwork",true)
+        if(automaticArtwork)job.put("automaticArtwork",true).put("artworkRecipeRevision",ARTWORK_RECIPE_REVISION)
         if(previous!=null){
             job.put("reviewedInventoryId",previous.id)
             previous.capture?.let{job.put("reviewedCatalogue",it.json())}

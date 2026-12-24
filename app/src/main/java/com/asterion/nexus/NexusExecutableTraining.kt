@@ -34,16 +34,16 @@ internal object NexusExecutableTraining {
 @Composable
 internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
     if(!NexusExecutableTraining.supports(profile))return
-    if(account.isNotBlank()){
+    if(account.isNotBlank()&&profile!="E01"){
         NexusLibraryNativeTrainingChoice(host,account,profile,onClose)
         return
     }
     val close by rememberUpdatedState(onClose)
     var failed by remember(host,profile,project){mutableStateOf(false)}
-    LaunchedEffect(host,profile,project){
+    LaunchedEffect(host,profile,project,account){
         if(!host.isFinishing&&!host.isDestroyed){
             try{
-                host.startActivity(NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()}))
+                host.startActivity(NexusExecutableLearningActivity.training(host,profile,project.takeIf{it.isNotBlank()},account))
                 close()
             }catch(_:Exception){failed=true}
         }

@@ -161,6 +161,9 @@
         <provider android:name="com.azrael.galleryflow.SessionCookieProvider"
             android:authorities="${applicationId}.session-cookies"
             android:exported="false" />
+        <provider android:name="com.asterion.nexus.NexusArtworkTrainingProvider"
+            android:authorities="${applicationId}.artwork-training"
+            android:exported="false" android:grantUriPermissions="false" />
         <provider android:name=".AsterionUpdateFileProvider"
             android:authorities="${applicationId}.update-apk"
             android:exported="false"

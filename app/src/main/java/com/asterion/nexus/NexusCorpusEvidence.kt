@@ -220,9 +220,22 @@ internal object NexusCorpusEvidence {
                 } catch(error:Throwable){source.close();throw error}
             }
         }
+        // A coherent read transaction over the actual registered source
+        // observations. Owner-provided assertions are still authoritative.
+        private val observedRegistry=lazy {
+            NexusRegistry(c).corpusReadDatabase().also { source ->
+                // Older Android cannot take a second read transaction without
+                // a writer lock. Read queries are still exact and the pinned
+                // observation is independently reopened before acquisition.
+                try{if(android.os.Build.VERSION.SDK_INT>=35)source.beginTransactionReadOnly()}
+                catch(t:Throwable){source.close();throw t}
+            }
+        }
+        // A one-time local fact-schema refresh admits observed source groups;
+        // never re-enumerate the remote Library just because the app opens.
         val revision:String=db?.rawQuery("SELECT epoch,revision FROM evidence_epoch",null)?.use{
-            check(it.moveToFirst());it.getString(0)+":"+it.getLong(1)
-        }?:"none"
+            check(it.moveToFirst());"observed-image-v1-"+it.getString(0)+":"+it.getLong(1)
+        }?:"observed-image-v1-none:0"
         fun changedAssets(afterRevision:Long,throughRevision:Long,afterAsset:String,limit:Int):List<String>{
             if(db==null)return emptyList()
             return db.rawQuery("SELECT DISTINCT asset_id FROM evidence WHERE asset_id>? AND assertion_revision>? AND assertion_revision<=? ORDER BY asset_id LIMIT ?",
@@ -235,16 +248,19 @@ internal object NexusCorpusEvidence {
             db?.rawQuery("SELECT DISTINCT key FROM evidence_keys WHERE sha IN ("+shas.joinToString(","){"?"}+")",shas.toTypedArray())?.use{
                 while(it.moveToNext())block(it.getString(0))
             }
+            for(sha in shas)NexusArtworkObservedEvidence.get(observedRegistry.value,sha)?.let{row->groupingKeys(row).forEach(block)}
         }
         fun shasForKeys(keys:List<String>,block:(String)->Unit){
             if(keys.isEmpty())return
             db?.rawQuery("SELECT DISTINCT sha FROM evidence_keys WHERE key IN ("+keys.joinToString(","){"?"}+")",keys.toTypedArray())?.use{
                 while(it.moveToNext())block(it.getString(0))
             }
+            for(key in keys)if(NexusArtworkObservedEvidence.isObserved(key))NexusArtworkObservedEvidence.shas(observedRegistry.value,key,block)
         }
         fun get(id:String,revision:String,sha:String):JSONObject? =
             db?.rawQuery("SELECT payload FROM evidence WHERE asset_id=? AND asset_revision=? AND sha=?",
                 arrayOf(id,revision,sha))?.use { if(it.moveToFirst())JSONObject(it.getString(0)) else null }
+                ?:NexusArtworkObservedEvidence.get(observedRegistry.value,sha)
         /** Stream the active exact assertions, never historical/revoked
          * permissions, for the independent source partition gate. */
         fun forEach(block:(String,JSONObject)->Unit){
@@ -252,7 +268,9 @@ internal object NexusCorpusEvidence {
                 while(rows.moveToNext())block(rows.getString(0),JSONObject(rows.getString(1)))
             }
         }
-        override fun close(){db?.let{try{it.endTransaction()}finally{it.close()}}}
+        override fun close(){try{db?.let{try{it.endTransaction()}finally{it.close()}}}finally{
+            if(observedRegistry.isInitialized())observedRegistry.value.let{try{if(it.inTransaction())it.endTransaction()}finally{it.close()}}
+        }}
     }
     fun revision(c:Context):String=Reader(c).use{it.revision}
     internal fun pdfReceiptsAvailable(db:SQLiteDatabase):Boolean=

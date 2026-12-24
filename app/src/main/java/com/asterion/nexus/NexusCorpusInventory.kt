@@ -1023,7 +1023,7 @@ internal object NexusCorpusInventory{
                         else if(state.appliedProof!=proof||state.targetProof.isNotEmpty())
                             queueProofChanges(db,reg,s,i,state,proof)
                         else if(state.applied==evidence.revision&&state.target.isEmpty())didWork=false
-                        else if(evidence.revision=="none"||state.applied!="none"&&stampEpoch(state.applied)!=stampEpoch(evidence.revision)||
+                        else if(evidence.revision=="none"||stampEpoch(state.applied)!=stampEpoch(evidence.revision)||
                             state.target.isNotEmpty()&&stampEpoch(state.target)!=stampEpoch(evidence.revision)||
                             stampRevision(state.applied)>stampRevision(evidence.revision)||
                             state.target.isNotEmpty()&&stampRevision(state.target)>stampRevision(evidence.revision)){

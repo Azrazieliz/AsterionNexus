@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 /** Training updates a permanent application identity. Existing source-specific
  * consent, evidence replay, signed optimizer journals and checkpoint cadence
@@ -26,11 +27,11 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         private const val PROFILE = "nexus.integrated.learning-profile"
         private const val LIBRARY_STUDY = "nexus.integrated.library-study"
         private const val DIRECT_TRAINING = "nexus.integrated.direct-training"
-        internal fun training(c:Context,profile:String,project:String?=null):Intent{
+        internal fun training(c:Context,profile:String,project:String?=null,account:String=""):Intent{
             require(NexusExecutableTraining.supports(profile))
             // Project restores an explicit Results view after training; it
             // never acts as acquisition authority or identifies a cloud scope.
-            return intent(c,profile).putExtra(DIRECT_TRAINING,true).putExtra("project",project)
+            return intent(c,profile,account).putExtra(DIRECT_TRAINING,true).putExtra("project",project)
         }
         private const val TERABOX_ACCOUNT = "nexus.integrated.terabox-account"
         fun libraryStudy(c: Context, profile: String): Intent {
@@ -74,6 +75,18 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 fun completed() { completion++ }
                 if(directTraining){
                     var artworkComponentStudy by rememberSaveable(profile){mutableStateOf(false)}
+                    var firstTrain by rememberSaveable(profile){mutableStateOf(false)}
+                    var artworkEnabled by remember{mutableStateOf(NexusArtworkLearning.enabled(applicationContext))}
+                    var trainingError by remember{mutableStateOf("")}
+                    val trainScope=rememberCoroutineScope()
+                    fun train(on:Boolean){
+                        trainScope.launch(kotlinx.coroutines.Dispatchers.IO){
+                            try{NexusArtworkLearning.set(applicationContext,on,cloudAccount.takeIf{it.isNotBlank()})
+                                withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=on;trainingError=""}}
+                            catch(e:Exception){withContext(kotlinx.coroutines.Dispatchers.Main){artworkEnabled=NexusArtworkLearning.enabled(applicationContext);trainingError=e.message?:"Training unavailable"}}
+                        }
+                    }
+                    LaunchedEffect(profile){if(profile=="E01"&&!firstTrain){firstTrain=true;train(true)}}
                     Surface(Modifier.fillMaxSize()){
                         Column(Modifier.fillMaxSize().safeDrawingPadding()){
                             Column(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),
@@ -87,13 +100,15 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                         while(true){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.status(applicationContext)};kotlinx.coroutines.delay(1500)}
                                     }
                                     Text(status,style=MaterialTheme.typography.bodySmall)
-                                    Button(onClick=openCloud){Text("Train from Library")}
-                                    TextButton(onClick={
-                                        startActivity(Intent(this@NexusExecutableLearningActivity,NexusNativeAcquisitionActivity::class.java)
-                                            .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_ARTWORK,true))
-                                    }){Text("Set up full Artwork training")}
+                                    if(trainingError.isNotBlank())Text(trainingError,style=MaterialTheme.typography.bodySmall)
+                                    Button(onClick={train(!artworkEnabled)}){Text(if(artworkEnabled)"Pause training" else "Train")}
                                     TextButton(onClick={artworkComponentStudy=!artworkComponentStudy}){
-                                        Text(if(artworkComponentStudy)"Hide component study" else "Advanced component study")
+                                        Text(if(artworkComponentStudy)"Hide advanced tools" else "Advanced tools")
+                                    }
+                                    if(artworkComponentStudy){
+                                        TextButton(onClick=openCloud){Text("Saved training and progress")}
+                                        TextButton(onClick={startActivity(Intent(this@NexusExecutableLearningActivity,NexusNativeAcquisitionActivity::class.java)
+                                            .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_ARTWORK,true))}){Text("Import an existing signed training approval")}
                                     }
                                 }else{
                                     Text("Choose the approved originals and evidence on this phone. Reviewing files does not start training.")
@@ -118,7 +133,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                         }else{
                                             val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.populationSummary(applicationContext)}}
                                             summary?.let{Text(it)}
-                                            Text("Choose a saved full training setup from the Library. The Artwork Evolution switch controls ongoing preparation and authorized learning.")
+                                            Text("Nexus prepares the current Library and Creator setup internally. Learning continues in the background while enabled.")
                                         }
                                         "E02"->NexusVisualIntakeUi(profile,protect,::completed,showAdvancedLesson=false)
                                         "E03","E04"->NexusSpatialIntakeUi(profile,protect,::completed)

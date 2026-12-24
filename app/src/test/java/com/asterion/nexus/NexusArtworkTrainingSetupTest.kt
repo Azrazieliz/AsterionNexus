@@ -1,0 +1,69 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Host projection checks only: real E09 signature/optimizer/readback remain native. */
+class NexusArtworkTrainingSetupTest {
+    private val creator="11111111-2222-3333-4444-555555555555"
+    private val target="22222222-3333-4444-5555-666666666666"
+    private val digest="a".repeat(64)
+    private val op="construct/architecture/E01/main/artwork-corpus"
+    private val construct="construct/file/E01/main"
+    private val prep="acquire/prepare/observe/image/main/artwork-corpus-512x512/artwork-texture"
+    private val meta="acquire/prepare/native-record"
+    private val limits=JSONObject().put("maximum_nodes",15000).put("maximum_parameters",12000)
+        .put("maximum_tensor_elements",64L shl 20).put("maximum_total_elements",512L shl 20)
+    private val policy=JSONObject().put("example",true)
+    private val optimizer=JSONObject().put("kind","adamw").put("learningRate",0.0001).put("weightDecay",0.0).put("gradientClip",1.0)
+    private fun metadata()=JSONObject().put("artworkCorpusTrainingProfiles",JSONObject().put(op,JSONObject()
+        .put("sourceExtent",JSONArray(listOf(4,512,512))).put("preparations",JSONObject().put("artwork-texture",prep))
+        .put("metadataPreparation",meta).put("imageProfile",JSONObject().put("architectureLimits",limits))))
+        .put("architectureProviderOperations",JSONObject().put("E01",JSONArray().put(op)))
+        .put("portableProviderOperations",JSONObject().put("E01",JSONArray().put(construct)))
+        .put("nativeAcquisitionOperations",JSONObject().put("asterion.acquire.architecture",JSONObject().put("program",JSONObject()
+            .put("source","owned-architecture-corpus").put("canonicalWrite",false).put("architectureProviders",JSONObject().put("E01",JSONArray().put(op)))
+            .put("architectureLimits",limits).put("policy",JSONObject().put("optimizer",optimizer)))))
+    private fun exports()=JSONObject().also{j->listOf(op,construct,prep,meta,"asterion.acquire.architecture").forEach{j.put(it,JSONObject())};j.put("asterion.profile",JSONObject().put("policy",policy))}
+    private fun binding(role:String,count:Long)=JSONObject().put("jobId","job-$role").put("inventoryId","same-inventory").put("snapshotId",role)
+        .put("selectionDigest",digest).put("selectionCount",count).put("snapshotRevision","rev-$role")
+    @Test fun selectsOnlyActuallyEnrolledAndExportedTopology(){
+        val d=metadata();val e=exports();val source=NexusArtworkTrainingSetup.source(d,e)
+        assertEquals(op,source.architecture);assertEquals(construct,source.construction);assertEquals(prep,source.preparation)
+        assertEquals("asterion.e01.profile/1",source.profileContract.getString("id"))
+        e.remove(prep);assertTrue(runCatching{NexusArtworkTrainingSetup.source(d,e)}.isFailure)
+        val changed=metadata();changed.getJSONObject("nativeAcquisitionOperations").getJSONObject("asterion.acquire.architecture")
+            .getJSONObject("program").getJSONObject("architectureProviders").put("E01",JSONArray())
+        assertTrue(runCatching{NexusArtworkTrainingSetup.source(changed,exports())}.isFailure)
+    }
+    @Test fun ordinaryTrainConstructsNativeGrantFromExactObservedPopulations(){
+        val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
+            .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",16L*1024*1024*1024)
+        val s=NexusArtworkTrainingSetup.source(metadata(),exports())
+        val bound=mapOf("construction" to binding("construction",1234),"development" to binding("development",100),"sealed" to binding("sealed",100))
+        val raw=NexusArtworkTrainingSetup.plan(s,trust,creator,digest,target,"artwork-test","explicit-owner-click",1000L,bound,123L)
+        val actual=NexusNativeAcquisition.parse(raw.toString())
+        assertEquals(target,actual.request.getString("namespace"))
+        assertEquals(1234L,actual.bindings.getJSONObject("artwork").getLong("selectionCount"))
+        assertEquals("development",actual.evaluationBindings.getJSONObject("development").getJSONObject("artwork").getString("snapshotId"))
+        assertEquals("sealed",actual.evaluationBindings.getJSONObject("sealed").getJSONObject("artwork").getString("snapshotId"))
+        val goals=actual.request.getJSONObject("architectureObjective").getJSONObject("goals")
+        assertEquals(1234L*5*4,goals.getLong("steps"));assertEquals(5,goals.getJSONObject("corpora").length())
+        assertTrue(goals.getBoolean("allowUnlabeled"))
+        val declaration=actual.configuration.getJSONObject("corpora").getJSONObject("artwork")
+        assertEquals("explicit-owner-click",declaration.getString("rightsReceipt"))
+        assertEquals(prep,declaration.getJSONArray("preparations").getJSONObject(0).getString("operation"))
+        assertEquals("/valid",declaration.getJSONArray("preparations").getJSONObject(0).getJSONObject("fields").getString("media_extent_valid"))
+        assertFalse(declaration.has("source"));assertFalse(declaration.has("count"))
+        assertEquals(8,actual.request.getJSONArray("evidence").length())
+        assertTrue(runCatching{NexusArtworkTrainingSetup.plan(s,trust,creator,digest,target,"artwork-test","owner",1000L,bound-"sealed",123L)}.isFailure)
+    }
+    @Test fun actualExportMasterKeepsFormatVariantsInOneWork(){
+        assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest"))
+        assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest/webp"))
+        assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest/jpeg"))
+        assertNull(NexusArtworkObservedEvidence.master("different/1/locator/$digest"))
+    }
+}
