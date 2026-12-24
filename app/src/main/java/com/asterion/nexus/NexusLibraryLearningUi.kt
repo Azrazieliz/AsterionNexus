@@ -134,7 +134,7 @@ internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
                     if (!closed && !host.isFinishing && !host.isDestroyed &&
                         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) chooseCloud = true
                 }, enabled = !closed, modifier = Modifier.fillMaxWidth()) { Text("Train from TeraBox") }
-                Text("Study images already on this phone", style = MaterialTheme.typography.titleSmall)
+                Text("Study originals already on this phone", style = MaterialTheme.typography.titleSmall)
                 Text("Cloud-only originals aren’t supported by this on-device study. Use Train from TeraBox if your originals are in the cloud.")
                 if (startFailed) Text("Couldn’t open this review. Try again.")
                 val ready = profiles
@@ -159,7 +159,7 @@ internal fun NexusLibraryTrainChoice(host: Activity, onClose: () -> Unit) {
 @Composable
 internal fun NexusLibraryLearningEntry(onOpen: () -> Unit) {
     OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Text("Study Library images already on this phone")
+        Text("Study Library originals already on this phone")
     }
 }
 
@@ -519,13 +519,13 @@ internal fun NexusLibraryLearningPage(
             ) {
                 item {
                     TextButton(onClick = ::exit) { Text("‹  Learning") }
-                    Text("Study selected Library images", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                    Text(if(profile=="E06")"Study selected Library audio" else "Study selected Library images", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     Text(mode.label + " · On-device copies", style = MaterialTheme.typography.titleMedium)
                     OutlinedButton(onClick = onTrainFromTeraBox, enabled = idle && resumed) {
                         Text("Train from TeraBox")
                     }
-                    Text("Review one small group of images already on this phone. This private study does not train on the whole Library. "
-                        + "Nexus uses only the exact selected versions. Nothing is uploaded or activated automatically.")
+                    Text(if(profile=="E06")"Review an exact group of audio originals. This genuinely trains the existing native waveform and acoustic context component, not yet speech, singing or voice identity. Nothing is uploaded or activated automatically."
+                        else "Review one small group of images already on this phone. This private study does not train on the whole Library. Nexus uses only the exact selected versions. Nothing is uploaded or activated automatically.")
                 }
                 item {
                     if (signal != null) Text(busyText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -596,8 +596,8 @@ internal fun NexusLibraryLearningPage(
                         Text("Includes the newest eligible local " + mode.format + " originals registered in Library. "
                             + "It does not include cloud-only files, generated work, duplicates, other formats, "
                             + "files too large for this lesson, or files added after you approve. A changed or unavailable file is not replaced.")
-                        Text("Images must be at least 8 × 8 pixels. Sampled regions must be opaque; transparent or unreadable images may stop the study. You can leave individual files out before approving.")
-                        Text("This exercise helps the tool " + mode.objective + ". It saves a private component checkpoint, not a production image or qualified edition.")
+                        Text(if(profile=="E06")"Audio is analyzed from its actual samples at a common clock, retaining exact original identity and clock. No transcript or voice identity is inferred." else "Images must be at least 8 × 8 pixels. Sampled regions must be opaque; transparent or unreadable images may stop the study. You can leave individual files out before approving.")
+                        Text("This exercise helps the tool " + mode.objective + ". It saves a private component checkpoint, not a production result or qualified edition.")
                         val canReview=idle && resumed && !loadError && approvals!=null
                         val following=draft.olderPage
                         if(following!=null){
@@ -740,7 +740,7 @@ private fun safeLearningFailure(reason: String?): String =
         "An approved image changed during this learning slice. No file was substituted.",
         "An approved image observation changed. No sample was substituted." ->
             "An approved image changed. Review the current originals again; no substitute was used."
-        else -> "Couldn’t learn from this group. Check the images and phone storage, or review again and leave out an unsupported file."
+        else -> "Couldn’t learn from this group. Check the originals and phone storage, or review again and leave out an unsupported file."
     }
 
 private fun sourceCount(count: Int): String = if (count == 1) "1 original" else "$count originals"

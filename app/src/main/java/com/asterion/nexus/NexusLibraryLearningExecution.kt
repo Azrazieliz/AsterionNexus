@@ -16,7 +16,7 @@ import kotlin.math.ceil
 import kotlin.math.sqrt
 
 /**
- * One private visual component and one signed optimizer chain per exact owner scope.
+ * One private original-based component and one signed optimizer chain per exact owner scope.
  * The application, not the Library content or its filename, authors the fixed graph.
  * Nothing here can publish, qualify, activate or replace a normal Executable.
  */
@@ -73,7 +73,7 @@ internal object NexusLibraryLearningExecution {
             throw NexusLibraryLearningApproval.Unavailable("This installation cannot verify stored Library learning.")
         require(active.recipeVersion == VERSION && active.batchCount == 1 &&
             active.sources.size in 1..NexusCreatorCurriculum.STEPS) {
-            "Review one Library scope for one retained visual component."
+            "Review one Library scope for one retained component."
         }
         return active
     }
@@ -214,7 +214,19 @@ internal object NexusLibraryLearningExecution {
                         return result
                     }
                     for ((i,original) in items.withIndex()) {
-                        if(course==null) {
+                        if(approved.profile=="E06"){
+                            scope(c,approvalSha256,signal)
+                            progress("Checking audio original ${i+1} of ${items.size}")
+                            try{
+                                if(course==null)NexusVoiceAcousticInput.verify(c,original,signal)
+                                else course.add(approved.sources[i].sha256){count,emit->
+                                    NexusVoiceAcousticInput.capture(c,original,course,count,signal,emit)
+                                }
+                            }catch(e:android.os.OperationCanceledException){throw e}
+                            catch(e:Exception){signal.throwIfCanceled();throw UnreadableOriginal(original.locationId,
+                                "Audio original ${i+1} could not be verified and decoded: ${e.message?:"unsupported recording"}. The exact prior checkpoint was kept.")}
+                            scope(c,approvalSha256,signal)
+                        }else if(course==null) {
                             // Even when reusing the signed numerical inputs,
                             // read the whole exact original under the same row
                             // and inode checks. Do not depend on today’s decoder
@@ -237,7 +249,7 @@ internal object NexusLibraryLearningExecution {
                     NexusLessonCustody.enroll(c, signal) {
                         fun stillApproved() {
                             require(sourceStamps(c, current(), signal) == stamps) {
-                                "An approved image changed during this learning slice. No file was substituted."
+                                "An approved original changed during this learning slice. No file was substituted."
                             }
                             excludeComparison()
                             signal.throwIfCanceled()

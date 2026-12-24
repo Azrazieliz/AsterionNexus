@@ -365,6 +365,10 @@ internal class NexusCreatorCurriculum(
               emit: (List<Number>, List<Number>) -> Unit) =
         checkNotNull(acoustic).capture(data, sha, count, check, emit)
 
+    fun voiceObserved(sha:String,frames:Long,projection:JSONObject,count:Int,check:()->Unit,read:(Long)->Float,
+                      emit:(List<Number>,List<Number>)->Unit)=
+        checkNotNull(acoustic).captureObserved(sha,frames,projection,count,check,read,emit)
+
     /** Every selected original contributes at least one independently bound
      * sample. Do not silently drop unsupported inputs or invent negatives. */
     fun add(sha: String, prepare: (count: Int, emit: (List<Number>, List<Number>) -> Unit) -> Unit) {

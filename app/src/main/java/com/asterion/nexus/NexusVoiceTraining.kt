@@ -27,6 +27,7 @@ internal object NexusVoiceTraining {
     }
     @Synchronized fun begin(c:Context,requested:String):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
+        NexusArtworkTrainingSetup.request(c,account,"E06")
         if(!current(c,account,epoch))check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for retained Voice training…")
             .putBoolean(key(account,"pending"),true).putBoolean(key(account,"review"),false).commit())
         val work=OneTimeWorkRequestBuilder<NexusVoiceTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch))
@@ -59,6 +60,23 @@ internal object NexusVoiceTraining {
         return LOCAL
     }
     fun localCurrent(c:Context,binding:String)=prefs(c).getString(key(LOCAL,"epoch"),null)==binding&&status(c,LOCAL)?.pending==true
+    const val ACOUSTIC="local-acoustic-voice"
+    fun acousticCurrent(c:Context,address:String)=prefs(c).getString(key(ACOUSTIC,"epoch"),null)==address&&status(c,ACOUSTIC)?.pending==true
+    @Synchronized fun beginAcoustic(c:Context,signal:CancellationSignal):String?{
+        if(!NexusLibraryLearningExecution.supports("E06"))return null
+        val candidates=NexusLibraryLearningApproval.active(c,"E06",signal).verified.filter{
+            NexusLibraryLearningExecution.status(c,it.approvalSha256,signal)?.complete!=true
+        }
+        val selected=candidates.singleOrNull()?:return null
+        val id=selected.approvalSha256
+        check(prefs(c).edit().putString(key(ACOUSTIC,"epoch"),id).putString(key(ACOUSTIC,"message"),"Training actual Library acoustic observations…")
+            .putBoolean(key(ACOUSTIC,"pending"),true).putBoolean(key(ACOUSTIC,"review"),false).commit())
+        val work=OneTimeWorkRequestBuilder<NexusVoiceAcousticTrainingWorker>().setInputData(workDataOf("approval" to id))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+            .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(c).enqueueUniqueWork("nexus-e06-acoustic-"+id,ExistingWorkPolicy.KEEP,work).result.get(30,TimeUnit.SECONDS)
+        return ACOUSTIC
+    }
     internal enum class Action{DISPATCH,REVIEW,PREPARE,NEED_SUPERVISION}
     internal fun decision(prepared:Int,choices:Int,started:Int,saved:Int,needsReview:Boolean,canPrepare:Boolean):Action=when{
         prepared==1&&choices==0&&started==0&&saved==0&&!needsReview->Action.DISPATCH
@@ -87,7 +105,7 @@ internal object NexusVoiceTraining {
             }
             Action.REVIEW->Status("Reopen the retained Voice training or review its exact supervision.",review=true)
             Action.PREPARE->{NexusLibraryNativeTraining.prepare(c,checkNotNull(available.preparation));Status("Preparing the retained Library catalogue…",pending=true)}
-            Action.NEED_SUPERVISION->Status("Library ready. No prepared E06 training scope with actual vocal, pronunciation and alignment evidence was found. Raw audio alone cannot supply the existing supervised Voice recipe.",review=true)
+            Action.NEED_SUPERVISION->NexusVoiceCloudAcoustics.advance(c,actual,signal)
         }
     }
 }
@@ -142,6 +160,26 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         }catch(_:LinkageError){NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status("The matching native Voice runtime is unavailable.",review=true));Result.failure()}
     }
 }
+class NexusVoiceAcousticTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    override fun doWork():Result{
+        val c=applicationContext;val address=inputData.getString("approval")?:return Result.failure()
+        if(!NexusVoiceTraining.acousticCurrent(c,address))return Result.success()
+        return try{
+            val approval=NexusLibraryLearningApproval.requireActive(c,address,signal);require(approval.profile=="E06")
+            val progress=NexusLibraryLearningExecution.advance(c,address,signal){message->
+                signal.throwIfCanceled()
+                if(NexusVoiceTraining.acousticCurrent(c,address))NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,NexusVoiceTraining.Status(message,pending=true))
+            }
+            val status=if(progress.complete)NexusVoiceTraining.Status("Native acoustic component learned and retained. Speech, singing and identity qualification remain separate.")
+                else NexusVoiceTraining.Status("Acoustic checkpoint ${progress.step} of ${progress.steps}; continuing…",pending=true)
+            NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,status)
+            if(progress.complete)Result.success()else Result.retry()
+        }catch(e:OperationCanceledException){Result.retry()}
+        catch(e:Exception){NexusVoiceTraining.record(c,NexusVoiceTraining.ACOUSTIC,address,NexusVoiceTraining.Status(e.message?:"Acoustic study unavailable.",review=true));Result.success()}
+    }
+}
 @Composable internal fun NexusVoiceTrainAction(host:Activity,requested:String,onClose:()->Unit){
     val app=host.applicationContext
     var account by remember{mutableStateOf<String?>(null)};var error by remember{mutableStateOf("")}
@@ -149,15 +187,15 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
     var local by remember{mutableStateOf(false)};val scope=rememberCoroutineScope()
     LaunchedEffect(requested){try{
         val initial=withContext(Dispatchers.IO){
-            NexusVoiceTraining.begin(app,requested) to (NexusVoiceTraining.retainedLocal(app,CancellationSignal())!=null)
+            (NexusVoiceTraining.begin(app,requested)?:NexusVoiceTraining.beginAcoustic(app,CancellationSignal())) to (NexusVoiceTraining.retainedLocal(app,CancellationSignal())!=null)
         }
         account=initial.first;local=initial.second
-        if(account==null)error=if(local)"A previously reviewed vocal training set is available." else "Connect the original Library account."
+        if(account==null)error=if(local)"A previously reviewed vocal training set is available." else "Connect the original Library account, or select actual on-device Library audio for acoustic learning."
     }
         catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Voice Train unavailable."}finally{busy=false}}
     val status by produceState<NexusVoiceTraining.Status?>(null,account){val exact=account?:return@produceState
         while(true){value=withContext(Dispatchers.IO){NexusVoiceTraining.status(app,exact)};delay(1500)}}
-    if(review&&account!=NexusVoiceTraining.LOCAL)NexusLibraryNativeTrainingChoice(host,account?:requested,"E06",onClose)
+    if(review&&account!=NexusVoiceTraining.LOCAL&&account!=NexusVoiceTraining.ACOUSTIC)NexusLibraryNativeTrainingChoice(host,account?:requested,"E06",onClose)
     else AlertDialog(onDismissRequest=onClose,title={Text("Train Voice")},text={Text(error.ifBlank{status?.message?:"Checking the original audio Library…"})},
         confirmButton={TextButton(onClick=onClose){Text(if(busy||status?.pending==true)"Continue in background" else "Close")}},
         dismissButton={if(!busy){
@@ -165,6 +203,13 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 try{account=withContext(Dispatchers.IO){NexusVoiceTraining.beginLocal(app,CancellationSignal())};if(account==null)error="The reviewed recordings are unavailable."}
                 catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Voice training unavailable."}finally{busy=false}
             }}){Text("Train reviewed vocals")}
-            else if(status?.review==true&&account!=NexusVoiceTraining.LOCAL)TextButton(onClick={review=true}){Text("View retained training")}
+            else if(status?.review==true&&account!=NexusVoiceTraining.LOCAL&&account!=NexusVoiceTraining.ACOUSTIC)TextButton(onClick={review=true}){Text("View retained training")}
+            if(status?.pending!=true)TextButton(onClick={busy=true;scope.launch{
+                try{
+                    val existing=withContext(Dispatchers.IO){NexusVoiceTraining.beginAcoustic(app,CancellationSignal())}
+                    if(existing!=null){account=existing;error=""}
+                    else {host.startActivity(NexusExecutableLearningActivity.libraryStudy(host,"E06"));onClose()}
+                }catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Acoustic learning unavailable."}finally{busy=false}
+            }}){Text("Train Library audio")}
         }})
 }

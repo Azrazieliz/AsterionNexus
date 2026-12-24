@@ -15,8 +15,8 @@ import kotlin.math.sqrt
 internal class NexusCreatorAcoustics {
     private val p = NexusCorpusProtocol
     private data class Window(
-        val sha: String, val hz: Int, val channels: Int, val frames: Int, val split: Int,
-        val prefix: FloatArray, val following: FloatArray
+        val sha: String, val hz: Int, val channels: Int, val frames: Long, val split: Long,
+        val prefix: FloatArray, val following: FloatArray,val projection:JSONObject?=null
     )
     private val windows = ArrayList<Window>()
     private val stride = 4
@@ -36,10 +36,41 @@ internal class NexusCreatorAcoustics {
             val span = frames - n - first
             require(n >= 12 && span >= 0)
             val split = first + if (count == 1) span / 2 else (span.toLong() * i / (count - 1)).toInt()
-            windows.add(Window(expected, hz, channels, frames, split,
+            windows.add(Window(expected, hz, channels, frames.toLong(), split.toLong(),
                 FloatArray(n) { mix(split - n + it) }, FloatArray(n) { mix(split + it) }))
             split - 16
         }, emit)
+    }
+
+    /** Exact audio observations from the owner's actual original (or its
+     * verified decoded PCM representation). One shared analysis clock lets
+     * an explicitly selected mixed-rate group teach the same acoustic head.
+     * Only measured intervals are used; no silence, continuation or phone
+     * labels are invented. The input's original/decoded clocks stay signed. */
+    fun captureObserved(expected:String,frames:Long,projection:JSONObject,count:Int,check:()->Unit,
+                        read:(Long)->Float,emit:(List<Number>,List<Number>)->Unit){
+        val hz=48_000
+        require(p.sha.matches(expected)&&frames>=32&&count in 1..NexusCreatorCurriculum.STEPS)
+        require(projection.getString("originalSha256")==expected&&projection.getLong("observedFrames")==frames&&
+            projection.getInt("observedRate")==hz)
+        require(windows.isEmpty()||windows.first().hz==hz&&windows.first().projection!=null)
+        val n=minOf(256L,(frames-2)/(2*stride)*stride).toInt()
+        val first=maxOf(16,n).toLong()+2;val span=frames-n-first
+        require(n>=12&&span>=0){"The actual recording is too short for an acoustic context pair."}
+        fun sample(at:Long):Float{require(at in 0 until frames);return read(at).also{require(it.isFinite()&&it in -1f..1f)}}
+        for(i in 0 until count){
+            check();require(windows.size<NexusCreatorCurriculum.STEPS)
+            val shift=if(count==1)span/2 else (span/(count-1))*i+(span%(count-1))*i/(count-1)
+            val split=first+shift;val base=split-16
+            windows.add(Window(expected,hz,1,frames,split,
+                FloatArray(n){sample(split-n+it)},FloatArray(n){sample(split+it)},p.copy(projection)))
+            val x=ArrayList<Number>();val y=ArrayList<Number>()
+            for(j in base until split){
+                x.add(hz/192000f);x.add(sample(j));x.add(sample(j-1));x.add(sample(j-2));y.add(sample(j+1))
+            }
+            for(j in base until split)x.add(sample(j))
+            emit(x,y)
+        }
     }
 
     private fun tensor(shape: List<Int>) = JSONObject().put("shape", JSONArray(shape)).put("dtype", "f32le")
@@ -70,10 +101,12 @@ internal class NexusCreatorAcoustics {
                 .put("laterAcoustics", tensor(listOf(1, n / stride, width)).put("values", target))
             manifest.put(JSONObject().put("sourceSha256", window.sha).put("sampleRate", window.hz)
                 .put("sourceFrames", window.frames).put("sourceChannels", window.channels)
-                .put("firstFrame", window.split - n).put("frames", n).put("targetStart", window.split))
+                .put("firstFrame", window.split - n).put("frames", n).put("targetStart", window.split)
+                .apply{window.projection?.let{put("actualOriginalProjection",it)}})
         }
         source.put("acousticWindows", manifest).put("acousticEntry", "voice.transcription.context")
-            .put("acousticSampling", "pcm16-channel-mean-next-block-samples-and-deltas/1")
+            .put("acousticSampling",if(windows.first().projection==null)"pcm16-channel-mean-next-block-samples-and-deltas/1"
+                else "verified-original-observed-mono-48khz-next-block-samples-and-deltas/1")
         return n
     }
 

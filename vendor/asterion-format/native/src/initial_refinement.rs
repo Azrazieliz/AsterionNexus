@@ -244,6 +244,49 @@ fn select_restarts(profile:&Value,continued:Option<&Value>,parent:&serde_json::M
     Ok(restarted)
 }
 
+// A separate private E06 acoustic component history may continue from its
+// own completed, exact signed optimizer checkpoint. This does not certify
+// the complete nine-role Voice architecture; ordinary executable refinement
+// still uses the full bootstrap component admission below.
+fn raw_voice_component(request:&Value)->bool{
+    let source=&request["proposal"]["architecture"]["source"];
+    request["profile"]=="E06" && source["purpose"]=="private-component-study"
+        && source["task"]=="voice.waveform-continuation"
+        && source["acousticSampling"]=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1"
+}
+fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
+    let expected=json!({"job":source["job"],"requestSha256":format!("{:x}",Sha256::digest(parent.request)),
+        "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress))});
+    let from=&source["proposal"]["architecture"]["source"];
+    let to=&request["proposal"]["architecture"]["source"];
+    if !raw_voice_component(source)||!raw_voice_component(request)||to["componentAcousticParent"]!=expected
+        || proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true
+        || from["ownedArchitecture"]["profile"]!="E06"||from["ownedArchitecture"]["sample_rate"]!=48000
+        || from["acousticEntry"]!="voice.transcription.context"||to["acousticEntry"]!=from["acousticEntry"]{
+        return Err("E_INCOMPATIBLE: exact completed raw Voice acoustic component required".into());
+    }
+    let roots=source["authority"]["originals"].as_array().ok_or("E_EVIDENCE: acoustic component originals")?;
+    let windows=from["acousticWindows"].as_array().ok_or("E_EVIDENCE: acoustic component observations")?;
+    let samples=source["samples"].as_array().ok_or("E_EVIDENCE: acoustic component samples")?;
+    let stages=source["proposal"]["acquisition"]["stages"].as_array().ok_or("E_MODEL: acoustic component schedule")?;
+    if windows.len()!=samples.len()||windows.is_empty()||stages.len()!=1||!stages[0]["objectives"].as_array().is_some_and(|rows|
+        rows.iter().any(|r|r["output"]=="acousticContext"&&r["target"]=="laterAcoustics")){
+        return Err("E_EVIDENCE: actual private acoustic objective and observation roster required".into());
+    }
+    for (window,sample) in windows.iter().zip(samples){
+        let original=&window["sourceSha256"];
+        let projection=&window["actualOriginalProjection"];
+        if !roots.contains(original)||projection["originalSha256"]!=*original||projection["observedRate"]!=48000
+            ||!sample["evidence"].as_array().is_some_and(|e|e.contains(original)){
+            return Err("E_EVIDENCE: acoustic observation parent is not its enrolled original".into());
+        }
+    }
+    // checkpoint() already verified exact stored catalog, job, signer,
+    // update count and completion; the unchanged optimizer and graph
+    // catalogs and all copied tensor/moment digests are checked separately.
+    Ok(())
+}
+
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
     key:Digest,target:&Work,continued:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let source=parse(parent.request,b)?;
@@ -294,7 +337,12 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
-    bootstrap_component_admission::admit(&source,&proof,b)?;
+    if raw_voice_component(&source)||raw_voice_component(request){
+        if !migration.is_null(){return Err("E_INCOMPATIBLE: raw acoustic component topology must remain exact".into())}
+        admit_voice_component_parent(&source,request,&proof,parent)?;
+    }else{
+        bootstrap_component_admission::admit(&source,&proof,b)?;
+    }
     let rows=proof["checkpoint"]["parameters"].as_object().ok_or("E_TYPE: inherited parameter bank")?;
     let work=inherited.open(&source,b)?;
     // Adam moments form a pair at a specific clock. Never pair a surviving
@@ -314,6 +362,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         Ok(restart)
     })?;
     let absent=!restart.is_empty();
+    if absent&&raw_voice_component(request){return Err("E_INTEGRITY: exact prior acoustic optimizer moments are unavailable".into())}
     if absent&&(!migration.is_null()||checked.recipe.get("exclusiveParameters").is_some()){
         return Err("E_INCOMPATIBLE: a restart needs exact topology, all components and a full evidence schedule".into())
     }

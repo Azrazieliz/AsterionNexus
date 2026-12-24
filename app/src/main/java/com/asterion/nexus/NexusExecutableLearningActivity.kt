@@ -160,7 +160,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Train from Library", style = MaterialTheme.typography.headlineSmall)
-                            Text("Study of images already on this phone is unavailable for this tool.")
+                            Text("Study of originals already on this phone is unavailable for this tool.")
                             if(NexusExecutableTraining.supports(profile))TextButton(onClick = openCloud) { Text("Train from TeraBox") }
                             TextButton(onClick = { finish() }) { Text("Back to Library") }
                         }

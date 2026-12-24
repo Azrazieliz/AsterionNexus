@@ -32,7 +32,7 @@ internal object NexusAnimationOriginalAudio {
         val hash=MessageDigest.getInstance("SHA-256");file.inputStream().use{input->val bytes=ByteArray(131072);while(true){signal.throwIfCanceled();val n=input.read(bytes);if(n<0)break;require(n>0);hash.update(bytes,0,n)}};return p.hex(hash.digest())
     }
     private data class Pcm(val rate:Int,val channels:Int,val samples:Int)
-    private fun checkFormat(rate:Int,channels:Int){require(rate in 8000..65535&&channels in 1..2){"This audio layout cannot be preserved in the current mono/stereo movie track"}}
+    private fun checkFormat(rate:Int,channels:Int,acoustic:Boolean=false){require(if(acoustic)rate in 8000..192000&&channels in 1..64 else rate in 8000..65535&&channels in 1..2){if(acoustic)"The actual PCM clock or channel layout is unsupported by acoustic observation" else "This audio layout cannot be preserved in the current mono/stereo movie track"}}
     internal fun append24(out:RandomAccessFile,data:ByteBuffer,encoding:Int,channels:Int,check:()->Unit):Int{
         val bytes=when(encoding){8->1;16->2;24->3;32,132->4;else->error("Unsupported actual decoded PCM format")}
         require(data.remaining()%(channels*bytes)==0);val frames=data.remaining()/(channels*bytes)
@@ -48,7 +48,7 @@ internal object NexusAnimationOriginalAudio {
             require(out.filePointer+n.toLong()*channels*3<=0xffff_ffffL+8L){"The actual PCM exceeds a word-aligned RIFF track"};out.write(block,0,n*channels*3);done+=n
         };return frames
     }
-    private fun wave(source:File,out:RandomAccessFile,signal:CancellationSignal):Pcm?=RandomAccessFile(source,"r").use{input->
+    private fun wave(source:File,out:RandomAccessFile,signal:CancellationSignal,acoustic:Boolean=false):Pcm?=RandomAccessFile(source,"r").use{input->
         if(input.length()<12)return null
         fun tag()=String(ByteArray(4).also(input::readFully),Charsets.US_ASCII)
         fun u16()=java.lang.Short.toUnsignedInt(java.lang.Short.reverseBytes(input.readShort()))
@@ -57,7 +57,7 @@ internal object NexusAnimationOriginalAudio {
         var rate=0;var channels=0;var encoding=0;var dataOffset=-1L;var dataBytes=0L
         while(input.filePointer<limit){signal.throwIfCanceled();require(limit-input.filePointer>=8);val kind=tag();val size=u32();val begin=input.filePointer;val end=Math.addExact(begin,size);require(end<=limit)
             if(kind=="fmt "){
-                require(rate==0&&size>=16);var format=u16();channels=u16();rate=Math.toIntExact(u32());checkFormat(rate,channels);val byteRate=u32();val align=u16();val bits=u16()
+                require(rate==0&&size>=16);var format=u16();channels=u16();rate=Math.toIntExact(u32());checkFormat(rate,channels,acoustic);val byteRate=u32();val align=u16();val bits=u16()
                 if(format==0xfffe){
                     if(size<40||u16()<22||u16()!=bits)return null
                     u32();val subtype=u32();val guid=ByteArray(12).also(input::readFully)
@@ -76,7 +76,7 @@ internal object NexusAnimationOriginalAudio {
             require(NexusPhoneBudget.spendable(checkNotNull(source.parentFile))>n.toLong()*channels*3);count+=append24(out,ByteBuffer.wrap(block,0,n*frameBytes).order(ByteOrder.LITTLE_ENDIAN),encoding,channels,signal::throwIfCanceled)}
         Pcm(rate,channels,Math.toIntExact(count))
     }
-    private fun decode(source:File,out:RandomAccessFile,signal:CancellationSignal):Pcm{
+    private fun decode(source:File,out:RandomAccessFile,signal:CancellationSignal,acoustic:Boolean=false):Pcm{
         val extractor=MediaExtractor();var decoder:MediaCodec?=null
         try{
             extractor.setDataSource(source.path);val track=(0 until extractor.trackCount).firstOrNull{extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true}?:error("No actual audio track is available")
@@ -84,7 +84,7 @@ internal object NexusAnimationOriginalAudio {
             val codec=MediaCodec.createDecoderByType(mime);decoder=codec;codec.configure(input,null,null,0);codec.start()
             var inEnd=false;var outEnd=false;var rate=0;var channels=0;var encoding=0;var samples=0L;var origin:Long?=null
             var progress=SystemClock.elapsedRealtime();val info=MediaCodec.BufferInfo()
-            fun format(f:MediaFormat){val r=f.getInteger(MediaFormat.KEY_SAMPLE_RATE);val c=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);checkFormat(r,c)
+            fun format(f:MediaFormat){val r=f.getInteger(MediaFormat.KEY_SAMPLE_RATE);val c=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);checkFormat(r,c,acoustic)
                 val actual=if(f.containsKey(MediaFormat.KEY_PCM_ENCODING))f.getInteger(MediaFormat.KEY_PCM_ENCODING)else AudioFormat.ENCODING_PCM_16BIT
                 val bits=when(actual){AudioFormat.ENCODING_PCM_8BIT->8;AudioFormat.ENCODING_PCM_16BIT->16;AudioFormat.ENCODING_PCM_24BIT_PACKED->24;AudioFormat.ENCODING_PCM_32BIT->32;AudioFormat.ENCODING_PCM_FLOAT->132;else->error("Actual platform PCM format unavailable")}
                 require(rate==0||rate==r&&channels==c&&encoding==bits){"Source audio layout changed during decoding"};rate=r;channels=c;encoding=bits}
@@ -111,11 +111,12 @@ internal object NexusAnimationOriginalAudio {
     /** Reuse the already implemented original-audio decoder for other
      * media workspaces. This is a private conversion of actual samples,
      * never an E04 result or a generated Sound edition. */
-    internal fun convertExistingToWav(source:File,target:File,signal:CancellationSignal):String{
+    internal fun convertExistingToWav(source:File,target:File,signal:CancellationSignal):String=convertExistingToWav(source,target,signal,false)
+    internal fun convertExistingToWav(source:File,target:File,signal:CancellationSignal,acoustic:Boolean):String{
         require(source.canonicalFile!=target.canonicalFile&&source.isFile&&target.isFile&&target.length()==0L)
         RandomAccessFile(target,"rw").use{out->
             out.seek(44)
-            val pcm=wave(source,out,signal)?:decode(source,out,signal)
+            val pcm=wave(source,out,signal,acoustic)?:decode(source,out,signal,acoustic)
             NexusSoundWaveContainer.finalizePcm(out,pcm.samples.toLong(),pcm.channels,
                 NexusArrangement.header(pcm.samples,pcm.rate,pcm.channels),signal::throwIfCanceled)
         }

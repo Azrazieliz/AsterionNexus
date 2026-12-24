@@ -32,7 +32,7 @@ internal object NexusArtworkTrainingSetup {
     private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-artwork-first-use").also{
         check(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
     }
-    private fun approval(c:Context,profile:String)=AtomicFile(File(root(c),when(profile){"E01"->"approval.json";"E02"->"approval-e02.json";"E03"->"approval-e03.json";"E04"->"approval-e04.json";"E05"->"approval-e05.json";else->error("Unknown training source")}))
+    private fun approval(c:Context,profile:String)=AtomicFile(File(root(c),when(profile){"E01"->"approval.json";"E02"->"approval-e02.json";"E03"->"approval-e03.json";"E04"->"approval-e04.json";"E05"->"approval-e05.json";"E06"->"approval-e06.json";else->error("Unknown training source")}))
     private fun read(f:AtomicFile):JSONObject?=try{f.openRead().use{input->
         require(input.channel.size() in 1..8*MIB);JSONObject(input.readBytes().toString(Charsets.UTF_8))
     }}catch(e:FileNotFoundException){if(f.baseFile.exists())throw e else null}
@@ -44,7 +44,7 @@ internal object NexusArtworkTrainingSetup {
     private fun signed(body:JSONObject)=JSONObject().put("body",body).put("operator",p.hex(NexusExecutableKeys.operator().encoded))
         .put("signature",p.hex(NexusExecutableKeys.sign(payload(body))))
     private fun verified(row:JSONObject):JSONObject{
-        val body=row.getJSONObject("body");require(body.getString("schema")==APPROVAL&&body.getString("purpose")=="train_owned_candidate"&&body.optString("profile","E01") in setOf("E01","E02","E03","E04","E05"))
+        val body=row.getJSONObject("body");require(body.getString("schema")==APPROVAL&&body.getString("purpose")=="train_owned_candidate"&&body.optString("profile","E01") in setOf("E01","E02","E03","E04","E05","E06"))
         val operator=NexusExecutableKeys.retainedOperator();require(row.getString("operator")==p.hex(operator.encoded))
         val hex=row.getString("signature");require(hex.length in 2..512&&hex.length%2==0&&hex.all{it in "0123456789abcdef"})
         val sig=ByteArray(hex.length/2){hex.substring(it*2,it*2+2).toInt(16).toByte()}
@@ -56,7 +56,7 @@ internal object NexusArtworkTrainingSetup {
      * new teaching authority. An absent account may be connected later once;
      * an existing exact account is never silently switched. */
     @Synchronized fun request(c:Context,account:String?=null,profile:String="E01"){
-        require(profile in setOf("E01","E02","E03","E04","E05"))
+        require(profile in setOf("E01","E02","E03","E04","E05","E06"))
         val selected=account?.takeIf{it.isNotBlank()}?:singleAccount(c).orEmpty()
         require(selected.isEmpty()||p.uuid.matches(selected))
         if(selected.isNotEmpty())require(FgTeraboxClient.accounts(c).any{it.scope==selected}){"Reconnect your Library"}
@@ -78,6 +78,9 @@ internal object NexusArtworkTrainingSetup {
         require(body.getString("account")==account){"Train is bound to the previously selected Library"}
         return envelope
     }
+    /** Same explicit owner Train consent as the other independently
+     * acquired Library components. The E06 scope is distinct from Sound. */
+    internal fun voiceAcousticConsent(c:Context,account:String):JSONObject?=consent(c,account,"E06")
     private fun directory(c:Context,id:String)=File(root(c),id).also{require(p.sha.matches(id)&&it.canonicalFile==it.absoluteFile)}
     private fun record(c:Context,id:String)=AtomicFile(File(directory(c,id),"record.json"))
     private fun uri(c:Context,id:String,part:String)=Uri.Builder().scheme("content").authority(c.packageName+".artwork-training")

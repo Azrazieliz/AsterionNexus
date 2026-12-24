@@ -70,6 +70,8 @@ internal object NexusLibraryLearningApproval {
             setOf("image/png", "image/jpeg"), 32L shl 20),
         SCENE("E02", "Realistic images", "learn from small original-pixel regions", "PNG or JPEG",
             setOf("image/png", "image/jpeg"), 32L shl 20),
+        VOICE("E06", "Vocal acoustics", "learn acoustic continuation and waveform reconstruction from real recordings", "WAV, FLAC, MP3, AAC, Ogg or other supported audio",
+            setOf("audio/wav","audio/x-wav","audio/flac","audio/x-flac","audio/mpeg","audio/mp4","audio/aac","audio/ogg","audio/opus","application/ogg","application/x-flac"), 0xffff_ffffL+8L),
         WRITING("E07", "Writing", "learn what text follows nearby text", "UTF-8 plain text",
             setOf("text/plain"), 1L shl 20, 32L);
 
@@ -82,7 +84,7 @@ internal object NexusLibraryLearningApproval {
     /** E07 uses an independent text-custody scheme. Until its held-out
      * passage commitments are enforced at both boundaries, it must not enter
      * this new route just because a plain-text component exists. */
-    fun supports(profile: String): Boolean = profile == Profile.DRAWING.code || profile == Profile.SCENE.code
+    fun supports(profile: String): Boolean = profile in setOf(Profile.DRAWING.code,Profile.SCENE.code,Profile.VOICE.code)
 
     /** Registered location and immutable content, not a URI grant or a provider id. */
     data class Pin(val locationId: Long, val sha256: String, val length: Long, val mime: String,
