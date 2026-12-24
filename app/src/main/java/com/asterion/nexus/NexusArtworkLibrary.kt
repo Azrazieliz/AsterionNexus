@@ -190,7 +190,9 @@ internal object NexusArtworkLearning {
             .groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
             .values.firstOrNull{rows->rows.size==3&&rows.map{it.getString("artworkPartitionRole")}.toSet()==setOf("construction","development","sealed")}?:return null
         val counts=retained.associate{it.getString("artworkPartitionRole") to it.getJSONObject("frontier").getJSONObject("admission").getLong("count")}
-        return "Last prepared: ${counts.getValue("construction")} training · ${counts.getValue("development")} development · ${counts.getValue("sealed")} independent review"
+        val deferred=retained.first().getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").optLong("deferredCount")
+        return "Last prepared: ${counts.getValue("construction")} training · ${counts.getValue("development")} development · ${counts.getValue("sealed")} independent review"+
+            if(deferred>0)" · $deferred awaiting source grouping" else ""
     }
     fun update(c:Context,message:String){prefs(c).edit().putString("status",message).apply()}
     @Synchronized fun trackDispatched(c:Context,id:String){

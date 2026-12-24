@@ -113,7 +113,7 @@ internal object NexusLibraryNativeTraining {
         // still checks all actual members before any optimizer is opened.
         require(constructionFrontiers!=null&&dev==setOf(construction)&&held==setOf(construction)){
             "Independent development and sealed admissions require exact separate source populations"}
-        var plan:String?=null;var parent:String?=null;var population:Long?=null;var sum=0L
+        var plan:String?=null;var parent:String?=null;var population:Long?=null;var deferred:Long?=null;var sum=0L
         val snapshots=mutableSetOf<String>()
         for((role,frontiers) in listOf("construction" to checkNotNull(constructionFrontiers),"development" to development,"sealed" to sealed)){
             val selected=rows(frontiers).map{it.getJSONObject("admission")}
@@ -121,10 +121,12 @@ internal object NexusLibraryNativeTraining {
             val witness=selected.getJSONObject("artworkPartition")
             require(witness.getBoolean("complete")&&witness.getString("role")==role&&selected.getBoolean("complete")&&snapshots.add(selected.getString("snapshotId")))
             val id=witness.getString("plan");val source=witness.getString("parentDigest");val count=witness.getLong("population")
-            require(P.sha.matches(id)&&P.sha.matches(source)&&count>0L&&(plan==null||plan==id)&&(parent==null||parent==source)&&(population==null||population==count))
-            plan=id;parent=source;population=count;sum=Math.addExact(sum,selected.getLong("count"))
+            val pending=if(witness.has("deferredCount"))P.integer(witness,"deferredCount",0,count)else 0L
+            require(P.sha.matches(id)&&P.sha.matches(source)&&count>0L&&(plan==null||plan==id)&&(parent==null||parent==source)&&
+                (population==null||population==count)&&(deferred==null||deferred==pending)&&selected.getLong("count")>0)
+            plan=id;parent=source;population=count;deferred=pending;sum=Math.addExact(sum,selected.getLong("count"))
         }
-        require(sum==population){"Artwork partition does not cover its exact frozen population"}
+        require(Math.addExact(sum,checkNotNull(deferred))==population){"Artwork partition does not account for its exact frozen population"}
     }
 
     internal fun requireReviewedIdentity(review:Review,source:NexusCorpusConsent.Scope?,

@@ -43,17 +43,21 @@ class NexusLibraryNativeTrainingTest {
     }
 
     @Test fun oneFrozenArtworkLibraryCanHaveThreeIndependentlyBoundSelections(){
-        fun role(name:String,count:Long):JSONObject{
+        fun role(name:String,count:Long,deferred:Long=0):JSONObject{
             val row=frontier("inventory","snapshot-$name",count)
             row.getJSONObject("admission").put("snapshotId","snapshot-$name").put("complete",true)
                 .put("artworkPartition",JSONObject().put("complete",true).put("role",name).put("plan","a".repeat(64))
-                    .put("parentDigest","b".repeat(64)).put("population",100L))
+                    .put("parentDigest","b".repeat(64)).put("population",100L).also{if(deferred>0)it.put("deferredCount",deferred)})
             return JSONObject().put(name,row)
         }
         val construction=role("construction",80);val development=role("development",10);val sealed=role("sealed",10)
         NexusLibraryNativeTraining.requireIndependentInventories("inventory",development,sealed,construction)
         assertThrows(IllegalArgumentException::class.java){NexusLibraryNativeTraining.requireIndependentInventories("inventory",development,role("sealed",11),construction)}
         assertThrows(IllegalArgumentException::class.java){NexusLibraryNativeTraining.requireIndependentInventories("inventory",development,development,construction)}
+        val deferred=role("construction",70,10);val dev=role("development",10,10);val held=role("sealed",10,10)
+        NexusLibraryNativeTraining.requireIndependentInventories("inventory",dev,held,deferred)
+        assertThrows(IllegalArgumentException::class.java){NexusLibraryNativeTraining.requireIndependentInventories("inventory",dev,role("sealed",10,9),deferred)}
+        assertThrows(IllegalArgumentException::class.java){NexusLibraryNativeTraining.requireIndependentInventories("inventory",dev,role("sealed",9,10),deferred)}
     }
     @Test fun holdoutsDoNotReuseConstructionOrCompetingEvaluationAdmission(){
         val D=JSONObject().put("development",frontier("dev"))
