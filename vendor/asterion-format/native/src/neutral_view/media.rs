@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 use std::{cell::RefCell,io::{self,BufReader,Cursor,Read,Seek,SeekFrom},rc::Rc,sync::atomic::AtomicBool};
 use image::AnimationDecoder;
 #[path="music_spectrum.rs"]mod spectrum;
+pub(crate) use spectrum::powers as observed_acoustic_power;
 pub(super) fn spectrum_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{spectrum::window(grant,snapshot,q,c)}
 
 /// One media operation shares native verification/read/work counters across

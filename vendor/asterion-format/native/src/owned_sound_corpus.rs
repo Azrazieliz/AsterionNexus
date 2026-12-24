@@ -27,7 +27,13 @@ fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize
     for ch in 0..2{for t in 0..raw{if valid.values[ch*raw+t]!=if ch<channels&&t<count{1.}else{0.}{return Err("E_EVIDENCE: padded audio cannot become target evidence".into());}}}
     let mono=source["window"]["sourceShape"][1]==1;let visit=source["selection"]["soundVisit"].as_u64().unwrap_or(0);
     let need=(n as u128*rate as u128).div_ceil(target_rate as u128) as usize;let available=count.saturating_sub(need);
-    let start=if available==0{0}else{(visit.wrapping_mul(2654435761)%(available as u64+1))as usize};
+    // Subsequent full traversals cover consecutive source subwindows.
+    // The final subwindow is aligned to the actual recorded boundary, so
+    // partial original tails remain observed rather than silently omitted.
+    let windows=source["windows"].as_u64().unwrap_or(1).max(1);
+    let stride=need.max(1);let subwindows=available.div_ceil(stride).saturating_add(1);
+    let subvisit=(visit/windows)%(subwindows as u64);
+    let start=(subvisit as usize).saturating_mul(stride).min(available);
     let cutoff=(target_rate as f64/rate as f64).min(1.);let radius=libm::ceil(16./cutoff)as i64;
     let mut out=vec![0f32;2*n];let mut mask=vec![0f32;2*n];
     for t in 0..n{b.check()?;let numerator=t as u128*rate as u128;let whole=start+usize::try_from(numerator/target_rate as u128)?;if whole>=count{continue;}
@@ -39,7 +45,28 @@ fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize
         if weight.abs()>1e-12{for ch in 0..2{if mono||ch<channels{out[ch*n+t]=(sum[ch]/weight).clamp(-1.,1.)as f32;mask[ch*n+t]=1.;}}}
     }
     if !mask.contains(&1.){return Err("E_EVIDENCE: no actual audio samples on target clock".into());}
-    Ok((Tensor::new(vec![1,2,n],out)?,Tensor::new(vec![1,2,n],mask)?,json!({"schema":"asterion.observed-sound-rate-projection/1","sourcePacketClockDigest":source["nativeMetadata"]["packetClockDigest"],"sourceRate":rate,"targetRate":target_rate,"windowStart":source["window"]["start"],"sourceStart":start,"sourceMonoMirrored":mono,"unknownSamplesMasked":true,"inventedAudio":false})))
+    Ok((Tensor::new(vec![1,2,n],out)?,Tensor::new(vec![1,2,n],mask)?,json!({"schema":"asterion.observed-sound-rate-projection/1","sourcePacketClockDigest":source["nativeMetadata"]["packetClockDigest"],"sourceRate":rate,"targetRate":target_rate,"windowStart":source["window"]["start"],"sourceStart":start,"subwindowVisit":subvisit,"subwindowCount":subwindows,"sourceMonoMirrored":mono,"unknownSamplesMasked":true,"inventedAudio":false})))
+}
+/// Coarse acoustic features from observed samples only. Aggregate broad
+/// bands rather than retaining a reconstructible score or wave representation.
+fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<Value>{
+    use std::cell::Cell;
+    let n=dimensions(media)?.1;let size=1024usize;let step=1024usize;
+    let mut bands=[0f64;8];let mut sum=0.;let mut centroid=0.;let mut windows=0usize;
+    let borders=[100.,250.,500.,1000.,2000.,4000.,8000.];
+    for ch in 0..2{for start in (0..n).step_by(step){
+        let stop=(start+size).min(n);let observed=(start..stop).take_while(|i|valid.values[ch*n+i]>0.).count();
+        if observed<2{continue;}b.check()?;
+        let values=(start..start+observed).map(|i|media.values[ch*n+i]as f64).collect::<Vec<_>>();
+        let used=Cell::new(0u64);let remaining=b.limits.work.saturating_sub(b.work);
+        let power=crate::neutral_view::observed_acoustic_power(&values,size,u32::try_from(rate)?,&|work|{
+            b.check()?;let next=used.get().checked_add(work).ok_or("E_LIMIT: observed acoustic work")?;
+            if next>remaining{return Err("E_RESOURCE_EXHAUSTED: observed acoustic spectrum".into());}used.set(next);Ok(())
+        })?;
+        b.charge(used.get(),0)?;windows+=1;
+        for (i,p) in power.into_iter().enumerate(){b.charge(12,0)?;let hz=i as f64*rate as f64/size as f64;let band=borders.partition_point(|edge|hz>=*edge);bands[band]+=p;sum+=p;centroid+=hz*p;}
+    }}
+    Ok(json!({"bandsPermille":if sum>0.{bands.map(|v|(1000.*v/sum).round()as u32)}else{[0;8]},"centroidHz":if sum>0.{(centroid/sum).round()as u32}else{0},"measuredWindows":windows,"sourceOnly":true}))
 }
 fn observed_terms(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
     let n=dimensions(media)?.1;let mut bins=Vec::new();let mut overall=0.;let mut total=0usize;
@@ -56,8 +83,9 @@ fn observed_terms(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usiz
     let source_rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: original Sound rate")?;
     let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: original Sound window start")?;
     let channel=source["window"]["start"][0].as_u64().ok_or("E_CLOCK: original Sound channel start")?;
-    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
-    let compact=serde_json::to_string(&json!({"window":first,"total":original_frames,"rate":source_rate,"channelsFrom":channel,"envelope":bins}))?;let brief=format!("{literal}Sound with measured relative envelope and timing; {n} samples at {rate} Hz, observed window within original of {original_frames} samples at {source_rate} Hz");
+    let spectrum=spectral_observation(media,valid,rate,b)?;
+    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"spectrum":spectrum,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
+    let compact=serde_json::to_string(&json!([first,original_frames,source_rate,channel,bins,spectrum["bandsPermille"],spectrum["centroidHz"]]))?;let brief=format!("{literal}Sound with measured relative envelope and timing; {n} samples at {rate} Hz, observed window within original of {original_frames} samples at {source_rate} Hz");
     Ok((brief,compact,observation))
 }
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
@@ -100,6 +128,29 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn acoustic_summary_is_measured_only_on_observed_source_samples()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let raw=Tensor::new(vec![1,2,1024],vec![0.;2048])?;
+        let mask=Tensor::new(vec![1,2,1024],vec![1.;2048])?;
+        let silent=spectral_observation(&raw,&mask,48000,&mut b)?;
+        assert_eq!(silent["bandsPermille"],json!([0,0,0,0,0,0,0,0]));assert_eq!(silent["centroidHz"],0);assert_eq!(silent["measuredWindows"],2);
+        let mask=Tensor::new(vec![1,2,1024],vec![0.;2048])?;
+        assert_eq!(spectral_observation(&raw,&mask,48000,&mut b)?["measuredWindows"],0);Ok(())
+    }
+    #[test]
+    fn each_complete_original_traversal_advances_to_a_new_actual_subwindow()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let mut source=json!({"clock":{"sampleRate":48000},"windows":2,"selection":{"soundVisit":0},"window":{"sourceShape":[1,2,16],"validExtent":[2,8]},"nativeMetadata":{"packetClockDigest":"a".repeat(64)}});
+        let raw=Tensor::new(vec![1,2,8],vec![0.;16])?;
+        let mask=Tensor::new(vec![1,2,8],vec![1.;16])?;
+        for (epoch,expected) in [0,0,2,2,4,4,6,6,0].into_iter().enumerate(){
+            source["selection"]["soundVisit"]=json!(epoch);
+            let (_,_,receipt)=normalize(&raw,&mask,&source,48000,2,&mut b)?;
+            assert_eq!(receipt["sourceStart"],expected);
+        }
+        Ok(())
+    }
     #[test]
     fn original_mono_projection_masks_missing_samples_and_rejects_false_observation()->Result<()>{
         let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);

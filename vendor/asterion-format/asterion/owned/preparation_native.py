@@ -541,13 +541,14 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("animationVisit"),const(i)))
             ordinal=integer("rem",index,var("count"))
         if modality=="audio" and plan.get("sound_corpus_windows") is True:
-            # Repeated passes explore the authenticated original's full
-            # decoded sample clock, not a repeatedly selected first excerpt.
-            prefix.append(("soundVisit",{"op":"digest","domain":"asterion.e05-original-window-visit/1","bytes":True,
-                "value":record(source=get(var("decoded"),"/sourceSha256"),epoch=get(selection,"/soundVisit",0))}))
+            # Original-specific rotation, without replacement within each
+            # traversal. Every original window is reachable across epochs;
+            # a hash of the epoch alone could repeatedly omit sections.
+            prefix.append(("soundVisit",{"op":"digest","domain":"asterion.e05-original-window-origin/2","bytes":True,
+                "value":record(source=get(var("decoded"),"/sourceSha256"))}))
             index=const(0)
             for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("soundVisit"),const(i)))
-            ordinal=integer("rem",index,var("count"))
+            ordinal=integer("rem",integer("add",integer("rem",index,var("count")),integer("rem",get(selection,"/soundVisit",0),var("count"))),var("count"))
         prefix.extend([("count", count), ("ordinal", ordinal),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
                 ordinary, "actual-acquisition-window"))])

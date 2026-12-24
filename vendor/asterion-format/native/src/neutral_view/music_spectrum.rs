@@ -15,7 +15,7 @@ fn transform(real:&mut[f64],imaginary:&mut[f64],charge:&dyn Fn(u64)->Result<()>)
         }}if width==n{break;}width=width.checked_mul(2).ok_or("E_LIMIT: acoustic transform extent")?;
     }Ok(())
 }
-fn powers(input:&[f64],size:usize,rate:u32,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<f64>>{
+pub(crate) fn powers(input:&[f64],size:usize,rate:u32,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<f64>>{
     if input.len()>size||size<2||rate==0{return Err("E_SHAPE: actual acoustic window extent".into());}
     let mut real=vec![0.;size];let mut imaginary=vec![0.;size];let mut weight_square=0.;
     for(index,&sample)in input.iter().enumerate(){charge(12)?;if !sample.is_finite(){return Err("E_NUMERIC: original acoustic samples must be finite".into());}
