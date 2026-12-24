@@ -19,11 +19,24 @@ if [[ -z "$profile" ]]; then
         profile=ndk
     fi
 fi
-export ASTERION_ANDROID_HOST="$profile"
 case "$profile" in
     phone|ndk) ;;
     *) echo "Unsupported Asterion host profile: $profile" >&2; exit 2 ;;
 esac
+# Windows/NDK may explicitly build only the actual ARM64 phone delivery.
+# Keep the ordinary desktop NDK profile dual-ABI and retain upstream host
+# identity, while the Nexus admission binds the exact selected ABI set.
+abi_profile=${ASTERION_RUNTIME_ABI_PROFILE:-default}
+case "$profile:$abi_profile" in
+    phone:default|phone:arm64|ndk:default|ndk:dual) ;;
+    ndk:arm64) profile=ndk-arm64 ;;
+    *) echo "Unsupported Asterion runtime ABI profile: $abi_profile" >&2; exit 2 ;;
+esac
+if [[ "$profile" == ndk-arm64 ]]; then
+    export ASTERION_ANDROID_HOST=ndk
+else
+    export ASTERION_ANDROID_HOST="$profile"
+fi
 : "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:?Explicitly acknowledge the licensed local QAIRT packaging terms}"
 test "$ASTERION_QAIRT_LOCAL_LICENSE_ACK" = 1
 command -v "$python_bin" >/dev/null
@@ -88,11 +101,16 @@ else
             esac
             ;;
     esac
-    for target in aarch64-linux-android x86_64-linux-android; do
+    targets=(aarch64-linux-android)
+    abis=(arm64-v8a)
+    if [[ "$profile" == ndk ]]; then
+        targets+=(x86_64-linux-android)
+        abis+=(x86_64)
+    fi
+    for target in "${targets[@]}"; do
         target_dir=$(rustc --target "$target" --print target-libdir)
         test -d "$target_dir" || { echo "Install the local Rust target $target first" >&2; exit 2; }
     done
-    abis=(arm64-v8a x86_64)
 fi
 mkdir -p "$output"
 export CARGO_TARGET_DIR="$(cd "$output" && pwd)/cargo"

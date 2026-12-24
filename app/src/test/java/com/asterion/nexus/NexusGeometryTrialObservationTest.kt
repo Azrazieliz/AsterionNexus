@@ -16,12 +16,12 @@ class NexusGeometryTrialObservationTest {
         b.putInt(0).putInt(1).putInt(if(degenerate)1 else 2);b.flip();return b
     }
     @Test fun actualCoordinatesAndFacesAreObserved(){
-        val value=NexusGeometryTrialObservation.inspect(model()){}
+        val value=NexusGeometryTrialObservation.inspect(model(),{})
         assertEquals(3L,value.getLong("vertices"));assertEquals(1L,value.getLong("triangles"));assertEquals(3.0,value.getDouble("localSurfaceArea"),1e-8)
         assertEquals(0L,value.getLong("zeroAreaTriangles"));assertTrue(value.getBoolean("independentStructuralReadback"));assertFalse(value.getBoolean("artisticAcceptance"))
     }
     @Test fun aStructurallyReadableDegenerateIsNotFakeQuality(){
-        val value=NexusGeometryTrialObservation.inspect(model(true)){}
+        val value=NexusGeometryTrialObservation.inspect(model(true),{})
         assertEquals(1L,value.getLong("zeroAreaTriangles"));assertEquals(0.0,value.getDouble("localSurfaceArea"),0.0);assertFalse(value.getBoolean("artisticAcceptance"))
     }
 }

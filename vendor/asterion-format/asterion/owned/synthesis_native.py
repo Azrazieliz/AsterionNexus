@@ -87,7 +87,7 @@ def artwork_corpus_architecture_program(namespace,plan):
     # Keep actual source roots, not an enormous duplicate of its pixels.
     evidence=map_(get(inputs,"/evidence"),"actual",record(root=get(var("actual"),"/root"),sha256=get(var("actual"),"/sha256"),
         groups=get(var("actual"),"/groups"),rightsReceipt=get(var("actual"),"/rightsReceipt")))
-    source=merge(const(architecture["source"]),record(namespace=const(namespace),revision=get(inputs,"/revision"),
+    source=merge(const({k:v for k,v in architecture["source"].items() if k!="imageProfile"}),record(namespace=const(namespace),revision=get(inputs,"/revision"),
         operation=const(plan["operation"]),seed=get(inputs,"/seed"),evidence=evidence,objective=envelope,imageProfile=image))
     stages=map_(const(template["stages"]),"stage",merge(var("stage"),record(
         corpus=at(get(objective,"/corpora"),get(var("stage"),"/entry")),
@@ -102,7 +102,7 @@ def artwork_corpus_architecture_program(namespace,plan):
         compare("eq",length(keys(get(objective,"/corpora"))),const(len(roles))),
         *[compare("ne",get(get(objective,"/corpora"),"/"+role,None),const(None)) for role in roles],
         compare("gt",length(get(inputs,"/evidence")),const(0))),const(True),"actual-E01-corpus-architecture-objective")),
-        ("source",source),("architecture",merge(const(architecture),record(source=var("source"))))],
+        ("source",source),("architecture",merge(const({k:v for k,v in architecture.items() if k!="source"}),record(source=var("source"))))],
         record(architectureProposal=record(architecture=var("architecture"),acquisition=schedule,
             rationale=const("Owned multiscale Artwork codec, conditioned flow, drawing and correction graphs with actual same-original supervision"),
             uncertainty=const(["No parameters acquired; no artistic or operational acceptance"]),

@@ -25,8 +25,8 @@ internal object NexusGeometryTrialObservation {
         5121->(b.get(position).toInt() and 255).toLong();5123->(b.getShort(position).toInt() and 65535).toLong()
         5125->b.getInt(position).toLong() and 0xffffffffL;else->error("Unknown GLB index representation")
     }
-    fun inspect(bytes:ByteBuffer,check:()->Unit):JSONObject{
-        check();val admitted=NexusGltfAdmission.inspect(bytes.duplicate());val doc=admitted.json()
+    fun inspect(bytes:ByteBuffer,check:()->Unit,maximumBytes:Long=bytes.remaining().toLong(),metadataBytes:Long=bytes.remaining().toLong()):JSONObject{
+        check();val admitted=NexusGltfAdmission.inspectForQualification(bytes.duplicate(),maximumBytes,metadataBytes);val doc=admitted.json()
         val binary=bytes.duplicate().apply{position(admitted.offset());limit(Math.addExact(admitted.offset(),admitted.length()))}.slice().order(ByteOrder.LITTLE_ENDIAN)
         val nodes=array(doc,"nodes");val meshes=array(doc,"meshes");val accessors=array(doc,"accessors");val scenes=array(doc,"scenes")
         val active=linkedSetOf<Int>();val stack=ArrayDeque<Int>();val roots=scenes.getJSONObject(doc.optInt("scene",0)).getJSONArray("nodes")

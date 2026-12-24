@@ -44,9 +44,11 @@ val preparedNativeRuntime = providers.environmentVariable("ASTERION_PREPARED_RUN
     ?.takeIf { it.isNotBlank() }?.let { file(it) }
 val preparedRuntimeProfile = providers.environmentVariable("ASTERION_PREPARED_RUNTIME_PROFILE")
     .orNull?.takeIf { it.isNotBlank() } ?: "phone"
-require(preparedRuntimeProfile in setOf("phone", "ndk")) { "Unsupported prepared runtime profile" }
-val nativeRuntimeProfile = if (preparedNativeRuntime != null) preparedRuntimeProfile else nativeRuntimeHost
-require(preparedNativeRuntime == null || preparedRuntimeProfile != "ndk" || nativeRuntimeHost == "ndk") {
+require(preparedRuntimeProfile in setOf("phone", "ndk", "ndk-arm64")) { "Unsupported prepared runtime profile" }
+val runtimeAbiProfile = providers.environmentVariable("ASTERION_RUNTIME_ABI_PROFILE").orNull?.takeIf { it.isNotBlank() } ?: "default"
+require(runtimeAbiProfile in setOf("default", "arm64", "dual") && (nativeRuntimeHost != "phone" || runtimeAbiProfile != "dual")) { "Unsupported runtime ABI profile" }
+val nativeRuntimeProfile = if (preparedNativeRuntime != null) preparedRuntimeProfile else if (nativeRuntimeHost == "ndk" && runtimeAbiProfile == "arm64") "ndk-arm64" else nativeRuntimeHost
+require(preparedNativeRuntime == null || preparedRuntimeProfile !in setOf("ndk", "ndk-arm64") || nativeRuntimeHost == "ndk") {
     "An NDK handoff must be admitted by an NDK packaging host"
 }
 
@@ -77,7 +79,7 @@ android {
 
     defaultConfig {
         applicationId = "com.asterion.nexus"
-        if (nativeRuntimeProfile == "phone") ndk { abiFilters += "arm64-v8a" }
+        if (nativeRuntimeProfile in setOf("phone", "ndk-arm64")) ndk { abiFilters += "arm64-v8a" }
         if (!sourceVerification) externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_first_files", "nexus_sentencepiece").filter { it != "nexus_sentencepiece" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
@@ -233,7 +235,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
             "ASTERION_COOPERATIVE_SHADERS","ASTERION_PHONE_QUALIFICATION_FIXTURES","GLSLC","ASTERION_GLSLANG",
             "ASTERION_PYTHON","ASTERION_EXPECTED_SOURCE_REVISION","ASTERION_VULKAN_HEADERS","CARGO_HOME","RUSTUP_HOME","RUSTUP_TOOLCHAIN","RUSTFLAGS",
             "VCToolsInstallDir","VCTOOLSINSTALLDIR",
-            "ASTERION_PREPARED_RUNTIME_PROFILE","ASTERION_PREPARED_RUNTIME_AAR_SHA256","ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256")) {
+            "ASTERION_RUNTIME_ABI_PROFILE","ASTERION_PREPARED_RUNTIME_PROFILE","ASTERION_PREPARED_RUNTIME_AAR_SHA256","ASTERION_PREPARED_RUNTIME_RECEIPT_SHA256")) {
         inputs.property(name, providers.environmentVariable(name).orElse(""))
     }
     for (name in listOf("QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR")) {

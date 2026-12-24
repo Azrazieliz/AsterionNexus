@@ -46,7 +46,7 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         if eligible.is_empty(){return Err("E_EVIDENCE: original active model has no supported embedded base-color texture; retain it for geometry-only roles".into());}
         let count=eligible.len() as u64;let (mat,image)=eligible.iter().nth((visit%count)as usize).ok_or("E_INTERNAL: original texture selection")?;
         let original=&decoded["images"][*image];
-        let raw=rows(&original["bytes"])?;
+        let encoded=&original["bytes"];let raw=rows(encoded.get("nativeBytes").unwrap_or(encoded))?;
         if raw.is_empty()||raw.len()>maximum{return Err("E_LIMIT: actual original embedded texture bytes".into());}
         b.reserve(raw.len()as u64)?;let mut bytes=Vec::with_capacity(raw.len());
         for (i,v) in raw.iter().enumerate(){if i%4096==0{b.charge(1,c)?;}bytes.push(u8::try_from(v.as_u64().ok_or("E_TYPE: original texture octet")?)?);}
@@ -85,4 +85,27 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
                 "textureCount":count,"visit":visit,"sourceIccSha256":icc,"sourcePngColorDigest":color,"nativeControlsUnobserved":true,
                 "detailWindow":phase!=0,"sourceUnmodified":true,"claimsCanonicalTruth":false,"independentEvaluation":false}}))
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn actual_embedded_texture_of_reopened_glb_supplies_geometry_texture_targets()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let model=json!({"components":[{"id":"surface","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.,1.]],"material":0}],"joints":[],
+            "materials":[{"id":"paint","name":"Original material","base_color":[1.,1.,1.,1.],"metallic":0.,"roughness":0.8,
+                "texture_rgba":{"shape":[2,2,4],"values":[255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255]}}]});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":model}),&mut b,&c)?;
+        let decoded=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c)?;
+        assert_eq!(decoded["images"].as_array().unwrap().len(),1,"actual native texture must be embedded by the real GLB codec");
+        assert_eq!(decoded["document"]["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"],0);
+        let texture_sha=decoded["images"][0]["sha256"].clone();
+        let observed=prepare(&decoded,&json!({"window":0}),&json!({"width":2,"height":2,"briefCapacity":16,"maximumOriginalBytes":1<<20,"maximumOriginalPixels":1024}),&mut b,&c)?;
+        assert_eq!(observed["source"]["originalSha256"],encoded["sha256"]);
+        assert_eq!(observed["source"]["textureSha256"],texture_sha);assert_eq!(observed["fields"]["media"]["shape"],json!([1,4,2,2]));
+        assert_eq!(observed["source"]["independentEvaluation"],false);Ok(())
+    }
 }

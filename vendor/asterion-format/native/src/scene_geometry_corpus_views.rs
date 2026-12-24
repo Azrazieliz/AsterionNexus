@@ -45,7 +45,7 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         let primitive=usize::try_from(source["primitive"].as_u64().ok_or("E_TYPE: selected source primitive")?)?;
         let first=usize::try_from(source["firstOriginalFace"].as_u64().ok_or("E_TYPE: selected original face")?)?;
         let past=usize::try_from(source["pastLastOriginalFace"].as_u64().ok_or("E_TYPE: selected original face end")?)?;
-        let bytes=decoded["nativeBytes"].as_array().ok_or("E_EVIDENCE: exact original GLB bytes for derived study")?;
+        let original=&decoded["nativeBytes"];let bytes=original.get("nativeBytes").unwrap_or(original).as_array().ok_or("E_EVIDENCE: exact original GLB bytes for derived study")?;
         let mut budget=RenderBudget::from_value(Some(&policy["render"]))?;
         if bytes.is_empty()||bytes.len()>budget.resource_bytes{return Err("E_LIMIT: signed model original bytes".into());}
         b.reserve(bytes.len() as u64)?;

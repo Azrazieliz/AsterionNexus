@@ -54,19 +54,51 @@ internal object NexusGeometryPrivateTrial {
         val rows=NexusGeometryProduction.selected(c,selectedRows,project)
         val knowledge=JSONArray(rows.map{JSONObject().put("namespace",it.getString("namespace")).put("revision",it.getString("revision")).put("profile",it.getString("profile"))})
         val identity=JSONObject().put("job",job).put("candidate",pin.sha).put("revision",pin.revision).put("grant",opening.targetGrantPin).put("project",project.orEmpty()).put("knowledge",knowledge).put("seed",seed)
+        return execute(c,opening,identity,signal,progress){
+            progress("Resolving the selected Knowledge for this learned Geometry file")
+            val prepared=NexusArtworkKnowledge.prepare(c,rows,seed,NexusArtworkPlan(),signal,"E03")
+            Direction(rows.joinToString(" · "){it.optString("title").ifBlank{it.getString("profile")}},prepared.construction,prepared.evidence)
+        }
+    }
+    private data class Direction(val literal:String,val construction:JSONObject?,val evidence:JSONArray)
+    /** Only an already completed numerical run can use an independent held-out
+     * reference. Its literal names direct inference; its geometry is never
+     * passed into the candidate or its optimizer. The measured comparison is
+     * descriptive and cannot publish the candidate. */
+    fun runHeldout(c:Context,job:String,sourceProof:JSONObject,description:String,signal:CancellationSignal,progress:(String)->Unit):Result{
+        val opening=open(c,job,signal);val pin=opening.pin
+        require(sourceProof.getString("partition")=="sealed"&&p.sha.matches(sourceProof.getString("originalSha256"))&&description.isNotBlank())
+        val identity=JSONObject().put("job",job).put("candidate",pin.sha).put("revision",pin.revision).put("grant",opening.targetGrantPin)
+            .put("project","").put("knowledge",JSONArray()).put("heldout",sourceProof).put("directionDigest",p.digest(description))
+            .put("seed",p.digest(pin.sha+sourceProof.getString("originalSha256")))
+        return execute(c,opening,identity,signal,progress){Direction(description,null,JSONArray())}
+    }
+    private fun execute(c:Context,opening:NexusArtworkPrivateReview.Opening,identity:JSONObject,signal:CancellationSignal,
+        progress:(String)->Unit,prepare:()->Direction):Result{
+        val job=opening.job;val pin=opening.pin;val seed=identity.getString("seed")
         val id=p.digest(identity);val dest=dir(c,id);if(dest.isDirectory)return reopen(c,job,id,signal)
         val stage=File(root(c),"pending-$id");require(stage.canonicalFile==stage)
         RandomAccessFile(File(root(c),"$id.lock"),"rw").use{lock->(lock.channel.tryLock()?:error("Geometry review already active")).use{
             if(dest.isDirectory)return reopen(c,job,id,signal)
-            if(stage.isDirectory){require(stage.listFiles().orEmpty().all{it.name in setOf("output.glb","trial.signed","trial.signed.bak","trial.signed.new")});for(f in stage.listFiles().orEmpty()){require(f.canonicalFile==f&&f.isFile);check(f.delete())};check(stage.delete())}
+            if(stage.isDirectory){
+                require(stage.listFiles().orEmpty().all{it.name in setOf("output.glb","trial.signed","trial.signed.bak","trial.signed.new")})
+                val retained=NexusPhoneReview.load(AtomicFile(File(stage,"trial.signed")))
+                val prior=File(stage,"output.glb")
+                if(retained!=null){
+                    require(retained.getString("id")==id&&p.same(retained.getJSONObject("identity"),identity)&&retained.getString("candidate")==pin.sha&&
+                        !retained.getBoolean("published")&&!retained.getBoolean("qualityVerified")&&prior.length()==retained.getLong("bytes")&&hash(prior,signal)==retained.getString("sha256"))
+                    NexusGeometryRetained.checkGlb(prior,prior.length(),signal::throwIfCanceled);check(stage.renameTo(dest));return reopen(c,job,id,signal)
+                }
+                // No signed completion exists. Only this abandoned private
+                // attempt's files may be retired before retrying the same seed.
+                for(f in stage.listFiles().orEmpty()){require(f.canonicalFile==f&&f.isFile);check(f.delete())};check(stage.delete())
+            }
             check(stage.mkdir());val model=File(stage,"output.glb");var committed=false
             try{
-                progress("Resolving the selected Knowledge for this learned Geometry file")
-                val prepared=NexusArtworkKnowledge.prepare(c,rows,seed,NexusArtworkPlan(),signal,"E03")
-                val direction=rows.joinToString(" · "){it.optString("title").ifBlank{it.getString("profile")}}
+                val prepared=prepare()
                 val receipt=NexusArtworkPrivateReview.read(c,opening,signal){native->
                     val edition=NexusGeometryProduction.edition(native,pin,NexusGeometryProduction.constructionNodes(prepared.construction))
-                    val inputs=p.copy(edition.defaults).put("instruction",direction).put("nativeConstruction",prepared.construction).put("revision",pin.revision).put("seed",p.digest(seed)).put("deterministic",false).put("surfaceTexture","auto")
+                    val inputs=p.copy(edition.defaults).put("instruction",prepared.literal).put("nativeConstruction",prepared.construction?:JSONObject.NULL).put("revision",pin.revision).put("seed",p.digest(seed)).put("deterministic",false).put("surfaceTexture","auto")
                     progress("Building an actual model with the learned Geometry candidate")
                     val response=JSONObject(native.request(JSONObject().put("method","derivativeInvoke").put("namespace",pin.namespace).put("revision",pin.revision).put("operation",edition.operation).put("creative",true).put("inputs",inputs).toString()))
                     val binding=response.getJSONObject("inputBinding");require(binding.getString("namespace")==pin.namespace&&binding.getString("revision")==pin.revision)
@@ -84,14 +116,21 @@ internal object NexusGeometryPrivateTrial {
                     };out.fd.sync()}
                     require(model.length()==bytes&&p.hex(digest.digest())==sha)
                     JSONObject().put("schema","nexus.geometry-private-trial/1").put("job",job).put("id",id).put("identity",identity).put("candidate",pin.sha).put("revision",pin.revision).put("grant",opening.targetGrantPin)
-                        .put("operation",edition.operation).put("inputDigest",binding.getString("inputsDigest")).put("constructionDigest",p.digest(prepared.construction)).put("knowledgeEvidence",prepared.evidence).put("sha256",sha).put("bytes",bytes)
+                        .put("operation",edition.operation).put("inputDigest",binding.getString("inputsDigest")).put("constructionDigest",p.digest(prepared.construction?.let(p::canonical)?:"null")).put("knowledgeEvidence",prepared.evidence).put("sha256",sha).put("bytes",bytes)
                         .put("published",false).put("qualityVerified",false).put("artisticAcceptance","unreviewed")
                 }
                 signal.throwIfCanceled();progress("Reopening actual GLB with the independent interchange reader")
                 NexusGeometryRetained.checkGlb(model,model.length(),signal::throwIfCanceled)
                 require(hash(model,signal)==receipt.getString("sha256"))
-                val observation=RandomAccessFile(model,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled)}
+                val observation=RandomAccessFile(model,"r").use{file->NexusGeometryTrialObservation.inspect(file.channel.map(FileChannel.MapMode.READ_ONLY,0,file.length()),signal::throwIfCanceled,opening.admission.maximumStoreBytes,opening.admission.resources.getLong("memory_bytes")/8)}
                 receipt.put("observation",observation)
+                identity.optJSONObject("heldout")?.let{reference->
+                    val actual=reference.getJSONObject("observation");val comparison=JSONObject()
+                    for(k in listOf("vertices","triangles","measuredTriangles","zeroAreaTriangles","localSurfaceArea","uvPrimitives","riggedPrimitives","materialPrimitives","embeddedImages")){
+                        comparison.put(k,JSONObject().put("reference",actual.get(k)).put("generated",observation.get(k)))
+                    }
+                    receipt.put("heldoutComparison",comparison).put("heldoutGeometryFedToProducer",false).put("heldoutTraining",false)
+                }
                 NexusArtworkPrivateReview.requireSame(c,opening,signal);NexusPhoneReview.save(AtomicFile(File(stage,"trial.signed")),receipt)
                 signal.throwIfCanceled();check(stage.renameTo(dest));committed=true
                 val fd=android.system.Os.open(root(c).path,android.system.OsConstants.O_RDONLY,0);try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}

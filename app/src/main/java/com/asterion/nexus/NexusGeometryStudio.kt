@@ -179,6 +179,10 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     var result by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var trial by remember(project){mutableStateOf<NexusGeometryPrivateTrial.Result?>(null)}
     val candidate by produceState<String?>(null,project,training){while(true){value=withContext(Dispatchers.IO){NexusGeometryPrivateTrial.latest(app)};delay(1500)}}
+    val heldoutStatus by produceState<JSONObject?>(null,candidate){val id=candidate?:return@produceState
+        withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.enqueue(app,id)}
+        while(true){value=withContext(Dispatchers.IO){runCatching{NexusGeometryHeldoutTrial.status(app,id)}.getOrNull()};delay(1600)}
+    }
     var job by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf<String?>(null)}
     var state by remember(project){mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
@@ -254,6 +258,13 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
                     check(NexusFileOpen.openNative(activity,NexusIntegratedResults.uri(app,saved),saved.mime,saved.name+".glb",-1L))
                 }catch(_:Exception){activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}
             },modifier=Modifier.fillMaxWidth()){Text("Inspect model in 3D")}
+        }
+        heldoutStatus?.let{held->
+            Text(held.optString("message"),style=MaterialTheme.typography.bodySmall)
+            if(held.optString("state")=="complete"&&candidate!=null)TextButton(enabled=idle,onClick={
+                val id=checkNotNull(candidate);val signal=CancellationSignal();busy=signal
+                scope.launch{try{trial=withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.result(app,id,signal)}}catch(e:Exception){status=e.message?:"Held-out model unavailable"}finally{if(busy===signal)busy=null}}
+            }){Text("Inspect automatic review model")}
         }
         trial?.let{review->
             Text("Actual private trial · independent structural readback. Artistic quality is not yet accepted.",style=MaterialTheme.typography.bodySmall)

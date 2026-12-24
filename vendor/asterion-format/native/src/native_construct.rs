@@ -849,8 +849,8 @@ fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut
         return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("E03 signed source materialization: {e}").into());
     }
     if q["standaloneImageTrainingSeed"]==true{
-        let prepared=crate::native_session::standalone_image_seed_plan(q,budget)?;
-        return stage_variant(&prepared,cancel,key,budget,None);
+        let prepared=crate::native_session::standalone_image_seed_plan(q,budget).map_err(|e|format!("Image signed source planning: {e}"))?;
+        return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("Image signed source materialization: {e}").into());
     }
     stage_variant(q,cancel,key,budget,None)
 }
@@ -902,6 +902,16 @@ fn retain_verified_candidate<T>(staging:&Path,cancel:&AtomicBool,write:impl FnOn
 mod stage_visibility_tests{
     use super::*;
 
+    // The full enrolled topologies need more than the small generic default
+    // construction work grant. The application supplies this explicit owner
+    // resource envelope; no topology or checker is bypassed.
+    fn source_seed_limits()->operative::Limits{
+        // Match the minimum actual phone-owned initial source workspace:
+        // one GiB of spendable store grants store*256 work and store*4 reads.
+        // Keep the 256 MiB native memory target; do not reduce graph capacity.
+        let store=1u64<<30;let mut limits=operative::Limits::signed_construction();
+        limits.work=store*256;limits.read_bytes=store*4;limits.output_bytes=64<<20;limits
+    }
     #[test]
     fn standalone_image_seeds_sign_real_source_only_profiles()->Result<()>{
         let cancel=AtomicBool::new(false);
@@ -911,10 +921,10 @@ mod stage_visibility_tests{
             let key=SigningKey::from_bytes(&[17u8;32]);
             let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
             let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":profile,
-                "standaloneImageTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,
+                "standaloneImageTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
                 "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
                 "stagingPath":directory.path().join("private.asterion")});
-            let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
+            let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
             let result=stage_candidate_owned_metered(&q,&cancel,&key,&mut budget)?;
             assert_eq!(result["profile"],profile);
             assert_eq!(result["nativeProfileValid"],true);
@@ -934,16 +944,16 @@ mod stage_visibility_tests{
         let key=SigningKey::from_bytes(&[17u8;32]);
         let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
         let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":"E03",
-            "standaloneGeometryTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,
+            "standaloneGeometryTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,"budget":source_seed_limits(),
             "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
             "stagingPath":directory.path().join("private.asterion")});
-        let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
         let prepared=crate::native_session::standalone_geometry_seed_plan(&q,&mut budget).map_err(|e|format!("E03 actual source plan test: {e}"))?;
         assert_eq!(prepared["discovery"]["standaloneGeometrySeed"]["profile"],"E03");
         assert!(prepared["exports"].get("construct/architecture/E03/main/geometry-corpus").is_some());
         assert!(prepared["exports"].get("acquire/prepare/observe/geometry/main/geometry-corpus").is_some());
         assert!(prepared["exports"].get("produce/geometry").is_none());
-        let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
+        let mut budget=operative::Budget::new(source_seed_limits(),&cancel);
         let result=stage_candidate_owned_metered(&q,&cancel,&key,&mut budget)?;
         assert_eq!(result["profile"],"E03");assert_eq!(result["nativeProfileValid"],true);
         assert_eq!(result["published"],false);assert_eq!(result["closureVerified"],true);

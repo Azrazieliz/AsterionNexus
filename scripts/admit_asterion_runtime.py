@@ -460,14 +460,20 @@ def verify_member(z, name, size, digest, machine=None):
         if image is not None:
             verify_initial_exports(image, size, machine)
 
+def runtime_profile(profile):
+    require(profile in {"phone", "ndk", "ndk-arm64"}, "Unknown native build profile")
+    return ("ndk" if profile == "ndk-arm64" else profile,
+            {"arm64-v8a", "x86_64"} if profile == "ndk" else {"arm64-v8a"})
+
+
 def verify_aar(directory, receipt, profile):
     aar = directory / FILES[0]
-    expected_abis = {"arm64-v8a"} if profile == "phone" else {"arm64-v8a", "x86_64"}
-    require(profile in ("phone", "ndk") and receipt.get("sourceCheckpoint") == CHECKPOINT,
+    upstream_host, expected_abis = runtime_profile(profile)
+    require(receipt.get("sourceCheckpoint") == CHECKPOINT,
             "Missing or different final Files source checkpoint")
     require(receipt.get("qualificationFixtures") is False,
             "Production Nexus requires an upstream fixture-free linked runtime")
-    require(receipt.get("schema") == "asterion.phone-native-build/1" and receipt.get("profile") == profile
+    require(receipt.get("schema") == "asterion.phone-native-build/1" and receipt.get("profile") == upstream_host
             and receipt.get("sdkLicenseLocalPackagingAcknowledged") is True
             and type(receipt.get("nativeApi")) is int and 26 <= receipt["nativeApi"] <= 37,
             "Unrecognized native build or missing local packaging acknowledgement")
@@ -547,13 +553,13 @@ def verify_record(repo, directory, profile, initialize=False):
     return actual
 
 def record(repo, directory, profile):
-    require(profile in {"phone", "ndk"}, "Unknown native build profile")
+    runtime_profile(profile)
     info = validate(repo, directory, profile)
     (directory / FILES[3]).write_text(json.dumps(info, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 def verify_prepared_record(repo, source, profile, initialize=False):
-    require(profile in {"phone", "ndk"}, "Unknown prepared native build profile")
-    if profile == "ndk":
+    runtime_profile(profile)
+    if profile in {"ndk", "ndk-arm64"}:
         require(os.environ.get("ASTERION_ANDROID_HOST") == "ndk",
                 "NDK reuse requires the explicit NDK packaging host")
         aar_pin = os.environ.get("ASTERION_PREPARED_RUNTIME_AAR_SHA256", "")
@@ -563,7 +569,7 @@ def verify_prepared_record(repo, source, profile, initialize=False):
         require(sha(source / FILES[0]) == aar_pin and sha(source / FILES[1]) == receipt_pin,
                 "Prepared NDK runtime does not match the retained artifact pins")
     actual = verify_record(repo, source, profile, initialize=initialize)
-    if profile == "ndk":
+    if profile in {"ndk", "ndk-arm64"}:
         require(actual["aarSha256"] == aar_pin and actual["receiptSha256"] == receipt_pin,
                 "Validated NDK runtime differs from the independent pins")
     return actual

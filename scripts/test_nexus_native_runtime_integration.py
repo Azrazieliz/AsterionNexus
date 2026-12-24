@@ -8,6 +8,18 @@ import admit_asterion_runtime as admission
 
 ROOT = Path(__file__).resolve().parents[1]
 class NativeRuntimeIntegration(unittest.TestCase):
+    def test_explicit_arm64_ndk_profile_preserves_dual_by_default(self):
+        self.assertEqual(admission.runtime_profile("ndk"), ("ndk", {"arm64-v8a", "x86_64"}))
+        self.assertEqual(admission.runtime_profile("ndk-arm64"), ("ndk", {"arm64-v8a"}))
+        self.assertEqual(admission.runtime_profile("phone"), ("phone", {"arm64-v8a"}))
+        with self.assertRaises(Exception): admission.runtime_profile("unknown")
+        script = (ROOT / "scripts/build_asterion_runtime.sh").read_text()
+        self.assertIn('ndk:arm64) profile=ndk-arm64', script)
+        self.assertIn('if [[ "$profile" == ndk ]]; then',script)
+        self.assertIn('abis+=(x86_64)',script)
+        gradle = (ROOT / "app/build.gradle.kts").read_text()
+        self.assertIn('nativeRuntimeProfile in setOf("phone", "ndk-arm64")',gradle)
+
     def test_retained_export_is_bound_to_explicit_current_document(self):
         source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeSurface.kt").read_text()
         self.assertIn("surface.setOutputPicker", source)

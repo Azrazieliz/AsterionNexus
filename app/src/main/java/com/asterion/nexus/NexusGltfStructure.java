@@ -115,6 +115,9 @@ final class NexusGltfStructure {
         };
     }
     static void verify(JSONObject root,ByteBuffer binary,long declared)throws Exception{
+        verify(root,binary,declared,NexusMesh.MAX_BYTES);
+    }
+    static void verify(JSONObject root,ByteBuffer binary,long declared,long maximumAccessorBytes)throws Exception{
         JSONArray rawViews=list(root,"bufferViews"),rawAccess=list(root,"accessors"),
             images=list(root,"images"),textures=list(root,"textures"),samplers=list(root,"samplers"),
             materials=list(root,"materials"),meshes=list(root,"meshes"),nodes=list(root,"nodes"),
@@ -146,7 +149,7 @@ final class NexusGltfStructure {
             JSONObject o=rawAccess.getJSONObject(i);
             long count=integer(o,"count",-1),type=integer(o,"componentType",-1),offset=integer(o,"byteOffset",0);
             String shape=o.getString("type");int width=component(type),size=extent(shape,width);
-            require(count>0&&count<=NexusMesh.MAX_BYTES/size,"accessor working extent");
+            require(count>0&&count<=maximumAccessorBytes/size,"accessor working extent");
             int alignment=shape.startsWith("MAT")?Math.max(4,width):width;
             View view=null;
             int last=lastExtent(shape,width,size);

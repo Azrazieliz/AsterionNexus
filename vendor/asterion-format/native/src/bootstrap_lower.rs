@@ -1256,14 +1256,18 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     }
     let namespace=operative::field(q,"namespace")?;
     let owner:NamespaceId=namespace.parse()?;
-    let limit=4u64<<20;
-    if b.limits.memory_bytes<limit*16{return Err("E_RESOURCE_EXHAUSTED: image source definition workspace".into());}
+    let limit=4u64<<20;let source_memory=b.limits.memory_bytes;
+    if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: image source definition workspace".into());}
     let mut raw=Vec::new();
     flate2::read::GzDecoder::new(include_bytes!("image_training_seeds.json.gz").as_slice())
         .take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled image source definition".into());}
     let mut definitions=super::parse(&raw,b)?;
     let mut definition=definitions[profile].take();
+    // Only the selected profile stays live. The unused sibling definition
+    // and compressed source buffer are no longer resident during emission.
+    let selected_bytes=value_bytes(&definition,source_memory,0)?;drop(definitions);drop(raw);
+    b.limits.memory_bytes=source_memory.checked_sub(selected_bytes).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: selected image source workspace")?;
     if definition["profile"]!=profile{return Err("E_INTEGRITY: bundled image source profile".into());}
     relocate(&mut definition,namespace,"","");
     let mut packed=Vec::<u8>::new();
@@ -1319,6 +1323,11 @@ pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Val
     result.as_object_mut().ok_or("E_TYPE: source seed request")?.remove("standaloneImageTrainingSeed");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneImageSeed":marker});
+    // Replace dead source/emitter reservations by the actual retained plan.
+    drop(definition);drop(packed);
+    let live=value_bytes(&result,source_memory,0).map_err(|e|format!("{profile} live signed source plan: {e}"))?;
+    b.limits.memory_bytes=source_memory.checked_sub(live).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: retained image construction plan")?;
+    b.check()?;
     Ok(result)
 }
 
