@@ -251,6 +251,13 @@ pub(super) fn project(
         return Ok(());
     }
     let shape = grid(request, maximum)?;
+    let profile=&request["proposal"]["architecture"]["source"]["imageProfile"];
+    let texture=if role=="codec"&&request["profile"]=="E01" {
+        profile.get("artworkTextureCurriculum").map(|curriculum| -> Result<(Value,Value)> {
+            let hash=sample["imageOriginals"]["media"]["sha256"].as_str().ok_or("E_EVIDENCE: same-original Artwork texture needs the signed original")?;
+            Ok((curriculum["scale"].clone(),json!(hash)))
+        }).transpose()?
+    }else{None};
     study::project(request, role, sample, shape, b)?;
     if flow::selected_flow(request, role)? {
         // Immutable pages contain only the observations. No caller-supplied
@@ -276,7 +283,17 @@ pub(super) fn project(
     exact(sample, &["stage", "evidence", "fields"])?;
     let fields = &mut sample["fields"];
     match role {
-        "codec" => codec(fields, shape, maximum, b),
+        "codec" => {
+            codec(fields,shape,maximum,b)?;
+            if let Some((scale,hash))=texture{
+                let [_,c,h,w]=shape;
+                let mut derived=crate::native_artwork_texture::condition(&fields["media"],&json!([c,h,w]),&scale,&hash,b)?;
+                for (key,wire) in [("texture_source","textureSource"),("texture_residual","textureResidual"),("texture_valid","textureValid")]{
+                    fields[key]=derived[wire].take();
+                }
+            }
+            Ok(())
+        },
         "native-conditioning" => mask(fields, shape, true, b),
         "edit-localization" => mask(fields, shape, false, b),
         "radiometric-construction" => values(&fields["media"], shape).map(|_| ()),

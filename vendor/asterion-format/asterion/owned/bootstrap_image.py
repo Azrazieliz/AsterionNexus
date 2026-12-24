@@ -63,6 +63,25 @@ def _spatial_objectives(profile, expected):
     return result
 
 
+def _texture_curriculum(profile, expected):
+    value=profile.get('artworkTextureCurriculum')
+    if value is None:
+        return None
+    _require(expected=='E01' and type(value) is dict and set(value)=={'scale','reconstructionWeight','residualWeight','gradients'}
+             and type(value['scale']) is int and 2<=value['scale']<=min(profile['extent'])
+             and all(type(value[k]) in (int,float) and math.isfinite(value[k]) and value[k]>0 for k in ('reconstructionWeight','residualWeight'))
+             and type(value['gradients']) is list,
+             'Artwork texture curriculum requires actual same-original scale and positive objective weights')
+    prior=0
+    for row in value['gradients']:
+        _require(type(row) is dict and set(row)=={'distance','weight'} and type(row['distance']) is int
+                 and prior<row['distance']<max(profile['extent']) and type(row['weight']) in (int,float)
+                 and math.isfinite(row['weight']) and row['weight']>0,
+                 'Texture gradient distances must be ordered inside the actual raster')
+        prior=row['distance']
+    return deepcopy(value)
+
+
 def _inputs(spec, profile, expected):
     _require(type(spec) is Architecture and spec.profile == expected and not spec.context_width % 2,
              f'Expected the {expected} owned architecture with paired positional channels')
@@ -95,6 +114,8 @@ def _inputs(spec, profile, expected):
                   state=[1, spec.latent_channels, *latent], time=[1],
                   labels=[1, nodes, labels], fields=[1, nodes, 16], adjacency=[1, nodes, nodes], valid=[1, nodes],
                   native=[1, count, spec.context_width], native_mask=[1, 1, 1, count])
+    if _texture_curriculum(profile,expected) is not None:
+        shapes['texture_source']=shapes['media'].copy()
     _require(all(math.prod(s) <= cap for s in shapes.values()) and tokens * spec.vocabulary <= cap
              and channels * math.prod(latent) * factor**2 <= cap and nodes * labels * spec.context_width <= cap
              and (count + math.prod(latent)) * spec.context_width <= cap
@@ -186,7 +207,8 @@ def _template(spec, resource_profile, expected):
             return b.concatenate([context, fields['context']], 1), b.concatenate([mask, fields['mask']], 3)
         return b.pad(context, shapes['native']), b.pad(mask, shapes['native_mask'])
 
-    b = begin('media')
+    texture=_texture_curriculum(resource_profile,expected)
+    b = begin('media',*(('texture_source',) if texture is not None else ()))
     encoded = b.apply(heads['source-encode'], media='media')
     raster = b.apply(heads['decode'], latent=encoded['latent'])['media']
     outputs = {'reconstruction': raster}
@@ -201,6 +223,19 @@ def _template(spec, resource_profile, expected):
         outputs[key] = b.binary('sub', b.slice(raster, start, shape), b.slice(raster, [0] * 4, shape))
         losses.append(dict(kind='l1', output=key, target=key, weight=1))
     losses.extend(_spatial_objectives(resource_profile, expected))
+    if texture is not None:
+        # Same actual acquired encoder AND decoder weights, supervised both
+        # on original identity reconstruction and on explicitly degraded
+        # aligned source texture. No untrained post-processing head.
+        degraded=b.apply(heads['source-encode'],media='texture_source')['latent']
+        detail=b.apply(heads['decode'],latent=degraded)['media']
+        outputs['texture_reconstruction']=detail
+        outputs['texture_residual']=b.binary('sub',detail,'texture_source')
+        losses.extend([dict(kind='l1',output='texture_reconstruction',target='media',validity='texture_valid',weight=texture['reconstructionWeight']),
+                       dict(kind='l1',output='texture_residual',target='texture_residual',validity='texture_valid',weight=texture['residualWeight'])])
+        for row in texture['gradients']:
+            losses.append(dict(kind='spatial_gradient',output='texture_reconstruction',target='media',validity='texture_valid',
+                               distance=row['distance'],weight=row['weight']))
     finish('codec', b, 'codec', outputs, losses)
 
     def field(name, typed=False):
@@ -287,6 +322,7 @@ def _template(spec, resource_profile, expected):
     if expected=='E01':
         if 'architectureLimits' in resource_profile: selected['architectureLimits']=_limits(resource_profile, expected)
         if 'artworkGradientCurriculum' in resource_profile: selected['artworkGradientCurriculum']=deepcopy(resource_profile['artworkGradientCurriculum'])
+        if texture is not None: selected['artworkTextureCurriculum']=texture
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     if expected == 'E02':
         selected['inverse'] = dict(maximumViews=shapes['reference_valid'][1], tokenCapacity=shapes['inverse_tokens'][1])

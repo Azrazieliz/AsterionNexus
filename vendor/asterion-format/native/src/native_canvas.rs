@@ -331,6 +331,17 @@ impl NativeSession{
         if !matches!(channels,3|4)||w.min(h)<8||!studio&&(w*h>65536||lc*lh*lw>1048576||dim*slots>1048576){
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
+        let texture_requested=q["artworkTextureCodec"]==true;
+        let texture_available=if studio&&(q["mode"]=="inspect"||texture_requested){
+            let encode=self.canvas_program(&op("source-encode"),b)?;
+            let decode=self.canvas_program(&op("decode"),b)?;
+            let curriculum=&encode["artworkTextureCurriculum"];
+            curriculum.is_object()&&curriculum==&decode["artworkTextureCurriculum"]&&
+                curriculum["scale"].as_u64().is_some_and(|v|v>=2&&v<=h.min(w)as u64)
+        }else{false};
+        if texture_requested&&(!texture_available||!creative_coverage||correction||artwork!=Some(ArtworkPhase::Enhancement)||q["mode"]!="refine"||q.get("artworkOverview").is_some()){
+            return Err("E_SCOPE: acquired same-original Artwork texture codec requires a creative enhancement window".into());
+        }
         let mut config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision(),
             "nativeRefinement":REFINEMENT,"artworkDefaultSteps":regional_steps,"artworkMaximumSteps":regional_max,"reviewResources":{"schema":"asterion.canvas-review-resources/1",
                 "maximumWorkingBytes":self.available_memory()?.min(b.limits.memory_bytes)/2,
@@ -338,7 +349,7 @@ impl NativeSession{
                 "fixedBytes":scene_review::FIXED_BYTES,"sceneBytesPerPixel":scene_review::SCENE_PIXEL_BYTES,
                 "sceneBytesPerItem":scene_review::SCENE_ITEM_BYTES,"rasterBytesPerPixel":scene_review::RASTER_PIXEL_BYTES,
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
-        if studio{config["artworkHead"]=json!(label);}
+        if studio{config["artworkHead"]=json!(label);if texture_available{config["artworkTextureCodec"]=json!(true);}}
         if q["mode"]=="inspect"{return Ok(config)}
         if q["mode"]=="artworkPreferenceObservation"{
             if !studio||artwork.is_some()||correction||q["width"]!=json!(w)||q["height"]!=json!(h){
@@ -451,7 +462,15 @@ impl NativeSession{
             })
         }else{None};
         let mut source=None;
-        let state=if stage=="decodeProbe"{
+        let state=if texture_requested{
+            let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
+            let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
+            let mut encoded=call("source-encode",json!({"media":{"shape":[1,channels,h,w],"values":values}}),b)?;
+            let latent=encoded["outputs"]["latent"].take();
+            if latent["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired texture codec parent".into());}
+            source=Some(rgba);
+            latent
+        }else if stage=="decodeProbe"{
             let state=&q["state"];
             if state["shape"]!=json!([1,lc,lh,lw])||state["values"].as_array().is_none_or(|a|a.len()!=lc*lh*lw){
                 return Err("E_SHAPE: intervention latent".into())
@@ -690,7 +709,7 @@ impl NativeSession{
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
-        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
+        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(if texture_requested{0}else{steps.unwrap_or(regional_steps)});if texture_requested{answer["artworkTextureCodec"]=json!(true);}if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         b.output(&answer)?;Ok(answer)
     }

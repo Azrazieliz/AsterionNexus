@@ -533,6 +533,20 @@ class OwnedNeutralMaterializer:
                         "fields":["media","valid","globalMedia","globalValid","originalShape","windowStart","windowValidExtent"]}
                     operation_exports[artwork_name]={"object":artwork_identity,"contract":artwork_contract,"policy":descriptor["export_policy"],
                         "closureRoots":[{"table":"mechanisms","id":artwork_identity}]}
+                    # Distinct signed preparation for the Texturifier's
+                    # actual same-source low/high texture supervision. The
+                    # earlier multiscale operation retains its exact ABI.
+                    texture_name=name+"/artwork-texture"
+                    texture_contract=preparation_contract(texture_name)
+                    texture_program=source_program(self.namespace,{**descriptor,"artwork_multiscale":True,"artwork_texture":True},operations)
+                    texture_identity=mechanism(texture_program,"native.program",texture_contract,descriptor["max_input_bytes"])
+                    operations[texture_name]=texture_identity
+                    prepared[texture_name]={"mechanism":texture_identity,"modality":"image","canonicalWrite":False,
+                        "derivative":"E01","sourceExtent":descriptor["source_extent"],"pairedTextureOriginal":True,
+                        "fields":["media","valid","globalMedia","globalValid","originalShape","windowStart","windowValidExtent",
+                                  "textureSource","textureResidual","textureValid","textureScale","textureLowShape"]}
+                    operation_exports[texture_name]={"object":texture_identity,"contract":texture_contract,"policy":descriptor["export_policy"],
+                        "closureRoots":[{"table":"mechanisms","id":texture_identity}]}
             if prepared:
                 name = "acquire/prepare/native-record"
                 contract_ = preparation_contract(name)

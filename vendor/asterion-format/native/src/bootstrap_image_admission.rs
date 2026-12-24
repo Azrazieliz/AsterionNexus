@@ -4,6 +4,26 @@
 use super::{json, numbers, positive, text, Budget, Graph, Model, Path, Result, Value};
 use std::collections::BTreeMap;
 
+fn texture_curriculum(profile:&Value)->Result<Option<&Value>>{
+    let Some(value)=profile.get("artworkTextureCurriculum")else{return Ok(None)};
+    let extent=profile["extent"].as_array().filter(|v|v.len()==2).ok_or("E_MODEL: Artwork texture raster")?;
+    let min=extent.iter().map(|v|v.as_u64().unwrap_or(0)).min().unwrap_or(0);
+    let max=extent.iter().map(|v|v.as_u64().unwrap_or(0)).max().unwrap_or(0);
+    if value.as_object().is_none_or(|m|m.len()!=4)||value["scale"].as_u64().is_none_or(|n|n<2||n>min)||
+        ["reconstructionWeight","residualWeight"].iter().any(|key|value[*key].as_f64().is_none_or(|v|!v.is_finite()||v<=0.)){
+        return Err("E_MODEL: actual Artwork texture scale and supervision weights".into());
+    }
+    let mut previous=0u64;
+    for row in value["gradients"].as_array().ok_or("E_MODEL: Artwork texture gradient curriculum")?{
+        let d=row["distance"].as_u64().filter(|v|*v>previous&&*v<max).ok_or("E_MODEL: Artwork texture distance")?;
+        if row.as_object().is_none_or(|v|v.len()!=2)||row["weight"].as_f64().is_none_or(|v|!v.is_finite()||v<=0.){
+            return Err("E_MODEL: Artwork texture gradient weight".into());
+        }
+        previous=d;
+    }
+    Ok(Some(value))
+}
+
 #[cfg(test)]
 fn observed(stage:&Value,name:&str)->Result<()>{ observed_with_curriculum(stage,name,&Value::Null) }
 fn observed_with_curriculum(stage: &Value, name: &str, profile:&Value) -> Result<()> {
@@ -58,6 +78,23 @@ fn observed_with_curriculum(stage: &Value, name: &str, profile:&Value) -> Result
         }
         additional=rows.len();
     }
+    if name=="codec"{if let Some(texture)=texture_curriculum(profile)?{
+        for(output,target,weight)in [("texture_reconstruction","/media","reconstructionWeight"),("texture_residual","/texture_residual","residualWeight")]{
+            let expected_weight=texture[weight].as_f64();
+            if losses.iter().filter(|o|o["kind"]=="l1"&&o["output"]==output&&o["target"]==target&&
+                o["validity"]=="/texture_valid"&&o["weight"].as_f64()==expected_weight).count()!=1{
+                return Err("E_EVIDENCE: detached actual Artwork texture supervision".into());
+            }
+            additional+=1;
+        }
+        for row in texture["gradients"].as_array().ok_or("E_MODEL: Artwork texture gradients")?{
+            if losses.iter().filter(|o|o["kind"]=="spatial_gradient"&&o["output"]=="texture_reconstruction"&&o["target"]=="/media"&&
+                o["validity"]=="/texture_valid"&&o["distance"]==row["distance"]&&o["weight"].as_f64()==row["weight"].as_f64()).count()!=1{
+                return Err("E_EVIDENCE: unbound Artwork texture gradient".into());
+            }
+            additional+=1;
+        }
+    }}
     if losses.len() != expected.len()+additional
         || !expected.iter().all(|&(kind, out, target, valid)| {
             losses.iter().any(|o| {
@@ -104,6 +141,37 @@ fn decoded_neighbours(g: &Value, shape: &[u64], b: &mut Budget<'_>) -> Result<()
                 return Err("E_MODEL: gradient not derived from the exact decoded image".into());
             }
         }
+    }
+    Ok(())
+}
+
+/// Reconstruct the actually visited paired-codec branch. It must use the
+/// complete same encoder/decoder, changing only the authenticated low source
+/// edge. A tiny unrelated sharpening graph or detached label cannot certify
+/// acquired texture competence.
+fn texture_correspondence(g:&Value,b:&mut Budget<'_>)->Result<()>{
+    let rows=g["nodes"].as_array().ok_or("E_MODEL: Artwork texture graph")?;
+    let finish=rows.iter().position(|v|v["id"]==g["outputs"]["reconstruction"]).ok_or("E_MODEL: Artwork original decoder")?;
+    let texture_end=rows.iter().position(|v|v["id"]==g["outputs"]["texture_reconstruction"]).ok_or("E_MODEL: Artwork texture reconstruction")?;
+    let length=finish+1;let start=(texture_end+1).checked_sub(length).filter(|n|*n>finish).ok_or("E_MODEL: detached Artwork texture branch")?;
+    let base=&rows[..length];let detail=&rows[start..=texture_end];
+    let mut mapped=BTreeMap::new();mapped.insert("media","texture_source");
+    if (length as u64).checked_mul(256).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: Artwork texture graph correspondence".into());}
+    for(a,z)in base.iter().zip(detail){
+        let edges=a["inputs"].as_array().ok_or("E_MODEL: Artwork texture input edges")?;
+        b.charge(edges.len()as u64+1,0)?;
+        if a["op"]!=z["op"]||a["attrs"]!=z["attrs"]||a["shape"]!=z["shape"]||
+            z["inputs"].as_array().is_none_or(|v|v.len()!=edges.len()){return Err("E_MODEL: Artwork texture operator differs from shared codec".into());}
+        for(i,v)in edges.iter().enumerate(){
+            let edge=v.as_str().ok_or("E_MODEL: Artwork texture edge")?;
+            if z["inputs"][i]!=mapped.get(edge).copied().unwrap_or(edge){return Err("E_MODEL: Artwork texture samples do not reach shared codec".into());}
+        }
+        mapped.insert(text(a,"id")?,text(z,"id")?);
+    }
+    let residual=rows.last().filter(|row|row["id"]==g["outputs"]["texture_residual"]).ok_or("E_MODEL: Artwork residual output")?;
+    if residual["op"]!="sub"||residual["inputs"]!=json!([g["outputs"]["texture_reconstruction"],"texture_source"])||
+        residual["shape"]!=g["inputs"]["texture_source"]["shape"]{
+        return Err("E_MODEL: Artwork texture residual must compare actual reconstruction and its low source".into());
     }
     Ok(())
 }
@@ -223,7 +291,10 @@ pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result
     if let Some(limits)=selected.get("architectureLimits"){
         if m.profile!="E01"||limits!=&arch["limits"]{return Err("E_MODEL: signed Artwork resource selection differs from the native graph grant".into());}
     }
-    if m.profile!="E01"&&selected.get("artworkGradientCurriculum").is_some(){return Err("E_SCOPE: Artwork gradient curriculum belongs to E01".into());}
+    if m.profile!="E01"&&(selected.get("artworkGradientCurriculum").is_some()||selected.get("artworkTextureCurriculum").is_some()){
+        return Err("E_SCOPE: Artwork spatial and texture curricula belong to E01".into());
+    }
+    let texture=texture_curriculum(selected)?;
     let [h, w]: [u64; 2] = numbers(&selected["extent"])?
         .try_into()
         .map_err(|_| "E_MODEL: NCHW grid")?;
@@ -254,7 +325,8 @@ pub(super) fn profile(arch: &Value, m: &Model<'_>, b: &mut Budget<'_>) -> Result
     for name in super::required(m.profile)? {
         let inputs = &programs[*name]["inputs"];
         let (count, ok) = match *name {
-            "codec" => (1, inputs["media"]["shape"] == raster),
+            "codec" => (if texture.is_some(){2}else{1}, inputs["media"]["shape"] == raster&&
+                (texture.is_none()||inputs["texture_source"]["shape"]==raster)),
             "image-flow" | "realistic-image-flow" => (
                 3,
                 inputs["state"]["shape"] == state && inputs["time"]["shape"] == json!([1]),
@@ -307,7 +379,9 @@ impl Graph<'_, '_> {
         let m = self.model;
         observed_with_curriculum(self.stage,name,if m.profile=="E01"{m.image_profile}else{&Value::Null})?;
         if name == "codec" {
-            return decoded_neighbours(self.program, &p.shape, b);
+            decoded_neighbours(self.program, &p.shape, b)?;
+            if m.profile=="E01"&&texture_curriculum(m.image_profile)?.is_some(){texture_correspondence(self.program,b)?;}
+            return Ok(());
         }
         p.need("brief_tokens")?;
         p.intent(m, b)?;

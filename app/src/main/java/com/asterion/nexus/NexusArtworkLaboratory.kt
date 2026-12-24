@@ -127,7 +127,10 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                     }
                 }
                 val enhancement=native.optJSONObject("artworkEnhancement")
-                if(enhancement!=null)Text(if(enhancement.optBoolean("selected"))"Enhanced version selected" else "Raw version retained after comparison")
+                val texture=native.optJSONObject("artworkTextureCodec")
+                if(texture?.optBoolean("selected")==true)Text("Acquired texture reconstruction selected")
+                else if(enhancement!=null)Text(if(enhancement.optBoolean("selected"))"Enhanced version selected" else "Raw version retained after comparison")
+                if(texture!=null&&!texture.optBoolean("selected"))Text(if(texture.optString("status")=="temporarily-unavailable")"Acquired texture alternative was temporarily unavailable" else "Acquired texture alternative compared and not selected",style=MaterialTheme.typography.bodySmall)
                 Text("Artistic appreciation: "+if(rating<0)"not rated" else "${rating.toInt()}/100 (your rating)",style=MaterialTheme.typography.bodyMedium)
             }
         }else if(failure)Text("This is an earlier artwork or its detailed receipt is unavailable.")

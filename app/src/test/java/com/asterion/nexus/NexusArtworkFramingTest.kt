@@ -25,19 +25,21 @@ class NexusArtworkFramingTest {
         assertArrayEquals(expected,crop.bytes(pixels,4,6))
     }
     @Test fun oldArtworkPlansStillReopenWithoutMutatingTheirRequestIdentity(){
-        val legacy=NexusArtworkPlan(frameFit="stretch/legacy",subjectReconciliation=false,observeLatentPreference=false,globalContextFusion=false,overlapEvidence=false).wire()
+        val legacy=NexusArtworkPlan(frameFit="stretch/legacy",subjectReconciliation=false,observeLatentPreference=false,globalContextFusion=false,overlapEvidence=false,textureCodecAlternative=false).wire()
         assertFalse(legacy.has("frameFit"))
         assertEquals("stretch/legacy",NexusArtworkJobs.plan(legacy).frameFit)
         assertFalse(NexusArtworkJobs.plan(legacy).subjectReconciliation)
         assertFalse(NexusArtworkJobs.plan(legacy).observeLatentPreference)
         assertFalse(NexusArtworkJobs.plan(legacy).globalContextFusion)
         assertFalse(NexusArtworkJobs.plan(legacy).overlapEvidence)
+        assertFalse(NexusArtworkJobs.plan(legacy).textureCodecAlternative)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
         assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
         assertTrue(NexusArtworkJobs.plan(current).observeLatentPreference)
         assertTrue(NexusArtworkJobs.plan(current).globalContextFusion)
         assertTrue(NexusArtworkJobs.plan(current).overlapEvidence)
+        assertTrue(NexusArtworkJobs.plan(current).textureCodecAlternative)
     }
     @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
         fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()

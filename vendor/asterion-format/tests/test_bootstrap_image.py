@@ -57,6 +57,21 @@ class ImageBootstrapTest(TestCase):
         tampered=deepcopy(proposal);tampered['acquisition']['stages'][0]['objectives'][-1]['distance']=4
         with self.assertRaises(OwnedFault):verify_image_proposal(tampered,approval_binding=self.args['approval_binding'])
 
+    def test_same_original_texture_uses_identical_codec_parameters(self):
+        texture=dict(scale=2,reconstructionWeight=1.0,residualWeight=.5,gradients=[dict(distance=2,weight=.25)])
+        profile={**self.profile,'artworkTextureCurriculum':texture}
+        proposal=image_proposal(self.spec,profile,self.assets,**self.args)
+        arch=proposal['architecture'];codec=arch['programs']['codec'];check=validate_graph(codec,**arch['limits'])
+        self.assertEqual(len(verify_image_proposal(proposal,approval_binding=self.args['approval_binding'])),8)
+        self.assertEqual(check['output_dependencies']['reconstruction'],check['output_dependencies']['texture_reconstruction'])
+        self.assertEqual(check['output_dependencies']['texture_reconstruction'],check['output_dependencies']['texture_residual'])
+        self.assertEqual(codec['inputs']['texture_source']['shape'],codec['inputs']['media']['shape'])
+        losses=proposal['acquisition']['stages'][0]['objectives'][-3:]
+        self.assertEqual([o['target'] for o in losses],['media','texture_residual','media'])
+        self.assertTrue(all(o['validity']=='texture_valid' for o in losses))
+        altered=deepcopy(proposal);altered['acquisition']['stages'][0]['objectives'][-2]['target']='media'
+        with self.assertRaises(OwnedFault):verify_image_proposal(altered,approval_binding=self.args['approval_binding'])
+
     def test_production_shape_catalog_and_both_heun_fields_match(self):
         heads = verify_image_proposal(json.loads(canonical(self.proposal)),
                                           approval_binding=self.args['approval_binding'])

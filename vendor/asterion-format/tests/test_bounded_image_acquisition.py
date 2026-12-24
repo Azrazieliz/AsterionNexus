@@ -57,3 +57,24 @@ def test_protected_original_preparation_binds_operational_l1_fields():
     assert objective == {"kind": "l1", "output": "actualDecodedMedia", "target": "/protected~1actual.original",
                          "validity": "/protected~1actual.protected", "validityTopology": "image-protection-nchw",
                          "weight": 1.0}
+
+
+def test_same_original_texture_preparation_binds_actual_window_and_validity():
+    from asterion.owned.preparation_native import artwork_texture_acquisition
+    op="acquire/prepare/observe/image/actual/artwork-texture"
+    prepare,losses=artwork_texture_acquisition(op,"source",window=4,scale=3,
+        texture_output="actualTexture",residual_output="actualResidual",gradient_distances={2:.25})
+    assert prepare["selection"]=={"window":4,"artworkScale":"detail","textureScale":3}
+    assert prepare["fields"]["artworkTexture.target"]=="/media"
+    assert prepare["fields"]["artworkTexture.source"]=="/textureSource"
+    assert all(o["validity"]=="/artworkTexture.mask" for o in losses)
+    plan={"modality":"image","entries":{"decode":"decode"},"maximum_source_bytes":1<<30,
+          "maximum_source_pixels":40_000_000,"source_extent":[4,64,32],"artwork_multiscale":True}
+    original=source_program("owner",plan,{"decode":"owner:decode"})
+    texture=source_program("owner",{**plan,"artwork_texture":True},{"decode":"owner:decode"})
+    nodes=[v for v in walk(texture["body"]) if isinstance(v,dict) and v.get("op")=="image.textureCondition"]
+    assert len(nodes)==1
+    assert "/selection/validExtent" in list(walk(nodes[0]["validExtent"]))
+    assert "/sourceSha256" in list(walk(nodes[0]["sourceSha256"]))
+    assert "/textureScale" in list(walk(nodes[0]["scale"]))
+    assert not any(isinstance(v,dict) and v.get("op")=="image.textureCondition" for v in walk(original["body"]))

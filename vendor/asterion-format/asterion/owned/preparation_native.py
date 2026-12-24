@@ -169,6 +169,39 @@ def artwork_multiscale_acquisition(operation, source, *, window, overview_output
     return {"operation":operation,"source":source,"selection":{"window":window,"artworkScale":"detail"},"fields":fields},objectives
 
 
+def artwork_texture_acquisition(operation, source, *, window, scale, texture_output,
+                                residual_output=None, gradient_distances=None, field_prefix="artworkTexture",
+                                reconstruction_weight=1.0, residual_weight=0.5):
+    """Actual aligned texture supervision from the same authorized original.
+
+    The native window is the high-resolution target. The lower-frequency
+    conditioning is an explicit area reduction/re-expansion of those same
+    pixels, never a generated high-resolution label or another artwork.
+    The selected owned graph must actually expose the named output(s).
+    """
+    if (not all(isinstance(v,str) and v for v in (operation,source,texture_output,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/image/")
+            or not operation.endswith("/artwork-texture") or type(window) is not int or not 0<=window<2**64
+            or type(scale) is not int or scale<2
+            or residual_output is not None and (not isinstance(residual_output,str) or not residual_output or residual_output==texture_output)
+            or any(type(w) not in (int,float) or not math.isfinite(w) or w<=0 for w in (reconstruction_weight,residual_weight))):
+        raise OwnedFault("invalid_image_preparation","Artwork texture acquisition needs its actual window, scale and distinct owned output edges")
+    fields={field_prefix+"."+key:"/"+value for key,value in {
+        "source":"textureSource","target":"media","mask":"textureValid","residual":"textureResidual",
+        "scale":"textureScale","lowShape":"textureLowShape"}.items()}
+    pointer=lambda name:"/"+(field_prefix+"."+name).replace("~","~0").replace("/","~1")
+    objectives=[{"kind":"l1","output":texture_output,"target":pointer("target"),"validity":pointer("mask"),"weight":reconstruction_weight}]
+    if residual_output is not None:
+        objectives.append({"kind":"l1","output":residual_output,"target":pointer("residual"),"validity":pointer("mask"),"weight":residual_weight})
+    if gradient_distances is not None:
+        if not isinstance(gradient_distances,dict) or not gradient_distances or any(type(k) is not int or k<=0 or type(v) not in (int,float) or not math.isfinite(v) or v<=0 for k,v in gradient_distances.items()):
+            raise OwnedFault("invalid_image_preparation","Artwork texture gradient weights need actual positive distances")
+        for distance,weight in sorted(gradient_distances.items()):
+            objectives.append({"kind":"spatial_gradient","output":texture_output,"target":pointer("target"),
+                "validity":pointer("mask"),"distance":distance,"weight":weight})
+    return {"operation":operation,"source":source,"selection":{"window":window,"artworkScale":"detail","textureScale":scale},"fields":fields},objectives
+
+
 def learned_enlargement_preparations(operation, low_source, high_source, *, window,
                                      low_sha256, high_sha256, target_canvas, field_prefix="enlargement"):
     """Prepare distinct low and target originals on one declared target grid.
@@ -273,6 +306,16 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                     globalValid=record(shape=const([1,*extent]),dtype=const("f32"),values=map_(range_(product([const(n) for n in extent])),"index",const(1.0))),
                     originalShape=get(var("window"),"/selection/sourceShape"),windowStart=get(var("window"),"/selection/start"),
                     windowValidExtent=get(var("window"),"/selection/validExtent")))
+                if plan.get("artwork_texture") is True:
+                    texture_scale=get(selection,"/textureScale",None)
+                    prefix.append(("texture",require(and_(is_detail,compare("ne",texture_scale,const(None))),
+                        {"op":"image.textureCondition","tensor":get(var("window"),"/tensor"),
+                            "validExtent":get(var("window"),"/selection/validExtent"),"scale":texture_scale,
+                            "sourceSha256":get(var("window"),"/sourceSha256")},
+                        "actual-same-original-texture-conditioning")))
+                    fields=merge(fields,record(textureSource=get(var("texture"),"/textureSource"),
+                        textureResidual=get(var("texture"),"/textureResidual"),textureValid=get(var("texture"),"/textureValid"),
+                        textureScale=get(var("texture"),"/scale"),textureLowShape=get(var("texture"),"/textureLowShape")))
         if modality == "audio":
             fields = merge(fields, record(sampleLengths=record(shape=const([1]), dtype=const("int64"), values=array(at(get(var("window"), "/selection/validExtent"), const(1)))),
                 sampleRate=record(shape=const([1]), dtype=const("int64"), values=array(get(var("decoded"), "/sampleRate")))))
@@ -289,6 +332,10 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             if artwork_multiscale:
                 source=merge(source,record(artworkScale=scale,globalObservation=get(var("global"),"/native"),
                     globalSourceSha256=get(var("global"),"/sourceSha256"),nativeWindowPreserved=is_detail))
+                if plan.get("artwork_texture") is True:
+                    source=merge(source,record(textureConditioning=record(schema=get(var("texture"),"/schema"),
+                        sourceSha256=get(var("texture"),"/sourceSha256"),scale=get(var("texture"),"/scale"),
+                        lowShape=get(var("texture"),"/textureLowShape"),derivedInput=const(True),targetIsOriginal=const(True))))
     elif modality == "text":
         if tokenizer_operation is None or token_capacity is None or tokenizer is None:
             raise OwnedFault("unavailable_preparation", "Text acquisition must bind the actual owned byte tokenizer")

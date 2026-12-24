@@ -99,7 +99,13 @@ fn heads(
     let programs = recover(arch, b)?;
     for (key, unbound) in programs {
         let name = format!("{prefix}{key}");
-        let graph = em.fill(arch, unbound)?;
+        let mut graph = em.fill(arch, unbound)?;
+        // These programs are emitted only after the actual source-bound
+        // acquisition, with its fitted shared codec. Historical programs do
+        // not assert this capability merely because a recipe exists.
+        if domain=="e01"&&matches!(key,"source-encode"|"decode"){
+            if let Some(texture)=profile.get("artworkTextureCurriculum"){graph["artworkTextureCurriculum"]=texture.clone();}
+        }
         let ports = |k: &str| -> Result<Vec<&str>> {
             Ok(object(&graph, k)?.keys().map(String::as_str).collect())
         };

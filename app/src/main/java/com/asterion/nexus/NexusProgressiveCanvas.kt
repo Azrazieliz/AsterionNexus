@@ -506,7 +506,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-frame-trial.rgba")){
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba")){
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
@@ -649,6 +649,7 @@ internal object NexusProgressiveCanvas {
                     var anchor:JSONObject?=null
                     var currentPhase:NexusArtworkPlan.Phase?=if(artwork!=null)NexusArtworkPlan.Phase.FOUNDATION else null
                     var enhancement=false
+                    var textureCodec=false
                     var contextWindows=0L
                     fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
@@ -662,7 +663,7 @@ internal object NexusProgressiveCanvas {
                             q.put("artworkPhase",phase)
                             if(artwork.renderingProtocol=="coverage-native/2")q.put("artworkCompositor","coverage-native/2")
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
-                            artwork.steps?.let{q.put("artworkSteps",it)}
+                            if(textureCodec)q.put("artworkTextureCodec",true)else artwork.steps?.let{q.put("artworkSteps",it)}
                         }
                         if(artworkCorrection){
                             q.put("artworkCorrection",true)
@@ -683,7 +684,7 @@ internal object NexusProgressiveCanvas {
                             if(src!=null)NexusCanvasRefinement.requireNative(r)
                             if(artworkCorrection)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getBoolean("artworkCorrection"))
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
-                                (artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
+                                (if(textureCodec)r.optBoolean("artworkTextureCodec")&&r.getInt("artworkSteps")==0 else artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
                             if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
                                 r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime"))
@@ -948,7 +949,40 @@ internal object NexusProgressiveCanvas {
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
                                 .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted))
                             if(accepted){layer=enhanced;observation=refined}else enhanced.file.delete()
-                            record.put("artworkFullRaster",preferenceObservation(layer,if(accepted)enhancedAudit else rawAudit))
+                            var selectedAudit=if(accepted)enhancedAudit else rawAudit
+                            if(artwork.textureCodecAlternative&&artwork.renderingProtocol=="coverage-native/2"&&spec.optBoolean("artworkTextureCodec")){
+                                val texture=coverLayer(File(dir,"artwork-texture.rgba"),width,height)
+                                textureCodec=true
+                                layoutSeed=p.digest(record.getString("seed")+"/acquired-texture/"+rawSha)
+                                progress("Comparing acquired same-original texture reconstruction")
+                                try{
+                                    refine(raw,texture,tw,th,journal,null,signal,progress,true){x,y,data,view->
+                                        generate(journal,"refine",width,height,x,y,data,view)
+                                    }
+                                    val measured=observe(texture,rawObservation)
+                                    val measuredAudit=auditArtwork(texture,false)
+                                    val choose=artwork.defects(measured).isEmpty()&&
+                                        NexusSceneGoals.changes(rawObservation,measured).getJSONArray("losses").length()==0&&
+                                        NexusSceneGoals.changes(observation,measured).getJSONArray("losses").length()==0&&
+                                        !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,measured,observation)&&
+                                        (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,observation,measured)||NexusArtworkAudit.preferable(selectedAudit,measuredAudit))
+                                    record.put("artworkTextureCodec",JSONObject().put("rawSha256",rawSha).put("observation",measured)
+                                        .put("fullRaster",measuredAudit).put("selected",choose).put("acquired",true))
+                                    if(choose){if(layer.file==enhanced.file)enhanced.file.delete();layer=texture;observation=measured;selectedAudit=measuredAudit
+                                        record.getJSONObject("artworkEnhancement").put("selected",false).put("supersededBy","acquired-texture-codec")}
+                                    else texture.file.delete()
+                                }catch(e:Exception){
+                                    signal.throwIfCanceled()
+                                    val message=e.message.orEmpty()
+                                    if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
+                                    run {
+                                        texture.file.delete()
+                                        record.put("artworkTextureCodec",JSONObject().put("rawSha256",rawSha).put("acquired",true)
+                                            .put("selected",false).put("status","temporarily-unavailable"))
+                                    }
+                                }finally{textureCodec=false}
+                            }
+                            record.put("artworkFullRaster",preferenceObservation(layer,selectedAudit))
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")
                             val defects=artwork.defects(observation)
                             require(defects.isEmpty()){defects.joinToString("; ")}
@@ -1000,7 +1034,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-frame-trial.rgba"))File(dir,name).delete()
+                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba"))File(dir,name).delete()
                     }
                 }
             }
