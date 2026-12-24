@@ -120,6 +120,11 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                     val winning=actual.firstOrNull{phase.optString("winnerSeed").isNotBlank()&&it.optString("seed")==phase.optString("winnerSeed")}
                     if(fused>0)Text("Wider composition fused with local field in $fused attempted windows"+
                         (winning?.optLong("actualFusedWindows")?.takeIf{it>0}?.let{" · $it in chosen candidate"}?:""),style=MaterialTheme.typography.bodySmall)
+                    winning?.optJSONObject("fullRaster")?.optJSONObject("nativeWindowOverlap")?.let{overlap->
+                        val rms=overlap.optDouble("linearRgbDisagreementRms",Double.NaN)
+                        if(rms.isFinite())Text("Native overlap disagreement: "+String.format(java.util.Locale.ROOT,"%.3f",rms)+
+                            " · ${overlap.getLong("visibleOverlapContributions")} actual visible overlaps",style=MaterialTheme.typography.bodySmall)
+                    }
                 }
                 val enhancement=native.optJSONObject("artworkEnhancement")
                 if(enhancement!=null)Text(if(enhancement.optBoolean("selected"))"Enhanced version selected" else "Raw version retained after comparison")

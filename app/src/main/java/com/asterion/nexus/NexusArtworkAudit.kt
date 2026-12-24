@@ -71,8 +71,13 @@ internal object NexusArtworkAudit {
         val ca=before.getDouble("clippedVisibleFraction");val cb=after.getDouble("clippedVisibleFraction")
         if(b.isFinite()&&a.isFinite()&&b>a+1.0/255)return false
         if(cb>ca+1.0/255)return false
+        // Prefer independently coherent native windows when matched
+        // overlap was actually measured before compositing. A visible
+        // average can conceal incompatible local structures.
+        val agreement=NexusArtworkOverlapEvidence.lessDisagreement(before.optJSONObject("nativeWindowOverlap"),after.optJSONObject("nativeWindowOverlap"))
+        if(agreement==false)return false
         // Reduce measurable seam or clipping artifacts; do not reward raw
         // contrast or indiscriminate high frequencies as beauty.
-        return (a.isFinite()&&b.isFinite()&&b<a-1.0/255)||(cb<ca-1.0/255)
+        return agreement==true||(a.isFinite()&&b.isFinite()&&b<a-1.0/255)||(cb<ca-1.0/255)
     }
 }

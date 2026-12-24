@@ -255,7 +255,7 @@ internal object NexusProgressiveCanvas {
             w,h,next.w,next.h,true,signal::throwIfCanceled))
     }
     private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
-                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
+                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,overlap:NexusArtworkOverlapEvidence?=null,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
         val xs=origins(next.w,tw);val ys=origins(next.h,th)
         val sums=FloatArray(next.w*th*4);val mass=FloatArray(next.w*th)
         val row=ByteArray(next.w*4);val base=ByteArray(next.w*4)
@@ -278,12 +278,16 @@ internal object NexusProgressiveCanvas {
                         if(edit!=null&&!Rect.intersects(edit,Rect(x,y,x+tw,y+th)))continue
                         val data=generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h,signal),
                             contextScale?.let{wider(parent,input,next,x,y,tw,th,it,signal)})
+                        overlap?.window()
                         for(j in 0 until min(th,next.h-y))for(i in 0 until min(tw,next.w-x)){
                             val at=((y+j)%th)*next.w+x+i
                             val from=(j*tw+i)*4
                             val scale=wx[i]*wy[j]
                             val alpha=data[from+3].toInt() and 255
                             val colourWeight=if(creativeCoverage)scale*(alpha/255f) else scale
+                            if(creativeCoverage&&overlap!=null)overlap.observe(scale,mass[at],alpha,sums[at*4+3],
+                                sums[at*4],sums[at*4+1],sums[at*4+2],toLinear[data[from].toInt() and 255],
+                                toLinear[data[from+1].toInt() and 255],toLinear[data[from+2].toInt() and 255])
                             for(c in 0..2)sums[at*4+c]+=colourWeight*toLinear[data[from+c].toInt() and 255]
                             sums[at*4+3]+=scale*alpha
                             mass[at]+=scale
@@ -887,11 +891,13 @@ internal object NexusProgressiveCanvas {
                                     contextWindows=0
                                     val contextScale=if(artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
                                         phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
-                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale){x,y,data,view->
+                                    val overlap=if(artwork.overlapEvidence&&artwork.renderingProtocol=="coverage-native/2")NexusArtworkOverlapEvidence()else null
+                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale,overlap){x,y,data,view->
                                         generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(trial,parentObservation)
                                     val audit=auditArtwork(trial,true)
+                                    overlap?.let{audit.put("nativeWindowOverlap",it.receipt())}
                                     val trialSha=audit.getString("rgbaSha256")
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
