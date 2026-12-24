@@ -31,4 +31,12 @@ class NexusVoiceWorkflowTest {
         assertEquals(listOf(0L,620_000L,1_073_334L),NexusVoiceSequence.starts(listOf(24_000L to 48_000,16_000L to 48_000,8_000L to 8_000),120))
         assertThrows(IllegalArgumentException::class.java){NexusVoiceSequence.starts(listOf(1L to 0),0)}
     }
+    @Test fun artistNeedsTheActualVocalCooperationSlot(){
+        val slot=JSONObject().put("semanticRole","asterion:voice/performance").put("requiredAlternatives",org.json.JSONArray().put(JSONObject().put("profile","K05").put("operation","artist.voice")))
+        val card=JSONObject().put("cooperationSlots",org.json.JSONArray().put(slot))
+        assertTrue(NexusVoiceArtists.supportsArtistVoice(card))
+        slot.put("semanticRole","asterion:sound/performance")
+        assertFalse(NexusVoiceArtists.supportsArtistVoice(card))
+        assertFalse(NexusVoiceArtists.supportsArtistVoice(JSONObject()))
+    }
 }

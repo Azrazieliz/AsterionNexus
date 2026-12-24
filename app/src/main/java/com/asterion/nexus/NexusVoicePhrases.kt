@@ -55,6 +55,10 @@ internal object NexusVoicePhrases {
         fun current(){
             route?.check(c)
             approvedTask?.current(c,pin,project,signal)
+            if(route==null&&approvedTask==null&&character!=null){
+                require(character.optString("project").let{it.isBlank()||it==project.orEmpty()})
+                NexusKnowledgeFiles.requireStudySelection(c,character)
+            }
         }
         current()
         if(route!=null){
@@ -63,7 +67,13 @@ internal object NexusVoicePhrases {
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
         approvedTask?.voice(script,gapMs,seed,knowledge)
-        val requiredVoice=approvedTask?.requiredVocalSource()
+        // The ordinary Character selection must reach the same native
+        // acoustic-conditioning operation as a signed task. This confirms
+        // actual use of the selected envelope, not speaker identity or quality.
+        val requiredVoice=approvedTask?.requiredVocalSource()?:character?.takeIf{route==null}?.let{row->
+            val exact=NexusKnowledgeFiles.requireStudySelection(c,row)
+            NexusAudioTaskContract.Source(exact.profile,exact.namespace,exact.revision,exact.sha,exact.bytes,row.getString("manifestChunk")).json()
+        }
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
             .put("schema","nexus.vocal-phrases/1").put("scriptDigest",p.digest(script))
             .put("pauseMs",gapMs).put("seed",p.digest(seed)).put("knowledge",knowledge)
@@ -79,14 +89,14 @@ internal object NexusVoicePhrases {
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
         if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,::current){record,length->
                 checkPublication(record,length,maximumWave,reference)
-                if(approvedTask!=null){
-                    require(p.same(approvedTask.witness(),record.getJSONObject("signedTask"))&&
-                        p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
+                if(approvedTask!=null)require(p.same(approvedTask.witness(),record.getJSONObject("signedTask")))
+                if(requiredVoice!=null){
+                    require(p.canonical(knowledge)==p.canonical(record.getJSONArray("knowledge")))
                     NexusVoiceConditionReadback.requirePolicy(record)
                     val phrases=record.getJSONArray("phrases")
                     require(phrases.length()==lines.size)
                     for(i in 0 until phrases.length())NexusVoiceConditionReadback.requirePhrase(
-                        phrases.getJSONObject(i),checkNotNull(requiredVoice),knowledge)
+                        phrases.getJSONObject(i),requiredVoice,knowledge)
                 }
             }){
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
