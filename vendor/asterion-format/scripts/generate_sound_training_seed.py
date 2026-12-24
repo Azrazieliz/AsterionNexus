@@ -1,0 +1,89 @@
+"""Reproducible source-only E05 curriculum, no acquired parameters."""
+import gzip,json
+from pathlib import Path
+from asterion.owned.contracts import Architecture
+from asterion.owned.bootstrap_sound import sound_template
+from asterion.owned.preparation_native import source_program,preparation_contract,native_record_program
+from asterion.owned.portable_acquisition import compile_architecture_acquisition
+from asterion.owned.resolver_native import native_role,const,var,record,get,at,bind,compare,require,map_,merge
+from asterion.owned.production_native import length
+from asterion.owned.construction_native import and_
+from asterion.owned.identification_native import keys
+from asterion.owned.package import native_dispatch_relocation
+from asterion.owned.closure_native import full_file_program
+
+def contract(name,inputs,outputs):
+    return {"id":name+"/1","version":1,"owner_revision":"self",
+        "inputs":{p:native_role("asterion:input:"+p,"native:record") for p in inputs},
+        "outputs":{p:native_role("asterion:output:"+p,"native:record") for p in outputs},
+        "effects":[],"preconditions":[],"postconditions":[],"numeric_policy":"strict-reference-v1",
+        "fidelity":{},"reference_checks":[],"applicability":"owned-independent-sound-training"}
+
+def architecture_program(template,name):
+    a=template["architecture"];inputs={"op":"input","path":""}
+    envelope=get(inputs,"/objective");o=get(envelope,"/goals")
+    evidence=map_(get(inputs,"/evidence"),"actual",record(root=get(var("actual"),"/root"),sha256=get(var("actual"),"/sha256"),groups=get(var("actual"),"/groups"),rightsReceipt=get(var("actual"),"/rightsReceipt")))
+    source=merge(const(a["source"]),record(namespace=const("@owner"),revision=get(inputs,"/revision"),operation=const(name),seed=get(inputs,"/seed"),evidence=evidence,objective=envelope))
+    stages=map_(const(template["stages"]),"stage",merge(var("stage"),record(corpus=at(get(o,"/corpora"),get(var("stage"),"/entry")))))
+    schedule=record(steps=get(o,"/steps"),seed=get(o,"/numericalSeed"),checkpoint_every=get(o,"/stepsPerCheckpoint",1),
+        learning_rate=get(o,"/learningRate"),weight_decay=get(o,"/weightDecay"),gradient_clip=get(o,"/gradientClip"),
+        maximum_sample_bytes=get(o,"/maximumSampleBytes"),device=get(o,"/device"),stages=stages)
+    roles=[r["entry"] for r in template["stages"]]
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":bind([
+        ("scope",require(and_(compare("eq",get(o,"/schema"),const("asterion.e05-native-corpus-objective/1")),compare("eq",length(keys(get(o,"/corpora"))),const(len(roles))),
+            *[compare("ne",get(get(o,"/corpora"),"/"+r,None),const(None)) for r in roles],compare("gt",length(get(inputs,"/evidence")),const(0))),const(True),"actual-complete-E05-corpus-objective")),
+        ("source",source),("architecture",merge(const({k:v for k,v in a.items() if k!="source"}),record(source=var("source"))))],
+        record(architectureProposal=record(architecture=var("architecture"),acquisition=schedule,
+            rationale=const("Acquisition from authenticated original audio windows, sample-clock supervision, acoustic observations and retained metadata"),
+            uncertainty=const(["Original waveform observations do not establish a musical score, instrument identity or artistic quality; independent listening required"]),
+            nativeContracts=const(a["boundaries"])),derivative=const("E05"),sourceRevision=get(inputs,"/revision"),
+            state=const("unaccepted-owned-architecture"),canonicalWrite=const(False),acquisitionPerformed=const(False),
+            requiredVerification=const(["actual-optimize","reopen-closure","independent-sound-quality-evaluation"])))}
+
+def build():
+    spec=Architecture("E05",width=64,depth=4,heads=4,codec_widths=(16,32,64,96,128),input_channels=2,latent_channels=8,context_width=64,vocabulary=264,window=32,memory_slots=32,sample_rate=48000)
+    profile={"id":"sound-corpus-stereo-48k","extent":[16384],"context_capacity":256,"token_capacity":384,
+        "construction":{"nodes":32,"label_tokens":128},"long_form":{"formTokenCapacity":512,"prefixSamples":4096},"steps":24,"maximum_steps":64}
+    limits={"maximum_nodes":20000,"maximum_parameters":12000,"maximum_tensor_elements":32<<20,"maximum_total_elements":256<<20}
+    template=sound_template(spec,profile,architecture_limits=limits,maximum_sample_bytes=32<<20)
+    template["architecture"]["source"].update(purpose="owned-sound-corpus-acquisition",ownedAssets={"tokenizer":{"merges":[]}})
+    for stage in template["stages"]:
+        for objective in stage["objectives"]:
+            if stage["entry"]=="audio-codec":objective["validity"]="media_valid"
+            if objective["output"]=="velocity":objective["validity"]="latent_valid"
+            if objective["output"]=="retained_prefix":objective["validity"]="prefix_valid"
+            if objective["output"]=="splice_delta":objective["validity"]="boundary_delta_valid"
+    name="construct/architecture/E05/main/sound-corpus";prep="acquire/prepare/observe/audio/main/sound-corpus"
+    decoder="decode/original-sound";construct="construct/file/E05/main";metadata="acquire/prepare/native-record"
+    plan={"kind":"native-architecture-synthesis","derivative":"E05","operation":name,
+          "architecture_limits":limits}
+    enrollment=compile_architecture_acquisition([plan])
+    original={"modality":"audio","maximum_source_bytes":(1<<53)-1,"entries":{"decode":decoder},"source_extent":[2,65536],
+        "sound_corpus_windows":True,"audio_source_limits":{"maximumFrames":1<<36,"maximumChannels":32,"maximumPacketFrames":1<<20,
+            "maximumMetadataBytes":64<<20,"maximumPacketBytes":64<<20}}
+    card={"title":"Sound","actions":{"produce":{"operation":"produce/sound","mode":"creative"}},
+        "actionLabels":{"produce":"Create sound"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
+        "contextCapacity":profile["context_capacity"],"extent":profile["extent"]}
+    sequence={"schema":"asterion.sound-sequence/1","frames":profile["extent"][0],"prefix":profile["long_form"]["prefixSamples"],"rate":spec.sample_rate,"channels":spec.input_channels,
+        "latentChannels":spec.latent_channels,"latentFrames":template["architecture"]["programs"]["audio-flow"]["inputs"]["state"]["shape"][2],
+        "context":profile["context_capacity"]+profile["construction"]["nodes"],"width":spec.context_width,"score":profile["token_capacity"],"form":profile["long_form"]["formTokenCapacity"]}
+    construction=full_file_program("@owner",{"derivative":"E05","standalone_sound_training":True,"sound_production_card":card,"sound_sequence":sequence,
+        "construction_asset_catalog":{},"mechanism_max_input_bytes":64<<20},{})
+    programs=[
+        {"operation":construct,"program":construction,"kernel":"native.program","contract":contract(construct,["evidence","objective","seed","revision","deterministic","mediaAssets","acquiredAssets","acquiredGraphs","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"])},
+        {"operation":decoder,"program":{"schema":"asterion.codec/1","format":"audio","input":"bytes"},"kernel":"media.decode","contract":contract(decoder,["bytes","track"],["audio","sampleRate","native","sourceSha256"])},
+        {"operation":name,"program":architecture_program(template,name),"kernel":"native.program","contract":contract(name,["evidence","objective","seed","revision","deterministic"],["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"])},
+        {"operation":prep,"program":source_program("@owner",original,{decoder:"@sound-decoder"}),"kernel":"native.program","contract":preparation_contract(prep)},
+        {"operation":metadata,"program":native_record_program(),"kernel":"native.program","contract":preparation_contract(metadata)},
+        {"operation":enrollment["operation"],"program":enrollment["program"],"kernel":"tensor.acquire","contract":enrollment["contract"]}]
+    profile_contract=contract("asterion.e05.profile",[],["native"])
+    profile_contract["outputs"]={"native":native_role("asterion:e05/native","E05:native")}
+    dispatch=native_dispatch_relocation(max_input_bytes=512<<20,kernel="media.decode")
+    return {"profile":"E05","architecture":name,"construction":construct,"preparation":prep,"metadata":metadata,"decoder":decoder,
+        "soundProfile":profile,"soundSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-audio-packet-clock-and-samples"},"programs":programs,"profileContract":profile_contract,
+        "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
+if __name__=="__main__":
+    out=Path(__file__).resolve().parents[1]/"native/src/sound_training_seed.json.gz"
+    data=json.dumps(build(),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
+    out.write_bytes(gzip.compress(data,compresslevel=9,mtime=0))
+    print("Source-only E05 curriculum",len(data),"bytes; compressed",out.stat().st_size)

@@ -21,7 +21,7 @@ internal object NexusExecutableTraining {
         else->false
     }
 
-    internal fun useCloudIntake(profile:String,account:String)=profile in setOf("E03","E04")||account.isNotBlank()&&profile !in setOf("E01","E02")
+    internal fun useCloudIntake(profile:String,account:String)=profile in setOf("E03","E04","E05")||account.isNotBlank()&&profile !in setOf("E01","E02")
 
     fun matches(profile:String?,derivative:String):Boolean=
         profile==null||supports(profile)&&profile==derivative
@@ -36,6 +36,10 @@ internal object NexusExecutableTraining {
 @Composable
 internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
     if(!NexusExecutableTraining.supports(profile))return
+    if(profile=="E05"){
+        NexusSoundTrainAction(host,account,onClose)
+        return
+    }
     if(profile=="E04"){
         NexusAnimationTrainAction(host,account,onClose)
         return

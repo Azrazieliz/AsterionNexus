@@ -53,7 +53,7 @@ def _input_shapes(spec, profile):
             'time': [1], 'native': [1, native, spec.context_width], 'native_mask': [1, 1, 1, native]}
 
 
-def _product(spec, profile):
+def _product(spec, profile, limits=_LIMITS):
     """Exactly the tensor-bearing inner graphs used by ExecutableNativeConstructor.
 
     The two sequence.tokenize operations have no learned slots. Do not insert
@@ -81,7 +81,7 @@ def _product(spec, profile):
             {**inputs, 'source': shapes['state']}, root='audio'),
     }
     for program in programs.values():
-        validate_graph(program, **_LIMITS)
+        validate_graph(program, **limits)
     used = {slot['owned_name'] for g in programs.values() for slot in g['parameters'].values()}
     _require(used == set(source['parameters']), 'The primary E05 constructor and acquired slots diverged')
     return source, programs
@@ -163,10 +163,10 @@ def _curriculum(spec, profile, source, heads):
     return programs, components, stages
 
 
-def _profile(spec, profile):
+def _profile(spec, profile, limits=_LIMITS):
     _require(type(spec) is Architecture and spec.profile == 'E05' and spec.context_width % 2 == 0,
              'Expected a paired E05 Sound architecture')
-    cap = _LIMITS['maximum_tensor_elements']
+    cap = limits['maximum_tensor_elements']
     _require(spec.depth <= 100 and len(spec.codec_widths) <= 24 and spec.window <= cap and
              spec.vocabulary * max(spec.width, spec.context_width) <= cap and
              spec.width ** 2 * 4 <= cap and all(n ** 2 * 3 <= cap for n in spec.codec_widths),
@@ -194,16 +194,17 @@ def _boundary(name, graph):
     return boundary('E05', name, graph)
 
 
-def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20):
+def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20, architecture_limits=None):
     """Emit only the fixed E05 programs, tensor shapes and objective table.
 
     The topology can ship without a grant. No dummy selection, recording,
     tokenizer, score, model state, seed or schedule is needed to lower it.
     """
-    _profile(spec, resource_profile)
-    _require(type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= 1 << 20,
+    limits=_LIMITS if architecture_limits is None else architecture_limits
+    _profile(spec, resource_profile, limits)
+    _require(type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= (1 << 20 if architecture_limits is None else limits['maximum_total_elements']*4),
              'Invalid bounded sample envelope')
-    source, heads = _product(spec, resource_profile)
+    source, heads = _product(spec, resource_profile, limits)
     programs, components, stages = _curriculum(spec, resource_profile, source, heads)
     for graph in programs.values():
         _require(sum(math.prod(row['shape']) * 4 for row in graph['inputs'].values()) <= maximum_sample_bytes,
@@ -214,7 +215,7 @@ def sound_template(spec, resource_profile, *, maximum_sample_bytes=1 << 20):
                    acquisitionComponents=components, soundProfile=deepcopy(resource_profile),
                    parameterNames={key: key.removeprefix('parameter/') for key in parameters})
     architecture = GraphArchitecture('E05', programs, parameters, {k: _boundary(k, g) for k, g in programs.items()},
-                                     lineage, _LIMITS)
+                                     lineage, limits)
     return dict(architecture=architecture.record(), stages=stages)
 
 

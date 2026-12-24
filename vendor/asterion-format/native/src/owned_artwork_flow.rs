@@ -86,6 +86,19 @@ impl ParameterSource for GeometryAcquired<'_>{
     }
 }
 
+/// Independent E05's acquired codec owns a distinct audio parameter root.
+pub(crate) struct SoundAcquired<'a>{pub(crate) saved:&'a Value,pub(crate) store:&'a dyn CheckpointStorage}
+impl ParameterSource for SoundAcquired<'_>{
+    fn inference_storage(&self)->Option<&dyn CheckpointStorage>{Some(self.store)}
+    fn load(&self,name:&str,descriptor:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
+        let row=&self.saved["parameters"][name];let tensor=&row["tensor"];
+        if !name.starts_with("parameter/audio.codec.encoder.")||descriptor["acquisitionKey"]!=name||descriptor["dtype"]!="f32le"||tensor["dtype"]!="f32le"||tensor["shape"]!=descriptor["shape"]||
+            row["step"].as_u64().is_none_or(|n|n==0||n>self.saved["step"].as_u64().unwrap_or(0))||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: no acquired Sound encoder slot at this signed step".into());}
+        self.store.load_f32(tensor,b,c)
+    }
+}
+pub(crate) fn sound_encoder(graph:&Value,shape:&Value)->Result<Value>{encoder_root(graph,shape,"parameter/audio.codec.")}
+
 // Stop at the actual first shared decoder edge; do not infer a latent
 // shape from pixels, perform a second optimization or build another model.
 pub(crate) fn encoder(graph: &Value, shape: &Value) -> Result<Value> {

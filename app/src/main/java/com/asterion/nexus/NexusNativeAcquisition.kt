@@ -102,7 +102,7 @@ internal object NexusNativeAcquisition {
         require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
         val request=j.getJSONObject("request")
         val sourceProfile=j.optString("sourceProfile","E09")
-        require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02","E03","E04")&&sourceProfile==request.optString("derivative")&&
+        require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02","E03","E04","E05")&&sourceProfile==request.optString("derivative")&&
             config.getJSONArray("derivatives").length()==1&&config.getJSONArray("derivatives").getString(0)==sourceProfile))
         val goals=request.optJSONObject("constructionObjective")?.optJSONObject("goals")
         if(goals!=null&&goals.opt("writtenMethodology")==true){
@@ -166,7 +166,7 @@ internal object NexusNativeAcquisition {
                 NexusLibraryNativeTraining.requireIndependentInventories(construction,only(development),only(sealed),only(train))
             }
         }else NexusLibraryNativeTraining.requireIndependentInventories(construction,development,sealed,
-            if(g.request.optString("derivative") in setOf("E01","E02","E04"))constructionFrontiers?:frontiers(c,g.bindings) else null)
+            if(g.request.optString("derivative") in setOf("E01","E02","E04","E05"))constructionFrontiers?:frontiers(c,g.bindings) else null)
     }
 
     private fun frontiers(c:Context,bindings:JSONObject,

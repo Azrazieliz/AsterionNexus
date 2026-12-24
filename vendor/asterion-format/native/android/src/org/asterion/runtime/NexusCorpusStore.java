@@ -165,6 +165,8 @@ public final class NexusCorpusStore implements Closeable {
         // Geometry starts from its exact original-model admission, not an
         // Artwork/Cosplay folder. Role eligibility is separately witnessed.
         if("geometry-curriculum".equals(kind)||"geometry-role".equals(kind))return true;
+        if("sound-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
+            return mime.startsWith("audio/")||mime.equals("application/ogg")||mime.equals("application/x-flac");}
         if("animation-curriculum".equals(kind)){String mime=asset.optString("mime",asset.optString("originalMime",""));
             return mime.startsWith("video/")||mime.equals("image/gif")||mime.equals("image/apng");}
         JSONObject metadata=asset.optJSONObject("metadata");
@@ -774,7 +776,8 @@ public final class NexusCorpusStore implements Closeable {
                         if(!artworkFolderMatches(asset,sourceSelection)){if(!replay)excludedInPage++;continue;}
                         String role=selector.role(asset);String id=asset.getString("assetId");
                         if("excluded-role".equals(role)){
-                            NexusCorpusClient.require(sourceSelection!=null&&(("geometry-role".equals(sourceSelection.optString("kind"))&&incremental==null)||"animation-curriculum".equals(sourceSelection.optString("kind")))&&artworkGroupingComplete(asset),"E_EVIDENCE: technical role exclusion requires independently grouped original and frozen observed source eligibility");
+                            NexusCorpusClient.require(sourceSelection!=null&&(("geometry-role".equals(sourceSelection.optString("kind"))&&incremental==null)||"animation-curriculum".equals(sourceSelection.optString("kind"))||"sound-curriculum".equals(sourceSelection.optString("kind")))&&artworkGroupingComplete(asset),"E_EVIDENCE: technical role exclusion requires independently grouped original and frozen observed source eligibility");
+                            if("sound-curriculum".equals(sourceSelection.optString("kind")))NexusCorpusClient.require("actual-original-audio-packet-clock".equals(sourceSelection.optString("eligibilityPolicy")),"E_EVIDENCE: actual Sound eligibility receipt");
                             if("animation-curriculum".equals(sourceSelection.optString("kind")))NexusCorpusClient.require("actual-original-presentation-clock".equals(sourceSelection.optString("eligibilityPolicy")),"E_EVIDENCE: actual animation eligibility receipt");
                             NexusCorpusClient.digest(sourceSelection.getString("census"));
                             if(!replay)excludedInPage++;continue;

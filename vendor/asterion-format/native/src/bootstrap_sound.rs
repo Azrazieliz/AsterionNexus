@@ -609,3 +609,36 @@ pub(super) fn compile(
     let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
     document(&plan, usize::try_from(b.limits.output_bytes)?, b, c)
 }
+
+/// Reopen the already acquired Sound graph interiors; this does not render
+/// audio, supply a score, or create any learned parameter from thin air.
+pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if !crate::owned_sound_corpus::enabled(arch){return Err("E_SCOPE: actual sound corpus heads".into());}
+    let source=&arch["source"];let profile=&source["soundProfile"];let label=nonempty(profile,"id")?;
+    let steps=profile["steps"].as_u64().ok_or("E_MODEL: Sound integration steps")?;let maximum=profile["maximum_steps"].as_u64().filter(|v|*v>=steps&&steps>0).ok_or("E_MODEL: Sound integration range")?;
+    let lex=super::tokenizer(&source["ownedAssets"],source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: Sound vocabulary")?,b)?.0;
+    let mut out=serde_json::Map::new();for(role,graph)in graphs::recover(arch,b)?{b.branch()?;let name=format!("owned/{label}/{role}");
+        let ports=|k:&str|->Result<Vec<&str>>{Ok(object(&graph,k)?.keys().map(String::as_str).collect())};
+        let (program,kernel,c)=match role{
+            "context"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex,"encoder":graph}),"sequence.encode",contract(&name,&["text"],&["context","mask","tokenCount"])),
+            "flow"|"flow-continuation"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","owned_architecture":graph["owned_architecture"],"integration":{"state":"state","time":"time","timeShape":[1],"velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"},"field":graph}),"tensor.flow",contract(&name,&ports("inputs")?,&["state"])),
+            _=>(graph.clone(),"tensor.program",contract(&name,&ports("inputs")?,&ports("outputs")?))};
+        out.insert(role.into(),json!({"operation":name,"program":program,"graph":graph,"kernel":kernel,"contract":c}));
+    }Ok(Value::Object(out))
+}
+pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let source=&arch["source"];let profile=&source["soundProfile"];let spec=&source["ownedArchitecture"];let label=nonempty(profile,"id")?;let namespace=nonempty(source,"namespace")?;
+    let nodes=profile["construction"]["nodes"].as_u64().ok_or("E_MODEL: Sound construction")?;let count=profile["context_capacity"].as_u64().ok_or("E_MODEL: Sound context")?;let width=spec["context_width"].as_u64().ok_or("E_MODEL: Sound width")?;
+    let prefix="sound-acquired:sound-production/";let mut refs=json!({"owner":namespace,"rate":spec["sample_rate"],"samples":profile["extent"][0],"latent":arch["programs"]["audio-flow"]["inputs"]["state"]["shape"],"contextShape":[1,count+nodes,width],"contextPad":nodes*width,"maskShape":[1,1,1,count+nodes],"maskPad":nodes});
+    let roles=["context","score-tokens","score-context","flow","decode","wav"];for k in roles{refs[k]=json!({"nativeRef":format!("{prefix}{k}")});}
+    let mut templates=parse(include_bytes!("bootstrap_sound.json"),b)?;let mut window=templates["window"].take();symbolically_bind(&mut window,&refs)?;
+    let mut boundary=templates["productionContract"].take();crate::knowledge_media::bind(&mut window,&mut boundary,super::finish::contract("e05","produce/sound",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),"wave","artist.transfer")?;
+    let selected=window["body"]["value"]["bindings"].as_array_mut().and_then(|a|a.iter_mut().find(|r|r["name"]=="wave")).ok_or("E_MODEL: bound Sound output clock")?;
+    selected["value"]["rate"]=json!({"op":"const","value":spec["sample_rate"]});
+    let lex=super::tokenizer(&source["ownedAssets"],spec["vocabulary"].as_u64().ok_or("E_MODEL: Sound vocabulary")?,b)?.0;
+    let score_name=format!("owned/{label}/score-tokens");let wav_name=format!("owned/{label}/wav");
+    let op=|name:&str,kernel:&str,program:Value,c:Value,deps:Vec<String>,mode:&str|json!({"schema":"asterion.acquired-sound-production-operation/1","operation":name,"kernel":kernel,"program":program,"contract":c,"dependencies":deps,"mode":mode});
+    Ok(json!({"score-tokens":op(&score_name,"sequence.encode",json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","encode_only":true,"token_capacity":profile["token_capacity"],"context_encode":{"input":"text","textOnly":true},"tokenizer":lex}),contract(&score_name,&["text"],&["tokens","mask","tokenCount"]),vec![],"deterministic"),
+        "wav":op(&wav_name,"media.encode",json!({"schema":"asterion.codec/1","format":"wav","layout":"NCT","sampleDomain":"signed-unit","sampleRate":spec["sample_rate"],"bitDepth":24,"input":"media"}),contract(&wav_name,&["media"],&["bytes","mime","sha256","format"]),vec![],"deterministic"),
+        "producer":op("produce/sound","native.program",window,boundary,roles.iter().map(|k|format!("{prefix}{k}")).collect(),"creative")}))
+}

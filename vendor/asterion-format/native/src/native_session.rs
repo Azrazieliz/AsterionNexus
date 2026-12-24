@@ -72,7 +72,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_acquisition.rs"]mod acquisition;
 #[path="native_acquisition_storage.rs"]pub(crate) mod acquisition_storage;
 #[path="initial_acquisition.rs"]mod initial_acquisition;
-pub(crate) use initial_acquisition::{standalone_animation_seed_plan,standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields,typed_geometry};
+pub(crate) use initial_acquisition::{standalone_sound_seed_plan,standalone_animation_seed_plan,standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields,typed_geometry};
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
@@ -287,6 +287,13 @@ impl NativeSession{
         let discovery=projection_bounded(&manifest.discovery,64*1024).ok()?;
         let seed=&discovery["standaloneAnimationSeed"];
         if seed["schema"]=="asterion.standalone-animation-training-source/1"&&seed["profile"]=="E04"{Some("E04".into())}else{None}
+    }
+    pub(super) fn standalone_sound_training_source(&self)->Option<String>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if manifest.profile?.to_string()!="E05"{return None;}
+        let discovery=projection_bounded(&manifest.discovery,64*1024).ok()?;
+        let seed=&discovery["standaloneSoundSeed"];
+        if seed["schema"]=="asterion.standalone-sound-training-source/1"&&seed["profile"]=="E05"{Some("E05".into())}else{None}
     }
 
 }

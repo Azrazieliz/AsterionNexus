@@ -484,6 +484,13 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 eligible=moving,scope=const("actual-original-presentation-clock-and-raster"))))
         eligibility_body=bind(prefix.copy()+[("animationEligibilitySample",sampled)],record(fields=const({}),source=eligibility,sourceRevision=get(inputs,"/revision"),
             canonicalWrite=const(False),empiricalTruthNotInvented=const(True)))
+    if modality=="audio" and plan.get("sound_corpus_windows") is True:
+        description=var("decoded");native=get(description,"/native");sample=var("soundEligibilitySample")
+        nonempty=compare("gt",get(description,"/audio/shape/2"),const(0))
+        sampled=branch(nonempty,call("audio.window",handle,description,const(0)),const(None))
+        sample_digest=branch(nonempty,{"op":"digest","domain":"asterion.e05-original-decode-eligibility/1","value":record(tensor=get(sample,"/tensor"),selection=get(sample,"/selection"))},const(None))
+        eligibility=merge(source,record(decodedSourceSha256=get(description,"/sourceSha256"),audioEligibility=record(frameCount=get(description,"/audio/shape/2"),channels=get(description,"/audio/shape/1"),sampleRate=get(description,"/sampleRate"),packetClockDigest=get(native,"/packetClockDigest"),sampleDigest=sample_digest,eligible=nonempty,scope=const("actual-original-audio-packet-clock-and-samples"))))
+        eligibility_body=bind(prefix.copy()+[("soundEligibilitySample",sampled)],record(fields=const({}),source=eligibility,sourceRevision=get(inputs,"/revision"),canonicalWrite=const(False),empiricalTruthNotInvented=const(True)))
     if modality in ("image", "audio", "video"):
         extent = plan["source_extent"]
         functions.update(window_functions(extent))
@@ -532,6 +539,14 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 "value":record(source=get(var("decoded"),"/sourceSha256"),epoch=get(selection,"/animationVisit",0))}))
             index=const(0)
             for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("animationVisit"),const(i)))
+            ordinal=integer("rem",index,var("count"))
+        if modality=="audio" and plan.get("sound_corpus_windows") is True:
+            # Repeated passes explore the authenticated original's full
+            # decoded sample clock, not a repeatedly selected first excerpt.
+            prefix.append(("soundVisit",{"op":"digest","domain":"asterion.e05-original-window-visit/1","bytes":True,
+                "value":record(source=get(var("decoded"),"/sourceSha256"),epoch=get(selection,"/soundVisit",0))}))
+            index=const(0)
+            for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("soundVisit"),const(i)))
             ordinal=integer("rem",index,var("count"))
         prefix.extend([("count", count), ("ordinal", ordinal),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
@@ -671,7 +686,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
     body = bind(prefix, record(fields=fields, source=source, sourceRevision=get(inputs, "/revision"),
         canonicalWrite=const(False), empiricalTruthNotInvented=const(True)))
     if eligibility_body is not None:
-        body=branch(compare("eq",get(selection,"/animationEligibilityOnly",False),const(True)),eligibility_body,body)
+        body=branch(compare("eq",get(selection,"/soundEligibilityOnly" if modality=="audio" else "/animationEligibilityOnly",False),const(True)),eligibility_body,body)
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
 
 

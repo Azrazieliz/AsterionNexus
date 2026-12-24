@@ -60,6 +60,7 @@ mod owned_artwork_raster;
 mod owned_artwork_flow;
 mod owned_artwork_corpus;
 mod owned_animation_corpus;
+mod owned_sound_corpus;
 mod owned_geometry_corpus_flow;
 mod owned_artwork_intervention;
 mod owned_character_completion;

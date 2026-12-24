@@ -28,6 +28,8 @@ mod finish;
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
 mod image_genesis;
+pub(crate) fn sound_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{sound::corpus_publication_heads(architecture,b)}
+pub(crate) fn sound_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{sound::corpus_auxiliary_operations(architecture,b)}
 pub(crate) fn animation_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{animation::corpus_publication_heads(architecture,b)}
 pub(crate) fn animation_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{animation::corpus_auxiliary_operations(architecture,b)}
 pub(crate) fn geometry_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_publication_heads(architecture,b)}
@@ -1520,6 +1522,98 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
     drop(definition);drop(raw);drop(packed);
     let live=value_bytes(&result,source_memory,0).map_err(|e|format!("E04 live signed source plan: {e}"))?;
     b.limits.memory_bytes=source_memory.checked_sub(live).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: retained Animation construction plan")?;
+    b.check()?;
+    Ok(result)
+}
+
+pub(crate) fn standalone_sound_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::Read;
+    if q["profile"]!="E05"||q["standaloneSoundTrainingSeed"]!=true||q["standaloneImageTrainingSeed"]==true||q["standaloneGeometryTrainingSeed"]==true||q["standaloneAnimationTrainingSeed"]==true||
+        ["records","exports","chunks","baseFile","expectedRevision"].iter().any(|k|q.get(*k).is_some()){
+        return Err("E_PERMISSION: standalone sound source owns its actual graph definitions".into());
+    }
+    let namespace=operative::field(q,"namespace")?;let owner:NamespaceId=namespace.parse()?;
+    let limit=8u64<<20;
+    let source_memory=b.limits.memory_bytes;
+    if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full sound definition workspace".into());}
+    let mut raw=Vec::new();
+    flate2::read::GzDecoder::new(include_bytes!("sound_training_seed.json.gz").as_slice()).take(limit+1).read_to_end(&mut raw)?;
+    if raw.len()as u64>limit{return Err("E_LIMIT: bundled sound source definition".into());}
+    let mut definition=super::parse(&raw,b)?;
+    if definition["profile"]!="E05"{return Err("E_INTEGRITY: bundled sound source profile".into());}
+    relocate(&mut definition,namespace,"","");
+    let mut packed=Vec::<u8>::new();
+    let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
+    let registry=json!({});let mut em=new_emitter(owner,&registry,limit,&mut sink,b)?;
+    em.templates["media.decode"]=definition["decoderDispatch"].clone();
+    let decoder=nonempty(&definition,"decoder")?;
+    let architecture=nonempty(&definition,"architecture")?;let construction=nonempty(&definition,"construction")?;let prep=nonempty(&definition,"preparation")?;
+    let metadata=nonempty(&definition,"metadata")?;
+    fn bind_sound_decoder(value:&mut Value,id:&str)->Result<()>{
+        match value{Value::Array(rows)=>{for row in rows{bind_sound_decoder(row,id)?;}},
+            Value::Object(rows)=>{for row in rows.values_mut(){bind_sound_decoder(row,id)?;}},
+            Value::String(s) if s=="@sound-decoder"=>{if id.is_empty(){return Err("E_INTEGRITY: source sound decoder is not enrolled".into());}*s=id.into();},_=>{}}
+        Ok(())
+    }
+    let mut enrolled_decoder=String::new();let mut enrollment=None;
+    for row in definition["programs"].as_array().ok_or("E_INTEGRITY: bundled sound source operations")?{
+        let name=nonempty(row,"operation")?;let kernel=nonempty(row,"kernel")?;
+        if !matches!(kernel,"native.program"|"tensor.acquire"|"media.decode"){return Err("E_INTEGRITY: source-only sound operation".into());}
+        let mut program=row["program"].clone();bind_sound_decoder(&mut program,&enrolled_decoder)?;
+        let id=em.mechanism(name,program,kernel,row["contract"].clone(),true,b)?;
+        if name==decoder{enrolled_decoder=id.clone();}
+        if name==prep{
+            em.exports[name]["closureRoots"].as_array_mut().ok_or("E_INTEGRITY: sound source closure")?
+                .push(json!({"table":"mechanisms","id":enrolled_decoder}));
+        }
+        if kernel=="tensor.acquire"{
+            let program=em.records["mechanisms"][&id]["payload"]["program"].clone();
+            enrollment=Some(json!({"mechanism":id,"program":program,"source":"owned-architecture-corpus",
+                "derivatives":["E05"],"canonicalWrite":false,"independentReleaseRequired":true}));
+        }
+    }
+    let marker=json!({"schema":"asterion.standalone-sound-training-source/1","profile":"E05"});
+    let production=em.object("sound-training","owned:production-interface",json!({
+        "title":"Sound training","status":"untrained-source",
+        "actions":{"train":{"operation":"asterion.acquire.architecture","mode":"deterministic"}},
+        "actionLabels":{"train":"Train"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":true}),b)?;
+    let study=em.object("topology-study","owned:mechanism-study",json!({"title":"Full native trainable sound topology",
+        "status":"source-constructed","mechanism":[em.ops[architecture]],"competencies":["sound-acquisition"]}),b)?;
+    let evolution=em.object("sound-evolution","owned:evolution-evidence",json!({"title":"First sound training source",
+        "status":"untrained-source","independentAcceptance":"required"}),b)?;
+    let root=em.object("asterion.profile","asterion:profile",json!({
+        "content":{"executable.production":[production],"executable.mechanisms":[study],"executable.evolution":[evolution]},
+        "operations":em.ops,"data":{"domain":"E05","ownedModelState":"untrained-source","standaloneSoundSeed":marker,
+            "architectureProviderOperations":{"E05":[architecture]},"portableProviderOperations":{"E05":[construction]},
+            "soundCorpusTrainingProfiles":{(architecture):{"preparation":prep,"metadataPreparation":metadata,"construction":construction,
+                "soundProfile":definition["soundProfile"],"soundSourcePolicy":definition["soundSourcePolicy"],"profileContract":definition["profileContract"],"acquisitionPerformed":false}},
+            "nativePreparationOperations":{(prep):{"mechanism":em.ops[prep],"modality":"audio","canonicalWrite":false,
+                "soundVisitSchedule":"per-corpus-epoch"},(metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
+            "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: sound acquisition enrollment")?},
+            "fullProductionClosurePendingIndependentAcquisition":true}
+    }),b)?;
+    let mut closure=vec![json!({"table":"objects","id":root})];
+    for id in em.ops.as_object().ok_or("E_INTEGRITY: sound source operation table")?.values(){closure.push(json!({"table":"mechanisms","id":id}));}
+    em.exports["asterion.profile"]=json!({"object":root,"contract":definition["profileContract"],"policy":{"scope":"private","publication":false},"closureRoots":closure});
+    let chunks=std::mem::take(&mut em.chunks);let records=std::mem::take(&mut em.records);
+    let exports=std::mem::take(&mut em.exports);let roots=std::mem::take(&mut em.roots);
+    drop(em);drop(sink);
+    let mut inline=Vec::new();
+    for row in chunks{
+        let first=row["offset"].as_u64().ok_or("E_INTEGRITY: seed offset")?as usize;
+        let length=row["length"].as_u64().ok_or("E_INTEGRITY: seed length")?as usize;
+        let bytes=packed.get(first..first.checked_add(length).ok_or("E_LIMIT: seed span")?).ok_or("E_INTEGRITY: seed span")?;
+        inline.push(json!({"kind":6,"bytes":bytes,"expectedDigest":row["expectedDigest"],"expectedSha256":row["expectedSha256"]}));
+    }
+    let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: sound seed")?.remove("standaloneSoundTrainingSeed");
+    result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
+    result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneSoundSeed":marker});
+    // The parsed definition and emitter templates have been replaced by the
+    // actual construction record table. Release their dead reservations and
+    // charge the live plan exactly once before the downstream signed writer.
+    drop(definition);drop(raw);drop(packed);
+    let live=value_bytes(&result,source_memory,0).map_err(|e|format!("E05 live signed source plan: {e}"))?;
+    b.limits.memory_bytes=source_memory.checked_sub(live).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: retained Sound construction plan")?;
     b.check()?;
     Ok(result)
 }
