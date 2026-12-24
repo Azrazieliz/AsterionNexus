@@ -364,6 +364,21 @@ mod temporal_detail_tests {
         let temporal=slots(encoder);let still=slots(&heads["source-encode"]);
         assert!(!temporal.is_empty());assert_eq!(temporal,still);
         assert!(temporal.is_subset(&slots(&architecture["programs"]["temporal-codec"])));
+        // Admission exercises the actual source-defined seven training graphs,
+        // including every new temporal parameter and the paired prefix input.
+        // This is a topology grant, not a claim that optimization occurred.
+        let enrolled=&seed["programs"].as_array().unwrap().iter().find(|r|r["kernel"]=="tensor.acquire").unwrap()["program"];
+        let mut stages=program["body"]["body"]["fields"]["architectureProposal"]["fields"]["acquisition"]["fields"]["stages"]["value"]["value"].clone();
+        for stage in stages.as_array_mut().ok_or("E_TEST: exact signed Animation stages")?{stage["corpus"]=json!("animation");}
+        let opt=&enrolled["policy"]["optimizer"];
+        let proposal=json!({"architecture":architecture,"acquisition":{"seed":1,"steps":28,"learning_rate":opt["learningRate"],"weight_decay":opt["weightDecay"],
+            "gradient_clip":opt["gradientClip"],"checkpoint_every":1,"device":"native","stages":stages,"maximum_sample_bytes":512<<20}});
+        let authority=json!({"architectureLimits":enrolled["architectureLimits"],"devices":["native"],"maximumSteps":28,"maximumSampleBytes":512<<20,"maximumStages":7,"maximumScheduleWeight":7,
+            "learningRateRange":[opt["learningRate"],opt["learningRate"]],"weightDecayRange":[opt["weightDecay"],opt["weightDecay"]],"gradientClipRange":[opt["gradientClip"],opt["gradientClip"]]});
+        let mut grant=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:64<<20,output_bytes:64<<20,memory_bytes:2<<30,..Default::default()},&cancel);
+        let admitted=crate::owned_graph::admit(&proposal,enrolled,&authority,&json!({}),&mut grant)?;
+        assert_eq!(admitted.recipe["stages"].as_array().unwrap().len(),7);
+        assert!(admitted.graphs["native-conditioning"]["inputs"].get("next_image").is_some());
         Ok(())
     }
 }
