@@ -759,8 +759,11 @@ fn check_reused_original(existing:Option<&Value>,incoming:&Value,b:&mut Budget<'
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
+        let standalone=self.standalone_image_training_source();
+        let same_profile=standalone.as_ref().is_some_and(|profile|configuration["derivatives"]==json!([profile]));
         if configuration["executionAuthorized"]!=true||configuration["acquisitionAuthorized"]!=true||configuration["constructionGrant"]!=true||
-            !self.compute||!self.edit||self.signing.is_none()||self.output_only||self.source.reader.manifest().manifest.profile.map(|p|p.to_string()).as_deref()!=Some("E09"){
+            !self.compute||!self.edit||self.signing.is_none()||self.output_only||
+            (!same_profile&&self.source.reader.manifest().manifest.profile.map(|p|p.to_string()).as_deref()!=Some("E09")){
             return Err("E_PERMISSION: independently owned File Creator and future native acquisition/construction authority required".into());
         }
         Ok(configuration.clone())

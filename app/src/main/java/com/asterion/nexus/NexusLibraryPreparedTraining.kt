@@ -166,7 +166,7 @@ internal object NexusLibraryPreparedTraining {
         require(row.getString("targetDerivative").matches(Regex("[EK][0-9]{2}"))&&row.getString("targetDerivative")!="K07")
         require(dependencies.size<=256&&dependencies.distinct().size==dependencies.size)
         require(!NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))
-        require(NexusNativeMigration.retainedBaseline(c,"E09",g.namespace,g.revision,g.trust,signal)==f.canonicalFile){
+        require(NexusNativeMigration.retainedBaseline(c,g.sourceProfile,g.namespace,g.revision,g.trust,signal)==f.canonicalFile){
             "Choose the exact independently authorized working file"
         }
         NexusNativeWorkingSource.pin(c,f,g.namespace,g.revision)?.let{row.put("workingSourcePin",it)}
@@ -230,7 +230,7 @@ internal object NexusLibraryPreparedTraining {
         val (source,catalogue)=current(c,shown.binding.account)
         require(choice(c,row,source,catalogue,signal)==shown){"The prepared training changed; review it again"}
         val o=exactOpening(c,row,shown.binding,signal)
-        require(NexusNativeMigration.retainedBaseline(c,"E09",o.grant.namespace,o.grant.revision,o.grant.trust,signal)==o.file)
+        require(NexusNativeMigration.retainedBaseline(c,o.grant.sourceProfile,o.grant.namespace,o.grant.revision,o.grant.trust,signal)==o.file)
         return NexusNativeAcquisitionJobs.enqueue(c,o.file,o.grant,Uri.parse(row.getString("grantUri")),o.key,o.dependencies,
             startInBackground=true,reviewed=shown.roster,signal=signal,preparedLibrary=shown)
     }

@@ -314,7 +314,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             // A Train click records the owner's teaching instruction. After
             // preparing the independently observed original populations, the
-            // installed E09's signed profile supplies the entire native setup.
+            // independent signed image source supplies the entire native setup.
             // Legacy explicitly imported approvals are still reusable.
             val exactScope=NexusLibraryNativeTraining.exactSource(source,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             val exactCatalogue=exactScope?.let{NexusLibraryInventory.preparedObservation(c,it.id)}?.takeIf{it.capture!=null}
@@ -336,8 +336,6 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         NexusArtworkTrainingSetup.State.PREPARED->{
                             prepared=NexusLibraryPreparedTraining.choices(c,exactScope,exactCatalogue,signal,profile).ready
                         }
-                        NexusArtworkTrainingSetup.State.WAITING_CREATOR->{update("Library prepared · waiting for Creator (E09)");return Result.success()}
-                        NexusArtworkTrainingSetup.State.WAITING_SIGNER->{update("Creator needs its existing Nexus signing identity");return Result.success()}
                         NexusArtworkTrainingSetup.State.ALREADY_STARTED->{update(if(NexusArtworkLearning.pendingCandidate(c,profile)!=null)"A learned Artwork candidate is ready for visual review" else "This Library revision already has a retained Artwork training run");return Result.success()}
                         NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->{update("Artwork is current · no new or changed learning originals");return Result.success()}
                         NexusArtworkTrainingSetup.State.NO_CONSENT,NexusArtworkTrainingSetup.State.WAITING_POPULATION->Unit

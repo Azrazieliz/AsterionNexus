@@ -1241,3 +1241,81 @@ fn learning(
     )?;
     Ok((learning, graph_names, parameter_names))
 }
+
+/// Source-only, independently signed initialization for ordinary E01/E02.
+/// No E09, E07, acquired weights or caller-supplied graph is involved. The
+/// actual native corpus optimizer remains the only producer of learned heads.
+pub(crate) fn standalone_image_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<Value>{
+    use std::io::Read;
+    let profile=operative::field(q,"profile")?;
+    if !matches!(profile,"E01"|"E02")||q.get("records").is_some()||q.get("exports").is_some()||
+        q.get("chunks").is_some()||q.get("baseFile").is_some()||q.get("expectedRevision").is_some(){
+        return Err("E_PERMISSION: standalone image seed owns its actual fixed source definitions".into());
+    }
+    let namespace=operative::field(q,"namespace")?;
+    let owner:NamespaceId=namespace.parse()?;
+    let limit=4u64<<20;
+    if b.limits.memory_bytes<limit*16{return Err("E_RESOURCE_EXHAUSTED: image source definition workspace".into());}
+    let mut raw=Vec::new();
+    flate2::read::GzDecoder::new(include_bytes!("image_training_seeds.json.gz").as_slice())
+        .take(limit+1).read_to_end(&mut raw)?;
+    if raw.len()as u64>limit{return Err("E_LIMIT: bundled image source definition".into());}
+    let mut definitions=super::parse(&raw,b)?;
+    let mut definition=definitions[profile].take();
+    if definition["profile"]!=profile{return Err("E_INTEGRITY: bundled image source profile".into());}
+    relocate(&mut definition,namespace,"","");
+    let mut packed=Vec::<u8>::new();
+    let mut sink=|bytes:&[u8]|->Result<()>{packed.extend_from_slice(bytes);Ok(())};
+    let registry=json!({});
+    let mut em=new_emitter(owner,&registry,limit,&mut sink,b)?;
+    let programs=definition["programs"].as_array().ok_or("E_INTEGRITY: bundled source operations")?;
+    let mut enrollment=None;
+    for row in programs{
+        let name=nonempty(row,"operation")?;
+        let kernel=nonempty(row,"kernel")?;
+        if !matches!(kernel,"native.program"|"tensor.acquire"){return Err("E_INTEGRITY: source-only image operation".into());}
+        let id=em.mechanism(name,row["program"].clone(),kernel,row["contract"].clone(),true,b)?;
+        if kernel=="tensor.acquire"{
+            let program=em.records["mechanisms"][&id]["payload"]["program"].clone();
+            enrollment=Some(json!({"mechanism":id,"program":program,"source":"owned-architecture-corpus",
+                "derivatives":[profile],"canonicalWrite":false,"independentReleaseRequired":true}));
+        }
+    }
+    let architecture=nonempty(&definition,"architecture")?;
+    let construction=nonempty(&definition,"construction")?;
+    let prep=nonempty(&definition,"preparation")?;
+    let metadata=nonempty(&definition,"metadata")?;
+    let marker=json!({"schema":"asterion.standalone-image-training-source/1","profile":profile});
+    let production=em.object("image-training","owned:production-interface",
+        json!({"title":"Image training","status":"untrained-source","actions":{"train":{"operation":"asterion.acquire.architecture","mode":"deterministic"}},
+            "actionLabels":{"train":"Train"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":true}),b)?;
+    let study=em.object("topology-study","owned:mechanism-study",
+        json!({"title":"Native trainable image topology","status":"source-constructed","mechanism":[em.ops[architecture]],"competencies":["image-acquisition"]}),b)?;
+    let evolution=em.object("image-evolution","owned:evolution-evidence",
+        json!({"title":"First training source","status":"untrained-source","independentAcceptance":"required"}),b)?;
+    let root=em.object("asterion.profile","asterion:profile",json!({
+        "content":{"executable.production":[production],"executable.mechanisms":[study],"executable.evolution":[evolution]},
+        "operations":em.ops,"data":{"domain":profile,"ownedModelState":"untrained-source","standaloneImageSeed":marker,
+            "architectureProviderOperations":{(profile):[architecture]},"portableProviderOperations":{(profile):[construction]},
+            "artworkCorpusTrainingProfiles":{(architecture):{"sourceExtent":definition["sourceExtent"],"preparations":{"artwork-texture":prep},"metadataPreparation":metadata,"imageProfile":definition["imageProfile"],"acquisitionPerformed":false}},
+            "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: image acquisition enrollment")?}}
+    }),b)?;
+    let mut closure=vec![json!({"table":"objects","id":root})];
+    for id in em.ops.as_object().ok_or("E_INTEGRITY: image source operation table")?.values(){closure.push(json!({"table":"mechanisms","id":id}));}
+    em.exports["asterion.profile"]=json!({"object":root,"contract":definition["profileContract"],"policy":{"scope":"private","publication":false},"closureRoots":closure});
+    let chunks=std::mem::take(&mut em.chunks);
+    let records=std::mem::take(&mut em.records);let exports=std::mem::take(&mut em.exports);let roots=std::mem::take(&mut em.roots);
+    drop(em);drop(sink);
+    let mut inline=Vec::new();
+    for row in chunks{
+        let first=row["offset"].as_u64().ok_or("E_INTEGRITY: seed source offset")?as usize;
+        let length=row["length"].as_u64().ok_or("E_INTEGRITY: seed source length")?as usize;
+        let bytes=packed.get(first..first.checked_add(length).ok_or("E_LIMIT: seed source span")?).ok_or("E_INTEGRITY: seed source span")?;
+        inline.push(json!({"kind":6,"bytes":bytes,"expectedDigest":row["expectedDigest"],"expectedSha256":row["expectedSha256"]}));
+    }
+    let mut result=q.clone();
+    result.as_object_mut().ok_or("E_TYPE: source seed request")?.remove("standaloneImageTrainingSeed");
+    result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
+    result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneImageSeed":marker});
+    Ok(result)
+}

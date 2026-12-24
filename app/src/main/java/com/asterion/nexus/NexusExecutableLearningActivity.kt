@@ -139,7 +139,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                         }else{
                                             val summary by produceState<String?>(null){value=withContext(kotlinx.coroutines.Dispatchers.IO){NexusArtworkLearning.populationSummary(applicationContext,profile)}}
                                             summary?.let{Text(it)}
-                                            Text("Nexus prepares the current Library and Creator setup internally. Learning continues in the background while enabled.")
+                                            Text("Nexus initializes and trains this executable directly from the selected Library. Learning continues in the background while enabled.")
                                         }
                                         "E03","E04"->NexusSpatialIntakeUi(profile,protect,::completed)
                                         "E05"->NexusSoundIntakeUi(protect,::completed,integrated=true)

@@ -100,7 +100,7 @@ internal object NexusNativeAcquisitionJobs {
         .put("configuration",g.configuration).put("bindings",g.bindings)
         .put("evaluationBindings",g.evaluationBindings).put("request",g.request)
         .put("pageSize",g.pageSize).put("chunkBytes",g.chunkBytes).put("cacheBytes",g.cacheBytes)
-        .put("readWork",g.readWork).put("originals",g.originals))
+        .put("readWork",g.readWork).put("originals",g.originals).also{if(g.sourceProfile!="E09")it.put("sourceProfile",g.sourceProfile)})
     private fun references(j:JSONObject,includeMaterialization:Boolean=true):List<Uri> = buildList{
         for(key in listOf("grantUri","keyUri","creatorGrantUri","creatorKeyUri","reviewerUri","researchHostKeyUri","researchCalibrationUri","receiverUri","collectionAuthorityUri"))
             if(j.has(key))add(Uri.parse(j.getString(key)))
@@ -228,7 +228,7 @@ internal object NexusNativeAcquisitionJobs {
         require((startInBackground&&creator==null)||exactStart){"Start the exact signed native acquisition before scheduling continuation"}
         val mode=if(startInBackground&&(creator!=null||!exactStart))"start" else "advance"
         val j=JSONObject().put("id",id).put("family",family).put("kind",kind)
-            .put("workingName",f.name).put("namespace",g.namespace).put("revision",g.revision).put("job",g.job)
+            .put("workingName",f.name).put("namespace",g.namespace).put("revision",g.revision).put("job",g.job).also{if(g.sourceProfile!="E09")it.put("sourceProfile",g.sourceProfile)}
             .put("targetNamespace",creator?.grant?.namespace?:g.request.getString("namespace"))
             .put("targetDerivative",creator?.grant?.profile?:g.request.getString("derivative"))
             .put("evidenceSummary",reviewed.summary()).put("reviewedRosterPin",reviewed.pin)

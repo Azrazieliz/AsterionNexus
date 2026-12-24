@@ -336,7 +336,10 @@ def full_file_program(namespace, plan, operations):
     derivative = plan["derivative"]
     if derivative not in DERIVATIVES:
         raise OwnedFault("invalid_derivative", "Full native file construction derivative")
-    decoder = operations[plan["entries"]["construction"]]
+    standalone=plan.get("standalone_image_training") is True
+    if standalone and derivative not in ("E01","E02"):
+        raise OwnedFault("invalid_derivative","Standalone image closure")
+    decoder = None if standalone else operations[plan["entries"]["construction"]]
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
@@ -696,6 +699,14 @@ def full_file_program(namespace, plan, operations):
             compare("eq",get(var("retained_voice"),"/claimsNewAcquisition"),const(False)),
             compare("eq",get(var("retained_voice"),"/currentIndependentAcceptance"),const("required")),
             compare("eq",get(var("retained_voice"),"/closure/complete"),const(True))),const(True)),const(True),"actual-retained-Character-vocal-owner-scope")),
+        *([("proposal",const({
+            "derivative":derivative,"objects":[{"key":"standalone-image-evolution","type":"owned:evolution-evidence",
+                "payload":{"title":"First acquired image edition","status":"trained-candidate","independentAcceptance":"pending"}}],
+            "assertions":[],"relations":[],"mechanisms":[],
+            "content":{"executable.evolution":[{"nativeRef":"standalone-image-evolution"}]},
+            "operations":{},"exports":{},"data":{"standaloneImageTraining":True},
+            "uncertainty":["Actual learned image quality requires independent review"],"discovery":{"standaloneImageTraining":True}
+        }))] if standalone else [
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
             availableAssets=available_assets, availableResources=call("closure.media-catalog"),
             fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
@@ -703,6 +714,7 @@ def full_file_program(namespace, plan, operations):
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
+        ]),
         *artwork_publication_setup,
         *([("metric_fit_available", compare("in",const(METRIC_FIT),keys(call("closure.fit-catalog")))),
             ("metric_fit_role",const("creator-measured-K01-source")),
@@ -1115,7 +1127,10 @@ def full_file_program(namespace, plan, operations):
                         record(table=const("objects"),id=var("profile_id"))))}),
                 "permitted Motion variation must preserve its owning profile"),const({}))))]
             if derivative=="K06" else []),
-        ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
+        ("resolver", require(
+            all_(const(["produce/image","produce/image-edit"]), "action", compare("in",var("action"),keys(var("exports"))))
+                if standalone else (const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports")))),
+            const(True), "actual-ordinary-typed-image-actions" if standalone else "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
                 map_(var("mechanism_rows"), "mechanism", record(table=const("mechanisms"), id=get(var("mechanism"), "/id")))))}))),

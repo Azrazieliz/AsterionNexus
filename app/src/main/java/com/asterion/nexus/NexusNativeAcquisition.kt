@@ -22,7 +22,7 @@ internal object NexusNativeAcquisition {
     data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val revision:String,
         val configuration:JSONObject,val bindings:JSONObject,val job:String,val request:JSONObject,
         val pageSize:Int,val chunkBytes:Long,val cacheBytes:Long,val readWork:Long,val originals:Int,
-        val evaluationBindings:JSONObject=JSONObject())
+        val evaluationBindings:JSONObject=JSONObject(),val sourceProfile:String="E09")
 
     private fun positive(j:JSONObject,key:String):Long=NexusNativeTaskOptions.positiveInteger(j,key)
     fun parse(text:String):Grant{
@@ -31,7 +31,7 @@ internal object NexusNativeAcquisition {
             "preparedBindings","job","request","pageSize","sourceChunkBytes","maximumOriginalCacheBytes",
             "maximumOriginalReadWork","maximumOpenOriginals")
         val supplied=j.keys().asSequence().toSet()
-        require(supplied.containsAll(required)&&supplied.all{it in required||it=="evaluationBindings"}){"Exact owner E09 acquisition opening grant required"}
+        require(supplied.containsAll(required)&&supplied.all{it in required||it=="evaluationBindings"||it=="sourceProfile"}){"Exact owner E09 acquisition opening grant required"}
         val trust=NexusNativeTaskOptions.parse(j.getJSONObject("trust").toString())
         val namespace=j.getString("namespace");val revision=j.getString("revision")
         val job=j.getString("job")
@@ -101,6 +101,9 @@ internal object NexusNativeAcquisition {
         val originals=positive(j,"maximumOpenOriginals")
         require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
         val request=j.getJSONObject("request")
+        val sourceProfile=j.optString("sourceProfile","E09")
+        require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02")&&sourceProfile==request.optString("derivative")&&
+            config.getJSONArray("derivatives").length()==1&&config.getJSONArray("derivatives").getString(0)==sourceProfile))
         val goals=request.optJSONObject("constructionObjective")?.optJSONObject("goals")
         if(goals!=null&&goals.opt("writtenMethodology")==true){
             require(request.optString("derivative")=="K02"&&hash.matches(goals.optString("authoredDocumentSha256"))){
@@ -108,7 +111,7 @@ internal object NexusNativeAcquisition {
             }
         }
         return Grant(trust,namespace,revision,config,bindings,job,request,page.toInt(),
-            chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt(),evaluation)
+            chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt(),evaluation,sourceProfile)
     }
     internal fun requireLiveGrant(g:Grant,now:Long=System.currentTimeMillis()/1000){
         val corpora=g.configuration.getJSONObject("corpora")
@@ -224,7 +227,7 @@ internal object NexusNativeAcquisition {
     }
 
     fun importWorking(c:Context,uri:Uri,g:Grant,s:CancellationSignal)=
-        NexusNativeMigration.importWorkingPackage(c,uri,"E09",g.namespace,g.revision,g.trust,s)
+        NexusNativeMigration.importWorkingPackage(c,uri,g.sourceProfile,g.namespace,g.revision,g.trust,s)
 
     /** Same exact acquisition opening, with separately selected native
      * Creator review and target capabilities. No host model or validator. */
@@ -267,7 +270,7 @@ internal object NexusNativeAcquisition {
                             NexusAcquisition.openPreparedEmbedded(producer,options,client,store,prepared,
                                 owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
                                 val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
-                                require(actual.getString("profile")=="E09"&&actual.getString("namespace")==g.namespace&&
+                                require(actual.getString("profile")==g.sourceProfile&&actual.getString("namespace")==g.namespace&&
                                     actual.getString("revision")==g.revision&&actual.getBoolean("edit")&&actual.getBoolean("compute"))
                                 signal.throwIfCanceled();signal.setOnCancelListener(runtime::cancel)
                                 try{
@@ -349,7 +352,7 @@ internal object NexusNativeAcquisition {
                         NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,
                             owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
                             val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
-                            require(actual.getString("profile")=="E09"&&actual.getString("namespace")==g.namespace&&
+                            require(actual.getString("profile")==g.sourceProfile&&actual.getString("namespace")==g.namespace&&
                                 actual.getString("revision")==g.revision&&actual.getBoolean("edit")&&actual.getBoolean("compute")){
                                 "Exact signed E09 source and separate construction capability required"
                             }

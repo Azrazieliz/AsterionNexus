@@ -891,5 +891,5 @@ mod bootstrap_authority;
 mod bootstrap_registry;
 #[path = "bootstrap_lower.rs"]
 mod bootstrap_lower;
-pub(crate) use bootstrap_lower::{artwork_corpus_publication_heads,artwork_corpus_tokenizer,artwork_corpus_auxiliary_operations,verify_artwork_corpus_heads};
+pub(crate) use bootstrap_lower::{standalone_image_seed_plan,artwork_corpus_publication_heads,artwork_corpus_tokenizer,artwork_corpus_auxiliary_operations,verify_artwork_corpus_heads};
 pub(crate) use bootstrap_component_admission::verify_artwork_corpus_texture;

@@ -118,8 +118,20 @@ internal object NexusNativeMigration {
     }
 
     internal fun exactWorkingName(profile:String,revision:String):String{
-        require(profile in setOf("K07","E09")&&digest.matches(revision))
+        require(profile in setOf("K07","E09","E01","E02")&&digest.matches(revision))
         return profile+"-"+revision+".asterion"
+    }
+    /** The internally signed image source is an exact private working file,
+     * not a ready installed executable and not copied from Creator. */
+    @Synchronized internal fun commitImageSeed(c:Context,stage:File,profile:String,namespace:String,revision:String,
+        trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File{
+        require(profile in setOf("E01","E02")&&stage.parentFile==root(c)&&stage.isFile&&stage.canonicalFile==stage)
+        inspectBaseline(c,stage,profile,namespace,revision,trust,signal)
+        val target=File(root(c),exactWorkingName(profile,revision))
+        if(!target.exists())android.system.Os.link(stage.path,target.path)
+        inspectBaseline(c,target,profile,namespace,revision,trust,signal)
+        require(stage.delete())
+        return target
     }
     /** Existing private files can be selected automatically only after the
      * actual native signature, profile, namespace and revision are verified. */
@@ -134,7 +146,7 @@ internal object NexusNativeMigration {
 
     internal fun importWorkingPackage(c:Context,uri:Uri,profile:String,namespace:String,baseline:String,
                                       trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File{
-        require(profile in setOf("K07","E09")&&digest.matches(baseline))
+        require(profile in setOf("K07","E09","E01","E02")&&digest.matches(baseline))
         require(uri.scheme=="content")
         val dir=root(c)
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)

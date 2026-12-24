@@ -57,6 +57,23 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(setOf("codec","realistic-image-flow","native-conditioning","edit-localization"),goals.getJSONObject("corpora").keys().asSequence().toSet())
         assertFalse(goals.getJSONObject("selfSupervision").getBoolean("contours"))
     }
+    @Test fun independentImageGrantUsesItsOwnSignedSourceProfile(){
+        val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
+            .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",16L*1024*1024*1024)
+        val bound=mapOf("construction" to binding("construction",1200),"development" to binding("development",100),"sealed" to binding("sealed",100))
+        for(profile in listOf("E01","E02")){
+            val source=NexusArtworkTrainingSetup.source(JSONObject(metadata().toString().replace("E01",profile)),
+                JSONObject(exports().toString().replace("E01",profile)),profile)
+            val raw=NexusArtworkTrainingSetup.plan(source,trust,creator,digest,target,"standalone-image-test","owner",1000L,bound,123L,standalone=true)
+            val actual=NexusNativeAcquisition.parse(raw.toString())
+            assertEquals(profile,actual.sourceProfile)
+            assertEquals(profile,actual.request.getString("derivative"))
+            val altered=JSONObject(raw.toString()).put("sourceProfile",if(profile=="E01")"E02" else "E01")
+            assertTrue(runCatching{NexusNativeAcquisition.parse(altered.toString())}.isFailure)
+            val legacy=JSONObject(raw.toString()).also{it.remove("sourceProfile")}
+            assertNotEquals(NexusNativeAcquisitionJobs.grantPin(actual),NexusNativeAcquisitionJobs.grantPin(NexusNativeAcquisition.parse(legacy.toString())))
+        }
+    }
     @Test fun ordinaryTrainConstructsNativeGrantFromExactObservedPopulations(){
         val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
             .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",16L*1024*1024*1024)

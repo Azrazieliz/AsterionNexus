@@ -68,7 +68,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_acquisition.rs"]mod acquisition;
 #[path="native_acquisition_storage.rs"]pub(crate) mod acquisition_storage;
 #[path="initial_acquisition.rs"]mod initial_acquisition;
-pub(crate) use initial_acquisition::{artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields};
+pub(crate) use initial_acquisition::{standalone_image_seed_plan,artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields};
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
@@ -259,6 +259,19 @@ fn projected_bytes(value:&cbor::Value,maximum:u64,depth:u32)->Result<u64>{
     };if size>maximum{return Err("E_RESOURCE_EXHAUSTED: native projection memory".into());}Ok(size)
 }
 pub(crate) fn projection_bounded(value:&cbor::Value,maximum:u64)->Result<Value>{projected_bytes(value,maximum,0)?;projection(value)}
+impl NativeSession{
+    pub(super) fn standalone_image_training_source(&self)->Option<String>{
+        let manifest=&self.source.reader.manifest().manifest;
+        let profile=manifest.profile?.to_string();
+        if !matches!(profile.as_str(),"E01"|"E02"){return None;}
+        let discovery=projection_bounded(&manifest.discovery,64*1024).ok()?;
+        let seed=&discovery["standaloneImageSeed"];
+        if seed["schema"]=="asterion.standalone-image-training-source/1"&&seed["profile"]==profile{
+            Some(profile)
+        }else{None}
+    }
+}
+
 /// Input, decoded native tree and host projection share this one live-memory
 /// grant. In particular a byte string cannot expand to millions of JSON number
 /// slots before the host notices its decoded size.

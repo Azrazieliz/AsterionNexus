@@ -844,6 +844,10 @@ pub(crate) fn stage_clinical_panel(q:&Value,marker:&Value,cancel:&AtomicBool,bud
     })
 }
 fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["standaloneImageTrainingSeed"]==true{
+        let prepared=crate::native_session::standalone_image_seed_plan(q,budget)?;
+        return stage_variant(&prepared,cancel,key,budget,None);
+    }
     stage_variant(q,cancel,key,budget,None)
 }
 fn stage_variant(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>,
@@ -893,6 +897,31 @@ fn retain_verified_candidate<T>(staging:&Path,cancel:&AtomicBool,write:impl FnOn
 #[cfg(test)]
 mod stage_visibility_tests{
     use super::*;
+
+    #[test]
+    fn standalone_image_seeds_sign_real_source_only_profiles()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        for profile in ["E01","E02"]{
+            let directory=tempfile::tempdir()?;
+            let namespace="12345678-1234-4234-8234-123456789abc";
+            let key=SigningKey::from_bytes(&[17u8;32]);
+            let public=key.verifying_key().to_bytes().iter().map(|n|format!("{n:02x}")).collect::<String>();
+            let q=json!({"construct":true,"edit":true,"namespace":namespace,"profile":profile,
+                "standaloneImageTrainingSeed":true,"authorityEpoch":1,"maximumCandidateBytes":64u64<<20,
+                "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
+                "stagingPath":directory.path().join("private.asterion")});
+            let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
+            let result=stage_candidate_owned_metered(&q,&cancel,&key,&mut budget)?;
+            assert_eq!(result["profile"],profile);
+            assert_eq!(result["nativeProfileValid"],true);
+            assert_eq!(result["published"],false);
+            assert_eq!(result["closureVerified"],true);
+            assert_eq!(result["empiricalReleaseVerified"],false);
+            let malicious=json!({"standaloneImageTrainingSeed":true,"profile":profile,"namespace":namespace,"records":{}});
+            assert!(crate::native_session::standalone_image_seed_plan(&malicious,&mut budget).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn failed_materialization_and_revoked_stage_leave_no_candidate()->Result<()>{
