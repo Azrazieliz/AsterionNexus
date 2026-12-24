@@ -20,7 +20,52 @@ import java.util.concurrent.TimeUnit
 internal object NexusArtworkLibrary {
     private const val KIND="nexus-artwork"
     data class Delivered(val item:NexusRegistry.Item,val cloudQueued:Boolean)
-    private fun identity(saved:NexusIntegratedResults.Saved)="artwork/1/"+saved.locator+"/"+saved.sha
+    private fun identity(saved:NexusIntegratedResults.Saved,format:NexusArtworkPlan.Format)="artwork/1/"+saved.locator+"/"+saved.sha+
+        if(format==NexusArtworkPlan.Format.PNG)"" else "/"+format.wire
+    private fun format(native:JSONObject)=NexusArtworkPlan.Format.fromWire(native.getJSONObject("artworkPlan").optString("outputFormat","png"))
+    fun ratingIdentity(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject?=null):String{
+        val selected=format(native?:receipt(c,saved).second)
+        return NexusRegistry(c).findSourceIdentity(KIND,"device",identity(saved,selected))?.sha256?:saved.sha
+    }
+    private data class Encoded(val file:File,val sha:String,val bytes:Long)
+    /** Convert the already verified full-resolution native master to the
+     * explicitly chosen format. No thumbnail/downscale/fake extension and no
+     * duplicate PNG Library item. JPEG's white matte is shown in the selector. */
+    private fun encode(c:Context,file:File,saved:NexusIntegratedResults.Saved,native:JSONObject,format:NexusArtworkPlan.Format,signal:CancellationSignal):Encoded{
+        if(format==NexusArtworkPlan.Format.PNG)return Encoded(file,saved.sha,saved.bytes)
+        NexusPhoneBudget.ready(c,signal)
+        val w=native.getInt("width");val h=native.getInt("height")
+        val bytes=Math.multiplyExact(NexusCanvasCapacity.pixels(w,h),4L)
+        val memory=android.app.ActivityManager.MemoryInfo()
+        requireNotNull(c.getSystemService(android.app.ActivityManager::class.java)).getMemoryInfo(memory)
+        val remaining=(memory.availMem-memory.threshold).coerceAtLeast(0L)
+        val required=Math.multiplyExact(bytes,if(format==NexusArtworkPlan.Format.JPEG)2L else 1L)
+        require(required<remaining){"Not enough current image memory for the selected export format; the full-resolution PNG master is retained."}
+        var decoded:android.graphics.Bitmap?=null;var matte:android.graphics.Bitmap?=null
+        val output=File.createTempFile("artwork-export-", "."+format.extension,file.parentFile)
+        try{
+            signal.throwIfCanceled()
+            val source=checkNotNull(android.graphics.BitmapFactory.decodeFile(file.path,android.graphics.BitmapFactory.Options().apply{
+                inScaled=false;inPreferredConfig=android.graphics.Bitmap.Config.ARGB_8888
+            }));decoded=source
+            require(source.width==w&&source.height==h)
+            val image=if(format==NexusArtworkPlan.Format.JPEG){
+                android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888).also{bitmap->
+                    matte=bitmap;val canvas=android.graphics.Canvas(bitmap);canvas.drawColor(android.graphics.Color.WHITE)
+                    canvas.drawBitmap(source,0f,0f,null);bitmap.setHasAlpha(false)
+                }
+            }else source
+            val codec=if(format==NexusArtworkPlan.Format.WEBP)android.graphics.Bitmap.CompressFormat.WEBP_LOSSLESS else android.graphics.Bitmap.CompressFormat.JPEG
+            output.outputStream().use{stream->require(image.compress(codec,if(format==NexusArtworkPlan.Format.JPEG)98 else 100,stream));stream.fd.sync()}
+            signal.throwIfCanceled()
+            val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            android.graphics.BitmapFactory.decodeFile(output.path,bounds)
+            require(bounds.outWidth==w&&bounds.outHeight==h&&bounds.outMimeType==format.mime){"Full-resolution export could not be verified"}
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            output.inputStream().use{input->val buffer=ByteArray(65536);while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}}
+            return Encoded(output,NexusCorpusProtocol.hex(digest.digest()),output.length()).also{require(it.bytes>0)}
+        }catch(e:OutOfMemoryError){output.delete();throw java.io.IOException("Image export needs more available memory; the PNG master is retained.",e)}catch(e:Throwable){output.delete();throw e}finally{matte?.recycle();decoded?.recycle()}
+    }
     private fun receipt(c:Context,saved:NexusIntegratedResults.Saved):Pair<File,JSONObject>{
         require(saved.profile=="E01"&&saved.mime=="image/png")
         val (exact,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved))
@@ -37,18 +82,22 @@ internal object NexusArtworkLibrary {
         signal.throwIfCanceled()
         require(NexusArtworkPlan(native.getJSONObject("artworkPlan").getInt("candidates")).defects(native.getJSONObject("review")).isEmpty())
         val registry=NexusRegistry(c)
-        val key=identity(saved)
+        val selected=format(native);val key=identity(saved,selected)
         val existing=registry.findSourceIdentity(KIND,"device",key)
         val item=if(existing!=null){
-            check(existing.sha256==saved.sha&&existing.length==saved.bytes&&registry.verifyOriginal(existing))
+            check(existing.mime==selected.mime&&registry.verifyOriginal(existing))
+            if(selected==NexusArtworkPlan.Format.PNG)check(existing.sha256==saved.sha&&existing.length==saved.bytes)
             existing
         }else{
             NexusIntegratedResults.verify(file,saved,signal)
             signal.throwIfCanceled()
-            file.inputStream().use{stream->registry.ingest(stream,
-                "Artwork-${saved.sha.take(12)}.png",saved.mime,KIND,"device",key,saved.bytes,saved.sha)}
+            val encoded=encode(c,file,saved,native,selected,signal)
+            try{encoded.file.inputStream().use{stream->registry.ingest(stream,
+                "Artwork-${saved.sha.take(12)}.${selected.extension}",selected.mime,KIND,"device",key,encoded.bytes,encoded.sha)}}
+            finally{if(encoded.file!=file)encoded.file.delete()}
         }
-        check(item.sha256==saved.sha&&item.length==saved.bytes&&registry.verifyOriginal(item))
+        check(item.mime==selected.mime&&registry.verifyOriginal(item))
+        if(selected==NexusArtworkPlan.Format.PNG)check(item.sha256==saved.sha&&item.length==saved.bytes)
         signal.throwIfCanceled()
         // This consumes only the normal existing automatic upload scope.
         // Local Library delivery remains valid while TeraBox is disconnected.

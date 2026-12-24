@@ -74,6 +74,7 @@ internal object NexusArtworkJobs {
         val next=JSONObject().put("schema",schema).put("id",id).put("request",request)
             .put("generation",Math.addExact(old?.optLong("generation")?:0L,1L)).put("state","queued")
             .put("message","Artwork queued").put("updated",System.currentTimeMillis())
+        old?.optString("result")?.takeIf{it.isNotBlank()}?.let{next.put("result",it)}
         write(c,next);schedule(c,next);return id
     }
     @Synchronized fun pause(c:Context,id:String){
@@ -117,7 +118,7 @@ internal object NexusArtworkJobs {
         require(raw.getString("schema")=="nexus.artwork-five-phases/1")
         val score=raw.optJSONObject("themeScores")?:JSONObject()
         return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
-            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"))
+            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")))
     }
 }
 class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
@@ -140,6 +141,15 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             setForegroundAsync(foreground(id)).get()
             if(!NexusArtworkJobs.update(c,id,generation,"running","Opening Artwork"))return Result.success()
             val q=initial.getJSONObject("request")
+            // Output publication is a separate durable frontier. A paused or
+            // interrupted format/export/Library transfer must not rerun five
+            // expensive phases once the exact native master was retained.
+            NexusArtworkJobs.result(c,initial)?.let{complete->
+                val plan=NexusArtworkJobs.plan(q.getJSONObject("plan"))
+                val delivery=NexusArtworkLibrary.publish(c,complete,signal)
+                NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",initial.getString("result"))
+                return Result.success()
+            }
             val pin=NexusPrivateReviewSource.parse(c,android.net.Uri.parse(q.getString("producer")))
             val retained=NexusIntegratedExecutables.retained(c,pin)
             require(!retained.candidate&&retained.binding==pin){"The exact selected Artwork edition is unavailable"}
@@ -174,9 +184,10 @@ class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){
             }
             signal.throwIfCanceled()
             val complete=checkNotNull(saved)
-            val delivery=NexusArtworkLibrary.publish(c,complete,signal)
             val token=NexusResultReference.save(c,complete)
-            NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"Saved to Library · TeraBox sync queued" else "Saved to Library",token)
+            check(NexusArtworkJobs.update(c,id,generation,"running","Native artwork complete · saving to Library",token)){"Artwork paused"}
+            val delivery=NexusArtworkLibrary.publish(c,complete,signal)
+            NexusArtworkJobs.update(c,id,generation,"complete",if(delivery.cloudQueued)"${plan.outputFormat.title} saved · TeraBox sync queued" else "${plan.outputFormat.title} saved to Library",token)
             Result.success()
         }catch(e:Exception){
             if(isStopped||signal.isCanceled||NexusArtworkJobs.current(c,id,generation)==null)Result.success()

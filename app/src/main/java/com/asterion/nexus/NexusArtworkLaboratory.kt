@@ -57,7 +57,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
         if(exact!=null){
             try{
                 review=withContext(Dispatchers.IO){NexusArtworkLibrary.review(app,exact,signal)}
-                rating=withContext(Dispatchers.IO){NexusRegistry(app).fileRating(exact.sha).toFloat()}
+                rating=withContext(Dispatchers.IO){NexusRegistry(app).fileRating(NexusArtworkLibrary.ratingIdentity(app,exact,review?.native)).toFloat()}
             }catch(cancel:CancellationException){throw cancel}catch(_:Exception){failure=true}
         }
     }
@@ -90,7 +90,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
         }
         if(observed!=null){
             val native=observed.native
-            Text("${native.getInt("width")} × ${native.getInt("height")} · five internal phases",style=MaterialTheme.typography.titleMedium)
+            Text("${native.getInt("width")} × ${native.getInt("height")} · ${NexusArtworkPlan.Format.fromWire(native.getJSONObject("artworkPlan").optString("outputFormat","png")).title} · five internal phases",style=MaterialTheme.typography.titleMedium)
             if(native.optJSONObject("artworkFullRaster")!=null)Text("Full-resolution pixels independently read back",style=MaterialTheme.typography.bodySmall)
             TextButton(onClick={report=!report}){Text(if(report)"Hide construction review" else "Construction review")}
             if(report){
@@ -126,7 +126,7 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
             Text(if(rating<0)"Not rated" else "Your rating: ${rating.toInt()}/100")
             Slider(value=if(rating<0)50f else rating,onValueChange={rating=it},valueRange=0f..100f,
                 onValueChangeFinished={if(rating>=0){val score=rating.toInt();scope.launch(Dispatchers.IO){
-                    NexusRegistry(app).setFileRating(exact.sha,score)
+                    NexusRegistry(app).setFileRating(NexusArtworkLibrary.ratingIdentity(app,exact,review?.native),score)
                     review?.native?.let{NexusArtworkPreference.record(app,exact,it)}
                 }}})
         }

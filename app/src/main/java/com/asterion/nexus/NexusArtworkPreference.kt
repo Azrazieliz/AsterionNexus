@@ -17,9 +17,13 @@ import java.io.File
 internal object NexusArtworkPreference {
     private const val VERSION="nexus.e01-owner-preference/1"
     private const val DIM=12
-    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-e01-preference.sqlite",null,1){
-        override fun onCreate(db:SQLiteDatabase){db.execSQL("CREATE TABLE observations(sha TEXT PRIMARY KEY, cohort TEXT NOT NULL, score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100), features TEXT NOT NULL)")}
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){error("Unknown Artwork preference schema")}
+    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-e01-preference.sqlite",null,2){
+        override fun onCreate(db:SQLiteDatabase){db.execSQL("CREATE TABLE observations(sha TEXT PRIMARY KEY, rating_sha TEXT NOT NULL, cohort TEXT NOT NULL, score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100), features TEXT NOT NULL)")}
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            require(old==1&&new==2)
+            db.execSQL("ALTER TABLE observations ADD COLUMN rating_sha TEXT NOT NULL DEFAULT ''")
+            db.execSQL("UPDATE observations SET rating_sha=sha")
+        }
     }
     private fun file(c:Context)=AtomicFile(File(c.noBackupFilesDir,"e01-preference-model.json"))
     private fun features(observed:JSONObject,full:JSONObject):DoubleArray{
@@ -78,14 +82,15 @@ internal object NexusArtworkPreference {
         rebuild(c)
     }
     private fun upsert(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject){
-        val actual=NexusRegistry(c).fileRating(saved.sha)
+        val ratingIdentity=NexusArtworkLibrary.ratingIdentity(c,saved,native)
+        val actual=NexusRegistry(c).fileRating(ratingIdentity)
         Database(c).use{db->
             if(actual<0)db.writableDatabase.delete("observations","sha=?",arrayOf(saved.sha))else{
                 val full=native.optJSONObject("artworkFullRaster")?:return
                 val observation=native.optJSONObject("review")?:return
                 require(native.getString("encodedSha256")==saved.sha)
                 val values=features(observation,full)
-                val row=ContentValues().apply{put("sha",saved.sha);put("cohort",cohort(native));put("score",actual);put("features",JSONArray(values.toList()).toString())}
+                val row=ContentValues().apply{put("sha",saved.sha);put("rating_sha",ratingIdentity);put("cohort",cohort(native));put("score",actual);put("features",JSONArray(values.toList()).toString())}
                 db.writableDatabase.insertWithOnConflict("observations",null,row,SQLiteDatabase.CONFLICT_REPLACE)
             }
         }
@@ -102,18 +107,19 @@ internal object NexusArtworkPreference {
         val page=NexusResultIndex.page(c,filter,cursor,16)
         val registry=NexusRegistry(c)
         var changed=false
-        val known=Database(c).use{db->db.readableDatabase.rawQuery("SELECT sha,score FROM observations",null).use{rows->
-            buildMap{while(rows.moveToNext())put(rows.getString(0),rows.getInt(1))}
+        val known=Database(c).use{db->db.readableDatabase.rawQuery("SELECT sha,rating_sha,score FROM observations",null).use{rows->
+            buildMap{while(rows.moveToNext())put(rows.getString(0),rows.getString(1) to rows.getInt(2))}
         }}
         for(item in page.items){
             signal.throwIfCanceled()
             val saved=item.media?:continue
-            val rating=registry.fileRating(saved.sha)
-            if(rating<0||known[saved.sha]==rating)continue
+            val identity=runCatching{NexusArtworkLibrary.ratingIdentity(c,saved)}.getOrNull()?:continue
+            val rating=registry.fileRating(identity)
+            if(rating<0||known[saved.sha]==(identity to rating))continue
             val review=runCatching{NexusArtworkLibrary.review(c,saved,signal)}.getOrNull()?:continue
             signal.throwIfCanceled();upsert(c,saved,review.native);changed=true
         }
-        if(changed||known.any{(sha,score)->registry.fileRating(sha)!=score})rebuild(c)
+        if(changed||known.any{(_,rating)->registry.fileRating(rating.first)!=rating.second})rebuild(c)
         signal.throwIfCanceled()
         prefs.edit().putString("cursor",page.next?.encode(filter.scope())).commit()
     }
@@ -128,9 +134,9 @@ internal object NexusArtworkPreference {
         Database(c).use{helper->
             val db=helper.writableDatabase
             val changed=mutableListOf<Pair<String,Int>>()
-            db.rawQuery("SELECT sha,cohort,score,features FROM observations",null).use{rows->
+            db.rawQuery("SELECT sha,cohort,score,features,rating_sha FROM observations",null).use{rows->
                 while(rows.moveToNext()){
-                    val sha=rows.getString(0);val actual=registry.fileRating(sha)
+                    val sha=rows.getString(0);val actual=registry.fileRating(rows.getString(4))
                     if(actual!=rows.getInt(2))changed.add(sha to actual)
                     if(actual<0)continue
                     val a=JSONArray(rows.getString(3));require(a.length()==DIM)

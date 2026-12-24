@@ -52,6 +52,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     var height by rememberSaveable{mutableStateOf("2048")}
     var candidates by rememberSaveable{mutableStateOf("3")}
     var steps by rememberSaveable{mutableStateOf("")}
+    var format by rememberSaveable{mutableStateOf("png")}
     // Same exact inputs/seed resume the interrupted native window journal.
     var seed by rememberSaveable{mutableStateOf(UUID.randomUUID().toString())}
     val idle=busy==null&&!running&&hostIdle
@@ -84,7 +85,10 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
                 break
             }
-            if(jobState in setOf("paused","blocked"))break
+            if(jobState in setOf("paused","blocked")){
+                output=withContext(Dispatchers.IO){runCatching{NexusArtworkJobs.result(app,row)}.getOrNull()}
+                break
+            }
             delay(700)
         }
     }
@@ -97,15 +101,18 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         if(steps.isNotBlank()&&count==null)return
         val exact=selected.values.toList()
         val chosenVersion=versionId
+        val selectedFormat=NexusArtworkPlan.Format.fromWire(format)
+        if(jobState=="complete"){seed=UUID.randomUUID().toString();currentJob=null;jobState=""}
+        val exactSeed=seed
         val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
         val signal=CancellationSignal();busy=signal;output=null;status="Preparing artwork"
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores)
+                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores,outputFormat=selectedFormat)
                     val pin=NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
-                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,seed,project,plan,signal)
+                    NexusArtworkJobs.enqueue(app,pin,exact,w,h,exactSeed,project,plan,signal)
                 }
                 signal.throwIfCanceled()
                 currentJob=result;jobEpoch++;jobState="queued";status="Artwork queued"
@@ -158,13 +165,16 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     onClick={width=dimensions.first.toString();height=dimensions.second.toString()},label={Text(label)})
             }
         }
-        Text("${width} × ${height} · PNG",style=MaterialTheme.typography.labelLarge)
+        Text("${width} × ${height} · ${NexusArtworkPlan.Format.fromWire(format).title}",style=MaterialTheme.typography.labelLarge)
         TextButton(enabled=idle,onClick={options=!options}){Text(if(options)"Hide settings" else "Settings")}
         if(options){
             val numeric=KeyboardOptions(keyboardType=KeyboardType.Number)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 OutlinedTextField(width,{width=it},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Width")},keyboardOptions=numeric)
                 OutlinedTextField(height,{height=it},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Height")},keyboardOptions=numeric)
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                for(option in NexusArtworkPlan.Format.entries)FilterChip(selected=format==option.wire,enabled=idle,onClick={format=option.wire},label={Text(option.title)})
             }
             OutlinedTextField(candidates,{candidates=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Candidates per pass")},keyboardOptions=numeric)
             OutlinedTextField(steps,{steps=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Integration steps (auto if empty)")},keyboardOptions=numeric)
@@ -181,7 +191,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     label={Text(score.label)},placeholder={Text(score.default.toString())},singleLine=true,enabled=idle,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
             }
-            Text("Five internal passes. PNG preserves the complete original.",style=MaterialTheme.typography.bodySmall)
+            Text("Five internal passes. The native PNG master is kept for review; the chosen format is saved to Library.",style=MaterialTheme.typography.bodySmall)
             TextButton(enabled=idle,onClick={seed=UUID.randomUUID().toString();currentJob=null;jobState="";output=null;status="New variation ready"}){Text("New variation")}
         }
         val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
@@ -191,7 +201,7 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                 scope.launch{withContext(Dispatchers.IO){NexusArtworkJobs.resume(app,id)};jobState="queued";jobEpoch++}
             },modifier=Modifier.fillMaxWidth()){Text("Resume")}
             TextButton(enabled=idle,onClick={currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
-        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text("Run")}
+        }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(jobState=="complete")"Generate another" else "Run")}
         if(busy!=null||running){
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(onClick={

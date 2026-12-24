@@ -43,6 +43,20 @@ impl ArtworkPhase {
             Self::Enhancement=>high*(0.45+0.55*edge),
         }
     }
+    // v2 generates a real structural/material proposal from the learned
+    // source-conditioned field. Do not clamp large learned geometry changes
+    // into a cosmetic detail filter: the host compares the whole candidate
+    // against the established construction before choosing a survivor. Later
+    // finishing keeps low-frequency structure and parent coverage intact.
+    fn creative_residual(self,high:f64,full:f64,edge:f64)->f64{
+        let middle=full-high;
+        match self{
+            Self::IdentityGeometry=>0.7*full+0.3*high,
+            Self::MaterialLight=>0.35*high+0.65*middle*(1.-0.65*edge),
+            _=>self.residual(high,full,edge),
+        }
+    }
+
 }
 
 
@@ -170,6 +184,11 @@ impl NativeSession{
         let regional_max=flow["integration"]["maximumSteps"].as_u64().ok_or("E_TYPE: image integration allowance")?;
         drop(flow);
         let artwork=ArtworkPhase::parse(q)?;
+        let creative_coverage=match q.get("artworkCompositor"){
+            None=>false,
+            Some(Value::String(name)) if name=="coverage-native/2"&&studio&&artwork.is_some()=>true,
+            _=>return Err("E_SCOPE: exact Artwork creative compositor protocol".into()),
+        };
         if artwork.is_some() && (!matches!(manifest.profile,Some(Profile::Executable(1))) ||
             !matches!(q["mode"].as_str(),Some("layout"|"refine"))) {
             return Err("E_SCOPE: Artwork passes belong to E01 production".into());
@@ -429,11 +448,27 @@ impl NativeSession{
                 let radius=[at(-1,0),at(1,0),at(0,-1),at(0,1)].into_iter().map(|x|(x-center).abs()).fold(0.,f64::max);
                 filter.predict(at).map(|p|255.*p.clamp(-radius,radius))
             });
+            // The first continuation may repair silhouette and coverage on
+            // an entirely new artwork. Explicit original edit paths and
+            // every later pass retain the exact parent alpha. An RGB head
+            // has no learned alpha output and cannot invent one.
+            let new_alpha=if let Some(parent)=&source{
+                let old=parent[4*i+3]as f64;
+                if creative_coverage&&artwork==Some(ArtworkPhase::IdentityGeometry)&&channels==4{
+                    let proposal=(sample(&v[3*n+i])?.clamp(-1.,1.)+1.)*127.5;
+                    old+(proposal-old)*gain
+                }else{old}
+            }else{255.};
             for c in 0..4{
                 let mut value=if c<channels{(sample(&v[c*n+i])?.clamp(-1.,1.)+1.)*127.5}else{255.};
                 if let Some(parent)=&source{
                     let original=parent[i*4+c]as f64;
-                    if c==3||parent[i*4+3]==0{value=original}else{
+                    if c==3{value=new_alpha}
+                    else if parent[i*4+3]==0{
+                        // Newly covered color is the actual learned proposal,
+                        // never the undefined RGB hidden in a transparent parent.
+                        if !creative_coverage||new_alpha.round()==0.{value=original}
+                    }else{
                         // Replace only the high-frequency residual. Existing
                         // low-frequency placement and illumination come from
                         // the same whole-image plan for all windows.
@@ -448,7 +483,7 @@ impl NativeSession{
                             let edge=[(u.saturating_sub(1),z),((u+1).min(w-1),z),(u,z.saturating_sub(1)),(u,(z+1).min(h-1))]
                                 .into_iter().map(|(x,y)|(observed_luminance(&parent[4*(y*w+x)..4*(y*w+x)+4],center)-center).abs())
                                 .fold(0.,f64::max).mul_add(4.,0.).min(1.);
-                            phase.residual(high,value-original,edge)
+                            if creative_coverage{phase.creative_residual(high,value-original,edge)}else{phase.residual(high,value-original,edge)}
                         }else{high};
                         value=original+delta*gain;
                         innovation+=delta*delta;
@@ -461,7 +496,7 @@ impl NativeSession{
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
-        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));}
+        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);}
         b.output(&answer)?;Ok(answer)
     }
@@ -482,6 +517,9 @@ mod coverage_tests{
         // High-detail finishing does not introduce a low-frequency shift.
         assert_eq!(ArtworkPhase::FineConstruction.residual(0.,24.,0.8),0.);
         assert_eq!(ArtworkPhase::Enhancement.residual(0.,24.,0.8),0.);
+        assert!(ArtworkPhase::IdentityGeometry.creative_residual(0.,100.,0.5)>ArtworkPhase::IdentityGeometry.residual(0.,100.,0.5));
+        assert!(ArtworkPhase::MaterialLight.creative_residual(0.,100.,0.0)>ArtworkPhase::MaterialLight.residual(0.,100.,0.0));
+        assert_eq!(ArtworkPhase::FineConstruction.creative_residual(0.,100.,0.0),0.);
     }
 
     #[test]

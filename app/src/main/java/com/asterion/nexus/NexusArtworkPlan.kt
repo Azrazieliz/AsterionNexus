@@ -6,8 +6,15 @@ import kotlin.math.abs
 /** The owner-approved Artwork protocol, independent of Originals and E02.
  * Candidate count and solver steps are genuine execution parameters. No score
  * here purports to be the owner's artistic rating. */
-internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null){
-    init { require(candidates>0 && (steps==null||steps>0)&&themeScores.values.all{it.isFinite()}) }
+internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG){
+    init { require(candidates>0 && (steps==null||steps>0)&&themeScores.values.all{it.isFinite()}&&renderingProtocol in setOf("legacy/1","coverage-native/2")) }
+    enum class Format(val wire:String,val mime:String,val extension:String,val title:String){
+        PNG("png","image/png","png","PNG"), WEBP("webp-lossless","image/webp","webp","WebP lossless"),
+        JPEG("jpeg","image/jpeg","jpg","JPEG (white matte)");
+        companion object {
+            fun fromWire(wire:String):Format = entries.single { it.wire==wire }
+        }
+    }
     enum class Phase(val wire:String,val label:String){
         FOUNDATION("foundation","Foundation"),
         IDENTITY_GEOMETRY("identity-geometry","Identity and geometry"),
@@ -18,7 +25,8 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
     fun wire()=JSONObject().put("schema","nexus.artwork-five-phases/1")
         .put("candidates",candidates).put("steps",steps?:JSONObject.NULL)
         .put("themeVersion",themeVersion?:JSONObject.NULL).put("themeScores",JSONObject(themeScores.toSortedMap()))
-        .put("preference",preference?:JSONObject.NULL)
+        .put("preference",preference?:JSONObject.NULL).also{if(renderingProtocol!="legacy/1")it.put("renderingProtocol",renderingProtocol)}
+        .also{if(outputFormat!=Format.PNG)it.put("outputFormat",outputFormat.wire)}
     /** Candidate paths share one immutable parent. Quality ordering uses
      * actual technical observations, not the strength of saturation or detail
      * as a proxy for taste. Prefer structural fidelity before local changes. */
@@ -28,7 +36,14 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
             return e.keys().asSequence().filter{it.startsWith(prefix)}.sumOf{e.getDouble(it)}
         }
         fun compareMetric(x:Double,y:Double):Int=if(abs(x-y)<=1e-8)0 else x.compareTo(y)
-        for(prefix in listOf("absent/","identity/","relation/","shape/","fragmentation/")){
+        val priorities=if(renderingProtocol=="legacy/1")listOf("absent/","identity/","relation/","shape/","fragmentation/") else when(phase){
+            Phase.FOUNDATION->listOf("absent/","relation/","identity/","shape/","fragmentation/")
+            Phase.IDENTITY_GEOMETRY->listOf("absent/","identity/","shape/","relation/","fragmentation/")
+            Phase.MATERIAL_LIGHT->listOf("absent/","relation/","identity/","shape/","swatch/","fragmentation/")
+            Phase.FINE_CONSTRUCTION->listOf("absent/","identity/","relation/","shape/","fragmentation/","swatch/")
+            Phase.FINAL_COHERENCE->listOf("absent/","relation/","identity/","shape/","fragmentation/","swatch/")
+        }
+        for(prefix in priorities){
             val c=compareMetric(error(a,prefix),error(b,prefix))
             if(c!=0)return c>0
         }
@@ -40,6 +55,19 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
         // rewarding indiscriminate sharpening or contrast increases.
         if(clip!=0 && (phase==Phase.FINAL_COHERENCE || abs(a.getDouble("saturationBoundary")-b.getDouble("saturationBoundary"))>0.03))return clip>0
         return false
+    }
+    /** A phase is a controlled artistic alternative, not a requirement that
+     * every descriptive statistic simultaneously improves. Keep the actual
+     * prior construction when it loses protected structures. Permit observed
+     * geometry and lighting tradeoffs in their own passes, rather than making
+     * a shift in colour a blanket veto of an improved subject. */
+    fun preserveParent(phase:Phase,parent:JSONObject,candidate:JSONObject):Boolean{
+        val changes=NexusSceneGoals.changes(parent,candidate).getJSONArray("losses")
+        if(renderingProtocol=="legacy/1")return changes.length()!=0
+        val losses=(0 until changes.length()).map{changes.getString(it)}
+        if(losses.any{it.startsWith("absent/")||it.startsWith("relation/")||it=="ambiguous supports"||it=="clipping risk"})return true
+        if(phase!=Phase.IDENTITY_GEOMETRY&&losses.any{it.startsWith("identity/")||it.startsWith("shape/")||it.startsWith("fragmentation/")})return true
+        return compare(phase,candidate,parent)
     }
     /** A raster with no variation, an explicitly missing construction part,
      * is not a finished production. Unknown
