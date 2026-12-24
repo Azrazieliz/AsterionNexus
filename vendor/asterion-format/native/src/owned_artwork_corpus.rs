@@ -11,13 +11,22 @@ const PROJECTION:&str="asterion.e01-native-corpus-codec-flow/1";
 fn marker<'a>(architecture:&'a Value)->Result<Option<&'a Value>>{
     let Some(value)=architecture["source"]["imageProfile"].get("corpusFlowProjection")else{return Ok(None)};
     if architecture["profile"]!="E01"||value["schema"]!=PROJECTION||value["allowUnlabeled"].as_bool().is_none()||
-        value.as_object().is_none_or(|v|v.len()!=3&&v.len()!=4||v.keys().any(|k|!matches!(k.as_str(),"schema"|"allowUnlabeled"|"corpora"|"stageWeights")))||value["corpora"].as_object().is_none_or(|v|v.len()!=5){
+        value.as_object().is_none_or(|v|!(3..=5).contains(&v.len())||v.keys().any(|k|!matches!(k.as_str(),"schema"|"allowUnlabeled"|"corpora"|"stageWeights"|"selfSupervision")))||value["corpora"].as_object().is_none_or(|v|v.len()!=5){
         return Err("E_MODEL: explicit E01 full-corpus source-derived flow curriculum".into());
     }
     if let Some(weights)=value.get("stageWeights"){
         let rows=weights.as_object().filter(|v|v.len()==5).ok_or("E_MODEL: actual Artwork stage weights")?;
         if rows.keys().any(|name|value["corpora"].get(name).is_none())||rows.values().any(|v|v.as_u64().is_none_or(|n|n==0)){
             return Err("E_MODEL: actual positive Artwork stage allocation".into());
+        }
+    }
+    if let Some(policy)=value.get("selfSupervision"){
+        if policy["schema"]!="asterion.e01-same-original-interventions/1"||policy.as_object().is_none_or(|v|v.len()!=3)||
+            policy["regions"].as_bool().is_none()||policy["contours"].as_bool().is_none(){
+            return Err("E_MODEL: explicit same-original Artwork intervention policy".into());
+        }
+        if policy["contours"]==true&&architecture["source"]["imageProfile"].get("drawingFrame").is_some(){
+            return Err("E_MODEL: observed planar commands do not teach a complete drawing document".into());
         }
     }
     Ok(Some(value))
@@ -258,7 +267,7 @@ pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,stor
     if rows.keys().any(|(name,_)|name!=&first){return Err("E_INTEGRITY: detached Artwork batch crossed a native role boundary".into());}
     let stage=stages.iter().find(|r|r["name"]==first).ok_or("E_MODEL: actual Artwork stage")?;
     let role=operative::field(stage,"graph")?;
-    if !matches!(role,"codec"|"image-flow"|"native-conditioning"){return Ok(0);}
+    if !matches!(role,"codec"|"image-flow"|"native-conditioning")&&!(role=="analytic-drawing"&&config["selfSupervision"]["contours"]==true)&&!(role=="edit-localization"&&config["selfSupervision"]["regions"]==true){return Ok(0);}
     if role=="native-conditioning"&&rows.len()!=1{return Err("E_INTEGRITY: source-conditioned codec update needs its own generation".into());}
     let mut held=0u64;
     for ((name,ordinal),shared) in rows.iter_mut(){
@@ -269,12 +278,26 @@ pub(crate) fn derive(architecture:&Value,checked:&Checked,checkpoint:&Value,stor
     }
     Ok(held)
 }
+fn blank_brief(graph:&Value)->Result<Value>{
+    let shape=owned_inference::integers(&graph["inputs"]["brief_tokens"]["shape"])?;
+    let [1,capacity]=shape.as_slice()else{return Err("E_MODEL: literal blank Artwork brief extent".into());};
+    if *capacity<2{return Err("E_MODEL: actual byte tokenizer BOS/EOS extent".into());}
+    let mut labels=vec![0i32;*capacity];labels[0]=1;labels[1]=2;
+    Ok(json!({"shape":shape,"dtype":"int32","values":labels}))
+}
 fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn CheckpointStorage,
     name:&str,ordinal:u64,shared:&mut Arc<Value>,stage:&Value,config:&Value,maximum:u64,b:&mut Budget<'_>)->Result<u64>{
     let role=operative::field(stage,"graph")?;
-    if !matches!(role,"codec"|"image-flow"|"native-conditioning"){return Ok(0);}
+    if !matches!(role,"codec"|"image-flow"|"native-conditioning")&&!(role=="analytic-drawing"&&config["selfSupervision"]["contours"]==true)&&!(role=="edit-localization"&&config["selfSupervision"]["regions"]==true){return Ok(0);}
     let row=Arc::get_mut(shared).ok_or("E_INVARIANT: aliased acquired Artwork sample")?;
-    let hash=actual_image(row,"media",Some("valid"))?;
+    // Retain already supplied genuine paired and analytic banks. Only
+    // explicitly requested, otherwise unprovided roles derive observations.
+    if (role=="analytic-drawing"&&row["fields"].get("tokens").is_some()&&row["fields"].get("targets").is_some())||
+        (role=="edit-localization"&&row["fields"].get("image").is_some()&&row["fields"].get("editable").is_some()&&row["fields"].get("editable_valid").is_some()){
+        return Ok(0);
+    }
+    let extent_field=if row["fields"].get("media_extent_valid").is_some(){"media_extent_valid"}else{"valid"};
+    let hash=actual_image(row,"media",Some(extent_field))?;
     if role=="codec"{exact_texture(row,&hash,architecture)?;}
     let codec=checked.graphs.get("codec").ok_or("E_MODEL: actual Artwork codec")?;
     let shape=owned_inference::integers(&codec["inputs"]["media"]["shape"])?;
@@ -282,7 +305,7 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
     let scratch=n.checked_mul(if role=="codec"{320}else{40}).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual Artwork original and validity work")?;
     if scratch>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual Artwork source observations".into());}
     let media=tensor_for(&row["fields"]["media"],&codec["inputs"]["media"])?;
-    let valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;
+    let valid=tensor_for(&row["fields"][extent_field],&Value::Null)?;
     b.charge(n*8+1,0)?;
     let mask=actual_valid(&media,&valid)?;
     let mut additions=BTreeMap::new();
@@ -291,6 +314,46 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         for (axis,port,vport) in [(2,"row_delta","row_delta_valid"),(3,"column_delta","column_delta_valid")]{
             let (delta,mask)=adjacent(&media,&mask,axis,b)?;
             additions.insert(port,delta);additions.insert(vport,mask);
+        }
+    }else if matches!(role,"analytic-drawing"|"edit-localization"){
+        let graph=checked.graphs.get(role).ok_or("E_MODEL: actual Artwork supervised graph")?;
+        let seed=json!({"schema":PROJECTION,"step":checkpoint["step"],"stage":name,"ordinal":ordinal,"original":hash,"seed":checked.recipe["seed"]});
+        let literal;
+        if role=="edit-localization"{
+            let intervention=crate::owned_artwork_intervention::region(&media,&valid,&seed,b)?;
+            additions.insert("image",record(&intervention.source.shape,intervention.source.values));
+            additions.insert("editable",record(&intervention.editable.shape,intervention.editable.values));
+            additions.insert("editable_valid",record(&intervention.editable_valid.shape,intervention.editable_valid.values));
+            literal=Some(format!("reconstruct observed region {} {}",intervention.observation["normalizedCenter"],intervention.observation["normalizedExtent"]));
+            row["artworkIntervention"]=intervention.observation;
+        }else{
+            let observed=crate::owned_artwork_intervention::contour(&media,&valid,&seed,b)?;
+            let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
+            let cap=graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: actual drawing token capacity")?as usize;
+            let mut numeric=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
+            let c=b.cancellation();
+            let tokens=crate::owned_decode::literal_observed_tokens(&serde_json::to_vec(&observed.command)?,&tokenizer,&mut numeric,c);
+            b.record_observed(numeric.work,0,false)?;
+            let ids=tokens?;
+            if ids.len()<2||ids[0]!=1||*ids.last().unwrap()!=2||ids.len()-1>cap{return Err("E_MODEL: observed planar command needs its real signed token capacity".into());}
+            let mut input=ids[..ids.len()-1].iter().map(|n|*n as i64).collect::<Vec<_>>();
+            let mut targets=ids[1..].iter().map(|n|*n as i64).collect::<Vec<_>>();
+            input.resize(cap,0);targets.resize(cap,-100);
+            additions.insert("tokens",json!({"shape":[1,cap],"dtype":"int32","values":input}));
+            additions.insert("targets",json!({"shape":[1,cap],"dtype":"int32","values":targets}));
+            literal=Some(format!("observed stroke start {}",observed.observation["start"]));
+            row["artworkContour"]=observed.observation;
+        }
+        if row["fields"].get("brief_tokens").is_none(){
+            let terms=literal.into_iter().collect::<Vec<_>>();
+            let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
+            let capacity=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: original Artwork intervention context")? as usize;
+            if let Some((_,ids))=fit_literal(&terms,&tokenizer,capacity,b)?{
+                additions.insert("brief_tokens",json!({"shape":[1,capacity],"dtype":"int32","values":ids}));
+            }else if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
+                additions.insert("brief_tokens",brief);row["artworkDirection"]=proof;
+            }else if config["allowUnlabeled"]==true{additions.insert("brief_tokens",blank_brief(graph)?);}
+            else{return Err("E_EVIDENCE: actual observed Artwork intervention direction does not fit its signed context".into());}
         }
     }else{
         if checkpoint.is_null()||checkpoint["cursors"]["stage-0"].as_u64().unwrap_or(0)==0||checkpoint["step"].as_u64().unwrap_or(0)==0{
@@ -323,35 +386,46 @@ fn derive_one(architecture:&Value,checked:&Checked,checkpoint:&Value,store:&dyn 
         additions.insert("time",record(&[1],vec![t]));
         additions.insert("latent_valid",latent_mask(&media,&valid,&shape,b)?);
         if role=="native-conditioning"{
-            actual_image(row,"source",None)?;
-            let original=tensor_for(&row["fields"]["source"],&codec["inputs"]["media"])?;
-            let protected=tensor_for(&row["fields"]["protected"],&Value::Null)?;
-            if original.shape!=media.shape||protected.shape!=media.shape||!protected.values.iter().any(|v|*v>0.)||
-                protected.values.iter().zip(original.values.iter().zip(&media.values)).any(|(m,(a,z))|!(0.0..=1.).contains(m)||(*m>0.&&a!=z)){
-                return Err("E_EVIDENCE: actual paired Artwork originals do not preserve their declared protected observations".into());
+            if row["fields"].get("source").is_none()&&row["fields"].get("protected").is_none()&&config["selfSupervision"]["regions"]==true{
+                let seed=json!({"schema":PROJECTION,"step":checkpoint["step"],"stage":name,"ordinal":ordinal,"original":hash,"seed":checked.recipe["seed"]});
+                let intervention=crate::owned_artwork_intervention::region(&media,&valid,&seed,b)?;
+                let observed=&intervention.observation;
+                let construction=json!({"region":{"center":observed["normalizedCenter"],"extent":observed["normalizedExtent"],"selectedPixels":observed["selectedPixels"],"retainedPixels":observed["retainedPixels"]},"operation":"same original observed region reconstruction"});
+                let tokenizer=crate::native_session::artwork_corpus_tokenizer(architecture,b)?;
+                let mut typed=json!({});
+                crate::native_session::visual_fields(&construction,&architecture["source"]["imageProfile"],&tokenizer["merges"],&mut typed,b)?;
+                for (key,value) in typed.as_object_mut().ok_or("E_INVARIANT: actual typed Artwork intervention")?.iter_mut(){
+                    let key=match key.as_str(){"labels"=>"labels","fields"=>"fields","adjacency"=>"adjacency","valid"=>"valid",_=>return Err("E_INVARIANT: actual Artwork typed field".into())};
+                    additions.insert(key,value.take());
+                }
+                additions.insert("source",record(&intervention.source.shape,intervention.source.values));
+                additions.insert("protected",record(&intervention.protected.shape,intervention.protected.values));
+                row["artworkIntervention"]=intervention.observation;
+            }else{
+                actual_image(row,"source",None)?;
+                let original=tensor_for(&row["fields"]["source"],&codec["inputs"]["media"])?;
+                let protected=tensor_for(&row["fields"]["protected"],&Value::Null)?;
+                if original.shape!=media.shape||protected.shape!=media.shape||!protected.values.iter().any(|v|*v>0.)||
+                    protected.values.iter().zip(original.values.iter().zip(&media.values)).any(|(m,(a,z))|!(0.0..=1.).contains(m)||(*m>0.&&a!=z)){
+                    return Err("E_EVIDENCE: actual paired Artwork originals do not preserve their declared protected observations".into());
+                }
             }
         }
         if row["fields"].get("brief_tokens").is_none(){
             if let Some((brief,proof))=metadata_direction(row,&hash,architecture,graph,b)?{
                 additions.insert("brief_tokens",brief);row["artworkDirection"]=proof;
             }else{
-            if config["allowUnlabeled"]!=true||role!="image-flow"{
+            if config["allowUnlabeled"]!=true||(role!="image-flow"&&row.get("artworkIntervention").is_none()){
                 return Err("E_EVIDENCE: this Artwork conditioning role needs its actual source-bound observed direction".into());
             }
-            let shape=owned_inference::integers(&graph["inputs"]["brief_tokens"]["shape"])?;
-            let [1,capacity]=shape.as_slice()else{return Err("E_MODEL: literal blank Artwork brief extent".into());};
-            if *capacity<2{return Err("E_MODEL: actual byte tokenizer BOS/EOS extent".into());}
-            let mut labels=vec![0i32;*capacity];labels[0]=1;labels[1]=2;
-            // Literal empty brief: no claimed identity, theme, category or
-            // semantic label. Only real image distribution teaches this row.
-            additions.insert("brief_tokens",json!({"shape":shape,"dtype":"int32","values":labels}));
+            additions.insert("brief_tokens",blank_brief(graph)?);
             }
         }
     }
     let fields=row["fields"].as_object_mut().ok_or("E_EVIDENCE: actual prepared Artwork fields")?;
-    fields.remove("valid");
+    fields.remove(extent_field);
     fields.remove("artwork_metadata");
-    if role=="image-flow"{fields.remove("media");}
+    if matches!(role,"image-flow"|"analytic-drawing"|"edit-localization"){fields.remove("media");}
     for (key,value) in additions{
         if fields.insert(key.into(),value).is_some(){return Err("E_EVIDENCE: source-derived Artwork objective cannot be supplied by a corpus label".into());}
     }

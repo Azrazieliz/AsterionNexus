@@ -19,14 +19,13 @@ fn extent(value: &Value, maximum: usize) -> Result<usize> {
 
 // Ordered pair replacement is equivalent to ByteTokenizer.encode: an
 // earlier rank can never refer to a later newly formed token.
-fn encode(raw: &[u8], merges: &Value, capacity: usize, b: &mut Budget<'_>) -> Result<Vec<usize>> {
+fn literal_ids(raw: &[u8], merges: &Value, b: &mut Budget<'_>) -> Result<Vec<usize>> {
     let rules = merges
         .as_array()
-        .filter(|v| v.len() <= 504)
-        .ok_or("E_MODEL: bounded visual tokenizer")?;
-    if raw.is_empty() || raw.len() > 2048 {
-        return Err("E_LIMIT: bounded native label".into());
-    }
+        .ok_or("E_MODEL: actual visual tokenizer merges")?;
+    let working=(rules.len()as u64).checked_mul(96).and_then(|v|v.checked_add(raw.len()as u64*24+8192))
+        .ok_or("E_LIMIT: native literal tokenizer workspace")?;
+    if raw.is_empty()||working>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact native label and tokenizer workspace".into());}
     let mut ids = raw.iter().map(|x| *x as usize + 8).collect::<Vec<_>>();
     let mut used = BTreeSet::new();
     for (i, pair) in rules.iter().enumerate() {
@@ -49,13 +48,14 @@ fn encode(raw: &[u8], merges: &Value, capacity: usize, b: &mut Budget<'_>) -> Re
         }
         ids.truncate(w);
     }
-    if ids.len() + 2 > capacity {
-        return Err("E_LIMIT: full visual label or brief required".into());
-    }
-    ids.insert(0, 1);
-    ids.push(2);
-    ids.resize(capacity, 0);
     Ok(ids)
+}
+fn framed(mut ids:Vec<usize>,capacity:usize)->Result<Vec<usize>>{
+    if ids.len().checked_add(2).is_none_or(|n|n>capacity){return Err("E_LIMIT: full visual label or brief required".into());}
+    ids.insert(0,1);ids.push(2);ids.resize(capacity,0);Ok(ids)
+}
+fn encode(raw:&[u8],merges:&Value,capacity:usize,b:&mut Budget<'_>)->Result<Vec<usize>>{
+    framed(literal_ids(raw,merges,b)?,capacity)
 }
 
 struct Row<'a> {
@@ -74,9 +74,11 @@ fn walk<'a>(
     unit: &'a Value,
     frame: &'a Value,
     cap: usize,
+    depth_limit:usize,
+    structured:bool,
     out: &mut Vec<Row<'a>>,
 ) -> Result<()> {
-    if path.len() > 8 || out.len() >= cap {
+    if path.len() > depth_limit || out.len() >= cap {
         return Err("E_LIMIT: complete native visual construction required".into());
     }
     let kind = match v {
@@ -88,14 +90,17 @@ fn walk<'a>(
         Value::Number(_) => 5,
         Value::String(_) => 6,
     };
-    let unit = v.get("units").or_else(|| v.get("unit")).unwrap_or(unit);
-    let frame = v.get("frame").unwrap_or(frame);
-    if [unit, frame]
-        .iter()
-        .any(|x| !x.is_null() && x.as_str().is_none_or(|s| s.len() > 128))
-    {
+    let inherit=|candidate:Option<&'a Value>,previous:&'a Value|->&'a Value{
+        if structured{candidate.filter(|v|v.is_string()).unwrap_or(previous)}else{candidate.unwrap_or(previous)}
+    };
+    let unit=inherit(v.get("units").or_else(||v.get("unit")),unit);
+    let frame=inherit(v.get("frame"),frame);
+    if !structured&&[unit,frame].iter().any(|x|!x.is_null()&&x.as_str().is_none_or(|s|s.len()>128)){
         return Err("E_TYPE: visual units and frames require literal strings".into());
     }
+    // A native frame may itself be a real object or array (camera, axes,
+    // units or orientation). Production retains it as ordinary traversed
+    // typed children instead of pretending it is a scalar inherited label.
     let mut numbers = [0.0f32; 16];
     numbers[kind] = 1.;
     if v.as_bool() == Some(true) {
@@ -133,18 +138,18 @@ fn walk<'a>(
         let mut keys = m.keys().collect::<Vec<_>>();
         keys.sort();
         for (i, k) in keys.into_iter().enumerate() {
-            if k.len() > 128 {
+            if !structured&&k.len() > 128 {
                 return Err("E_LIMIT: native field key".into());
             }
             path.push(json!(k));
-            walk(&m[k], Some(index), path, i, unit, frame, cap, out)?;
+            walk(&m[k], Some(index), path, i, unit, frame, cap, depth_limit,structured,out)?;
             path.pop();
         }
     }
     if let Some(items) = v.as_array() {
         for (i, child) in items.iter().enumerate() {
             path.push(json!(i));
-            walk(child, Some(index), path, i, unit, frame, cap, out)?;
+            walk(child, Some(index), path, i, unit, frame, cap, depth_limit,structured,out)?;
             path.pop();
         }
     }
@@ -196,7 +201,7 @@ pub(crate) fn typed(
     let capacity=extent(&profile["construction"]["label_tokens"],256)?;
     if construction.as_object().is_none_or(|m|m.is_empty()){return Err("E_TYPE: nonempty visual construction".into());}
     let mut rows=Vec::new();
-    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,&mut rows)?;
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,8,false,&mut rows)?;
     let page=encode_page(&rows,0,n,capacity,merges,b)?;
     for (name,value) in page.as_object().ok_or("E_TYPE: visual fields")?{fields[name]=value.clone();}
     Ok(())
@@ -207,20 +212,76 @@ pub(crate) fn typed(
 /// the flow integrates the separate contexts at the same latent/time, not
 /// by concatenating beyond its signed tensor capacity or dropping fields.
 pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
-    let n=extent(&profile["construction"]["nodes"],32)?;
-    let capacity=extent(&profile["construction"]["label_tokens"],256)?;
+    let n=extent(&profile["construction"]["nodes"],65536)?;
+    let capacity=extent(&profile["construction"]["label_tokens"],65536)?;
+    if capacity<3{return Err("E_MODEL: native Artwork label needs BOS, content and EOS".into());}
     if construction.as_object().is_none_or(|m|m.is_empty()){return Err("E_TYPE: nonempty visual construction".into());}
     let total=crate::native_program::value_bytes(construction,b.limits.memory_bytes,0)?;
     let live=total.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: typed Artwork source")?;
-    if live>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: Artwork source projection".into())}
+    let page=(n as u64).checked_mul((capacity as u64).checked_add(n as u64).and_then(|v|v.checked_add(18)).ok_or("E_LIMIT: native Artwork page shape")?)
+        .and_then(|v|v.checked_mul(std::mem::size_of::<Value>()as u64+16)).ok_or("E_LIMIT: actual typed Artwork page storage")?;
+    if live.checked_add(page).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: Artwork source and exact learned page".into())}
     b.charge(total.div_ceil(8)+1,0)?;
-    let cap=usize::try_from((b.limits.memory_bytes-live)/8192)?;
+    let cap=usize::try_from((b.limits.memory_bytes-live-page)/8192)?;
     let mut rows=Vec::new();
-    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,cap,&mut rows)?;
-    let remaining=b.limits.memory_bytes.checked_sub(live).ok_or("E_RESOURCE_EXHAUSTED: typed Artwork source")?;
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,cap,b.limits.depth as usize,true,&mut rows)?;
+    // A long literal field is represented in consecutive token segments,
+    // preserving every original token, its original field index and real
+    // adjacency. Rows that fit use the exact legacy encoding. These pages
+    // are not new semantic objects or truncated Character/Theme evidence.
+    let actual_rows=rows.iter().try_fold(0u64,|sum,row|->Result<u64>{
+        sum.checked_add(crate::native_program::value_bytes(&row.label,b.limits.memory_bytes,0)?)
+            .and_then(|v|v.checked_add(512)).ok_or_else(||"E_LIMIT: exact Artwork typed row index".into())
+    })?;
+    let live=live.max(actual_rows.checked_add(total).ok_or("E_LIMIT: actual Artwork source and field labels")?);
+    if live.checked_add(page).is_none_or(|v|v>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: actual Artwork typed source and page".into());}
+    let mut segments:Vec<(usize,Vec<usize>)>=Vec::new();
+    let mut stored=0u64;
+    for(index,row)in rows.iter().enumerate(){
+        b.check()?;
+        let ids=literal_ids(&serde_json::to_vec(&row.label)?,merges,b)?;
+        for chunk in ids.chunks(capacity-2){
+            stored=stored.checked_add(capacity as u64*8+128).ok_or("E_LIMIT: actual Artwork literal segments")?;
+            if live.checked_add(page).and_then(|v|v.checked_add(stored)).is_none_or(|v|v>b.limits.memory_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: exact complete Artwork label segments".into());
+            }
+            segments.push((index,framed(chunk.to_vec(),capacity)?));
+        }
+    }
+    let empty=json!({"path":[],"kind":"null","text":null,"unit":null,"frame":null});
+    let empty_ids=literal_ids(&serde_json::to_vec(&empty)?,merges,b)?;
+    let padding=if empty_ids.len()+2<=capacity{framed(empty_ids,capacity)?}else{vec![0;capacity]};
+    let remaining=b.limits.memory_bytes.saturating_sub(live+stored);
     b.with_memory_cap(remaining,|b|{
-        for offset in (0..rows.len()).step_by(n){b.check()?;let page=encode_page(&rows,offset,n,capacity,merges,b)?;use_page(page,b)?;}
-        Ok(rows.len().div_ceil(n))
+        for offset in (0..segments.len()).step_by(n){
+            b.check()?;
+            b.charge((n as u64).checked_mul(n as u64+capacity as u64+32).ok_or("E_LIMIT: actual Artwork typed page work")?,0)?;
+            let mut labels=Vec::with_capacity(n*capacity);let mut numbers=Vec::with_capacity(n*16);
+            let mut adjacency=Vec::with_capacity(n*n);let mut valid=Vec::with_capacity(n);
+            for i in 0..n{
+                let segment=segments.get(offset+i);let row=segment.map(|(index,_)|&rows[*index]);
+                labels.extend_from_slice(segment.map_or(padding.as_slice(),|(_,tokens)|tokens.as_slice()));
+                numbers.extend(row.map_or([0.;16],|r|r.numbers));valid.push(i32::from(segment.is_some()));
+                let mut edges=Vec::with_capacity(n);
+                for j in 0..n{
+                    let other=segments.get(offset+j);
+                    let adjacent=i==j||segment.zip(other).is_some_and(|((l,_),(r,_))|{
+                        let (left,right)=(&rows[*l],&rows[*r]);
+                        l==r||left.parent==Some(*r)||right.parent==Some(*l)||
+                            left.value.as_str().is_some_and(|v|Some(v)==right.identity)||
+                            right.value.as_str().is_some_and(|v|Some(v)==left.identity)
+                    });
+                    edges.push(if adjacent{1.0f32}else{0.});
+                }
+                let total:f32=edges.iter().sum();adjacency.extend(edges.into_iter().map(|x|x/total));
+            }
+            let fields=json!({"labels":{"dtype":"int32","shape":[1,n,capacity],"values":labels},
+                "fields":{"dtype":"f32le","shape":[1,n,16],"values":numbers},
+                "adjacency":{"dtype":"f32le","shape":[1,n,n],"values":adjacency},
+                "valid":{"dtype":"f32le","shape":[1,n],"values":valid}});
+            use_page(fields,b)?;
+        }
+        Ok(segments.len().div_ceil(n))
     })
 }
 
@@ -555,4 +616,24 @@ mod e01_paged_construction_fixtures {
         assert_eq!(count,3);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn production_long_typed_label_retains_complete_source_tokens_across_pages()->Result<()>{
+    let stop=std::sync::atomic::AtomicBool::new(false);
+    let mut limits=operative::Limits::default();limits.work=64_000_000;
+    let mut b=Budget::new(limits,&stop);
+    let mut nested=json!({"literal":"actual long source label ".repeat(24),"frame":{"origin":[0,1,2],"units":"pixel"}});
+    for _ in 0..10{nested=json!({"child":nested});}
+    let mut rows=Vec::new();
+    walk(&nested,None,&mut Vec::new(),0,&Value::Null,&Value::Null,4096,128,true,&mut rows)?;
+    let expected=rows.iter().flat_map(|r|serde_json::to_vec(&r.label).unwrap()).map(|v|v as u64+8).collect::<Vec<_>>();
+    let mut observed=Vec::new();
+    let pages=typed_pages(&nested,&json!({"construction":{"nodes":3,"label_tokens":32}}),&json!([]),&mut b,|page,_|{
+        let labels=page["labels"]["values"].as_array().unwrap();let valid=page["valid"]["values"].as_array().unwrap();
+        for row in 0..3{if valid[row].as_f64()==Some(1.){observed.extend(labels[row*32..row*32+32].iter().filter_map(|v|v.as_u64().filter(|n|*n>=8)));}}
+        Ok(())
+    })?;
+    assert!(pages>1);assert_eq!(observed,expected);Ok(())
 }

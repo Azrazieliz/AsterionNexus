@@ -59,6 +59,7 @@ mod owned_animation_windows;
 mod owned_artwork_raster;
 mod owned_artwork_flow;
 mod owned_artwork_corpus;
+mod owned_artwork_intervention;
 mod owned_character_completion;
 mod owned_character_hull;
 mod owned_surface_edit;

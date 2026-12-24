@@ -42,7 +42,7 @@ def artwork_corpus_template(profile, tokenizer):
             spec=Architecture("E01",width=width,depth=depth,heads=heads,codec_widths=codec,input_channels=4,
                 latent_channels=16,context_width=128,vocabulary=tokenizer.vocabulary,window=64,memory_slots=32)
             candidates.append((spec,{"id":"artwork-corpus-"+str(extent),"extent":[extent,extent],
-                "context_capacity":48,"token_capacity":256,"construction":{"nodes":32,"label_tokens":64},
+                "context_capacity":96,"token_capacity":256,"construction":{"nodes":32,"label_tokens":256},
                 "steps":24,"maximum_steps":64,"artworkGradientCurriculum":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}],
                 "artworkTextureCurriculum":{"scale":2,"reconstructionWeight":1.0,"residualWeight":.5,
                     "gradients":[{"distance":2,"weight":.25},{"distance":8,"weight":.15}]}}))
@@ -75,6 +75,8 @@ def artwork_corpus_architecture_program(namespace,plan):
     binding=merge(record(schema=const("asterion.e01-native-corpus-codec-flow/1"),allowUnlabeled=get(objective,"/allowUnlabeled"),
         corpora=get(objective,"/corpora")),branch(compare("eq",get(objective,"/stageWeights",None),const(None)),const({}),
             record(stageWeights=get(objective,"/stageWeights"))))
+    binding=merge(binding,branch(compare("eq",get(objective,"/selfSupervision",None),const(None)),const({}),
+        record(selfSupervision=get(objective,"/selfSupervision"))))
     image=merge(const(architecture["source"]["imageProfile"]),record(corpusFlowProjection=binding))
     # Keep actual source roots, not an enormous duplicate of its pixels.
     evidence=map_(get(inputs,"/evidence"),"actual",record(root=get(var("actual"),"/root"),sha256=get(var("actual"),"/sha256"),

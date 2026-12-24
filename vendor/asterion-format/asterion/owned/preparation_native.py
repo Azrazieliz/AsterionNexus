@@ -202,7 +202,7 @@ def artwork_texture_acquisition(operation, source, *, window, scale, texture_out
     return {"operation":operation,"source":source,"selection":{"window":window,"artworkScale":"detail","textureScale":scale},"fields":fields},objectives
 
 
-def artwork_corpus_original(operation, source, *, window, texture_scale=None):
+def artwork_corpus_original(operation, source, *, window, texture_scale=None, separate_extent=False):
     """Bind the true source raster and its exact observed extent to E01's
     source-derived codec/flow curriculum. The fields state, time, velocity
     and gradients are intentionally absent; the acquired native codec and
@@ -211,7 +211,7 @@ def artwork_corpus_original(operation, source, *, window, texture_scale=None):
     if not isinstance(operation,str) or not operation.startswith("acquire/prepare/observe/image/") or not isinstance(source,str) or not source or type(window) is not int or not 0<=window<2**64:
         raise OwnedFault("invalid_image_preparation","Artwork corpus requires the actual authorized original window")
     selection={"window":window}
-    fields={"media":"/media","valid":"/valid"}
+    fields={"media":"/media",("media_extent_valid" if separate_extent else "valid"):"/valid"}
     if texture_scale is not None:
         if not operation.endswith("/artwork-texture") or type(texture_scale) is not int or texture_scale<2:
             raise OwnedFault("invalid_image_preparation","Artwork texture requires the exact same-original signed preparation")
@@ -222,12 +222,12 @@ def artwork_corpus_original(operation, source, *, window, texture_scale=None):
     return {"operation":operation,"source":source,"selection":selection,"fields":fields}
 
 
-def artwork_corpus_observations(operation, *, window, texture_scale=None):
+def artwork_corpus_observations(operation, *, window, texture_scale=None, separate_extent=False):
     """Use one actual original and its own paired observed Nexus metadata.
     Semantic direction is literal and source-bound; absent labels remain
     unlabeled, not automatically a claimed Character or invented Theme.
     """
-    return [artwork_corpus_original(operation,"original",window=window,texture_scale=texture_scale),
+    return [artwork_corpus_original(operation,"original",window=window,texture_scale=texture_scale,separate_extent=separate_extent),
         {"operation":"acquire/prepare/native-record","source":"metadata","selection":{},
          "fields":{"artwork_metadata":"/native"}}]
 

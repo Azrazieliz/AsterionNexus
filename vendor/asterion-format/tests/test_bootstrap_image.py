@@ -92,6 +92,16 @@ class ImageBootstrapTest(TestCase):
         self.assertEqual(batched['acquisition']['checkpoint_every'],self.args['checkpoint_every'])
         self.assertEqual(len(verify_image_proposal(batched,approval_binding=self.args['approval_binding'])),8)
 
+    def test_same_original_interventions_are_explicit_and_preserve_full_document_boundaries(self):
+        from asterion.owned.bootstrap_image import artwork_corpus_proposal
+        names={role:"admitted-"+role for role in ("codec","image-flow","analytic-drawing","native-conditioning","edit-localization")}
+        policy=dict(schema='asterion.e01-same-original-interventions/1',regions=True,contours=True)
+        proposal=artwork_corpus_proposal(self.spec,self.profile,self.assets,corpora=names,self_supervision=policy,**self.args)
+        self.assertEqual(proposal['architecture']['source']['imageProfile']['corpusFlowProjection']['selfSupervision'],policy)
+        self.assertEqual(len(verify_image_proposal(proposal,approval_binding=self.args['approval_binding'])),8)
+        with self.assertRaises(OwnedFault):
+            artwork_corpus_proposal(self.spec,{**self.profile,'drawingFrame':'canvas'},self.assets,corpora=names,self_supervision=policy,**self.args)
+
     def test_production_shape_catalog_and_both_heun_fields_match(self):
         heads = verify_image_proposal(json.loads(canonical(self.proposal)),
                                           approval_binding=self.args['approval_binding'])
