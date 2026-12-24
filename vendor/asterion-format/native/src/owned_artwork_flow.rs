@@ -57,14 +57,49 @@ impl<'a> Acquired<'a>{
 
 }
 
+/// Independent E03 surface texture codec has its own acquired parameter
+/// namespace; it must not read the E01/E02 image encoder's parameter slots.
+pub(crate) struct GeometryAcquired<'a>{pub(crate) saved:&'a Value,pub(crate) store:&'a dyn CheckpointStorage}
+impl<'a> GeometryAcquired<'a>{
+    fn descriptor(&self,name:&str,descriptor:&Value)->Result<&Value>{
+        let row=&self.saved["parameters"][name];let tensor=&row["tensor"];
+        if !name.starts_with("parameter/surface_texture.codec.encoder.")||descriptor["acquisitionKey"]!=name||
+            descriptor["dtype"]!="f32le"||tensor["dtype"]!="f32le"||tensor["shape"]!=descriptor["shape"]||
+            row["step"].as_u64().is_none_or(|n|n==0||n>self.saved["step"].as_u64().unwrap_or(0))||
+            tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){
+            return Err("E_INTEGRITY: no acquired E03 surface texture encoder slot at this signed step".into());
+        }Ok(tensor)
+    }
+}
+impl ParameterSource for GeometryAcquired<'_>{
+    fn inference_storage(&self)->Option<&dyn CheckpointStorage>{Some(self.store)}
+    fn load(&self,name:&str,descriptor:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
+        self.store.load_f32(self.descriptor(name,descriptor)?,b,c)
+    }
+    fn visit_f32(&self,name:&str,descriptor:&Value,consume:&mut dyn FnMut(&[f32],&mut Numeric,&AtomicBool)->Result<()>,b:&mut Numeric,c:&AtomicBool)->Result<()>{
+        let record=self.descriptor(name,descriptor)?;let n=owned_inference::extent(&owned_inference::integers(&record["shape"])?)?;
+        for start in (0..n).step_by(16384){let count=(n-start).min(16384);let held=count as u64*4;b.reserve(held)?;
+            let result=(||{let values=self.store.read_f32_range(record,start,count,b,c)?;
+                if values.len()!=count{return Err("E_INTEGRITY: exact acquired E03 texture encoder range".into());}consume(&values,b,c)})();
+            b.release(held);result?;
+        }Ok(())
+    }
+}
+
 // Stop at the actual first shared decoder edge; do not infer a latent
 // shape from pixels, perform a second optimization or build another model.
 pub(crate) fn encoder(graph: &Value, shape: &Value) -> Result<Value> {
+    encoder_root(graph,shape,"parameter/codec.")
+}
+pub(crate) fn geometry_encoder(graph:&Value,shape:&Value)->Result<Value>{
+    encoder_root(graph,shape,"parameter/surface_texture.codec.")
+}
+fn encoder_root(graph:&Value,shape:&Value,prefix:&str)->Result<Value>{
     let rows = graph["nodes"].as_array().ok_or("E_MODEL: codec nodes")?;
     let split = rows
         .iter()
         .position(|row| {
-            row["op"] == "conv" && row["inputs"][1] == "parameter/codec.decoder.0.weight"
+            row["op"] == "conv" && row["inputs"][1] == format!("{prefix}decoder.0.weight")
         })
         .filter(|&n| n > 0)
         .ok_or("E_MODEL: visual decoder boundary")?;
@@ -77,6 +112,7 @@ pub(crate) fn encoder(graph: &Value, shape: &Value) -> Result<Value> {
     {
         return Err("E_MODEL: acquired visual codec is not the selected flow encoder".into());
     }
+    let parameter_prefix=format!("{prefix}encoder.");
     let mut prefix = graph.clone();
     prefix["nodes"]
         .as_array_mut()
@@ -87,7 +123,7 @@ pub(crate) fn encoder(graph: &Value, shape: &Value) -> Result<Value> {
     prefix["parameters"]
         .as_object_mut()
         .ok_or("E_MODEL: codec parameters")?
-        .retain(|key, _| key.starts_with("parameter/codec.encoder."));
+        .retain(|key, _| key.starts_with(&parameter_prefix));
     Ok(prefix)
 }
 

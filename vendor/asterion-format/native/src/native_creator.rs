@@ -285,7 +285,7 @@ fn settle(local:&Budget<'_>,outer:&mut Budget<'_>)->Result<()>{
 impl NativeSession{
     fn creator_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("creator")).ok_or("E_PERMISSION: the host has not granted native File Creator operations")?;
-        let standalone=self.standalone_image_training_source();
+        let standalone=self.standalone_image_training_source().or_else(||self.standalone_geometry_training_source());
         let same_profile=standalone.as_ref().is_some_and(|profile|configuration["targets"].as_object().is_some_and(|targets|
             !targets.is_empty()&&targets.values().all(|target|target["derivatives"]==json!([profile]))));
         if configuration["executionAuthorized"]!=true||configuration["constructionGrant"]!=true||!self.compute||!self.edit||self.output_only||self.signing.is_none()||
@@ -479,9 +479,9 @@ impl NativeSession{
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual E09 journal owner")?.clone();
         let mut state=if operation=="start"{
             let request=&q["request"];
-            if let Some(profile)=self.standalone_image_training_source(){
+            if let Some(profile)=self.standalone_image_training_source().or_else(||self.standalone_geometry_training_source()){
                 if request["derivative"]!=profile||request["mode"]!="original"||request["acquisitionJob"].as_str().is_none(){
-                    return Err("E_PERMISSION: standalone image publication requires its actual same-profile acquired job".into());
+                    return Err("E_PERMISSION: standalone publication requires its actual same-profile acquired job".into());
                 }
             }
             if request.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"target"|"derivative"|"identity"|"mode"|"objective"|"evidence"|"evidenceSelection"|"obligations"|"operation"|"reconstructionOperation"|"acquisitionJob"|"expectedAcquisitionRequest"|"seed"))){

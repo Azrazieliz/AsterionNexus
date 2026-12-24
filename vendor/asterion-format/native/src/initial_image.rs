@@ -9,7 +9,7 @@ pub(super) mod flow;
 mod inverse;
 #[path = "initial_image_study.rs"]
 mod study;
-pub(crate) use study::{typed as visual_fields,typed_pages as visual_field_pages};
+pub(crate) use study::{typed as visual_fields,typed_pages as visual_field_pages,typed_geometry};
 
 const ORIGINALS: &str = "asterion.initial-image-originals/1";
 const DELTAS: &str = "asterion.nchw-adjacent-differences/1";

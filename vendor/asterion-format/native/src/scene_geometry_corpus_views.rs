@@ -26,12 +26,21 @@ fn camera(center:V3,radius:f32,view:usize,views:usize,w:u32,h:u32,phase:u64)->Re
         "mode":"surface","background":[0,0,0,0],"loopAnimation":false}))
 }
 
+fn depth_valid_indices(field:&Value)->Result<Vec<usize>>{
+    let rows=field["values"].as_array().ok_or("E_SHAPE: actual depth view validity")?;
+    let support=rows.iter().enumerate().filter(|(_,v)|v.as_f64()==Some(1.)).map(|(i,_)|i).collect::<Vec<_>>();
+    if support.is_empty(){return Err("E_EVIDENCE: no actual derived depth support".into());}Ok(support)
+}
+
 pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let requested=selection["window"].as_u64().ok_or("E_TYPE: actual original geometry view window")?;
-        let patch=crate::owned_spatial_corpus_patch::extract(decoded,selection,
-            &crate::owned_spatial_corpus_events::patch_policy(&policy["events"])?,b,c)?;
-        let source=&patch["source"];
+        let requested_kind=selection["kind"].as_str().ok_or("E_TYPE: actual derived geometry study kind")?;
+        let surface=if requested_kind=="solid"{Some(crate::owned_spatial_corpus_surface::prepare(decoded,selection,&policy["surface"],b,c)?)}else{None};
+        let patch=if surface.is_none(){Some(crate::owned_spatial_corpus_patch::extract(decoded,selection,
+            &crate::owned_spatial_corpus_events::patch_policy(&policy["events"])?,b,c)?)}else{None};
+        let source=surface.as_ref().map(|v|&v["source"]["patch"]).or_else(||patch.as_ref().map(|v|&v["source"]))
+            .ok_or("E_INTERNAL: actual original patch")?;
         let node=usize::try_from(source["node"].as_u64().ok_or("E_TYPE: selected source node")?)?;
         let primitive=usize::try_from(source["primitive"].as_u64().ok_or("E_TYPE: selected source primitive")?)?;
         let first=usize::try_from(source["firstOriginalFace"].as_u64().ok_or("E_TYPE: selected original face")?)?;
@@ -44,11 +53,11 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
             if i%4096==0{b.charge(1,c)?;}raw.push(u8::try_from(byte.as_u64().ok_or("E_TYPE: original GLB octet")?)?);
         }
         let kind=selection["kind"].as_str().ok_or("E_TYPE: actual derived geometry study kind")?;
-        if !matches!(kind,"reference"|"depth"|"both"){return Err("E_TYPE: geometry study role".into());}
+        if !matches!(kind,"reference"|"depth"|"both"|"correspondence"|"solid"){return Err("E_TYPE: geometry study role".into());}
         let (rw,rh,reference_count)=dimensions(&policy["reference"])?;
         let (dw,dh,depth_count)=dimensions(&policy["depth"])?;
-        let rn=if kind=="depth"{0}else{reference_count};
-        let dn=if kind=="reference"{0}else{depth_count};
+        let rn=if matches!(kind,"depth"|"solid"){0}else{reference_count};
+        let dn=if matches!(kind,"reference"|"correspondence"){0}else{depth_count};
         let channels=count(&policy["reference"],"channels")?;
         if !matches!(channels,3|4){return Err("E_TYPE: exact geometry reference RGB or RGBA".into());}
         let ref_size=(rw as usize).checked_mul(rh as usize).and_then(|n|n.checked_mul(rn)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: reference study extent")?;
@@ -76,6 +85,8 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         let mut refs=vec![0f32;ref_size];let mut ref_valid=vec![0f32;rn];
         let mut depths=vec![0f32;depth_size];let mut depth_valid=vec![0f32;dn];
         let mut observations=Vec::new();
+        let mut correspondences=Vec::<Vec<Value>>::new();
+        let source_vertices=source["originalVertexOrdinals"].as_array().ok_or("E_INTEGRITY: actual selected original vertex ordinals")?;
         // Keep source-derived study cameras in the same source partition.
         // Never reclassify these views into independent sealed evidence.
         for mode in ["reference","depth"]{
@@ -127,6 +138,47 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
                         }}
                     }
                 }
+                if kind=="correspondence"&&mode=="reference"{
+                    let mut anchors=Vec::new();
+                    let actual=frame.evaluated.instances.iter().find(|i|i.node==node&&i.primitive==primitive)
+                        .ok_or("E_INTEGRITY: original rendered correspondence instance")?;
+                    let camera=Camera::configured(frame.evaluated.bounds,w,h,&frame.view)?;
+                    for (ordinal,source_vertex) in source_vertices.iter().enumerate(){
+                        b.charge(96,c)?;
+                        let index=usize::try_from(source_vertex.as_u64().ok_or("E_INTEGRITY: original vertex identity")?)?;
+                        let point=position(actual.world,*actual.geometry.positions.get(index).ok_or("E_INTEGRITY: rendered source vertex")?);
+                        let Some(screen)=camera.project(point,[0.,0.,1.])else{continue;};
+                        let px=screen.xy[0];let py=screen.xy[1];
+                        if !px.is_finite()||!py.is_finite()||px<0.||py<0.||px>=w as f32||py>=h as f32{continue;}
+                        let ix=px.floor()as i64;let iy=py.floor()as i64;
+                        let mut nearest=None::<(f32,usize)>;
+                        // A source vertex sits at triangle boundaries, not at
+                        // pixel centres. Revalidate actual nearby source-face
+                        // raster IDs against its incident original triangles.
+                        for y in (iy-1)..=(iy+1){for x in (ix-1)..=(ix+1){
+                            if x<0||y<0||x>=w as i64||y>=h as i64{continue;}
+                            let i=y as usize*w as usize+x as usize;if !active(i){continue;}
+                            let face=usize::try_from(frame.face_ids()[i]-found.0)?;
+                            if actual.geometry.triangles.get(face).is_none_or(|tri|!tri.contains(&(index as u32))){continue;}
+                            let distance=(x as f32+0.5-px).hypot(y as f32+0.5-py);
+                            if nearest.is_none_or(|old|distance<old.0){nearest=Some((distance,i));}
+                        }}
+                        let Some((distance,i))=nearest else{continue};
+                        let x=i%w as usize;let y=i/w as usize;
+                        let luminance=|at:usize|{let a=&frame.rgba()[at*4..at*4+4];(0.2126*a[0]as f32+0.7152*a[1]as f32+0.0722*a[2]as f32)/255.};
+                        let dx=if x>0&&x+1<w as usize{(luminance(i+1)-luminance(i-1)).abs()}else{0.};
+                        let dy=if y>0&&y+1<h as usize{(luminance(i+w as usize)-luminance(i-w as usize)).abs()}else{0.};
+                        let boundary=(x>0&&!active(i-1))||(x+1<w as usize&&!active(i+1))||
+                            (y>0&&!active(i-w as usize))||(y+1<h as usize&&!active(i+w as usize));
+                        if dx==0.&&dy==0.&&!boundary{continue;}
+                        let confidence=(frame.front_fragment_opacity()[i]as f32/255.)/(1.+distance);
+                        anchors.push(json!({"component":"c","vertex":ordinal,"visibility":"visible",
+                            "feature":if boundary{"alpha-boundary"}else if dx>0.&&dy>0.{"corner"}else{"edge"},
+                            "image":[px/w as f32,py/h as f32],"sigma":[(distance+0.5)/w as f32,(distance+0.5)/h as f32],
+                            "confidence":confidence,"reason":"derived-original-render-support"}));
+                    }
+                    correspondences.push(anchors);
+                }
                 observations.push(json!({"role":mode,"window":requested,"view":k,"camera":settings["camera"],"visibleOriginalFacePixels":visible,
                     "width":w,"height":h,"normalizationDepth":max_depth,"actualOriginalGlb":asset.source,
                     "derivedFromOriginal":true,"physicalMeasurement":false,"heldout":false,"freeSpaceNotClaimed":true}));
@@ -137,9 +189,74 @@ pub(crate) fn geometry_corpus_views(decoded:&Value,selection:&Value,policy:&Valu
         let mut fields=json!({});
         if rn>0{fields["reference_images"]=tensor(&[1,rn,channels,rh as usize,rw as usize],refs);fields["reference_valid"]=tensor(&[1,rn],ref_valid);}
         if dn>0{fields["depth_images"]=tensor(&[1,dn,6,dh as usize,dw as usize],depths);fields["depth_valid"]=tensor(&[1,dn],depth_valid);}
+        let mut correspondence_target=Value::Null;
+        if kind=="correspondence"{
+            let tokens=count(&policy["events"],"tokenCapacity")?;
+            let brief=count(&policy["events"],"briefCapacity")?;
+            let mut target=json!({"views":(0..rn).map(|view|json!({"view":view,"model":"perspective","anchors":[]})).collect::<Vec<_>>()});
+            // Only observations that fit the signed lexical budget are
+            // selected; rotate the actual anchor order on each source visit.
+            // These are a measured subset of a derived view, never a count
+            // of all corresponding geometry or independent calibration.
+            let possible:usize=correspondences.iter().map(Vec::len).sum();
+            let rounds=correspondences.iter().map(Vec::len).max().unwrap_or(0);
+            let mut accepted=0usize;let mut wire=serde_json::to_string(&target)?;
+            'outer: for round in 0..rounds{for view in 0..rn{
+                let anchors=&correspondences[view];if round>=anchors.len(){continue;}
+                let at=(round+(requested%anchors.len()as u64)as usize)%anchors.len();
+                target["views"][view]["anchors"].as_array_mut().ok_or("E_INTERNAL: geometry anchors")?.push(anchors[at].clone());
+                let next=serde_json::to_string(&target)?;
+                if next.len()+1>tokens{
+                    target["views"][view]["anchors"].as_array_mut().unwrap().pop();break 'outer;
+                }
+                wire=next;accepted+=1;
+            }}
+            if accepted==0{return Err("E_EVIDENCE: original renderer exposed no complete supported reference correspondence target".into());}
+            let mut input=vec![0i64;tokens];let mut truth=vec![-100i64;tokens];input[0]=1;
+            for (i,byte) in wire.as_bytes().iter().enumerate(){truth[i]=8+*byte as i64;input[i+1]=8+*byte as i64;}
+            truth[wire.len()]=2;
+            let mut literal=vec![0i64;brief];literal[0]=1;literal[1]=2;
+            fields["tokens"]=json!({"shape":[1,tokens],"dtype":"int64","values":input});
+            fields["targets"]=json!({"shape":[1,tokens],"dtype":"int64","values":truth});
+            fields["brief_tokens"]=json!({"shape":[1,brief],"dtype":"int64","values":literal});
+            correspondence_target=json!({"target":target,"actualSupportedAnchors":possible,"selectedAnchors":accepted,
+                "sameOriginalDerived":true,"physicalMeasurement":false,"independentCalibration":false});
+        }
+        let mut solid_target=Value::Null;
+        if kind=="solid"{
+            let original=surface.as_ref().ok_or("E_INTERNAL: actual static geometry target")?;
+            let mut target=original["source"]["surfaceJson"].clone();
+            let topology=&target["surfaceConstruction"]["components"][0];
+            let boundary=topology["boundaryLoops"].as_u64().ok_or("E_EVIDENCE: original surface boundary topology unresolved")?;
+            let edge=topology["targetEdgeLength"].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_NUMERIC: original surface target edge")?;
+            let support=depth_valid_indices(&fields["depth_valid"])?;
+            let domain=json!({"origin":lo.map(|x|x as f64-edge),"size":f64::from(ext[0].max(ext[1]).max(ext[2]))+2.*edge});
+            let mut plan=json!({"component":"c","surfaceRole":"original-surface","depthSources":support,"domain":domain,
+                "targetEdgeLength":edge,"connectedComponents":topology["connectedComponents"],"genusSum":topology["genusSum"]});
+            if boundary==0{
+                plan["targetCellSize"]=json!(edge*0.5);
+            }else{
+                let sigma=policy["solidPolicy"]["freeSpaceSigmaMargin"].as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or("E_TYPE: signed solid source precision policy")?;
+                plan["mode"]=json!("open-depth-patch");plan["boundaryLoops"]=json!(boundary);
+                plan["topologySource"]=json!(support[0]);
+                plan["maximumPatchEdgeMetres"]=json!(f64::from(ext[0].hypot(ext[1]).hypot(ext[2])));
+                plan["maximumHeldoutRayErrorSigma"]=json!(sigma);
+            }
+            target["solidReconstruction"]=json!({"components":[plan]});
+            let tokens=count(&policy["events"],"tokenCapacity")?;
+            let wire=serde_json::to_string(&target)?;
+            if wire.len()+1>tokens{return Err("E_LIMIT: exact original-derived solid construction needs complete signed sequence capacity".into());}
+            let mut input=vec![0i64;tokens];let mut truth=vec![-100i64;tokens];input[0]=1;
+            for (i,byte) in wire.as_bytes().iter().enumerate(){truth[i]=8+*byte as i64;input[i+1]=8+*byte as i64;}
+            truth[wire.len()]=2;
+            fields["tokens"]=json!({"shape":[1,tokens],"dtype":"int64","values":input});
+            fields["targets"]=json!({"shape":[1,tokens],"dtype":"int64","values":truth});
+            fields["brief_tokens"]=original["fields"]["brief_tokens"].clone();
+            solid_target=json!({"target":target,"actualOriginalDerivedFittingViews":support,"independentHeldoutProof":false,"physicalCalibrationClaimed":false});
+        }
         Ok(json!({"fields":fields,
             "source":{"schema":"asterion.e03-original-model-derived-views/1","originalSha256":asset.source,"patch":source,
-            "observations":observations,"independentEvaluation":false,"physicalCalibrationClaimed":false,
+            "observations":observations,"correspondenceTarget":correspondence_target,"solidTarget":solid_target,"independentEvaluation":false,"physicalCalibrationClaimed":false,
             "bindAccessorMayDifferFromRenderedPose":source["frame"]=="original-accessor","sourceUnmodified":true}}))
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }

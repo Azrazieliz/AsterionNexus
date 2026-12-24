@@ -759,7 +759,7 @@ fn check_reused_original(existing:Option<&Value>,incoming:&Value,b:&mut Budget<'
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
-        let standalone=self.standalone_image_training_source();
+        let standalone=self.standalone_image_training_source().or_else(||self.standalone_geometry_training_source());
         let same_profile=standalone.as_ref().is_some_and(|profile|configuration["derivatives"]==json!([profile]));
         if configuration["executionAuthorized"]!=true||configuration["acquisitionAuthorized"]!=true||configuration["constructionGrant"]!=true||
             !self.compute||!self.edit||self.signing.is_none()||self.output_only||
@@ -954,7 +954,7 @@ impl NativeSession{
                 }
                 if preparation["selection"]["geometryVisitSchedule"]=="per-corpus-epoch"&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/geometry/")){
-                    for field in ["geometryPatch","geometryEvents","geometryViewStudy","geometrySurfaceStudy"]{
+                    for field in ["geometryPatch","geometryEvents","geometryViewStudy","geometrySurfaceStudy","geometryTextureStudy"]{
                         if preparation["selection"][field]["schema"]=="asterion.original-spatial-patch-auto/1"{
                             let first=preparation["selection"][field]["window"].as_u64().ok_or("E_TYPE: signed Geometry visit window")?;
                             preparation["selection"][field]["window"]=json!(first.checked_add(epoch).ok_or("E_LIMIT: Geometry visit window")?);
@@ -1804,7 +1804,8 @@ impl NativeSession{
                     .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
                 let capture=scheduling::capture_ceiling(state)?;
                 let artwork_ceiling=crate::owned_artwork_corpus::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;
-                let ceiling=match(capture,artwork_ceiling){(Some(a),Some(z))=>Some(a.min(z)),(a,None)|(None,a)=>a};
+                let geometry_ceiling=crate::owned_geometry_corpus_flow::slice_ceiling(&proposal["architecture"],&checked.recipe,checkpoint,&counts,b)?;
+                let ceiling=[capture,artwork_ceiling,geometry_ceiling].into_iter().flatten().min();
                 let slice=scheduling::plan(&checked.recipe,checkpoint,&state["progress"],maximum_sample_bytes,ceiling,b)?;
                 let requested=expected_window_admitted(&checked.recipe,checkpoint,&counts,Some(&slice))?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
@@ -1857,7 +1858,9 @@ impl NativeSession{
                 // one-use, metered private projection capability. Close that
                 // capability before opening optimizer storage: neither grant
                 // can be rebound or write to a signed input generation.
-                let derived=if crate::owned_artwork_corpus::enabled(&proposal["architecture"])?{
+                let artwork_projection=crate::owned_artwork_corpus::enabled(&proposal["architecture"])?;
+                let geometry_projection=crate::owned_geometry_corpus_flow::enabled(&proposal["architecture"]);
+                let derived=if artwork_projection||geometry_projection{
                     let projection=acquisition_storage::Storage::open(&work.root,work.storage,(!inherited_checkpoint.is_null()).then_some(inherited_checkpoint),b)?;
                     let metadata=b.limits.memory_bytes/16;
                     let _index=self.reserve_external(metadata)?;projection.admit_metadata(metadata)?;
@@ -1865,11 +1868,12 @@ impl NativeSession{
                     let write=b.limits.output_bytes.saturating_sub(b.output_bytes)/2;
                     projection.grant(reads.clone(),write)?;
                     let available=self.available_memory()?.min(b.limits.memory_bytes);
-                    let result=b.with_memory_cap(available,|b|crate::owned_artwork_corpus::derive(
-                        &proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b));
+                    let result=b.with_memory_cap(available,|b|if geometry_projection{
+                        crate::owned_geometry_corpus_flow::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)
+                    }else{crate::owned_artwork_corpus::derive(&proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b)});
                     b.record_observed(0,reads.used(),true)?;
                     b.output_bytes=b.output_bytes.checked_add(projection.written()).filter(|v|*v<=b.limits.output_bytes)
-                        .ok_or("E_RESOURCE_EXHAUSTED: actual Artwork codec projection scratch")?;
+                        .ok_or("E_RESOURCE_EXHAUSTED: actual acquired codec projection scratch")?;
                     drop(projection);
                     result?
                 }else{0};

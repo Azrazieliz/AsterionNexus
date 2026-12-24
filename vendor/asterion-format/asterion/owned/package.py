@@ -535,6 +535,9 @@ class OwnedNeutralMaterializer:
                     prepared[name].update(geometrySurfacePolicy=deepcopy(descriptor["geometry_surface"]),
                         geometryVisitSchedule="per-corpus-epoch",geometrySurfaceFields=["brief_tokens","tokens","targets"],
                         geometrySurfaceEvidence="derived-original-static-surface-not-rig-or-physical-calibration")
+                if descriptor["modality"]=="geometry" and descriptor.get("geometry_texture") is not None:
+                    prepared[name].update(geometryTexturePolicy=deepcopy(descriptor["geometry_texture"]),
+                        geometryVisitSchedule="per-corpus-epoch",geometryTextureFields=["media","material","brief_tokens"])
                 operation_exports[name] = {"object": identity, "contract": contract_, "policy": descriptor["export_policy"],
                     "closureRoots": [{"table": "mechanisms", "id": identity}]}
                 if descriptor["modality"]=="image":
@@ -592,7 +595,7 @@ class OwnedNeutralMaterializer:
                 native["data"].setdefault("artworkCorpusTrainingProfiles",{})[operation]={
                     "sourceExtent":[channels,height,width],"preparations":names,"metadataPreparation":"acquire/prepare/native-record",
                     "imageProfile":image_profile,"acquisitionPerformed":False}
-            from .preparation_native import geometry_corpus_preparation_profiles,_GEOMETRY_EVENT_FIELDS
+            from .preparation_native import geometry_corpus_preparation_profiles,_GEOMETRY_EVENT_FIELDS,geometry_role_preparations
             for operation,descriptor,name,geometry_profile in geometry_corpus_preparation_profiles(native.get("production_plans",())):
                 if name in operations:raise OwnedFault("identity_collision","Geometry corpus preparation already exists")
                 contract_=preparation_contract(name);program=source_program(self.namespace,descriptor,operations)
@@ -600,14 +603,14 @@ class OwnedNeutralMaterializer:
                 operations[name]=identity
                 prepared[name]={"mechanism":identity,"modality":"geometry","canonicalWrite":False,"derivative":"E03",
                     "architectureOperation":operation,"geometryEventPolicy":descriptor["geometry_events"],"geometryViewPolicy":descriptor["geometry_views"],
-                    "geometrySurfacePolicy":descriptor["geometry_surface"],"geometryVisitSchedule":"per-corpus-epoch",
+                    "geometrySurfacePolicy":descriptor["geometry_surface"],"geometryTexturePolicy":descriptor["geometry_texture"],"geometryVisitSchedule":"per-corpus-epoch",
                     "geometryEventFields":list(_GEOMETRY_EVENT_FIELDS),"geometryViewFields":["reference_images","reference_valid","depth_images","depth_valid"],
-                    "geometrySurfaceFields":["brief_tokens","tokens","targets"],"geometryViewEvidence":"derived-original-model-not-independent-calibration"}
+                    "geometrySurfaceFields":["brief_tokens","tokens","targets"],"geometryTextureFields":["media","material","brief_tokens"],"geometryViewEvidence":"derived-original-model-not-independent-calibration"}
                 operation_exports[name]={"object":identity,"contract":contract_,"policy":descriptor["export_policy"],
                     "closureRoots":[{"table":"mechanisms","id":identity}]}
                 native["data"].setdefault("geometryCorpusTrainingProfiles",{})[operation]={
-                    "preparation":name,"geometryProfile":geometry_profile,"geometryEventPolicy":descriptor["geometry_events"],
-                    "geometryViewPolicy":descriptor["geometry_views"],"geometrySurfacePolicy":descriptor["geometry_surface"],"acquisitionPerformed":False}
+                    "preparation":name,"geometryProfile":geometry_profile,"rolePreparations":geometry_role_preparations(name),"geometryEventPolicy":descriptor["geometry_events"],
+                    "geometryViewPolicy":descriptor["geometry_views"],"geometrySurfacePolicy":descriptor["geometry_surface"],"geometryTexturePolicy":descriptor["geometry_texture"],"acquisitionPerformed":False}
             if prepared:
                 name = "acquire/prepare/native-record"
                 contract_ = preparation_contract(name)

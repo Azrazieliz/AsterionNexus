@@ -336,9 +336,17 @@ def full_file_program(namespace, plan, operations):
     derivative = plan["derivative"]
     if derivative not in DERIVATIVES:
         raise OwnedFault("invalid_derivative", "Full native file construction derivative")
-    standalone=plan.get("standalone_image_training") is True
-    if standalone and derivative not in ("E01","E02"):
-        raise OwnedFault("invalid_derivative","Standalone image closure")
+    standalone_geometry=plan.get("standalone_geometry_training") is True
+    standalone=plan.get("standalone_image_training") is True or standalone_geometry
+    if standalone and derivative not in (("E03",) if standalone_geometry else ("E01","E02")):
+        raise OwnedFault("invalid_derivative","Standalone owned training closure")
+    geometry_card=plan.get("geometry_production_card") if standalone_geometry else None
+    ordinary_operations=[geometry_card["actions"]["produce"]["operation"]] if standalone_geometry else ["produce/image","produce/image-edit"]
+    head_prefix="geometry-acquired:" if standalone_geometry else "artwork-acquired:"
+    study_prefix="geometry-study:" if standalone_geometry else "artwork-study:"
+    interface_key="geometry-corpus-ordinary-interface" if standalone_geometry else "artwork-corpus-ordinary-interface"
+    pub_head="asterion.acquired-geometry-production-head/1" if standalone_geometry else "asterion.acquired-artwork-production-head/1"
+    pub_operation="asterion.acquired-geometry-production-operation/1" if standalone_geometry else "asterion.acquired-artwork-production-operation/1"
     decoder = None if standalone else operations[plan["entries"]["construction"]]
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
@@ -371,12 +379,11 @@ def full_file_program(namespace, plan, operations):
     artwork_publication_setup=[]
     artwork_publication=None
     available_assets=call("closure.catalog")
-    if derivative in ("E01","E02"):
+    if derivative in ("E01","E02") or standalone_geometry:
         acquired_graphs=get(inputs,"/acquiredGraphs",{})
         actual_entries={"op":"entries","value":acquired_graphs}
         actual_pair=var("actual_graph_pair");graph=at(actual_pair,const(1))
-        is_production=lambda g:compare("in",get(g,"/publication/schema",None),const([
-            "asterion.acquired-artwork-production-head/1","asterion.acquired-artwork-production-operation/1"]))
+        is_production=lambda g:compare("in",get(g,"/publication/schema",None),const([pub_head,pub_operation]))
         artwork_publication=compare("gt",length(filter_(actual_entries,"actual_graph_pair",is_production(graph))),const(0))
         # The acquired graph algebra and real parameter binding already
         # belong to the native host. The learned Creator supplies the
@@ -396,10 +403,10 @@ def full_file_program(namespace, plan, operations):
         declaration=var("artwork_head")
         model_rows=map_(actual_entries,"actual_graph_pair",bind([
             ("graph",graph),("publication",get(var("graph"),"/publication",None)),
-        ],record(key=concat(const("artwork-acquired:"),get(var("graph"),"/entry")),entry=get(var("graph"),"/entry"),
+        ],record(key=concat(const(head_prefix),get(var("graph"),"/entry")),entry=get(var("graph"),"/entry"),
             model=get(var("graph"),"/model"),state=get(var("graph"),"/state"),
             operation=branch(is_production(var("graph")),get(var("publication"),"/operation"),
-                concat(const("study/artwork-acquired/"),get(var("graph"),"/entry"))),
+                concat(const("study/"+head_prefix[:-1]+"/"),get(var("graph"),"/entry"))),
             kernel=branch(is_production(var("graph")),get(var("publication"),"/kernel"),const("tensor.program")),
             program=branch(is_production(var("graph")),get(var("publication"),"/program"),get(var("graph"),"/program")),
             contract=branch(is_production(var("graph")),get(var("publication"),"/contract"),get(var("graph"),"/contract")),
@@ -412,24 +419,24 @@ def full_file_program(namespace, plan, operations):
             object=record(nativeRef=get(declaration,"/key")),contract=get(declaration,"/contract"),
             policy=get(inputs,"/objective/export_policy"),closureRoots=concat(array(record(table=const("mechanisms"),id=record(nativeRef=get(declaration,"/key")))),
                 map_(get(declaration,"/dependencies"),"dependency",record(table=const("mechanisms"),id=record(nativeRef=var("dependency")))))))
-        study_key=concat(const("artwork-study:"),get(declaration,"/entry"))
+        study_key=concat(const(study_prefix),get(declaration,"/entry"))
         training=filter_(var("artwork_head_rows"),"artwork_head",compare("eq",get(declaration,"/production"),const(False)))
         studies=map_(training,"artwork_head",record(key=study_key,type=const("owned:mechanism-study"),payload=record(
             title=get(declaration,"/entry"),competencies=array(get(declaration,"/entry")),
             mechanism=array(record(nativeRef=get(declaration,"/key"))),evidence=map_(get(inputs,"/evidence"),"observed",get(var("observed"),"/root")),
             status=const("construction-evidence"),demonstrations=const([]),artisticAcceptance=const("unreviewed"))))
-        production_interface=record(key=const("artwork-corpus-ordinary-interface"),type=const("owned:production-interface"),
-            payload=const({"title":"Artwork","actions":{"produce":{"operation":"produce/image","mode":"creative"}},
+        production_interface=record(key=const(interface_key),type=const("owned:production-interface"),
+            payload=const(geometry_card if standalone_geometry else {"title":"Artwork","actions":{"produce":{"operation":"produce/image","mode":"creative"}},
                 "actionLabels":{"produce":"Create artwork"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
                 "visualKnowledge":"asterion.visual-transfer/1","gridCorrection":{"operation":"produce/image-edit","source":"signed-unit-NCHW",
                     "authorizedMask":"editable","preserveAlpha":True,"fields":["labels","fields","adjacency","valid"],"localization":"proposal-only"}}))
-        has_controller=all_(const(["produce/image","produce/image-edit"]),"op",compare("in",var("op"),
+        has_controller=all_(const(ordinary_operations),"op",compare("in",var("op"),
             map_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"))))
         # These are unaccepted proposal records, not an installed edition.
         # The exact acquired heads are authoritative for *their own* names;
         # learned resolver and unrelated specialist records remain intact.
         native_keys=map_(var("artwork_head_rows"),"artwork_head",get(declaration,"/key"))
-        object_keys=concat(map_(training,"artwork_head",study_key),branch(has_controller,array(const("artwork-corpus-ordinary-interface")),const([])))
+        object_keys=concat(map_(training,"artwork_head",study_key),branch(has_controller,array(const(interface_key)),const([])))
         preserved_mechanisms=filter_(get(proposal,"/mechanisms"),"proposed",{"op":"not","value":compare("in",get(var("proposed"),"/key"),native_keys)})
         preserved_objects=filter_(get(proposal,"/objects"),"proposed",{"op":"not","value":compare("in",get(var("proposed"),"/key"),object_keys)})
         enriched=merge(proposal,record(mechanisms=concat(preserved_mechanisms,mechanisms),
@@ -439,12 +446,12 @@ def full_file_program(namespace, plan, operations):
                 "executable.intelligence":concat(get(proposal,"/content/executable.intelligence",[]),
                     map_(training,"artwork_head",record(nativeRef=study_key))),
                 "executable.production":concat(get(proposal,"/content/executable.production",[]),
-                    branch(has_controller,array(record(nativeRef=const("artwork-corpus-ordinary-interface"))),const([])))}))))
+                    branch(has_controller,array(record(nativeRef=const(interface_key))),const([])))}))))
         exact_operations=map_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"))
         unique=and_(compare("eq",length(exact_operations),length({"op":"unique","value":exact_operations})),
             compare("eq",length(native_keys),length({"op":"unique","value":native_keys})),
             all_(var("artwork_head_rows"),"artwork_head",branch(
-                compare("eq",get(declaration,"/publicationSchema"),const("asterion.acquired-artwork-production-operation/1")),
+                compare("eq",get(declaration,"/publicationSchema"),const(pub_operation)),
                 compare("eq",get(declaration,"/state"),const("source-constructed")),compare("eq",get(declaration,"/state"),const("trained_candidate")))))
         artwork_publication_setup=[("artwork_head_rows",branch(artwork_publication,model_rows,const([]))),
             ("proposal",branch(artwork_publication,require(unique,enriched,"actual-acquired-artwork-operations-retain-exact-production-wiring"),proposal))]
@@ -700,12 +707,12 @@ def full_file_program(namespace, plan, operations):
             compare("eq",get(var("retained_voice"),"/currentIndependentAcceptance"),const("required")),
             compare("eq",get(var("retained_voice"),"/closure/complete"),const(True))),const(True)),const(True),"actual-retained-Character-vocal-owner-scope")),
         *([("proposal",const({
-            "derivative":derivative,"objects":[{"key":"standalone-image-evolution","type":"owned:evolution-evidence",
-                "payload":{"title":"First acquired image edition","status":"trained-candidate","independentAcceptance":"pending"}}],
+            "derivative":derivative,"objects":[{"key":"standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution","type":"owned:evolution-evidence",
+                "payload":{"title":"First acquired geometry edition" if standalone_geometry else "First acquired image edition","status":"trained-candidate","independentAcceptance":"pending"}}],
             "assertions":[],"relations":[],"mechanisms":[],
-            "content":{"executable.evolution":[{"nativeRef":"standalone-image-evolution"}]},
-            "operations":{},"exports":{},"data":{"standaloneImageTraining":True},
-            "uncertainty":["Actual learned image quality requires independent review"],"discovery":{"standaloneImageTraining":True}
+            "content":{"executable.evolution":[{"nativeRef":"standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution"}]},
+            "operations":{},"exports":{},"data":{("standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True},
+            "uncertainty":["Actual learned geometry quality requires independent review" if standalone_geometry else "Actual learned image quality requires independent review"],"discovery":{("standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True}
         }))] if standalone else [
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
             availableAssets=available_assets, availableResources=call("closure.media-catalog"),
@@ -1128,7 +1135,7 @@ def full_file_program(namespace, plan, operations):
                 "permitted Motion variation must preserve its owning profile"),const({}))))]
             if derivative=="K06" else []),
         ("resolver", require(
-            all_(const(["produce/image","produce/image-edit"]), "action", compare("in",var("action"),keys(var("exports"))))
+            all_(const(ordinary_operations), "action", compare("in",var("action"),keys(var("exports"))))
                 if standalone else (const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports")))),
             const(True), "actual-ordinary-typed-image-actions" if standalone else "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),

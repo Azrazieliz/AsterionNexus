@@ -95,7 +95,7 @@ def geometry_corpus_preparation_profiles(plans):
             raise OwnedFault("incomplete_geometry_corpus","Full E03 geometry has no exact original GLB decoder")
         source=template["architecture"]["source"]
         policy=source["geometryCorpusPreparations"]
-        descriptor={**parent,"geometry_events":policy["events"],"geometry_views":policy["views"],"geometry_surface":policy["surface"]}
+        descriptor={**parent,"geometry_events":policy["events"],"geometry_views":policy["views"],"geometry_surface":policy["surface"],"geometry_texture":policy["texture"]}
         yield operation,descriptor,"acquire/prepare/"+parent["operation"]+"/geometry-corpus",source["geometryProfile"]
 
 
@@ -123,7 +123,7 @@ def geometry_event_preparation(operation,source,*,first_window=0):
 
 def geometry_view_policy(value):
     required={"events","reference","depth","render"}
-    if not isinstance(value,dict) or set(value)!=required:
+    if not isinstance(value,dict) or set(value) not in (required,required|{"surface","solidPolicy"}):
         raise OwnedFault("invalid_geometry_preparation","Actual derived geometry view and render profile required")
     geometry_event_policy(value["events"])
     for key,fields in (("reference",{"height","width","views","channels"}),("depth",{"height","width","views"})):
@@ -135,30 +135,71 @@ def geometry_view_policy(value):
         raise OwnedFault("invalid_geometry_preparation","Geometry reference encoder is RGB or RGBA")
     if not isinstance(value["render"],dict) or not value["render"]:
         raise OwnedFault("invalid_geometry_preparation","Signed original model renderer capacity required")
+    if "surface" in value:
+        geometry_surface_policy(value["surface"])
+        from .geometry_poisson_native import poisson_policy
+        poisson_policy(value["solidPolicy"])
     return deepcopy(value)
 
 
 def geometry_view_preparation(operation,source,*,first_window=0,kind="reference"):
-    if kind not in ("reference","depth"):
+    if kind not in ("reference","depth","correspondence","solid"):
         raise OwnedFault("invalid_geometry_preparation","Geometry derived study role")
     recipe=geometry_event_preparation(operation,source,first_window=first_window)
     recipe["selection"]["geometryViewStudy"]={**recipe["selection"].pop("geometryEvents"),"kind":kind}
-    recipe["fields"]={key:"/"+key for key in (("reference_images","reference_valid") if kind=="reference" else ("depth_images","depth_valid"))}
+    recipe["fields"]={key:"/"+key for key in (("reference_images","reference_valid") if kind in ("reference","correspondence") else ("depth_images","depth_valid"))}
+    if kind in ("correspondence","solid"):recipe["fields"].update({key:"/"+key for key in ("brief_tokens","tokens","targets")})
     return recipe
 
 
 def geometry_surface_policy(value):
-    if not isinstance(value,dict) or set(value)!={"events"}:
+    if not isinstance(value,dict) or set(value) not in ({"events"},{"events","construction","merges"}):
         raise OwnedFault("invalid_geometry_preparation","Exact native surface sequence topology required")
     geometry_event_policy(value["events"])
+    if "construction" in value:
+        c=value["construction"]
+        if (not isinstance(c,dict) or set(c)!={"nodes","label_tokens","maximum_depth"} or
+                any(type(v) is not int or v<=0 for v in c.values()) or not isinstance(value["merges"],list)):
+            raise OwnedFault("invalid_geometry_preparation","Exact typed Geometry field lattice and tokenizer")
     return deepcopy(value)
 
 
-def geometry_surface_preparation(operation,source,*,first_window=0):
+def geometry_surface_preparation(operation,source,*,first_window=0,conditioning=False):
     recipe=geometry_event_preparation(operation,source,first_window=first_window)
-    recipe["selection"]["geometrySurfaceStudy"]=recipe["selection"].pop("geometryEvents")
+    recipe["selection"]["geometrySurfaceStudy"]={**recipe["selection"].pop("geometryEvents"),"kind":"conditioning" if conditioning else "surface"}
     recipe["fields"]={key:"/"+key for key in ("brief_tokens","tokens","targets")}
+    if conditioning:
+        recipe["fields"].update({key:"/"+key for key in ("labels","fields","adjacency","valid")})
     return recipe
+
+
+def geometry_texture_policy(value):
+    required={"width","height","briefCapacity","maximumOriginalBytes","maximumOriginalPixels"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or n<=0 for n in value.values()) or value["briefCapacity"]<2):
+        raise OwnedFault("invalid_geometry_preparation","Actual E03 texture and direction tensor profile")
+    return deepcopy(value)
+
+
+def geometry_texture_preparation(operation,source,*,first_window=0,flow=False):
+    recipe=geometry_event_preparation(operation,source,first_window=first_window)
+    recipe["selection"]["geometryTextureStudy"]=recipe["selection"].pop("geometryEvents")
+    recipe["fields"]={"media":"/media"}
+    if flow:
+        recipe["fields"].update(material="/material",brief_tokens="/brief_tokens")
+    return recipe
+
+
+def geometry_role_preparations(operation,source="original"):
+    """Automatic exact native source recipes for all eight E03 graphs."""
+    return {"geometry":[geometry_event_preparation(operation,source)],
+        "reference-reconstruction":[geometry_event_preparation(operation,source),geometry_view_preparation(operation,source)],
+        "native-surface":[geometry_surface_preparation(operation,source)],
+        "solid-depth-construction":[geometry_view_preparation(operation,source,kind="solid")],
+        "reference-correspondence":[geometry_view_preparation(operation,source,kind="correspondence")],
+        "native-conditioning":[geometry_surface_preparation(operation,source,conditioning=True)],
+        "surface-codec":[geometry_texture_preparation(operation,source)],
+        "surface-flow":[geometry_texture_preparation(operation,source,flow=True)]}
 
 
 _MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
@@ -554,13 +595,16 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         has_views=compare("ne",views,const(None))
         surface=get(selection,"/geometrySurfaceStudy",None)
         has_surface=compare("ne",surface,const(None))
+        texture=get(selection,"/geometryTextureStudy",None)
+        has_texture=compare("ne",texture,const(None))
         prefix.extend([
             ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
                 const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
             ("scope",require(and_(*[compare("eq",and_(a,z),const(False)) for a,z in
                 ((has_patch,has_motion),(has_patch,has_events),(has_events,has_motion),
                  (has_views,has_patch),(has_views,has_motion),(has_views,has_events),
-                 (has_surface,has_patch),(has_surface,has_motion),(has_surface,has_events),(has_surface,has_views))]),const(True),
+                 (has_surface,has_patch),(has_surface,has_motion),(has_surface,has_events),(has_surface,has_views),
+                 (has_texture,has_patch),(has_texture,has_motion),(has_texture,has_events),(has_texture,has_views),(has_texture,has_surface))]),const(True),
                 "each original geometry operation must have one exact tensor profile at a time")),
         ])
         for found,selection_,key,validation,operator,name in (
@@ -568,7 +612,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion"),
                 (has_events,events,"geometry_events",geometry_event_policy,"geometry.prepare-acquisition-events","events"),
                 (has_views,views,"geometry_views",geometry_view_policy,"geometry.prepare-acquisition-views","views"),
-                (has_surface,surface,"geometry_surface",geometry_surface_policy,"geometry.prepare-acquisition-surface","surface")):
+                (has_surface,surface,"geometry_surface",geometry_surface_policy,"geometry.prepare-acquisition-surface","surface"),
+                (has_texture,texture,"geometry_texture",geometry_texture_policy,"geometry.prepare-acquisition-texture","texture")):
             if plan.get(key) is not None:
                 prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
                     "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
@@ -576,7 +621,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
                     "requested observation requires the actual signed bounded "+name+" preparation")))
                 prefix.append((name,const(None)))
-        chosen=branch(has_surface,var("surface"),branch(has_views,var("views"),branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion")))))
+        chosen=branch(has_texture,var("texture"),branch(has_surface,var("surface"),branch(has_views,var("views"),branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion"))))))
         prefix.append(("compactSpatial",chosen))
         compact=compare("ne",var("compactSpatial"),const(None))
         fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))

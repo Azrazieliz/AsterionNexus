@@ -102,7 +102,7 @@ internal object NexusNativeAcquisition {
         require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
         val request=j.getJSONObject("request")
         val sourceProfile=j.optString("sourceProfile","E09")
-        require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02")&&sourceProfile==request.optString("derivative")&&
+        require(sourceProfile=="E09"||(sourceProfile in setOf("E01","E02","E03")&&sourceProfile==request.optString("derivative")&&
             config.getJSONArray("derivatives").length()==1&&config.getJSONArray("derivatives").getString(0)==sourceProfile))
         val goals=request.optJSONObject("constructionObjective")?.optJSONObject("goals")
         if(goals!=null&&goals.opt("writtenMethodology")==true){

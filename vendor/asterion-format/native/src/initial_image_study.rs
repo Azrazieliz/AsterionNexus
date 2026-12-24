@@ -207,6 +207,22 @@ pub(crate) fn typed(
     Ok(())
 }
 
+/// Same exact learned typed-field projection for a compact actual E03 source
+/// construction record. Unlike the historic private visual-study route its
+/// extent comes from the signed full geometry architecture.
+pub(crate) fn typed_geometry(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let n=extent(&profile["nodes"],65536)?;
+    let capacity=extent(&profile["label_tokens"],65536)?;
+    let depth=extent(&profile["maximum_depth"],65536)?;
+    let extent=(n as u64).checked_mul((n+capacity+17)as u64).and_then(|v|v.checked_mul(64))
+        .ok_or("E_LIMIT: actual typed Geometry field lattice")?;
+    if extent>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: actual Geometry typed construction".into());}
+    let mut rows=Vec::new();
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,depth,false,&mut rows)?;
+    b.charge((n as u64).checked_mul((n+capacity+17)as u64).ok_or("E_LIMIT: geometry field projection work")?,0)?;
+    encode_page(&rows,0,n,capacity,merges,b)
+}
+
 /// Production can bind an entire independently acquired scene larger than one
 /// learned context. Keep absolute field paths and identities across pages;
 /// the flow integrates the separate contexts at the same latent/time, not

@@ -68,7 +68,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_acquisition.rs"]mod acquisition;
 #[path="native_acquisition_storage.rs"]pub(crate) mod acquisition_storage;
 #[path="initial_acquisition.rs"]mod initial_acquisition;
-pub(crate) use initial_acquisition::{standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields};
+pub(crate) use initial_acquisition::{standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_tokenizer,verify_artwork_corpus_heads,verify_artwork_corpus_texture,visual_fields,typed_geometry};
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
@@ -270,6 +270,14 @@ impl NativeSession{
             Some(profile)
         }else{None}
     }
+    pub(super) fn standalone_geometry_training_source(&self)->Option<String>{
+        let manifest=&self.source.reader.manifest().manifest;
+        if manifest.profile?.to_string()!="E03"{return None;}
+        let discovery=projection_bounded(&manifest.discovery,64*1024).ok()?;
+        let seed=&discovery["standaloneGeometrySeed"];
+        if seed["schema"]=="asterion.standalone-geometry-training-source/1"&&seed["profile"]=="E03"{Some("E03".into())}else{None}
+    }
+
 }
 
 /// Input, decoded native tree and host projection share this one live-memory

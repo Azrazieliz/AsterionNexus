@@ -137,9 +137,28 @@ pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         for ch in label.chars(){let mut utf=[0;4];let bytes=ch.encode_utf8(&mut utf).as_bytes();if at+bytes.len()>=brief{break;}
             for v in bytes{brief_tokens[at]=8+*v as i64;at+=1;}}
         brief_tokens[at]=2;
-        Ok(json!({"fields":{"brief_tokens":tensor(&[1,brief],brief_tokens),"tokens":tensor(&[1,t],tokens),"targets":tensor(&[1,t],targets)},
+        let mut fields=json!({"brief_tokens":tensor(&[1,brief],brief_tokens),"tokens":tensor(&[1,t],tokens),"targets":tensor(&[1,t],targets)});
+        let mut construction=Value::Null;
+        if selection["kind"]=="conditioning"{
+            // Same typed field/relationship projection as actual production.
+            // Source geometry facts are measured/derived, not invented semantic labels.
+            let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
+            for v in rows(&target["components"][0]["vertices"])?{b.charge(4,c)?;let v=rows(v)?;
+                for axis in 0..3{let f=n(&v[axis])?;lo[axis]=lo[axis].min(f);hi[axis]=hi[axis].max(f);}}
+            let extent=std::array::from_fn::<_,3,_>(|i|hi[i]-lo[i]);
+            construction=json!({"component":{"id":"c","extent":extent,"vertices":vertices,"faces":faces,
+                "connectedComponents":components,"material":"m"},"materials":[{"id":"m","metallic":metallic,"roughness":roughness}]});
+            let mut limits=crate::operative::Limits::default();
+            limits.memory_bytes=b.max_bytes.saturating_sub(b.live_bytes);limits.work=b.max_work.saturating_sub(b.work);
+            let mut projection=crate::operative::Budget::new(limits,c);
+            let result=crate::native_session::typed_geometry(&construction,&policy["construction"],&policy["merges"],&mut projection);
+            b.charge(projection.work,c)?;
+            let typed=result?;
+            for (name,value) in typed.as_object().ok_or("E_INTEGRITY: actual Geometry typed fields")?{fields[name]=value.clone();}
+        }
+        Ok(json!({"fields":fields,
             "source":{"schema":"asterion.e03-original-native-surface-sequence/1","originalSha256":decoded["sourceSha256"],"patch":patch["source"],
-                "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":true,"derivedNormalCount":derived,
+                "localSurfaceStudy":true,"surfaceJson":target,"actualAuthoredUVs":true,"derivedNormalCount":derived,"typedConstruction":construction,
                 "neutralNativeControlsUnobserved":true,"physicalCalibrationClaimed":false,"independentEvaluation":false}}))
     }).and_then(|out|{let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(bytes)?;Ok(out)})
 }

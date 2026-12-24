@@ -334,3 +334,74 @@ pub(super) fn compile(
         c,
     )
 }
+
+/// Recover the actual full E03 production head cuts from the optimizer's
+/// graph, not the historical measured strip or an independently initialized
+/// producer. Dynamic reference/rig schemas retain their actual input role.
+pub(super) fn corpus_publication_heads(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if arch["profile"]!="E03"||arch["source"]["purpose"]!="owned-geometry-corpus-acquisition"{
+        return Err("E_SCOPE: actual full E03 corpus production heads".into());
+    }
+    let source=&arch["source"];let profile=&source["geometryProfile"];let production=&source["geometryProduction"];
+    let label=nonempty(profile,"id")?;let prefix=format!("owned/{label}/");
+    let vocabulary=source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: actual geometry tokenizer")?;
+    let lex=super::tokenizer(&source["ownedAssets"],vocabulary,b)?.0;
+    let mut result=serde_json::Map::new();
+    for (role,graph) in graphs::recover(arch,b)?{
+        b.branch()?;let name=format!("{prefix}{role}");
+        let boundary=|inputs:&[&str],outputs:&[&str]|contract("e03",&name,inputs,outputs);
+        let ports=|key:&str|->Result<Vec<&str>>{Ok(object(&graph,key)?.keys().map(String::as_str).collect())};
+        let (program,kernel,c)=match role{
+            "context"=>(json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                "context_encode":{"input":"text","token_input":"tokens","output":"context","textOnly":true},"tokenizer":lex,"encoder":graph}),
+                "sequence.encode",boundary(&["text"],&["context","mask","tokenCount"])),
+            "surface"|"rig-construction"|"reference-correspondence"=>{
+                let mut policy=production["decoderPolicy"].clone();
+                policy["plausibility_log_margin"]=json!(4.0);policy["structural_progress"]=json!(true);
+                policy["revision"]=json!(hash(&serde_json::to_vec(&policy)?));
+                let mut program=json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+                    "token_input":"tokens","logits_output":"logits","context_inputs":{"native":"context_tensor","native_mask":"context_mask"},
+                    "tokenizer":lex,"policy":policy,"forward":graph,"schema":if role=="surface"{production["schema"].clone()}else{json!({"type":"null"})}});
+                let mut input=vec!["context_tensor","context_mask"];
+                if role!="surface"{program["schema_input"]=json!("value_schema");input.push("value_schema");}
+                (program,"sequence.decode",boundary(&input,&["complete","values","decode_policy","bounded_search"]))
+            }
+            "texture-flow"=>{
+                let texture=&profile["texture"];
+                let steps=texture["steps"].as_u64().ok_or("E_MODEL: actual surface flow steps")?;
+                let maximum=texture["maximum_steps"].as_u64().filter(|v|*v>=steps&&steps>0).ok_or("E_MODEL: actual surface flow capacity")?;
+                (json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","owned_architecture":graph["owned_architecture"],
+                    "integration":{"state":"state","time":"time","timeShape":[1],"velocity":"velocity","output":"state","steps":steps,"maximumSteps":maximum,"method":"heun"},
+                    "field":graph}),"tensor.flow",boundary(&ports("inputs")?,&["state"]))
+            }
+            _=>(graph.clone(),"tensor.program",boundary(&ports("inputs")?,&ports("outputs")?)),
+        };
+        result.insert(role.into(),json!({"graph":graph,"program":program,"kernel":kernel,"contract":c,"operation":name}));
+    }
+    Ok(Value::Object(result))
+}
+pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let source=&arch["source"];let profile=&source["geometryProfile"];let production=&source["geometryProduction"];
+    let label=nonempty(profile,"id")?;let name=format!("produce/{label}");let prefix=format!("owned/{label}/");
+    let vocabulary=source["ownedArchitecture"]["vocabulary"].as_u64().ok_or("E_MODEL: geometry tokenizer")?;
+    let lex=super::tokenizer(&source["ownedAssets"],vocabulary,b)?.0;
+    let op=|name:&str,kernel:&str,program:Value,contract:Value,dependencies:Vec<String>,mode:&str|json!({
+        "schema":"asterion.acquired-geometry-production-operation/1","operation":name,"kernel":kernel,"program":program,
+        "contract":contract,"dependencies":dependencies,"mode":mode});
+    let glb=format!("{prefix}glb");let inspect=format!("{prefix}inspect-glb");let labels=format!("{prefix}construction-labels");
+    let deps=["context","construction-labels","native-construction","surface","glb","inspect-glb","texture-material","texture-flow","texture-decode"]
+        .iter().map(|name|format!("geometry-acquired:geometry-production/{name}")).collect();
+    if production["program"]["schema"]!="asterion.program/1"{return Err("E_INTEGRITY: actual enrolled geometry production controller".into());}
+    Ok(json!({
+        "construction-labels":op(&labels,"sequence.encode",json!({"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1",
+            "encode_only":true,"token_capacity":profile["construction"]["label_tokens"],"context_encode":{"input":"captured","textOnly":false},"tokenizer":lex}),
+            contract("e03",&labels,&["captured"],&["tokens","mask","tokenCount"]),vec![],"deterministic"),
+        "glb":op(&glb,"media.encode",json!({"schema":"asterion.codec/1","format":"glb","input":"media"}),
+            contract("e03",&glb,&["media"],&["bytes","mime","sha256","format"]),vec![],"deterministic"),
+        "inspect-glb":op(&inspect,"media.decode",json!({"schema":"asterion.codec/1","format":"glb","input":"bytes"}),
+            contract("e03",&inspect,&["bytes"],&["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]),vec![],"deterministic"),
+        "producer":op(&name,"native.program",production["program"].clone(),contract("e03",&name,
+            &["instruction","nativeConstruction","referenceCameras","nativeInputs","surfaceTexture","deterministic","seed","revision"],
+            &["objects","artifacts","outputs","construction","state"]),deps,"creative")
+    }))
+}

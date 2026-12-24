@@ -5,10 +5,11 @@ from pathlib import Path
 from asterion.owned.contracts import Architecture
 from asterion.owned.tokenization import ByteTokenizer
 from asterion.owned.synthesis_native import geometry_corpus_template, geometry_corpus_architecture_program
-from asterion.owned.preparation_native import source_program, native_record_program, preparation_contract
+from asterion.owned.preparation_native import source_program, native_record_program, preparation_contract, geometry_role_preparations
 from asterion.owned.portable_acquisition import compile_architecture_acquisition
 from asterion.owned.resolver_native import native_role
 from asterion.owned.package import native_dispatch_relocation
+from asterion.owned.closure_native import full_file_program
 
 
 def contract(name, inputs, outputs):
@@ -58,15 +59,26 @@ def build():
     name="construct/architecture/E03/main/geometry-corpus"
     prep="acquire/prepare/observe/geometry/main/geometry-corpus"
     decoder="decode/original-geometry"
+    construction="construct/file/E03/main"
     metadata="acquire/prepare/native-record"
     plan={"kind":"native-architecture-synthesis","derivative":"E03","operation":name,
         "architecture_limits":context["architecture_limits"],"geometry_corpus_template":template}
     enrollment=compile_architecture_acquisition([plan])
     original={"modality":"geometry","maximum_source_bytes":512<<20,"entries":{"decode":decoder},
-        **{f"geometry_{key}":source["geometryCorpusPreparations"][key] for key in ("events","views","surface")}}
+        **{f"geometry_{key}":source["geometryCorpusPreparations"][key] for key in ("events","views","surface","texture")}}
     # The native emitter relocates this reference to the actual emitted
     # decoder semantic ID, not an external pathname or a caller graph.
+    production=source["geometryProduction"];label=source["geometryProfile"]["id"]
+    card={"title":"Geometry","actions":{"produce":{"operation":"produce/"+label,"mode":"creative"}},
+        "actionLabels":{"produce":"Build a 3D model"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
+        "inputDefaults":{"instruction":"","nativeConstruction":None,"referenceCameras":[],"nativeInputs":{},"surfaceTexture":"auto","deterministic":False},
+        "resourceProfile":{key:production[key] for key in ("surface_limits","surface_preparation","construction","texture")}}
+    construct=full_file_program("@owner",{"derivative":"E03","standalone_geometry_training":True,
+        "geometry_production_card":card,"construction_asset_catalog":{},"mechanism_max_input_bytes":64<<20},{})
     programs=[
+        {"operation":construction,"program":construct,"kernel":"native.program",
+         "contract":contract(construction,["evidence","objective","seed","revision","deterministic","mediaAssets","acquiredAssets","acquiredGraphs","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],
+             ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"])},
         {"operation":decoder,"program":{"schema":"asterion.codec/1","format":"glb","input":"bytes"},
             "kernel":"media.decode","contract":contract(decoder,["bytes"],["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"])},
         {"operation":name,"program":geometry_corpus_architecture_program("@owner",plan),"kernel":"native.program",
@@ -79,8 +91,9 @@ def build():
     profile_contract=contract("asterion.e03.profile",[],["native"])
     profile_contract["outputs"]={"native":native_role("asterion:e03/native","E03:native")}
     dispatch=native_dispatch_relocation(max_input_bytes=512<<20,kernel="media.decode")
-    return {"profile":"E03","architecture":name,"preparation":prep,"metadata":metadata,"decoder":decoder,
+    return {"profile":"E03","architecture":name,"construction":construction,"preparation":prep,"metadata":metadata,"decoder":decoder,
         "geometryProfile":source["geometryProfile"],"geometryCorpusPreparations":source["geometryCorpusPreparations"],
+        "geometryRolePreparations":geometry_role_preparations(prep),
         "programs":programs,"profileContract":profile_contract,
         "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
 

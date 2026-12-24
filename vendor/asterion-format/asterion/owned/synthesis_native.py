@@ -137,7 +137,7 @@ def geometry_corpus_template(profile,tokenizer):
     source=template["architecture"]["source"]
     source["purpose"]="owned-geometry-corpus-acquisition"
     source["ownedAssets"]={"tokenizer":{"merges":[list(row) for row in tokenizer.merges]}}
-    from .preparation_native import geometry_event_policy,geometry_view_policy,geometry_surface_policy
+    from .preparation_native import geometry_event_policy,geometry_view_policy,geometry_surface_policy,geometry_texture_policy
     p=source["geometryProfile"]; original=explicit["originalPreparation"]
     if not isinstance(original,dict) or set(original)!={"maximumNodes","maximumFaces","render"}:
         raise OwnedFault("invalid_geometry_topology","Original geometry corpus requires exact renderer and source incidence budgets")
@@ -147,7 +147,22 @@ def geometry_corpus_template(profile,tokenizer):
         "views":p["references"]["maximum_views"],"channels":spec.input_channels},
         "depth":{"height":p["depth_conditioning"]["extent"][0],"width":p["depth_conditioning"]["extent"][1],
             "views":p["solid_reconstruction"]["maximumSources"]},"render":original["render"]})
-    source["geometryCorpusPreparations"]={"events":events,"views":views,"surface":geometry_surface_policy({"events":events})}
+    texture=geometry_texture_policy({"width":p["texture"]["width"],"height":p["texture"]["height"],
+        "briefCapacity":p["context_capacity"],"maximumOriginalBytes":original["render"]["resourceBytes"],
+        "maximumOriginalPixels":original["render"].get("texturePixels",33_554_432)})
+    surface=geometry_surface_policy({"events":events,"construction":{
+        **p["construction"],"maximum_depth":p["construction"]["nodes"]},"merges":[list(row) for row in tokenizer.merges]})
+    views=geometry_view_policy({**views,"surface":surface,"solidPolicy":p["solid_reconstruction"]})
+    source["geometryCorpusPreparations"]={"events":events,"views":views,"surface":surface,"texture":texture}
+    from .geometry_independent_native import production_profile,direct_program
+    production=production_profile(template["architecture"],original)
+    # Bind only source-owned symbolic handles. Actual parameter/operation IDs
+    # are resolved by the full acquired file materializer.
+    labels=("context","construction-labels","native-construction","surface","glb","inspect-glb",
+        "texture-material","texture-flow","texture-decode")
+    production["program"]=direct_program({"nativeOwner":True},template["architecture"],production,
+        {key:{"nativeRef":"geometry-acquired:geometry-production/"+key} for key in labels})
+    source["geometryProduction"]=production
     return template
 
 

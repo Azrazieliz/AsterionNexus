@@ -28,6 +28,8 @@ mod finish;
 mod geometry;
 #[path = "bootstrap_image_genesis.rs"]
 mod image_genesis;
+pub(crate) fn geometry_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_publication_heads(architecture,b)}
+pub(crate) fn geometry_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{geometry::corpus_auxiliary_operations(architecture,b)}
 pub(crate) fn artwork_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
     image_genesis::corpus_publication_heads(architecture,b)
 }
@@ -1344,7 +1346,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     let registry=json!({});let mut em=new_emitter(owner,&registry,limit,&mut sink,b)?;
     em.templates["media.decode"]=definition["decoderDispatch"].clone();
     let decoder=nonempty(&definition,"decoder")?;
-    let architecture=nonempty(&definition,"architecture")?;let prep=nonempty(&definition,"preparation")?;
+    let architecture=nonempty(&definition,"architecture")?;let construction=nonempty(&definition,"construction")?;let prep=nonempty(&definition,"preparation")?;
     let metadata=nonempty(&definition,"metadata")?;
     fn bind_geometry_decoder(value:&mut Value,id:&str)->Result<()>{
         match value{Value::Array(rows)=>{for row in rows{bind_geometry_decoder(row,id)?;}},
@@ -1382,12 +1384,12 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     let root=em.object("asterion.profile","asterion:profile",json!({
         "content":{"executable.production":[production],"executable.mechanisms":[study],"executable.evolution":[evolution]},
         "operations":em.ops,"data":{"domain":"E03","ownedModelState":"untrained-source","standaloneGeometrySeed":marker,
-            "architectureProviderOperations":{"E03":[architecture]},"portableProviderOperations":{},
-            "geometryCorpusTrainingProfiles":{(architecture):{"preparation":prep,"metadataPreparation":metadata,
-                "geometryProfile":definition["geometryProfile"],"geometryEventPolicy":policies["events"],
-                "geometryViewPolicy":policies["views"],"geometrySurfacePolicy":policies["surface"],"acquisitionPerformed":false}},
+            "architectureProviderOperations":{"E03":[architecture]},"portableProviderOperations":{"E03":[construction]},
+            "geometryCorpusTrainingProfiles":{(architecture):{"preparation":prep,"metadataPreparation":metadata,"construction":construction,
+                "geometryProfile":definition["geometryProfile"],"rolePreparations":definition["geometryRolePreparations"],"geometryEventPolicy":policies["events"],
+                "geometryViewPolicy":policies["views"],"geometrySurfacePolicy":policies["surface"],"geometryTexturePolicy":policies["texture"],"acquisitionPerformed":false}},
             "nativePreparationOperations":{(prep):{"mechanism":em.ops[prep],"modality":"geometry","canonicalWrite":false,
-                "geometryEventPolicy":policies["events"],"geometryViewPolicy":policies["views"],"geometrySurfacePolicy":policies["surface"],
+                "geometryEventPolicy":policies["events"],"geometryViewPolicy":policies["views"],"geometrySurfacePolicy":policies["surface"],"geometryTexturePolicy":policies["texture"],
                 "geometryVisitSchedule":"per-corpus-epoch"},(metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
             "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: geometry acquisition enrollment")?},
             "fullProductionClosurePendingIndependentAcquisition":true}

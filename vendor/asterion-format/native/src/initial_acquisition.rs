@@ -36,7 +36,7 @@ mod sequence;
 mod recognition_supervision;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
-pub(crate) use storage::{visual_fields,visual_field_pages};
+pub(crate) use storage::{visual_fields,visual_field_pages,typed_geometry};
 #[path = "initial_refinement.rs"]
 mod refinement;
 #[path = "initial_architecture_growth.rs"]
@@ -891,5 +891,5 @@ mod bootstrap_authority;
 mod bootstrap_registry;
 #[path = "bootstrap_lower.rs"]
 mod bootstrap_lower;
-pub(crate) use bootstrap_lower::{standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_publication_heads,artwork_corpus_tokenizer,artwork_corpus_auxiliary_operations,verify_artwork_corpus_heads};
+pub(crate) use bootstrap_lower::{geometry_corpus_publication_heads,geometry_corpus_auxiliary_operations,standalone_geometry_seed_plan,standalone_image_seed_plan,artwork_corpus_publication_heads,artwork_corpus_tokenizer,artwork_corpus_auxiliary_operations,verify_artwork_corpus_heads};
 pub(crate) use bootstrap_component_admission::verify_artwork_corpus_texture;
