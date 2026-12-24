@@ -29,6 +29,14 @@ class NexusArtworkTrainingSetupTest {
     private fun exports()=JSONObject().also{j->listOf(op,construct,prep,meta,"asterion.acquire.architecture").forEach{j.put(it,JSONObject())};j.put("asterion.profile",JSONObject().put("policy",policy))}
     private fun binding(role:String,count:Long)=JSONObject().put("jobId","job-$role").put("inventoryId","same-inventory").put("snapshotId",role)
         .put("selectionDigest",digest).put("selectionCount",count).put("snapshotRevision","rev-$role")
+    @Test fun soundSelectionUsesNativeAudioNotAnimationOrImageCorpus(){
+        val sound=NexusArtworkTrainingSetup.soundSelection()
+        assertEquals("sound-curriculum",sound.getString("kind"))
+        assertEquals("actual-original-audio-packet-clock",sound.getString("eligibilityPolicy"))
+        val mimes=sound.getJSONArray("originalMimes")
+        assertTrue((0 until mimes.length()).map(mimes::getString).contains("audio/*"))
+        assertFalse((0 until mimes.length()).map(mimes::getString).any{it.startsWith("video/")||it.startsWith("image/")})
+    }
     @Test fun selectsOnlyActuallyEnrolledAndExportedTopology(){
         val d=metadata();val e=exports();val source=NexusArtworkTrainingSetup.source(d,e)
         assertEquals(op,source.architecture);assertEquals(construct,source.construction);assertEquals(prep,source.preparation)

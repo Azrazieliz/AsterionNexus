@@ -39,7 +39,7 @@ fn normalize(media:&Tensor,valid:&Tensor,source:&Value,target_rate:usize,n:usize
         if weight.abs()>1e-12{for ch in 0..2{if mono||ch<channels{out[ch*n+t]=(sum[ch]/weight).clamp(-1.,1.)as f32;mask[ch*n+t]=1.;}}}
     }
     if !mask.contains(&1.){return Err("E_EVIDENCE: no actual audio samples on target clock".into());}
-    Ok((Tensor::new(vec![1,2,n],out)?,Tensor::new(vec![1,2,n],mask)?,json!({"schema":"asterion.observed-sound-rate-projection/1","sourcePacketClockDigest":source["nativeMetadata"]["packetClockDigest"],"sourceRate":rate,"targetRate":target_rate,"sourceStart":start,"sourceMonoMirrored":mono,"unknownSamplesMasked":true,"inventedAudio":false})))
+    Ok((Tensor::new(vec![1,2,n],out)?,Tensor::new(vec![1,2,n],mask)?,json!({"schema":"asterion.observed-sound-rate-projection/1","sourcePacketClockDigest":source["nativeMetadata"]["packetClockDigest"],"sourceRate":rate,"targetRate":target_rate,"windowStart":source["window"]["start"],"sourceStart":start,"sourceMonoMirrored":mono,"unknownSamplesMasked":true,"inventedAudio":false})))
 }
 fn observed_terms(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
     let n=dimensions(media)?.1;let mut bins=Vec::new();let mut overall=0.;let mut total=0usize;
@@ -47,13 +47,17 @@ fn observed_terms(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usiz
         for ch in 0..2{for t in a..z{b.charge(8,0)?;if valid.values[ch*n+t]==0.{continue;}let v=media.values[ch*n+t];energy+=(v as f64).powi(2);peak=peak.max(v.abs());count+=1;if t>a&&valid.values[ch*n+t-1]>0.&&v.signum()!=media.values[ch*n+t-1].signum(){crossings+=1;}}}
         overall+=energy;total+=count;bins.push(if count>0{json!([((energy/count as f64).sqrt()*1000.).round() as u32,(peak*1000.).round() as u32,crossings])}else{Value::Null});
     }
-    let mut literal=String::new();if let Some(meta)=row["fields"].get("sound_metadata"){
-        let s=&meta["payload"]["source"];let receipts=row["preparation"].as_array().into_iter().flatten().filter(|r|r["fields"]["sound_metadata"]=="/native").count();
+    let mut literal=String::new();let mut known=serde_json::Map::new();if let Some(meta)=row["fields"].get("sound_metadata"){
+        let s=&meta["payload"]["source"];let receipts=row["preparation"].as_array().into_iter().flatten().filter(|r|r["operation"]=="acquire/prepare/native-record"&&r["fields"]["sound_metadata"]=="/native").count();
         if receipts!=1||meta["type"]!="acquisition:source-metadata"||meta["payload"]["schema"]!="asterion.nexus-source-metadata/1"||meta["payload"]["epistemic"]!="observed"||meta["payload"]["claimsCanonicalTruth"]!=false||s["contract"]!="asterion.nexus-corpus/1"||s["originalSha256"]!=source["sha256"]{return Err("E_EVIDENCE: Sound metadata belongs to another original".into());}
-        for field in ["title","artist","album","genre"]{if let Some(v)=s["metadata"][field].as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control)){literal.push_str(&format!("{field} {}; ",v.trim()));}}
+        for field in ["title","artist","album","genre"]{if let Some(v)=s["metadata"][field].as_str().filter(|v|!v.trim().is_empty()&&!v.chars().any(char::is_control)){known.insert(field.into(),json!(v));literal.push_str(&format!("{field} {}; ",v.trim()));}}
     }
-    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"bins":bins,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false});
-    let compact=serde_json::to_string(&bins)?;let brief=format!("{literal}Sound with measured relative envelope and timing; {n} samples at {rate} Hz");
+    let original_frames=source["window"]["sourceShape"][2].as_u64().ok_or("E_CLOCK: original Sound extent")?;
+    let source_rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: original Sound rate")?;
+    let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: original Sound window start")?;
+    let channel=source["window"]["start"][0].as_u64().ok_or("E_CLOCK: original Sound channel start")?;
+    let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
+    let compact=serde_json::to_string(&json!({"window":first,"total":original_frames,"rate":source_rate,"channelsFrom":channel,"envelope":bins}))?;let brief=format!("{literal}Sound with measured relative envelope and timing; {n} samples at {rate} Hz, observed window within original of {original_frames} samples at {source_rate} Hz");
     Ok((brief,compact,observation))
 }
 fn encoded(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{

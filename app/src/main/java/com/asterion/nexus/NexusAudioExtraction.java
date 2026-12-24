@@ -59,12 +59,18 @@ public final class NexusAudioExtraction {
         }
     }
     private static Evidence transfer(MediaExtractor ex,int index,MediaMuxer muxer,int target)throws Exception{
+        return transfer(ex,index,muxer,target,0,Long.MAX_VALUE);
+    }
+    private static Evidence transfer(MediaExtractor ex,int index,MediaMuxer muxer,int target,long startUs,long endUs)throws Exception{
         ex.selectTrack(index);
         Evidence evidence=new Evidence();
         ByteBuffer data=ByteBuffer.allocateDirect(65536);
         MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
         while(ex.getSampleTrackIndex()>=0){
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
+            long time=ex.getSampleTime();
+            if(time>=endUs)break;
+            if(time<startUs){if(!ex.advance())break;continue;}
             long size=ex.getSampleSize();
             require(size>0&&size<=4L*1024*1024,"Unsupported AAC sample size");
             int flags=ex.getSampleFlags();
@@ -72,7 +78,6 @@ public final class NexusAudioExtraction {
                 "Encrypted or partial AAC sample");
             if(data.capacity()<size)data=ByteBuffer.allocateDirect((int)size);
             data.clear();int read=ex.readSampleData(data,0);require(read==size,"AAC packet truncated");
-            long time=ex.getSampleTime();
             evidence.add(data,read,time);
             if(muxer!=null){
                 info.set(0,read,time-evidence.first,0);
@@ -96,8 +101,16 @@ public final class NexusAudioExtraction {
         catch(Exception e){if(stream!=null)receipt.failWrite(stream);throw e;}
     }
     public static synchronized NexusRegistry.Item extract(Context context,NexusRegistry.Item item,int track)throws Exception{
+        return extractRange(context,item,track,0,Long.MAX_VALUE);
+    }
+    /** Select complete original AAC packets. The actual first/last packet
+     * clocks are retained; this does not synthesize missing boundary audio. */
+    public static synchronized NexusRegistry.Item extractRange(Context context,NexusRegistry.Item item,int track,long startUs,long endUs)throws Exception{
+        require(startUs>=0&&endUs>startUs,"Choose a nonempty audio interval");
+        boolean whole=startUs==0&&endUs==Long.MAX_VALUE;
         NexusRegistry registry=new NexusRegistry(context);
-        String identity="nexus-aac-extraction-v1:"+item.sha256+":"+track;
+        String identity=whole?"nexus-aac-extraction-v1:"+item.sha256+":"+track:
+            "nexus-aac-interval-v1:"+item.sha256+":"+track+":"+startUs+":"+endUs;
         File root=new File(context.getFilesDir(),"nexus-media-receipts");
         require(root.isDirectory()||root.mkdirs()||root.isDirectory(),"Receipt storage unavailable");
         File receipt=new File(root,NexusOriginalStore.sourceKey(identity)+".json");
@@ -109,7 +122,8 @@ public final class NexusAudioExtraction {
             }
         }
         JSONObject journal=new JSONObject().put("version",1).put("source_sha256",item.sha256)
-            .put("track",track).put("operation","lossless_aac_remux").put("state","PROCESSING");
+            .put("track",track).put("operation",whole?"lossless_aac_remux":"lossless_aac_interval").put("state","PROCESSING");
+        if(!whole)journal.put("requestedStartUs",startUs).put("requestedEndUs",endUs);
         File output=null;
         registry.job(identity,"QUEUED",0,null);
         try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
@@ -128,7 +142,7 @@ public final class NexusAudioExtraction {
                 MediaMuxer muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 try{
                     int target=muxer.addTrack(format);muxer.start();
-                    expected=transfer(ex,track,muxer,target);muxer.stop();
+                    expected=transfer(ex,track,muxer,target,startUs,endUs);muxer.stop();
                 }finally{muxer.release();}
             }finally{ex.release();}
             try(RandomAccessFile file=new RandomAccessFile(output,"rw")){file.getFD().sync();}
@@ -146,13 +160,13 @@ public final class NexusAudioExtraction {
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream input=new FileInputStream(output)){
-                result=registry.ingestForPublication(input,NexusDerivativePolicy.name(item.displayName,"audio track "+(track+1),"m4a"),
+                result=registry.ingestForPublication(input,NexusDerivativePolicy.name(item.displayName,whole?"audio track "+(track+1):"audio interval","m4a"),
                     "audio/mp4","nexus-derivative","device",identity,output.length(),null);
             }
             require(registry.verifyOriginal(result),"Registered output failed readback");
             registry.linkDerivative(result.sha256,item.sha256,"derived_from",identity);
             journal.put("state","INDEXED").put("output_sha256",result.sha256).put("output_bytes",result.length)
-                .put("packets",expected.count).put("verification","all AAC packet bytes and relative timestamps");
+                .put("packets",expected.count).put("firstOriginalPacketUs",expected.first).put("lastOriginalPacketUs",expected.last).put("verification","all selected AAC packet bytes and relative timestamps");
             write(receipt,journal);registry.job(identity,"INDEXED",result.length,null);
             return result;
         }catch(Exception e){

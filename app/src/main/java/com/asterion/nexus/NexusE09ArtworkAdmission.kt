@@ -91,11 +91,12 @@ internal object NexusE09ArtworkAdmission {
                 .map{it.removePrefix("owned/").removeSuffix("/flow-continuation")}.toList()
             require(labels.size==1)
             val label=labels.single();val models=linkedSetOf<String>();val roster=JSONArray()
+            val graphs=linkedMapOf<String,JSONObject>()
             val roles=listOf("context","source-audio-context","decode","native-construction","structure","long-form","score-context","flow","flow-continuation")
             for(role in roles){
                 val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
                 val program=record("objects",body.getString("program"),"owned:constructed-program")
-                models.add(acquiredHead(body,program,"E05"));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+                models.add(acquiredHead(body,program,"E05"));graphs[role]=program;roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
             }
             require(models.size==1)
             for(name in listOf("owned/$label/score-tokens","owned/$label/wav","produce/sound")){
@@ -108,9 +109,19 @@ internal object NexusE09ArtworkAdmission {
                 val card=record("objects",production.getString(i),"owned:production-interface")
                 card.optJSONObject("actions")?.optJSONObject("produce")?.optString("operation")=="produce/sound"&&card.optBoolean("nativeStateRetained")
             })
-            val actual=JSONObject(native.request(JSONObject().put("method","nativeSoundSequence").put("mode","inspect").put("expected",pin.revision).toString()))
-            val layout=NexusSoundEstimate.edition(actual,pin.revision)
-            require(layout.rate==root.getJSONObject("data").getJSONObject("soundSequence").getInt("rate"))
+            val data=root.getJSONObject("data");val d=data.getJSONObject("soundSequence")
+            require(d.getString("schema")=="asterion.sound-sequence/1"&&d.getInt("rate")==data.getJSONObject("ownedArchitecture").getInt("sample_rate"))
+            val layout=NexusSoundEstimate.Edition(d.getInt("rate"),d.getInt("channels"),d.getInt("frames"),d.getInt("prefix"),d.getInt("score"),d.getInt("form"),null,true)
+            val latent=JSONArray(listOf(1,d.getInt("latentChannels"),d.getInt("latentFrames")))
+            fun shape(graph:JSONObject,port:String)=graph.getJSONObject("inputs").getJSONObject(port).getJSONArray("shape")
+            fun same(a:JSONArray,b:JSONArray)=a.toString()==b.toString()
+            require(same(shape(graphs.getValue("source-audio-context"),"media"),JSONArray(listOf(1,layout.channels,layout.window)))&&
+                same(shape(graphs.getValue("decode"),"latent"),latent))
+            for(role in listOf("flow","flow-continuation"))require(same(shape(graphs.getValue(role).getJSONObject("field"),"state"),latent))
+            require(same(shape(graphs.getValue("flow-continuation").getJSONObject("field"),"source"),latent))
+            val wav=mechanism("owned/$label/wav","owned:program-closure")
+            val codec=record("objects",wav.getString("program"),"owned:constructed-program")
+            require(codec.getInt("sampleRate")==layout.rate&&codec.getString("format")=="wav"&&codec.getString("layout")=="NCT")
             return p.digest(JSONObject().put("candidate",pin.sha).put("revision",pin.revision).put("models",JSONArray(models.toList())).put("heads",roster))
         }
         if(pin.profile=="E03"){

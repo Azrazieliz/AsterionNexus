@@ -13,14 +13,14 @@ class NexusLibraryPreparedTrainingTest{
     private fun draft()=JSONObject().put("schema","nexus.library-prepared-native-training/1").put("kind","acquisition")
         .put("id","c".repeat(64)).put("family","d".repeat(64)).put("libraryBinding",binding.json())
 
-    @Test fun eachImplementedVisualExecutableCanMaterializeItsOwnOriginalTrainingCandidate(){
-        for(profile in listOf("E01","E02","E03","E04")){
+    @Test fun eachImplementedExecutableCanMaterializeItsOwnOriginalTrainingCandidate(){
+        for(profile in listOf("E01","E02","E03","E04","E05")){
             assertTrue(NexusLibraryPreparedTraining.supportsPrivateMaterialization(profile,"original"))
             assertFalse(NexusLibraryPreparedTraining.supportsPrivateMaterialization(profile,"other"))
         }
         // A later derivative must implement materialization before it can
         // claim this same capability. No unimplemented route inherits it.
-        for(profile in listOf("E05","E06","E07","E08","E09"))
+        for(profile in listOf("E06","E07","E08","E09"))
             assertFalse(NexusLibraryPreparedTraining.supportsPrivateMaterialization(profile,"original"))
     }
 
@@ -30,6 +30,7 @@ class NexusLibraryPreparedTrainingTest{
         assertTrue(NexusExecutableTraining.useCloudIntake("E03","linked"))
         assertTrue(NexusExecutableTraining.useCloudIntake("E03",""))
         assertTrue(NexusExecutableTraining.useCloudIntake("E04",""))
+        assertTrue(NexusExecutableTraining.useCloudIntake("E05",""))
     }
 
     @Test fun changingTheAccountConnectionOrObservedCatalogueCannotInheritPreparation(){

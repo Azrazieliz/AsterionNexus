@@ -496,7 +496,7 @@ mod corpus_tests {
         let mut grant=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:64<<20,output_bytes:64<<20,memory_bytes:2<<30,..Default::default()},&cancel);
         let admitted=crate::owned_graph::admit(&proposal,enrolled,&authority,&json!({}),&mut grant)?;
         assert_eq!(admitted.recipe["stages"].as_array().unwrap().len(),6);
-        assert!(admitted.graphs["audio-continuation"]["inputs"].get("prefix").is_some());
+        assert_eq!(admitted.graphs["audio-continuation"]["inputs"]["media"]["shape"],json!([1,2,16384]));
         Ok(())
     }
 }

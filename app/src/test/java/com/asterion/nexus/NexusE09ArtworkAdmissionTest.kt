@@ -31,6 +31,14 @@ class NexusE09ArtworkAdmissionTest {
         assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(real,program(),"E01")}.isFailure)
         assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(body(),program(),"E02")}.isFailure)
     }
+    @Test fun soundHeadsPreserveTheirOwnAcquisitionIdentity(){
+        val sound=JSONObject(body().toString())
+        sound.getJSONArray("acquiredAssets").getJSONObject(0).put("profile","E05")
+        assertEquals(model,NexusE09ArtworkAdmission.acquiredHead(sound,program(),"E05"))
+        assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(sound,program(),"E04")}.isFailure)
+        sound.getJSONArray("acquiredAssets").getJSONObject(0).getJSONObject("acquisition").put("updates",0)
+        assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(sound,program(),"E05")}.isFailure)
+    }
     @Test fun publicationCannotBeSubstitutedByPrivateRating(){
         val pin=NexusPrivateReviewSource.Binding("integrated",sha,"candidate","E01",revision,sha,24)
         val proof=JSONObject().put("schema","nexus.independently-published-artwork/1").put("namespace",pin.namespace)

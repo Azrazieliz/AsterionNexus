@@ -119,6 +119,34 @@ object NexusMediaActions {
             }.onFailure{message(activity,"Audio unavailable",it.message.orEmpty().take(240))}
         }
     }
+    fun trimAudio(activity:Activity,uri:Uri){
+        operation(activity,"Inspect original audio","Checking selected recording",work={NexusAudioExtraction.tracks(activity.applicationContext,item(activity,uri))}){tracks->
+            tracks.onSuccess{available->
+                if(available.isEmpty()){message(activity,"Trim audio","This lossless trim currently requires an AAC original. No original changed.");return@onSuccess}
+                AlertDialog.Builder(activity).setTitle("Select audio track").setItems(available.map{it.description}.toTypedArray()){_,which->
+                    val box=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(24,12,24,0)}
+                    val start=EditText(activity).apply{hint="Start (seconds)";inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL;setText("0")}
+                    val end=EditText(activity).apply{hint="End (seconds)";inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL}
+                    box.addView(TextView(activity).apply{text="Uses complete packets whose start times fall in the interval, without re-encoding. The audible boundaries follow the original packet clock. Saves a separate Library file."});box.addView(start);box.addView(end)
+                    val dialog=AlertDialog.Builder(activity).setTitle("Trim audio").setView(box).setPositiveButton("Save trim",null).setNegativeButton("Cancel",null).create()
+                    dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                        val interval=runCatching{audioInterval(start.text.toString(),end.text.toString())}.getOrElse{end.error=it.message;return@setOnClickListener}
+                        dialog.dismiss();operation(activity,"Trim audio","Verifying the retained original packets",work={
+                            val output=NexusAudioExtraction.extractRange(activity.applicationContext,item(activity,uri),available[which].index,interval.first,interval.second)
+                            NexusCloudPublication.enqueueIfConnected(activity.applicationContext,output);output
+                        }){result->result.onSuccess{output->
+                            AlertDialog.Builder(activity).setTitle("Trim saved in Library").setMessage(output.displayName+"\nOriginal retained.")
+                                .setPositiveButton("Open"){_,_->NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,output),output.mime,output.displayName)}.setNegativeButton("Close",null).show()
+                        }.onFailure{message(activity,"Trim incomplete",it.message.orEmpty().take(240))}}
+                    }};dialog.show()
+                }.setNegativeButton("Cancel",null).show()
+            }.onFailure{message(activity,"Audio unavailable",it.message.orEmpty().take(240))}
+        }
+    }
+    internal fun audioInterval(start:String,end:String):Pair<Long,Long>{
+        fun micros(raw:String)=try{java.math.BigDecimal(raw.trim()).movePointRight(6).longValueExact()}catch(_:Exception){error("Enter seconds with up to six decimal places.")}
+        val first=micros(start);val last=micros(end);require(first>=0&&last>first){"End must be after the nonnegative start."};return first to last
+    }
     fun derivative(activity:Activity,uri:Uri,type:String){
         val poster=type.startsWith("video/")
         val body=LinearLayout(activity).apply{

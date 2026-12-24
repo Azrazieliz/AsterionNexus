@@ -690,6 +690,12 @@ object NexusFileDetails {
                     setOnClickListener{mediaAction{NexusMediaActions.audio(activity,it)}}
                 })
             }
+            if(type.startsWith("audio/")){
+                body.addView(android.widget.Button(activity).apply{
+                    text="Trim audio"
+                    setOnClickListener{mediaAction{NexusMediaActions.trimAudio(activity,it)}}
+                })
+            }
             if(type.startsWith("image/")||type.startsWith("video/")){
                 body.addView(android.widget.Button(activity).apply{
                     text=if(type.startsWith("video/"))"Extract video frame" else "Resize or convert"
