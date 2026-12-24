@@ -44,6 +44,22 @@ class NexusCanvasCoverageTest{
         assertArrayEquals(original,source.readBytes())
     }
 
+    @Test fun widerContextSamplesTheSameParentWithoutStretchingOrReplacingPixels(){
+        val pixels=ByteArray(8*4*4){i->when(i%4){0->((i/4%8)*20).toByte();1->((i/4/8)*30).toByte();3->255.toByte();else->0}}
+        val source=folder.newFile().also{it.writeBytes(pixels)}
+        RandomAccessFile(source,"r").use{raster->
+            val old=NexusCanvasProjection.project(raster,8,4,2,1,2,2,8,4,true)
+            val same=NexusCanvasProjection.projectRegion(raster,8,4,2.0,1.0,2.0,2.0,2,2,8,4,true)
+            assertArrayEquals(old,same)
+            val wider=NexusCanvasProjection.projectRegion(raster,8,4,1.0,0.0,4.0,4.0,2,2,8,4,true)
+            assertArrayEquals(bytes(30,15,0,255,70,15,0,255,30,75,0,255,70,75,0,255),wider)
+            assertThrows(IllegalArgumentException::class.java){
+                NexusCanvasProjection.projectRegion(raster,8,4,7.0,1.0,2.0,2.0,2,2,8,4,true)
+            }
+        }
+        assertArrayEquals(pixels,source.readBytes())
+    }
+
     @Test fun independentlyMeasuredAndHistoricalPublicationsKeepTheirOriginalProjection(){
         val former=JSONObject().put("canvasWork","a".repeat(64)).put("encodedSha256","b".repeat(64))
         val current=JSONObject(former.toString()).put(NexusCanvasProjection.FIELD,NexusCanvasProjection.COVERAGE)

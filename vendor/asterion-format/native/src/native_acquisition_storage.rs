@@ -1613,30 +1613,34 @@ pub(crate) fn inference_spill_fixture(root:&Path,b:&mut NumericBudget,c:&AtomicB
         // fixture checks the operative integrator, not aesthetic competence.
         let bias=[0f32,1./128.,2./128.,3./128.];let mut bias_hash=Sha256::new();
         for value in bias{bias_hash.update(value.to_le_bytes());}
-        let field=json!({"version":1,"origin":"asterion-developed","inputs":{"state":{"shape":[1,4]},"time":{"shape":[1]},"native":{"shape":[1,4]},"native_mask":{"shape":[1,4]}},"parameters":{"bias":{"shape":[1,4],"dtype":"f32le","sha256":format!("{:x}",bias_hash.finalize()),"bytes":16}},"nodes":[
+        let field=json!({"version":1,"origin":"asterion-developed","inputs":{"state":{"shape":[1,4]},"time":{"shape":[1]},"native":{"shape":[1,4]},"native_mask":{"shape":[1,4]},"source":{"shape":[1,4]}},"parameters":{"bias":{"shape":[1,4],"dtype":"f32le","sha256":format!("{:x}",bias_hash.finalize()),"bytes":16}},"nodes":[
             {"id":"masked","op":"mul","inputs":["native","native_mask"],"shape":[1,4],"attrs":{}},
             {"id":"state_time","op":"add","inputs":["state","time"],"shape":[1,4],"attrs":{}},
             {"id":"conditioned","op":"add","inputs":["state_time","masked"],"shape":[1,4],"attrs":{}},
-            {"id":"v","op":"add","inputs":["conditioned","bias"],"shape":[1,4],"attrs":{}}],"outputs":{"velocity":"v"}});
+            {"id":"local","op":"add","inputs":["conditioned","source"],"shape":[1,4],"attrs":{}},
+            {"id":"v","op":"add","inputs":["local","bias"],"shape":[1,4],"attrs":{}}],"outputs":{"velocity":"v"}});
         let state=Tensor::new(vec![1,4],vec![0.0,0.25,-0.5,1.0])?;
         let native=Tensor::new(vec![1,4],vec![0.25,-0.125,0.75,0.25])?;
         let mask=Tensor::new(vec![1,4],vec![1.,0.,1.,1.])?;
         let pages=vec![
             (Tensor::new(vec![1,4],vec![-0.5,0.25,1.0,-0.75])?,Tensor::new(vec![1,4],vec![1.,1.,0.,1.])?),
             (Tensor::new(vec![1,4],vec![0.75,-1.0,0.5,0.125])?,Tensor::new(vec![1,4],vec![1.,0.,1.,0.])?)];
-        let inputs=BTreeMap::from([("state".to_owned(),state.clone()),("native".to_owned(),native.clone()),("native_mask".to_owned(),mask.clone())]);
+        let local=Tensor::new(vec![1,4],vec![0.4,-0.5,0.2,0.9])?;
+        let wider=Tensor::new(vec![1,4],vec![-0.2,0.6,0.5,0.0])?;let weight=0.3f32;
+        let inputs=BTreeMap::from([("state".to_owned(),state.clone()),("native".to_owned(),native.clone()),("native_mask".to_owned(),mask.clone()),("source".to_owned(),local.clone())]);
         let before=source.visits.get();
-        let observed=inference::integrate_paged_artwork(&store,&field,&inputs,&source,"state","time","velocity",&[1],5,&pages,b,c)?;
+        let observed=inference::integrate_paged_artwork(&store,&field,&inputs,&source,"state","time","velocity",&[1],5,&pages,Some((&wider,weight)),b,c)?;
         if source.visits.get()!=before+1{return Err("E_FIXTURE: immutable Artwork field parameter was not reused".into());}
         let reference=inference::integrate(state,5,b,c,|s,t,_|{
-            let mut merged=(0..4).map(|i|((s.values[i]+t)+native.values[i]*mask.values[i])+bias[i]).collect::<Vec<_>>();
+            let mut merged=(0..4).map(|i|(((s.values[i]+t)+native.values[i]*mask.values[i])+local.values[i])+bias[i]).collect::<Vec<_>>();
             for (p,(values,mask)) in pages.iter().enumerate(){for i in 0..4{
-                let next=((s.values[i]+t)+values.values[i]*mask.values[i])+bias[i];merged[i]+=(next-merged[i])/(p+2) as f32;
+                let next=(((s.values[i]+t)+values.values[i]*mask.values[i])+local.values[i])+bias[i];merged[i]+=(next-merged[i])/(p+2) as f32;
             }}
+            for i in 0..4{let global=(((s.values[i]+t)+native.values[i]*mask.values[i])+wider.values[i])+bias[i];merged[i]+=(global-merged[i])*weight;}
             Tensor::new(s.shape.clone(),merged)
         })?;
         if observed.values.iter().map(|x|x.to_bits()).ne(reference.values.iter().map(|x|x.to_bits())){return Err("E_FIXTURE: paged multi-context Heun differs from resident reference".into());}
-        Ok(json!({"parameterBytes":n*4,"peakNumericalBytes":peak,"scratchWrittenBytes":store.written(),"exactEmbeddingCompared":true,"exactHeunCompared":true,"exactArtworkContextHeunCompared":true,"artworkParameterSourceVisits":source.visits.get()-before,"canonicalWrite":false,"actual":b.acceleration.receipt()}))
+        Ok(json!({"parameterBytes":n*4,"peakNumericalBytes":peak,"scratchWrittenBytes":store.written(),"exactEmbeddingCompared":true,"exactHeunCompared":true,"exactArtworkContextHeunCompared":true,"exactArtworkGlobalLocalHeunCompared":true,"artworkParameterSourceVisits":source.visits.get()-before,"canonicalWrite":false,"actual":b.acceleration.receipt()}))
     });b.max_bytes=original_limit;result
 }
 #[cfg(test)]

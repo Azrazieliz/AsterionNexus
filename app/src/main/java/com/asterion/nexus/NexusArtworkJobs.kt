@@ -147,7 +147,7 @@ internal object NexusArtworkJobs {
         require(raw.getString("schema")=="nexus.artwork-five-phases/1")
         val score=raw.optJSONObject("themeScores")?:JSONObject()
         return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
-            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"),raw.optString("subjectReconciliation")=="localized-native/1",raw.optString("preferenceObservation")=="native-encoder/1")
+            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"),raw.optString("subjectReconciliation")=="localized-native/1",raw.optString("preferenceObservation")=="native-encoder/1",raw.optString("globalContextFusion")=="same-state-local-global/1")
     }
 }
 class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){

@@ -114,6 +114,12 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                     val label=NexusArtworkPlan.Phase.entries.getOrNull(i)?.label?:phase.getString("phase")
                     Text("${i+1}. $label · ${phase.getJSONArray("candidates").length()} candidates · "+
                         (if(phase.optString("selection")=="retained-parent")"previous construction preserved" else "winner retained"))
+                    val candidates=phase.getJSONArray("candidates")
+                    val actual=(0 until candidates.length()).map{candidates.getJSONObject(it)}
+                    val fused=actual.sumOf{it.optLong("actualFusedWindows")}
+                    val winning=actual.firstOrNull{phase.optString("winnerSeed").isNotBlank()&&it.optString("seed")==phase.optString("winnerSeed")}
+                    if(fused>0)Text("Wider composition fused with local field in $fused attempted windows"+
+                        (winning?.optLong("actualFusedWindows")?.takeIf{it>0}?.let{" · $it in chosen candidate"}?:""),style=MaterialTheme.typography.bodySmall)
                 }
                 val enhancement=native.optJSONObject("artworkEnhancement")
                 if(enhancement!=null)Text(if(enhancement.optBoolean("selected"))"Enhanced version selected" else "Raw version retained after comparison")

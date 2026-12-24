@@ -241,8 +241,21 @@ internal object NexusProgressiveCanvas {
         }
     }
 
+    private data class WiderView(val w:Int,val h:Int,val left:Double,val top:Double,val spanW:Double,val spanH:Double,val rgba:ByteArray){
+        fun wire()=JSONObject().put("schema","asterion.artwork-parent-overview/1").put("width",w).put("height",h)
+            .put("frame",JSONArray(listOf(left,top,spanW,spanH))).put("rgba",NexusProgressiveCanvas.wire(rgba))
+    }
+    private fun wider(parent:Layer,input:RandomAccessFile,next:Layer,x:Int,y:Int,tw:Int,th:Int,scale:Double,signal:CancellationSignal):WiderView{
+        require(scale>1.0&&scale.isFinite())
+        val spanW=min(next.w.toDouble(),tw*scale);val spanH=min(next.h.toDouble(),th*scale)
+        val left=(x+tw/2.0-spanW/2).coerceIn(0.0,next.w-spanW)
+        val top=(y+th/2.0-spanH/2).coerceIn(0.0,next.h-spanH)
+        val w=(tw/4).coerceAtLeast(8);val h=(th/4).coerceAtLeast(8)
+        return WiderView(w,h,left,top,spanW,spanH,NexusCanvasProjection.projectRegion(input,parent.w,parent.h,left,top,spanW,spanH,
+            w,h,next.w,next.h,true,signal::throwIfCanceled))
+    }
     private fun refine(parent:Layer,next:Layer,tw:Int,th:Int,journal:NexusCanvasWindowJournal,edit:Rect?,signal:CancellationSignal,
-                       progress:(String)->Unit,creativeCoverage:Boolean=false,generate:(Int,Int,ByteArray)->ByteArray):Int{
+                       progress:(String)->Unit,creativeCoverage:Boolean=false,contextScale:Double?=null,generate:(Int,Int,ByteArray,WiderView?)->ByteArray):Int{
         val xs=origins(next.w,tw);val ys=origins(next.h,th)
         val sums=FloatArray(next.w*th*4);val mass=FloatArray(next.w*th)
         val row=ByteArray(next.w*4);val base=ByteArray(next.w*4)
@@ -263,7 +276,8 @@ internal object NexusProgressiveCanvas {
                     signal.throwIfCanceled()
                     for(x in xs){
                         if(edit!=null&&!Rect.intersects(edit,Rect(x,y,x+tw,y+th)))continue
-                        val data=generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h,signal))
+                        val data=generate(x,y,parent.project(input,x,y,tw,th,next.w,next.h,signal),
+                            contextScale?.let{wider(parent,input,next,x,y,tw,th,it,signal)})
                         for(j in 0 until min(th,next.h-y))for(i in 0 until min(tw,next.w-x)){
                             val at=((y+j)%th)*next.w+x+i
                             val from=(j*tw+i)*4
@@ -631,7 +645,8 @@ internal object NexusProgressiveCanvas {
                     var anchor:JSONObject?=null
                     var currentPhase:NexusArtworkPlan.Phase?=if(artwork!=null)NexusArtworkPlan.Phase.FOUNDATION else null
                     var enhancement=false
-                    fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?):ByteArray{
+                    var contextWindows=0L
+                    fun generate(journal:NexusCanvasWindowJournal,mode:String,w:Int,h:Int,x:Int,y:Int,src:ByteArray?,overview:WiderView?=null):ByteArray{
                         signal.throwIfCanceled()
                         val q=request(mode).put("width",w).put("height",h).put("x",x).put("y",y)
                             .put("seed",layoutSeed).put("instruction",scene.getString("text"))
@@ -653,7 +668,12 @@ internal object NexusProgressiveCanvas {
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
                         }
-                        return journal.next(q.toString()){wire->
+                        if(overview!=null){
+                            val view=overview.wire()
+                            if(q.toString().toByteArray(Charsets.UTF_8).size.toLong()+view.toString().length+64<=JNI_REQUEST_BYTES)
+                                q.put("artworkOverview",view)
+                        }
+                        fun execute():ByteArray=journal.next(q.toString()){wire->
                             val r=JSONObject(native.request(wire))
                             require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
                             if(src!=null)NexusCanvasRefinement.requireNative(r)
@@ -661,8 +681,22 @@ internal object NexusProgressiveCanvas {
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))
+                            if(q.has("artworkOverview"))require(r.getJSONObject("artworkContextFusion").getString("schema")=="asterion.artwork-local-global-field/1"&&
+                                r.getJSONObject("artworkContextFusion").getBoolean("sameStateAndTime"))
                             rgba(r.getString("rgba"))
                         }
+                        val result=try{execute()}catch(e:Exception){
+                            signal.throwIfCanceled()
+                            val message=e.message.orEmpty()
+                            // A wider-context hypothesis is optional. If its
+                            // actual resource envelope won't fit this window,
+                            // render the signed local field instead. A failed
+                            // attempt does not advance the exact window journal.
+                            if(!q.has("artworkOverview")||!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")))throw e
+                            q.remove("artworkOverview");execute()
+                        }
+                        if(q.has("artworkOverview"))contextWindows++
+                        return result
                     }
                     RandomAccessFile(windows,"rw").use{f->
                         val journal=NexusCanvasWindowJournal(f,tw*th*4,workId,signal::throwIfCanceled){index->
@@ -808,8 +842,8 @@ internal object NexusProgressiveCanvas {
                         }
                         for((level,size) in sizes.reversed().withIndex()){
                             val next=coverLayer(File(dir,"level-${level%2}.rgba"),size.first,size.second)
-                            val changes=refine(layer,next,tw,th,journal,rect,signal,progress,artwork?.renderingProtocol=="coverage-native/2"){x,y,data->
-                                generate(journal,"refine",next.w,next.h,x,y,data)
+                            val changes=refine(layer,next,tw,th,journal,rect,signal,progress,artwork?.renderingProtocol=="coverage-native/2"){x,y,data,view->
+                                generate(journal,"refine",next.w,next.h,x,y,data,view)
                             }
                             if(rect!=null)require(changes>0){"No decoded changes inside this selection"}
                             val measured=observe(next)
@@ -850,14 +884,18 @@ internal object NexusProgressiveCanvas {
                                     signal.throwIfCanceled()
                                     layoutSeed=p.digest(record.getString("seed")+"/"+phase.wire+"/"+attempt+"/"+parentSha)
                                     progress("${phase.ordinal+1}/5 · ${phase.label} · ${attempt+1}/${artwork.candidates}")
-                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2"){x,y,data->
-                                        generate(journal,"refine",width,height,x,y,data)
+                                    contextWindows=0
+                                    val contextScale=if(artwork.globalContextFusion&&attempt>0&&artwork.renderingProtocol=="coverage-native/2"&&
+                                        phase in setOf(NexusArtworkPlan.Phase.IDENTITY_GEOMETRY,NexusArtworkPlan.Phase.MATERIAL_LIGHT))if(attempt%2==1)1.5 else 2.0 else null
+                                    refine(parent,trial,tw,th,journal,null,signal,{message->progress("${phase.label} · $message")},artwork.renderingProtocol=="coverage-native/2",contextScale){x,y,data,view->
+                                        generate(journal,"refine",width,height,x,y,data,view)
                                     }
                                     val measured=observe(trial,parentObservation)
                                     val audit=auditArtwork(trial,true)
                                     val trialSha=audit.getString("rgbaSha256")
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
-                                        .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured)))
+                                        .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured))
+                                        .also{row->contextScale?.let{row.put("widerParentScale",it).put("actualFusedWindows",contextWindows)}})
                                     val currentBest=best
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
                                         (!artwork.compare(phase,measured,currentBest)&&(NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
@@ -892,8 +930,8 @@ internal object NexusProgressiveCanvas {
                             val enhanced=coverLayer(File(dir,"artwork-enhanced.rgba"),width,height)
                             layoutSeed=p.digest(record.getString("seed")+"/enhancement/"+rawSha)
                             progress("Comparing native texture enhancement with the raw artwork")
-                            refine(raw,enhanced,tw,th,journal,null,signal,progress,artwork.renderingProtocol=="coverage-native/2"){x,y,data->
-                                generate(journal,"refine",width,height,x,y,data)
+                            refine(raw,enhanced,tw,th,journal,null,signal,progress,artwork.renderingProtocol=="coverage-native/2"){x,y,data,view->
+                                generate(journal,"refine",width,height,x,y,data,view)
                             }
                             val refined=observe(enhanced,rawObservation)
                             val enhancedAudit=auditArtwork(enhanced,false)

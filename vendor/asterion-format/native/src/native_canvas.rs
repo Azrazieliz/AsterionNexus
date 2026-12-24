@@ -90,6 +90,38 @@ fn source_value(pixel:&[u8],channel:usize)->f32{
     code as f32/127.5-1.
 }
 
+/// Reproject a wider, actual parent observation to the signed local codec
+/// grid. Preserve coverage before colour interpolation; no external model or
+/// replacement pixels. This is a second conditioning view of the same scene.
+fn artwork_overview(overview:&Value,w:usize,h:usize,cw:usize,ch:usize,channels:usize,b:&mut Budget<'_>)->Result<Value>{
+    if overview["schema"]!="asterion.artwork-parent-overview/1"{return Err("E_TYPE: Artwork overview protocol".into());}
+    let (u,v)=(axis(&overview["width"],w)?,axis(&overview["height"],h)?);
+    let extent=overview["frame"].as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: Artwork parent overview frame")?;
+    let (x,y,span_w,span_h)=(sample(&extent[0])?,sample(&extent[1])?,sample(&extent[2])?,sample(&extent[3])?);
+    if x<0.||y<0.||span_w<=0.||span_h<=0.||x+span_w>cw as f64+1e-8||y+span_h>ch as f64+1e-8{
+        return Err("E_SCOPE: Artwork wider overview outside the composed frame".into());
+    }
+    let raw=bytes(operative::field(overview,"rgba")?,u*v*4)?;
+    let n=w*h;
+    b.charge((n as u64).checked_mul(channels as u64*24).ok_or("E_LIMIT: Artwork overview projection")?,0)?;
+    let mut values=Vec::with_capacity(n*channels);
+    for channel in 0..channels{for iy in 0..h{
+        b.check()?;let yf=((iy as f64+0.5)*v as f64/h as f64-0.5).clamp(0.,v as f64-1.);
+        let y0=yf as usize;let y1=(y0+1).min(v-1);let dy=yf-y0 as f64;
+        for ix in 0..w{
+            let xf=((ix as f64+0.5)*u as f64/w as f64-0.5).clamp(0.,u as f64-1.);
+            let x0=xf as usize;let x1=(x0+1).min(u-1);let dx=xf-x0 as f64;
+            let taps=[(y0*u+x0,(1.-dx)*(1.-dy)),(y0*u+x1,dx*(1.-dy)),(y1*u+x0,(1.-dx)*dy),(y1*u+x1,dx*dy)];
+            let alpha=taps.iter().map(|(i,k)|f64::from(raw[4*i+3])*k).sum::<f64>();
+            let sample=if channel==3{alpha}else if alpha>0.{
+                taps.iter().map(|(i,k)|f64::from(raw[4*i+channel])*f64::from(raw[4*i+3])*k).sum::<f64>()/alpha
+            }else{0.};
+            values.push((sample/127.5-1.) as f32);
+        }
+    }}
+    Ok(json!({"shape":[1,channels,h,w],"values":values}))
+}
+
 fn luminance(pixel:&[u8])->f64{
     (0.2126*pixel[0]as f64+0.7152*pixel[1]as f64+0.0722*pixel[2]as f64)/255.
 }
@@ -410,6 +442,14 @@ impl NativeSession{
             b.output(&answer)?;
             Ok(answer)
         };
+        let global_weight=if q.get("artworkOverview").is_some(){
+            if !studio||stage!="refine"||!creative_coverage{return Err("E_SCOPE: Artwork wider parent context needs a creative refinement".into());}
+            Some(match artwork{
+                Some(ArtworkPhase::IdentityGeometry)=>0.30f32,
+                Some(ArtworkPhase::MaterialLight)=>0.20f32,
+                _=>return Err("E_SCOPE: wider context is only an early spatial/material proposal".into()),
+            })
+        }else{None};
         let mut source=None;
         let state=if stage=="decodeProbe"{
             let state=&q["state"];
@@ -521,10 +561,17 @@ impl NativeSession{
         }
         // Use the runtime's signed flow integration control, not a
         // caller-supplied graph. The kernel bounds steps by its own program.
-        if steps.is_some()||!construction_pages.is_empty(){
+        if steps.is_some()||!construction_pages.is_empty()||global_weight.is_some(){
             let mut controls=json!({});
             if let Some(steps)=steps{controls["steps"]=json!(steps);}
             if !construction_pages.is_empty(){controls["artworkContexts"]=json!(construction_pages);}
+            if let Some(weight)=global_weight{
+                let overview=artwork_overview(&q["artworkOverview"],w,h,cw,ch,channels,b)?;
+                let mut encoded=call("source-encode",json!({"media":overview}),b)?;
+                let global=encoded["outputs"]["latent"].take();
+                if global["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: acquired wider parent latent".into());}
+                controls["artworkGlobalSource"]=global;controls["artworkGlobalWeight"]=json!(weight);
+            }
             args=json!({"tensors":args,"controls":controls});
         }
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
@@ -642,6 +689,7 @@ impl NativeSession{
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
+        if let Some(weight)=global_weight{answer["artworkContextFusion"]=json!({"schema":"asterion.artwork-local-global-field/1","globalWeight":weight,"sameStateAndTime":true});}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
         if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         b.output(&answer)?;Ok(answer)

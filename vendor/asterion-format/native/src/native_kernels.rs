@@ -567,13 +567,28 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     artwork_contexts.push((native,mask));
                 }
             }
+            let global_source=if let Some(row)=q["inputs"]["controls"].get("artworkGlobalSource"){
+                if source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1)){
+                    return Err("E_SCOPE: wider source context belongs to Artwork".into());
+                }
+                let local=inputs.get("source").ok_or("E_TYPE: wider Artwork context requires actual local source")?;
+                let weight=q["inputs"]["controls"]["artworkGlobalWeight"].as_f64().filter(|v|*v>0.&&*v<=1.&&v.is_finite())
+                    .ok_or("E_RANGE: Artwork global context weight")? as f32;
+                numeric.reserve(local.bytes()?)?;
+                let global=tensor_for(row,&signatures["source"])?;
+                if global.shape!=local.shape{return Err("E_SHAPE: wider Artwork native source".into());}
+                Some((global,weight))
+            }else{
+                if q["inputs"]["controls"].get("artworkGlobalWeight").is_some(){return Err("E_TYPE: Artwork global weight has no actual view".into());}
+                None
+            };
             if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
                 parameters.enable_artwork_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;
             }
             let spill=if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None};
             let output=if let Some(storage)=spill{
                 if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
-                    owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,&mut numeric,cancelled)?
+                    owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,global_source.as_ref().map(|(v,g)|(v,*g)),&mut numeric,cancelled)?
                 }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
             }else{
                 if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
@@ -599,6 +614,23 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                             }
                             Ok(())
                         })();b.release(amount);result?;
+                    }
+                    if let Some((global,weight))=&global_source{
+                        // The wider view sees the SAME latent and integration
+                        // time as the local field. Fuse actual velocities
+                        // before the Heun update, never blend two final images.
+                        let amount=combined.bytes()?;b.reserve(amount)?;
+                        let evaluated=(||->Result<()>{
+                            arguments.insert("native".into(),inputs.get("native").ok_or("E_TYPE: Artwork native context")?.clone());
+                            arguments.insert("native_mask".into(),inputs.get("native_mask").ok_or("E_TYPE: Artwork native mask")?.clone());
+                            arguments.insert("source".into(),global.clone());
+                            let next=owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name)
+                                .ok_or("E_TYPE: wider Artwork velocity")?;
+                            if next.shape!=combined.shape{return Err("E_SHAPE: wider Artwork velocity".into());}
+                            b.charge(combined.values.len()as u64*4,cancelled)?;
+                            for (a,z) in combined.values.iter_mut().zip(next.values){*a+= (z-*a)**weight;}
+                            Ok(())
+                        })();b.release(amount);evaluated?;
                     }
                     Ok(combined)
                 })();b.release(scratch);result

@@ -29,8 +29,26 @@ internal object NexusCanvasProjection{
     fun project(data:RandomAccessFile,w:Int,h:Int,x:Int,y:Int,tw:Int,th:Int,cw:Int,ch:Int,
                 coverage:Boolean=false,cancel:()->Unit={}):ByteArray{
         require(w>0&&h>0&&cw>0&&ch>0&&tw>0&&th>0&&x>=0&&y>=0)
+        return mapped(data,w,h,tw,th,coverage,cancel,
+            {i->(((x+i+0.5)*w/cw)-0.5).coerceIn(0.0,w-1.0)},
+            {j->(((y+j+0.5)*h/ch)-0.5).coerceIn(0.0,h-1.0)})
+    }
+
+    /** Observe a larger field of view in the same actual parent raster.
+     * This is the global composition context, sampled at the declared
+     * lower-resolution native transport grid, not a second invented image. */
+    fun projectRegion(data:RandomAccessFile,w:Int,h:Int,left:Double,top:Double,spanW:Double,spanH:Double,
+                      tw:Int,th:Int,cw:Int,ch:Int,coverage:Boolean=false,cancel:()->Unit={}):ByteArray{
+        require(w>0&&h>0&&cw>0&&ch>0&&tw>0&&th>0&&left>=0&&top>=0&&spanW>0&&spanH>0&&
+            left+spanW<=cw+1e-8&&top+spanH<=ch+1e-8)
+        return mapped(data,w,h,tw,th,coverage,cancel,
+            {i->(((left+(i+0.5)*spanW/tw)*w/cw)-0.5).coerceIn(0.0,w-1.0)},
+            {j->(((top+(j+0.5)*spanH/th)*h/ch)-0.5).coerceIn(0.0,h-1.0)})
+    }
+
+    private fun mapped(data:RandomAccessFile,w:Int,h:Int,tw:Int,th:Int,coverage:Boolean,cancel:()->Unit,
+                       column:(Int)->Double,row:(Int)->Double):ByteArray{
         val out=ByteArray(Math.multiplyExact(Math.multiplyExact(tw,th),4))
-        fun column(i:Int)=(((x+i+0.5)*w/cw)-0.5).coerceIn(0.0,w-1.0)
         val start=column(0).toInt()
         val columns=min(w,column(tw-1).toInt()+2)-start
         val a=ByteArray(columns*4);val z=ByteArray(columns*4)
@@ -40,7 +58,7 @@ internal object NexusCanvasProjection{
         }
         for(j in 0 until th){
             cancel()
-            val v=(((y+j+0.5)*h/ch)-0.5).coerceIn(0.0,h-1.0)
+            val v=row(j)
             val top=v.toInt();val fy=v-top
             read(top,a)
             if(top+1<h)read(top+1,z) else a.copyInto(z)
