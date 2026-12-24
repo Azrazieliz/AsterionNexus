@@ -42,6 +42,14 @@ fn adjacent(media:&Tensor,valid:&Tensor,axis:usize,b:&mut Budget<'_>)->Result<(V
         delta.push(media.values[z]-media.values[a]);support.push(valid.values[a].min(valid.values[z]));}
     Ok((rec(&shape,delta),rec(&shape,support)))
 }
+fn known_opening(media:&Tensor,valid:&Tensor,paired:bool)->Result<(Value,usize)>{
+    let(f,h,w)=axes(media)?;let plane=h*w;
+    if media.shape!=valid.shape{return Err("E_SHAPE: known animation prefix validity".into());}
+    let next=usize::from(paired && valid.values[plane..2*plane].contains(&1.));
+    let mut pixels=Vec::with_capacity(4*plane);
+    for c in 0..4{let start=(c*f+next)*plane;pixels.extend_from_slice(&media.values[start..start+plane]);}
+    Ok((rec(&[1,4,h,w],pixels),next+1))
+}
 fn latent_mask(v:&Tensor,shape:&[usize],b:&mut Budget<'_>)->Result<Value>{
     let(f,h,w)=axes(v)?;let [1,c,lf,lh,lw]=shape else{return Err("E_SHAPE: actual animation latent".into())};
     let n=owned_inference::extent(shape)?;b.charge((n+f*h*w)as u64*8+1,0)?;
@@ -296,8 +304,9 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 put(fields,"target_velocity",rec(&shape,velocity.values))?;put(fields,"latent_valid",latent_mask(&valid,&shape,b)?)?;
             }
             if matches!(role,"native-conditioning"|"spatial-motion"){
-                // Only extant opening-frame evidence enters conditioning. Do
-                // not leak future motion labels into the native flow inputs.
+                // Typed scene evidence uses only the known opening raster.
+                // Measured screen-space direction, above, is a supervised
+                // instruction; the remaining target frames are never inputs.
                 let(_,h,w)=axes(&media)?;
                 let construction=json!({"kind":"observed-raster","width":w,"height":h});
                 let mut profile=a["source"]["animationProfile"]["construction"].clone();profile["maximum_depth"]=json!(8);
@@ -305,6 +314,13 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 for(k,v)in typed.as_object().ok_or("E_MODEL: actual animation typed fields")?{put(fields,k,v.clone())?;}
             }
             if matches!(role,"native-conditioning"|"edit-localization"){put(fields,"image",image.clone())?;}
+            if role=="native-conditioning"&&graph["inputs"].get("next_image").is_some(){
+                // Alternate a still-to-motion visit with a known two-frame
+                // opening. No frame after those two is ever conditioning.
+                let paired=source["selection"]["animationVisit"].as_u64().unwrap_or(0)%2==1;
+                let(next,known)=known_opening(&media,&valid,paired)?;
+                put(fields,"next_image",next)?;direction["knownOpeningFrames"]=json!(known);
+            }
             if role=="artwork-correspondence"{fields.insert("media".into(),image);}
             if role=="edit-localization"{put(fields,"editable",activity)?;put(fields,"editable_valid",support)?;}
             if matches!(role,"spatial-motion"|"spatial-construction"|"artwork-correspondence"){
@@ -329,6 +345,18 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn two_frame_conditioning_never_exposes_unobserved_or_later_rasters()->Result<()>{
+        let shape=vec![1,4,4,2,2];let mut values=vec![0.;64];let mut support=vec![1.;64];
+        for c in 0..4{for t in 0..4{values[(c*4+t)*4..(c*4+t+1)*4].fill((c*4+t)as f32/16.);}}
+        let media=Tensor::new(shape.clone(),values)?;let valid=Tensor::new(shape.clone(),support.clone())?;
+        let (second,n)=known_opening(&media,&valid,true)?;assert_eq!(n,2);
+        assert_eq!(second["values"],json!((0..4).flat_map(|c|[(c*4+1)as f32/16.;4]).collect::<Vec<_>>()));
+        let (still,n)=known_opening(&media,&valid,false)?;assert_eq!(n,1);
+        for c in 0..4{support[(c*4+1)*4..(c*4+2)*4].fill(0.);}
+        let (fallback,n)=known_opening(&media,&Tensor::new(shape,support)?,true)?;assert_eq!(n,1);assert_eq!(still,fallback);
+        Ok(())
+    }
     #[test]
     fn actual_animation_direction_rejects_another_original_and_uses_measured_motion()->Result<()>{
         let cancel=std::sync::atomic::AtomicBool::new(false);

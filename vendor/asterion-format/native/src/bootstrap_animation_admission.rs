@@ -114,7 +114,8 @@ pub(super) fn profile(arch: &Value, m: &Model<'_>) -> Result<()> {
             "temporal-flow" | "native-conditioning" => {
                 inputs["state"]["shape"] != state
                     || inputs["time"]["shape"] != json!([1])
-                    || (*component == "native-conditioning" && inputs["image"]["shape"] != image)
+                    || (*component == "native-conditioning" && (inputs["image"]["shape"] != image ||
+                        (profile["motion_prefix_frames"]==2 && inputs["next_image"]["shape"]!=image)))
             }
             "edit-localization" => inputs["image"]["shape"] != image,
             _ => {
@@ -147,6 +148,7 @@ impl Graph<'_, '_> {
         match name {
             "native-conditioning" => {
                 p.need("image")?;
+                if self.program["inputs"].get("next_image").is_some(){p.need("next_image")?;}
                 p.slot(m, "source.weight")?;
                 p.slot(m, "codec.encoder.0.weight")?;
                 p.construction(m, self.program)?;

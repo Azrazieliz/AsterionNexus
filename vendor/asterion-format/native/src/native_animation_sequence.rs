@@ -235,10 +235,13 @@ impl NativeSession{
         let latents=product(&axes.iter().map(positive).collect::<Result<Vec<_>>>()?)?;
         let slots=positive(&inputs["native"]["shape"][1])?;
         let width=positive(&inputs["native"]["shape"][2])?;
+        let source_head=self.animation_head(&op("source-encode"),b)?;
+        let motion_prefix=source_head["inputs"].get("next").is_some();
+        if motion_prefix&&source_head["inputs"]["next"]["shape"]!=json!([1,4,h,w]){return Err("E_SHAPE: acquired Animation two-frame source extent".into());}
         if frames<4||capacity<3||capacity>slots||ordinary["state"]["shape"]!=*latent||inputs["source"]["shape"]!=*latent||
             [ &ordinary,&inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
                 entry["native_mask"]["shape"]!=json!([1,1,1,slots]))||
-            self.animation_head(&op("source-encode"),b)?["inputs"]["media"]["shape"]!=json!([1,4,h,w])||
+            source_head["inputs"]["media"]["shape"]!=json!([1,4,h,w])||
             self.animation_head(&op("decode"),b)?["inputs"]["latent"]["shape"]!=*latent||
             self.animation_head(&op("context"),b)?["encoder"]["inputs"]["tokens"]["shape"]!=json!([1,capacity]){
             return Err("E_SHAPE: acquired Animation heads do not match the signed workspace".into())
@@ -263,8 +266,9 @@ impl NativeSession{
         let slots_bytes=product(&[slots,width,192])?;
         let reserve=product(&[samples,192])?.checked_add(product(&[latents,256])?)
             .and_then(|n|n.checked_add(slots_bytes)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Animation scratch")? as u64;
+        drop(source_head);
         let mut result=json!({"schema":"asterion.e04-window/1","revision":self.source.revision(),"namespace":self.source.namespace(),
-            "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
+            "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false,"knownMotionPrefixFrames":if motion_prefix{2}else{1}});
         // Authority, revision and the trained workspace were checked above.
         // Do not hold generation scratch while saving completed samples.
         if matches!(q["mode"].as_str(),Some("movie"|"movie-silent")){
@@ -495,10 +499,12 @@ impl NativeSession{
         let prior=q.get("previous").map(|_|super::canvas::bytes(operative::field(q,"previous")?,stride*2)).transpose()?;
         let anchor=q.get("anchor").map(|_|super::canvas::bytes(operative::field(q,"anchor")?,stride)).transpose()?;
         let keys=q.get("keys").map(|row|KeyFrames::read(row,stride,prior.is_some(),b)).transpose()?;
-        let condition=|rgba:&[u8],b:&mut Budget<'_>|->Result<Value>{
-            b.charge(stride as u64*16,0)?;
-            let values=(0..4).flat_map(|k|rgba.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
-            let mut encoded=call("source-encode",json!({"media":{"shape":[1,4,h,w],"values":values}}),b)?;
+        let condition=|rgba:&[u8],next:Option<&[u8]>,b:&mut Budget<'_>|->Result<Value>{
+            b.charge(stride as u64*if motion_prefix{32}else{16},0)?;
+            let image=|bytes:&[u8]|json!({"shape":[1,4,h,w],"values":(0..4).flat_map(|k|bytes.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>()});
+            let mut input=json!({"media":image(rgba)});
+            if motion_prefix{input["next"]=image(next.unwrap_or(rgba));}
+            let mut encoded=call("source-encode",input,b)?;
             let projected=encoded["outputs"]["latent"].take();
             if projected["shape"]!=*latent||projected["values"].as_array().is_none_or(|v|v.len()!=latents){
                 return Err("E_SHAPE: actual Animation source latent".into())
@@ -506,11 +512,13 @@ impl NativeSession{
             Ok(projected)
         };
         let field=if let Some(source)=prior.as_deref().map(|p|&p[stride..]).or_else(||keys.as_ref().map(|k|k.opening.as_slice())).or(anchor.as_deref()){
-            let mut projected=condition(source,b)?;
+            let mut projected=if motion_prefix{if let Some(previous)=prior.as_deref(){
+                result["conditionedOnActualPreviousPair"]=json!(true);condition(&previous[..stride],Some(&previous[stride..]),b)?
+            }else{condition(source,None,b)?}}else{condition(source,None,b)?};
             // Reintroduce the stable appearance in feature space rather than
             // replacing the current pose with a repeated copy of frame zero.
             if let (Some(_),Some(identity))=(&prior,&anchor){
-                let recall=condition(identity,b)?;
+                let recall=condition(identity,None,b)?;
                 let gain=q["recall"].as_f64().filter(|v|(0.0..=1.0).contains(v)).ok_or("E_RANGE: E04 appearance recall")?;
                 b.charge(latents as u64*16,0)?;
                 for i in 0..latents{
@@ -521,7 +529,7 @@ impl NativeSession{
             }
             if let Some(keys)=&keys{
                 if let Some(ref target)=keys.closing{
-                    let final_features=condition(target,b)?;
+                    let final_features=condition(target,None,b)?;
                     if let Some(settings)=q.get("transport"){
                         let extra=transport::workspace(axes,width,latents)?;
                         if reserve.checked_add(extra).is_none_or(|n|n>b.limits.memory_bytes){

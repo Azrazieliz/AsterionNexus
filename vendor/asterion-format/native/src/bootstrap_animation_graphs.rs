@@ -138,38 +138,25 @@ fn cut(heads: &mut Heads, g: &Value, role: &'static str, b: &mut Budget<'_>) -> 
             let begin = at(n, "conv", "parameter/input.weight")?;
             if typed {
                 let wire = key(&n[at(n, "conv", "parameter/source.weight")?], 0)?;
-                if producer(n, wire)? + 1 != begin
-                    || begin <= start + 2
-                    || n[start]["op"] != "reshape"
-                    || n[start + 1]["op"] != "expand"
-                    || key(&n[start + 1], 0)? != edge(start)
-                {
-                    return Err("E_MODEL: E04 repeated still source".into());
+                let pair = g["inputs"].get("next_image").is_some();
+                let bridge = if pair {4} else {2};
+                if producer(n, wire)? + 1 != begin || begin <= start + bridge || n[start]["op"] != "reshape" || key(&n[start],0)?!="image" {
+                    return Err("E_MODEL: E04 known opening source".into());
                 }
-                extract(
-                    heads,
-                    g,
-                    "source-encode",
-                    "source.animation",
-                    start,
-                    begin,
-                    &[("media", "image")],
-                    &[("latent", wire)],
-                    b,
-                )?;
-                // Check the whole repeated-artwork projection (including
-                // padding and strides) against the acquired clip encoder.
-                extract(
-                    heads,
-                    g,
-                    "clip-encoder",
-                    "codec.encode",
-                    start + 2,
-                    begin,
-                    &[("media", nonempty(&n[start + 1], "id")?)],
-                    &[("latent", wire)],
-                    b,
-                )?;
+                let source_ports:Vec<(&str,&str)>=if pair{
+                    if n[start+1]["op"]!="reshape"||key(&n[start+1],0)?!="next_image"||n[start+2]["op"]!="expand"||key(&n[start+2],0)?!=edge(start+1)||
+                        n[start+3]["op"]!="concat"||n[start+3]["attrs"]["axis"]!=2||n[start+3]["inputs"]!=json!([edge(start),edge(start+2)]){
+                        return Err("E_MODEL: E04 two-frame prefix must retain known samples in order".into());
+                    }
+                    vec![("media","image"),("next","next_image")]
+                }else{
+                    if n[start+1]["op"]!="expand"||key(&n[start+1],0)?!=edge(start){return Err("E_MODEL: E04 repeated still source".into());}
+                    vec![("media","image")]
+                };
+                extract(heads,g,"source-encode","source.animation",start,begin,&source_ports,&[("latent",wire)],b)?;
+                // The exact acquired codec is shared. Only the parameter-free
+                // prefix adapter differs; its known-frame hold is not a target.
+                extract(heads,g,"clip-encoder","codec.encode",start+bridge,begin,&[("media",nonempty(&n[start+bridge-1],"id")?)],&[("latent",wire)],b)?;
                 inputs.push(("source", wire));
                 start = begin;
             } else if begin != start {
@@ -308,6 +295,11 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
             }}
         }
     }
+    let prefix=profile.get("motion_prefix_frames");
+    let next=shape("source-encode","next");
+    if prefix.is_some_and(|p|p!=2)||prefix.is_some()!=!next.is_null()||prefix.is_some()&&next!=shape("source-encode","media"){
+        return Err("E_MODEL: signed two-frame source adapter differs from its profile".into());
+    }
     let patches = dimension(&latent[3])? * dimension(&latent[4])?;
     if heads.len() != 12
         || spec["input_channels"] != 4
@@ -365,6 +357,8 @@ mod temporal_detail_tests {
         assert_eq!(heads.len(),12);let encoder=&heads["clip-encoder"];
         assert_eq!(encoder["inputs"]["media"]["shape"],json!([1,4,8,128,128]));
         assert_eq!(heads["flow"]["inputs"]["state"]["shape"],json!([1,8,4,16,16]));
+        assert_eq!(heads["source-encode"]["inputs"]["next"]["shape"],json!([1,4,128,128]));
+        assert_eq!(heads["source-encode"]["nodes"][3]["op"],"concat");
         assert!(heads["flow"]["parameters"].as_object().unwrap().values().any(|row|row["owned_name"]=="blocks.0.temporal.q.weight"));
         let slots=|graph:&Value|graph["parameters"].as_object().unwrap().values().map(|row|row["owned_name"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
         let temporal=slots(encoder);let still=slots(&heads["source-encode"]);

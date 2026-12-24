@@ -62,6 +62,8 @@ def _inputs(spec, profile, limits=_LIMITS):
         _require(type(temporal) is int and 0<=temporal<len(spec.codec_widths), 'Preserve an explicit temporal latent axis')
     factors=(2**temporal,factor,factor) if temporal is not None else (factor,)*3
     latent = [(n + f - 1) // f for n,f in zip((frames,height,width),factors)]
+    if profile.get('motion_prefix_frames') is not None:
+        _require(profile['motion_prefix_frames']==2 and temporal is not None and frames>2,'Two observed opening frames with a distinct temporal latent')
     if temporal is not None:_require(latent[0]>1,'Actual temporal attention requires distinct latent samples')
     shapes = dict(brief_tokens=[1, context], tokens=[1, tokens], media=[1, channels, frames, height, width],
                   image=[1, channels, height, width], state=[1, spec.latent_channels, *latent], time=[1],
@@ -89,6 +91,9 @@ def _product(spec, profile, limits=_LIMITS):
     slots['artwork_source_context.bias'] = dict(shape=[spec.context_width], dtype='f32le')
     source = dict(architecture=spec.record(), parameters=slots,animationTemporalCodecLevels=temporal)
     native = {k: s[k] for k in ('native', 'native_mask')}
+    source_inputs={'media':s['image']}
+    if profile.get('motion_prefix_frames')==2:
+        source_inputs['next']=s['image'];s['next_image']=s['image']
     flow = dict(state=s['state'], time=s['time'], **native)
     heads = {
         'context': portable.lower(source, 'intent', {'tokens': s['brief_tokens']}),
@@ -96,7 +101,7 @@ def _product(spec, profile, limits=_LIMITS):
         'decode': portable.lower(source, 'codec.decode', {'latent': s['state']}, output_extent=profile['extent']),
         'flow': portable.lower(source, 'media.velocity', flow),
         'flow-source': portable.lower(source, 'media.velocity', {**flow, 'source': s['state']}),
-        'source-encode': portable.lower(source, 'source.animation', {'media': s['image']},
+        'source-encode': portable.lower(source, 'source.animation', source_inputs,
                                         output_extent=profile['extent']),
         'edit-localization': portable.lower(source, 'visual.edit-localization', {**native, 'image': s['image']}),
         'artwork-source': portable.lower(source, 'animation.source.context', {'media': s['image']}),
@@ -157,11 +162,14 @@ def animation_template(spec, resource_profile, *, architecture_limits=None, maxi
 
     for name in ('temporal-flow', 'native-conditioning'):
         typed = name == 'native-conditioning'
-        b = begin('brief_tokens', 'state', 'time', *(('image', *_TYPED) if typed else ()))
+        prefix=('image','next_image',*_TYPED) if resource_profile.get('motion_prefix_frames')==2 else ('image',*_TYPED)
+        b = begin('brief_tokens', 'state', 'time', *(prefix if typed else ()))
         context, mask = direction(b, typed)
         args = dict(state='state', time='time', native=context, native_mask=mask)
         if typed:
-            args['source'] = b.apply(heads['source-encode'], media='image')['latent']
+            source_edges={'media':'image'}
+            if resource_profile.get('motion_prefix_frames')==2:source_edges['next']='next_image'
+            args['source'] = b.apply(heads['source-encode'], **source_edges)['latent']
         velocity = b.apply(heads['flow-source' if typed else 'flow'], **args)
         finish(name, b, 'flow', velocity, [dict(kind='mse', output='velocity',
                target='target_velocity', weight=1)], typed=typed)
@@ -195,6 +203,7 @@ def animation_template(spec, resource_profile, *, architecture_limits=None, maxi
     selected = {k: deepcopy(resource_profile[k]) for k in
                 ('id', 'extent', 'context_capacity', 'token_capacity', 'steps', 'maximum_steps')}
     if resource_profile.get('temporal_downsample_levels') is not None:selected['temporal_downsample_levels']=resource_profile['temporal_downsample_levels']
+    if resource_profile.get('motion_prefix_frames')==2:selected['motion_prefix_frames']=2
     selected['adjacentDifferences'] = 'asterion.ncthw-adjacent-differences/1'
     selected['construction'] = {k: resource_profile['construction'][k] for k in ('nodes', 'label_tokens')}
     lineage = dict(author='asterion-developed', purpose='initial-owned-acquisition', animationProfile=selected,

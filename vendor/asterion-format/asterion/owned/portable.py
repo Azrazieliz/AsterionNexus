@@ -409,7 +409,14 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         batch, channels, height, width = input_shapes["media"]
         frames = output_extent[0]
         expanded = builder.reshape("media", (batch, channels, 1, height, width))
-        expanded = builder.node("expand", (expanded,), (batch, channels, frames, height, width), shape=[batch, channels, frames, height, width])
+        if 'next' in input_shapes:
+            if frames<3 or input_shapes['next']!=input_shapes['media']:
+                raise OwnedFault("invalid_animation_prefix", "Two exact known opening frames required")
+            following=builder.reshape('next',(batch,channels,1,height,width))
+            held=builder.node('expand',(following,),(batch,channels,frames-1,height,width),shape=[batch,channels,frames-1,height,width])
+            expanded=builder.concatenate((expanded,held),2)
+        else:
+            expanded = builder.node("expand", (expanded,), (batch, channels, frames, height, width), shape=[batch, channels, frames, height, width])
         result = {"latent": codec_encode(builder, expanded, spec, root,temporal_levels)}
     elif entry == "realistic.source.context":
         latent = codec_encode(builder, "media", spec)
