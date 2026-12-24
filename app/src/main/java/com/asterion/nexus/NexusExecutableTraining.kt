@@ -21,7 +21,7 @@ internal object NexusExecutableTraining {
         else->false
     }
 
-    internal fun useCloudIntake(profile:String,account:String)=account.isNotBlank()&&profile !in setOf("E01","E02")
+    internal fun useCloudIntake(profile:String,account:String)=profile=="E03"||account.isNotBlank()&&profile !in setOf("E01","E02")
 
     fun matches(profile:String?,derivative:String):Boolean=
         profile==null||supports(profile)&&profile==derivative
@@ -37,6 +37,8 @@ internal object NexusExecutableTraining {
 internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
     if(!NexusExecutableTraining.supports(profile))return
     if(NexusExecutableTraining.useCloudIntake(profile,account)){
+        // The small legacy Geometry lesson is not general-model training.
+        // Reopen the actual native corpus-learning scope instead.
         NexusLibraryNativeTrainingChoice(host,account,profile,onClose)
         return
     }

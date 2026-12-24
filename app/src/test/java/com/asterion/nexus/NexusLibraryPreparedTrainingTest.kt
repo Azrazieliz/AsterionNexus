@@ -25,7 +25,8 @@ class NexusLibraryPreparedTrainingTest{
         assertFalse(NexusExecutableTraining.useCloudIntake("E01","linked"))
         assertFalse(NexusExecutableTraining.useCloudIntake("E02","linked"))
         assertTrue(NexusExecutableTraining.useCloudIntake("E03","linked"))
-        assertFalse(NexusExecutableTraining.useCloudIntake("E03",""))
+        assertTrue(NexusExecutableTraining.useCloudIntake("E03",""))
+        assertFalse(NexusExecutableTraining.useCloudIntake("E04",""))
     }
 
     @Test fun changingTheAccountConnectionOrObservedCatalogueCannotInheritPreparation(){

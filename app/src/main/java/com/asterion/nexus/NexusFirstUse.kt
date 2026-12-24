@@ -42,7 +42,8 @@ internal object NexusFirstUse {
     fun phoneIntake(profile:String):Boolean=profile in setOf("E01","E02","E03","E04","E05","E06","E07","E08","E09")
 
     fun inputProfiles(profile: String): Set<String> = when (profile) {
-        "E01", "E02", "E03" -> NexusSignedVisualTask.profiles(profile)
+        "E01", "E02" -> NexusSignedVisualTask.profiles(profile)
+        "E03" -> NexusGeometryProduction.roles.toSet()
         "E04" -> NexusSignedE04Contract.profiles
         "E05", "E06" -> setOf(NexusApprovedAudioTask.carrierProfile(profile))
         "E07" -> NexusSignedWritingContract.profiles
@@ -59,6 +60,10 @@ internal object NexusFirstUse {
             "E07" -> NexusSignedWritingTask.retained(c,project,signal) { skipped++ }.size
             "E08" -> NexusSignedIdentification.retained(c,project,signal)
                 .also { skipped = it.unavailable }.rows.size
+            "E03" -> NexusKnowledgeFiles.entries(c,signal){skipped++}.count{row->
+                NexusArtworkKnowledge.compatible(row)&&row.optString("profile") in NexusGeometryProduction.roles&&
+                    row.optString("project").let{it.isBlank()||it==project}
+            }
             else -> NexusSignedCarrierStage.choices(c,project,inputProfiles(profile),signal)
                 .also { skipped = it.unavailable }.rows.size
         }
@@ -122,7 +127,7 @@ internal object NexusFirstUse {
     fun guide(profile: String): Guide = when (profile) {
         "E01" -> Guide("Choose a picture you can use and mark what to learn. Keep separate pictures for checking the result.", "Draw or revise an image")
         "E02" -> Guide("Try a synthetic lighting lesson, or import signed views with measured camera and exposure data.", "Make a realistic image")
-        "E03" -> Guide("Choose the signed geometry study with its measured surface, reference and texture.", "Build a 3D model")
+        "E03" -> Guide("Choose Character, Methodology, Theme or Art Style. E03 constructs the model and checks it.", "Build a 3D model")
         "E04" -> Guide("Choose the signed animation study with its eight-frame clip and timing notes.", "Direct an animated shot")
         "E05" -> Guide("Start with a signed Sound sheet and its six matching recordings.", "Compose sound")
         "E06" -> Guide("Start with a signed Voice sheet and its matching speech and singing recordings.", "Produce a voice performance")

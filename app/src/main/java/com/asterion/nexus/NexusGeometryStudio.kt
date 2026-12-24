@@ -22,7 +22,7 @@ import java.util.UUID
 internal object NexusGeometryProduction {
     private val p=NexusCorpusProtocol
     val roles=listOf("K01","K02","K03","K04")
-    data class Edition(val operation:String,val defaults:JSONObject,val vertices:Long,val faces:Long)
+    data class Edition(val operation:String,val defaults:JSONObject,val vertices:Long,val faces:Long,val constructionNodes:Long)
     internal fun productionCard(card:JSONObject,exported:Set<String>):Edition? {
         val action=card.optJSONObject("actions")?.optJSONObject("produce")?:return null
         val op=action.optString("operation")
@@ -35,10 +35,16 @@ internal object NexusGeometryProduction {
             profile.optJSONObject("surface_preparation")==null)return null
         val vertices=limits.optLong("vertices",0)
         val faces=limits.optLong("faces",0)
-        if(vertices<=0||faces<=0)return null
-        return Edition(op,p.copy(defaults),vertices,faces)
+        val nodes=profile.optJSONObject("construction")?.optLong("nodes",0)?:0
+        if(vertices<=0||faces<=0||nodes<=0)return null
+        return Edition(op,p.copy(defaults),vertices,faces,nodes)
     }
-    private fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding):Edition{
+    internal fun constructionNodes(value:Any?):Long=when(value){
+        is JSONObject->value.keys().asSequence().fold(1L){n,key->Math.addExact(n,constructionNodes(value.get(key)))}
+        is JSONArray->(0 until value.length()).fold(1L){n,i->Math.addExact(n,constructionNodes(value.get(i)))}
+        else->1L
+    }
+    private fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding,need:Long):Edition{
         fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
             .put("namespace",pin.namespace).put("revision",pin.revision)
         val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
@@ -67,8 +73,12 @@ internal object NexusGeometryProduction {
             }
             productionCard(record(id),names)
         }
-        return available.maxWithOrNull(compareBy<Edition>{it.vertices}.thenBy{it.faces}.thenBy{it.operation})
-            ?:error("No full editable E03 edition is installed yet. The retained surface study is not a general model generator.")
+        require(available.isNotEmpty()){
+            "No full editable E03 edition is installed yet. The retained surface study is not a general model generator."
+        }
+        return available.filter{it.constructionNodes>=need}.maxWithOrNull(
+            compareBy<Edition>{it.vertices}.thenBy{it.faces}.thenBy{it.constructionNodes}.thenBy{it.operation})
+            ?:error("The selected construction needs a larger acquired Geometry context. No selected Knowledge was discarded.")
     }
     private fun selected(c:Context,rows:List<JSONObject>,project:String?):List<JSONObject>{
         require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
@@ -101,7 +111,7 @@ internal object NexusGeometryProduction {
             val direction=rows.joinToString(" · "){row->row.optString("title").ifBlank{row.getString("profile")}}
             val delivery=NexusIntegratedResults.Delivery(pin,project)
             val saved=NexusVisualKnowledge.read(c,pin,signal){native->
-                val role=edition(native,pin)
+                val role=edition(native,pin,constructionNodes(prepared.construction))
                 val inputs=p.copy(role.defaults).put("instruction",direction)
                     .put("nativeConstruction",prepared.construction)
                     .put("revision",pin.revision).put("seed",p.digest(seed)).put("deterministic",false)
@@ -160,6 +170,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     var knowledge by remember(project){mutableStateOf<List<JSONObject>?>(null)}
     var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
     var picker by remember{mutableStateOf<String?>(null)}
+    var training by remember{mutableStateOf(false)}
     var filter by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf<CancellationSignal?>(null)}
     var status by remember{mutableStateOf("")}
@@ -216,8 +227,9 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E03",project))}){
             Text("Saved models")
         }
-        TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E03",project))}){Text("Train")}
+        TextButton(enabled=idle,onClick={training=true}){Text("Train")}
     }
+    if(training)NexusLibraryNativeTrainingChoice(activity,"","E03"){training=false}
     picker?.let{role->
         AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={
             Column(verticalArrangement=Arrangement.spacedBy(7.dp)){

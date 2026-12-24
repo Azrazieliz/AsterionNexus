@@ -29,15 +29,9 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
         val ordinary=intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
         setContent{NexusSkin{
             if(ordinary&&!intent.hasExtra(NexusMeasuredProduction.EXTRA))
-                NexusSignedVisualTaskPanel(this,pin,project,::finish,
-                    {startActivity(NexusExecutableResultsActivity.intent(this,pin.profile,project))},
-                    {model->
-                        try{
-                            check(NexusFileOpen.openNative(this,NexusIntegratedResults.uri(this,model),model.mime,model.name+".glb",-1L))
-                        }catch(_:Exception){
-                            startActivity(NexusExecutableResultsActivity.focus(this,NexusResultIndex.media(model)))
-                        }
-                    })
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)){
+                    NexusGeometryStudio(this@NexusMeasuredGeometryActivity,project,true)
+                }
             else if(ordinary)Text("This model task could not be reopened.")
             else Editor(pin,permit)
         }}
