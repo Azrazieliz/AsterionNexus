@@ -36,7 +36,7 @@ mod sequence;
 mod recognition_supervision;
 #[path = "initial_acquisition_store.rs"]
 mod storage;
-pub(crate) use storage::visual_fields;
+pub(crate) use storage::{visual_fields,visual_field_pages};
 #[path = "initial_refinement.rs"]
 mod refinement;
 #[path = "initial_architecture_growth.rs"]

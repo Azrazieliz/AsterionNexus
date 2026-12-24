@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -28,6 +29,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     val scope=rememberCoroutineScope()
     var rows by remember(project){mutableStateOf<List<JSONObject>?>(null)}
     var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
+    var versions by remember{mutableStateOf<List<NexusArtworkKnowledge.Version>>(emptyList())}
+    var versionId by remember{mutableStateOf<String?>(null)}
+    var scoreValues by remember{mutableStateOf<Map<String,String>>(emptyMap())}
     var picker by remember{mutableStateOf<String?>(null)}
     var query by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
@@ -47,9 +51,20 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     val access=remember(project,refresh){CancellationSignal()}
     DisposableEffect(access){onDispose{access.cancel();busy?.cancel()}}
     LaunchedEffect(access){
-        rows=try{withContext(Dispatchers.IO){NexusVisualKnowledge.list(app,"E01",access)
+        rows=try{withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,access).filter(NexusArtworkKnowledge::compatible)
             .filter{it.optString("project").let{p->p.isEmpty()||p==project.orEmpty()}}
             .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}}} catch (cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
+    }
+    val theme=selected["K03"]
+    LaunchedEffect(theme?.optString("sha256")){
+        versions=emptyList();versionId=null;scoreValues=emptyMap()
+        if(theme!=null){
+            val signal=CancellationSignal()
+            try{
+                versions=withContext(Dispatchers.IO){NexusArtworkKnowledge.versions(app,theme,signal)}
+                versionId=versions.firstOrNull{it.default}?.id
+            }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(_:Exception){versions=emptyList()}
+        }
     }
     fun title(row:JSONObject)=row.optString("title").ifBlank{NexusInitialBaselines.profiles.getValue(row.getString("profile"))}
     fun run(){
@@ -59,24 +74,19 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         val count=steps.takeIf{it.isNotBlank()}?.toIntOrNull()
         if(steps.isNotBlank()&&count==null)return
         val exact=selected.values.toList()
+        val chosenVersion=versionId
+        val chosenScores=scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDoubleOrNull()?:return}
         val signal=CancellationSignal();busy=signal;output=null;status="Preparing artwork"
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
-                    val plan=NexusArtworkPlan(n,count)
+                    val plan=NexusArtworkPlan(n,count,chosenVersion,chosenScores)
                     val pin=NexusOrdinaryVisualEdition.open(app,"E01",signal)
                     exact.forEach{NexusKnowledgeFiles.requireStudySelection(app,it)}
                     // Internal direction comes from the chosen immutable file identities.
                     // Neither an external text prompt nor raw proxy images are used.
-                    val direction=buildString{
-                        append("Original anime illustration")
-                        for((role,label) in profileLabels){
-                            exact.firstOrNull{it.getString("profile")==role}?.let{
-                                append(". ").append(label).append(": ").append(title(it).replace('\n',' ').replace('\r',' '))
-                            }
-                        }
-                    }
-                    val grid=NexusCanvasCapacity.inspect(app,pin,signal)
+                    val direction="Original anime illustration"
+                    val grid=NexusCanvasCapacity.inspect(app,pin,signal,artwork=true)
                     val capacity=NexusCanvasCapacity.Plan(grid,w,h,false,plan)
                     var saved:NexusIntegratedResults.Saved?=null
                     NexusIntegratedExecutables.learningLease(app,"E01"){
@@ -100,13 +110,13 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
         Text("Artwork",style=MaterialTheme.typography.headlineSmall)
         Text("Select Knowledge to direct the illustration.",style=MaterialTheme.typography.bodyMedium)
         for((role,label) in profileLabels){
-            val chosen=selected[role]
+            val subjects=selected.values.filter{it.getString("profile")==role}
             Surface(Modifier.fillMaxWidth().clickable(enabled=idle){picker=role;query=""},shape=MaterialTheme.shapes.medium,
                 color=MaterialTheme.colorScheme.surfaceVariant){
                 Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text(label,style=MaterialTheme.typography.labelLarge)
-                        Text(chosen?.let(::title)?:"Choose",style=MaterialTheme.typography.titleMedium)
+                        Text(if(subjects.isEmpty())"Choose" else subjects.joinToString(", ",transform=::title),style=MaterialTheme.typography.titleMedium)
                     }
                     Text("›",style=MaterialTheme.typography.headlineSmall)
                 }
@@ -128,16 +138,35 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             }
             OutlinedTextField(candidates,{candidates=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Candidates per pass")},keyboardOptions=numeric)
             OutlinedTextField(steps,{steps=it},Modifier.fillMaxWidth(),singleLine=true,enabled=idle,label={Text("Integration steps (auto if empty)")},keyboardOptions=numeric)
+            if(versions.size>1){
+                Text("Theme version",style=MaterialTheme.typography.labelLarge)
+                for(version in versions){
+                    Row(Modifier.fillMaxWidth().clickable(enabled=idle){versionId=version.id;scoreValues=emptyMap()},verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(selected=versionId==version.id,onClick=null,enabled=idle);Text(version.title)
+                    }
+                }
+            }
+            for(score in versions.firstOrNull{it.id==versionId}?.scores.orEmpty()){
+                OutlinedTextField(scoreValues[score.path].orEmpty(),{scoreValues=scoreValues+(score.path to it)},Modifier.fillMaxWidth(),
+                    label={Text(score.label)},placeholder={Text(score.default.toString())},singleLine=true,enabled=idle,
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+            }
             Text("Five internal passes. PNG preserves the complete original.",style=MaterialTheme.typography.bodySmall)
             TextButton(enabled=idle,onClick={seed=UUID.randomUUID().toString();output=null;status="New variation ready"}){Text("New variation")}
         }
-        val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt());true}.getOrDefault(false)
+        val valid=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt());NexusArtworkPlan(candidates.toInt(),steps.takeIf{it.isNotBlank()}?.toInt(),versionId,scoreValues.filterValues{it.isNotBlank()}.mapValues{it.value.toDouble()});true}.getOrDefault(false)
         Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text("Run")}
         if(busy!=null){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={busy?.cancel()}){Text("Pause")}}
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
-        output?.let{result->OutlinedButton(enabled=idle,onClick={
-            activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(result)))
-        }){Text("Open artwork")}}
+        output?.let{result->
+            val uri=NexusIntegratedResults.uri(app,result)
+            fun open(){
+                if(!NexusFileOpen.openNative(activity,uri,result.mime,result.name+".png",-1L))
+                    activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(result)))
+            }
+            NexusSharedArtworkPreview(uri.toString(),result.name,Modifier.fillMaxWidth().height(280.dp).clickable(enabled=idle,onClick=::open),ContentScale.Fit,true,null)
+            OutlinedButton(enabled=idle,onClick=::open){Text("Open artwork")}
+        }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("Automatic Library training",style=MaterialTheme.typography.titleMedium)
@@ -155,9 +184,15 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 OutlinedTextField(query,{query=it},singleLine=true,label={Text("Search Knowledge")})
                 LazyColumn(Modifier.heightIn(max=360.dp)){
-                    item{TextButton(onClick={selected=selected-role;picker=null}){Text("None")}}
+                    item{TextButton(onClick={selected=selected.filterValues{it.getString("profile")!=role};picker=null}){Text("None")}}
                     items(rows.orEmpty().filter{it.getString("profile")==role&&title(it).contains(query,true)},key={it.getString("sha256")}){row->
-                        ListItem(headlineContent={Text(title(row))},modifier=Modifier.clickable{selected=selected+(role to row);picker=null})
+                        val key=if(role=="K01")row.getString("namespace") else role
+                        val chosen=selected[key]?.getString("sha256")==row.getString("sha256")
+                        ListItem(headlineContent={Text(title(row))},trailingContent={Checkbox(chosen,onCheckedChange=null)},
+                            modifier=Modifier.clickable{
+                                selected=if(chosen)selected-key else selected+(key to row)
+                                if(role!="K01")picker=null
+                            })
                     }
                 }
                 if(rows==null)Text("Finding compatible Knowledge…")

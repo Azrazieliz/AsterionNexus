@@ -10,15 +10,17 @@ import java.io.File
  * come from the selected edition. A complete journal is priced even on
  * resume, with no assumption that a selective edit touches fewer tiles. */
 internal object NexusCanvasCapacity {
-    data class Grid(val revision:String,val w:Int,val h:Int){
-        init { require(w in 8..4096&&h in 8..4096&&w*h<=65536) }
+    data class Grid(val revision:String,val w:Int,val h:Int,val artworkHead:String?=null){
+        init { require(w in 8..4096&&h in 8..4096&&if(artworkHead==null)w*h<=65536 else w.toLong()*h*8+65536<=4L*1024*1024) }
+
     }
-    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):Grid=
+    fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,artwork:Boolean=false):Grid=
         NexusVisualKnowledge.read(c,pin,signal){native->
             val q=JSONObject().put("method","nativeCanvas").put("mode","inspect").put("expected",pin.revision)
+            if(artwork)q.put("artworkStudio",true).put("maximumWireBytes",4L*1024*1024)
             val spec=JSONObject(native.request(q.toString()))
             require(spec.getString("revision")==pin.revision)
-            Grid(pin.revision,spec.getInt("width"),spec.getInt("height"))
+            Grid(pin.revision,spec.getInt("width"),spec.getInt("height"),if(artwork)spec.getString("artworkHead") else null)
         }
     /** Only private application paths participate. A SAF/remote original
      * remains a copied evidence lease and cannot reduce this estimate. */

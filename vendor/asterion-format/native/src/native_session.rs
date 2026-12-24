@@ -720,6 +720,7 @@ pub struct NativeSession {
     competence_authorities:Option<Arc<TrustedKeys>>,
     cut_frame:Option<Box<identification_sequence::Frame>>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
+    artwork_context_cache:std::cell::RefCell<Option<canvas::ArtworkContextCache>>,
 }
 impl NativeSession {
     pub(super) fn opening_limits(options:&Value)->Result<Limits>{
@@ -955,7 +956,7 @@ impl NativeSession {
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
             publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
-            cut_frame:None,continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            cut_frame:None,continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default(),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
     }
@@ -2277,7 +2278,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            cut_frame:None,task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            cut_frame:None,task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default()}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){

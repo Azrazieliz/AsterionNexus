@@ -1,0 +1,201 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Resolve native construction authority before image inference. Each K01
+ * remains independent, Theme construction executes on its own selected
+ * revision, and Style operates on that actual construction, not a label. */
+internal object NexusArtworkKnowledge {
+    private val p=NexusCorpusProtocol
+    data class Source(val row:JSONObject,val data:JSONObject,val exports:Set<String>,val pin:JSONObject)
+    data class Prepared(val rules:JSONArray,val construction:JSONObject,val evidence:JSONArray)
+    fun compatible(row:JSONObject)=when(row.optString("profile")){
+        "K01","K03","K04"->true
+        "K02"->row.optBoolean("visual")
+        else->false
+    }&&!row.optBoolean("workingK07")
+    private fun pin(row:JSONObject)=JSONObject().also{j->
+        for(key in listOf("profile","namespace","revision","sha256","manifestChunk"))j.put(key,row.get(key))
+    }
+    private fun source(c:Context,row:JSONObject,signal:CancellationSignal):Source{
+        val binding=NexusKnowledgeFiles.requireStudySelection(c,row)
+        require(compatible(row))
+        return NexusVisualKnowledge.read(c,binding,signal){native->
+            fun query(operation:String)=JSONObject().put("method","nativeQuery").put("operation",operation)
+                .put("namespace",binding.namespace).put("revision",binding.revision)
+            val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",row.getString("manifestChunk")).toString()))
+            require(manifest.getBoolean("complete")&&manifest.getString("profile")==binding.profile)
+            val exports=manifest.getJSONObject("exports")
+            val objectId=exports.getJSONObject("asterion.profile").getString("object")
+            val objects=JSONObject(native.request(query("get").put("kind","objects").put("id",objectId).put("limit",1).toString())).getJSONArray("records")
+            require(objects.length()==1&&objects.getJSONObject(0).getString("id")==objectId)
+            Source(row,objects.getJSONObject(0).getJSONObject("payload").getJSONObject("data"),exports.keys().asSequence().toSet(),pin(row))
+        }
+    }
+    private fun invoke(c:Context,source:Source,operation:String,input:JSONObject,signal:CancellationSignal):JSONObject =
+        NexusVisualKnowledge.read(c,NexusKnowledgeFiles.binding(source.row),signal){native->
+            require(operation in source.exports)
+            val request=JSONObject().put("method","nativeInvoke").put("operation",operation).put("inputs",input)
+            val reply=JSONObject(native.request(request.toString()))
+            require(reply.getString("namespace")==source.pin.getString("namespace")&&reply.getString("revision")==source.pin.getString("revision"))
+            reply
+        }
+    /** Retain the actual semantic feature labels, typed values and roles;
+     * geometry and source-image resources remain exact native references,
+     * rather than serializing millions of mesh/raster samples as text tokens. */
+    private fun character(c:Context,source:Source,signal:CancellationSignal):JSONObject {
+        val data=source.data.optJSONObject("character")?:error("The selected K01 has no native Character identity")
+        val identity=data.getJSONObject("identity")
+        val canonical=identity.getString("canonicalForm")
+        require(canonical==(NexusCharacterReceipt.identity(source.row)?:source.row.getString("title")))
+        val features=JSONArray()
+        val nativeFeatures=data.optJSONObject("features")
+        nativeFeatures?.keys()?.asSequence()?.sorted()?.forEach{id->
+            signal.throwIfCanceled()
+            val value=nativeFeatures.getJSONObject(id)
+            val feature=JSONObject().put("id",id)
+            for(key in listOf("canonicalLabel","role","kind","type","value","units","frame","nativeProperties","properties")){
+                if(value.has(key))feature.put(key,value.get(key))
+            }
+            features.put(feature)
+        }
+        val subject=JSONObject().put("id",canonical).put("name",NexusCharacterReceipt.name(source.row))
+            .put("features",features)
+        // If a file owns a measured appearance graph, its actual stable
+        // components remain distinct per Character, including contrast cues.
+        if("character.appearance" in source.exports){
+            val appearance=invoke(c,source,"character.appearance",JSONObject().put("strength",1),signal)
+                .getJSONObject("result").getJSONObject("condition").getJSONObject("model")
+            subject.put("appearance",appearance)
+        }
+        return subject
+    }
+    data class Score(val path:String,val label:String,val default:Double,val integer:Boolean,val minimum:Double?,val maximum:Double?)
+    data class Version(val id:String,val title:String,val scores:List<Score>,val default:Boolean)
+    private fun parts(path:String):List<String>{require(path.startsWith("/"));return path.substring(1).split('/').map{it.replace("~1","/").replace("~0","~")}}
+    private fun child(parent:Any,key:String):Any=when(parent){
+        is JSONObject->parent.get(key)
+        is JSONArray->parent.get(key.toInt())
+        else->error("Theme score must address an existing native context field")
+    }
+    private fun context(version:JSONObject)=version.optJSONObject("taskContext")?:version.optJSONObject("construction")?.optJSONObject("contextDefaults")?:JSONObject()
+    private fun scores(version:JSONObject):List<Score>{
+        val root=context(version)
+        val declarations=version.optJSONArray("contextControls")?:JSONArray()
+        return (0 until declarations.length()).mapNotNull{index->
+            val row=declarations.optJSONObject(index)?:return@mapNotNull null
+            if(row.opt("editable")==false||row.optJSONArray("options")!=null)return@mapNotNull null
+            val path=row.optString("path");if(!path.startsWith('/'))return@mapNotNull null
+            val value=runCatching{parts(path).fold(root as Any){parent,key->child(parent,key)}}.getOrNull() as? Number?:return@mapNotNull null
+            Score(path,row.optString("label").ifBlank{parts(path).last()},value.toDouble(),value is Int||value is Long,
+                (row.opt("minimum") as? Number)?.toDouble(),(row.opt("maximum") as? Number)?.toDouble())
+        }.distinctBy{it.path}
+    }
+    fun versions(c:Context,row:JSONObject,signal:CancellationSignal):List<Version>{
+        val source=source(c,row,signal)
+        if("theme.construct" !in source.exports)return emptyList()
+        val theme=source.data.getJSONObject("theme");val versions=theme.getJSONObject("versions")
+        val default=theme.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
+        return versions.keys().asSequence().map{id->val version=versions.getJSONObject(id)
+            Version(id,version.optJSONObject("identity")?.optString("title")?.takeIf{it.isNotBlank()}?:id,scores(version),id==default)}.toList()
+    }
+    private fun scoreContext(version:JSONObject,overrides:Map<String,Double>):JSONObject{
+        val target=p.copy(context(version));val allowed=scores(version).associateBy{it.path}
+        for((path,value) in overrides){
+            val score=allowed[path]?:error("This Theme version does not contain that adjustable score")
+            require(value.isFinite()&&(!score.integer||value%1.0==0.0)&&
+                (score.minimum==null||value>=score.minimum)&&(score.maximum==null||value<=score.maximum)){"${score.label} is outside the Theme's authored range"}
+            val keys=parts(path);val parent=keys.dropLast(1).fold(target as Any){node,key->child(node,key)}
+            val typed:Any=if(score.integer)value.toLong()else value
+            when(parent){is JSONObject->parent.put(keys.last(),typed);is JSONArray->parent.put(keys.last().toInt(),typed);else->error("Theme score context changed")}
+        }
+        return target
+    }
+    fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal):Prepared{
+        require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
+        for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
+        val sources=selected.map{source(c,it,signal)}
+        val evidence=JSONArray(sources.map{it.pin})
+        val characters=JSONArray(sources.filter{it.pin.getString("profile")=="K01"}.map{character(c,it,signal)})
+        val context=JSONObject()
+        if(characters.length()>0)context.put("characters",characters)
+        val theme=sources.singleOrNull{it.pin.getString("profile")=="K03"}
+        var scene:JSONObject?=null
+        if(theme!=null){
+            if("theme.construct" in theme.exports){
+                val domain=theme.data.getJSONObject("theme")
+                val versions=domain.getJSONObject("versions")
+                val version=plan.themeVersion?.also{require(versions.has(it))}?:domain.optString("defaultVersion").takeIf{versions.has(it)}?:versions.keys().asSequence().first()
+                val selectedVersion=versions.getJSONObject(version)
+                val construction=selectedVersion.getJSONObject("construction")
+                val requestContext=scoreContext(selectedVersion,plan.themeScores).put("characterKnowledge",characters)
+                val search=construction.optJSONObject("search")?:JSONObject()
+                val reply=invoke(c,theme,"theme.construct",JSONObject().put("version",version)
+                    .put("context",requestContext).put("seed",p.digest(seed+"/theme"))
+                    .put("maximumBranches",search.optInt("maximumBranches",64))
+                    .put("maximumSolutions",search.optInt("maximumSolutions",1))
+                    .put("maximumFrontierStates",search.optInt("maximumFrontierStates",1024)),signal)
+                val result=reply.getJSONObject("result")
+                require(result.getString("version")==version&&!result.getBoolean("receiverModified"))
+                val possibilities=result.getJSONArray("solutions")
+                require(possibilities.length()>0){"The selected Theme has no resolved construction for these characters yet."}
+                val solution=possibilities.getJSONObject(0)
+                require(solution.getString("state")=="native-hard-obligations-satisfied"&&solution.getJSONObject("verification").getBoolean("hardValid")&&
+                    solution.getJSONObject("support").getBoolean("valid")&&solution.getJSONObject("authority").getBoolean("accepted"))
+                val nativeScene=solution.getJSONObject("native")
+                scene=nativeScene
+                evidence.put(JSONObject().put("source",theme.pin).put("version",version)
+                    .put("constructionDigest",p.digest(nativeScene)).put("receipt",reply.optJSONObject("receipt"))
+                    .put("verification",solution.getJSONObject("verification")))
+                context.put("themeVersion",version)
+            }else{
+                // Older signed visual studies are still usable as the observed
+                // operators they own. Do not claim a construction they lack.
+                require(theme.row.optBoolean("visual")){"The selected Theme has no executable visual construction."}
+                context.put("themeStudy",theme.row.getString("title"))
+                evidence.put(JSONObject().put("source",theme.pin).put("scope","legacy-visual-study"))
+            }
+        }
+        val style=sources.singleOrNull{it.pin.getString("profile")=="K04"}
+        if(style!=null){
+            if("style.apply" in style.exports&&scene!=null){
+                val protectedIds=JSONArray()
+                for(i in 0 until characters.length()){
+                    val fs=characters.getJSONObject(i).getJSONArray("features")
+                    for(j in 0 until fs.length())protectedIds.put(fs.getJSONObject(j).getString("id"))
+                }
+                val reply=invoke(c,style,"style.apply",JSONObject().put("native",scene).put("protectedFeatures",protectedIds)
+                    .put("seed",p.digest(seed+"/style")),signal)
+                val result=reply.getJSONObject("result")
+                require(!result.getBoolean("receiverModified"))
+                val styledScene=result.getJSONObject("native")
+                scene=styledScene
+                evidence.put(JSONObject().put("source",style.pin).put("styledConstructionDigest",p.digest(styledScene))
+                    .put("receipt",reply.optJSONObject("receipt")))
+            }else{
+                val styleDomain=style.data.optJSONObject("style")
+                if(styleDomain!=null){
+                    // The file's typed rendering grammar is provided to the
+                    // producer's native construction encoder even when no
+                    // Theme supplies paths to the direct Style operator.
+                    styleDomain.optJSONObject("rules")?.let{context.put("styleRules",it)}
+                }
+                if(style.row.optBoolean("visual"))context.put("styleStudy",style.row.getString("title"))
+            }
+        }
+        if(scene!=null)context.put("scene",scene)
+        // An old single-frame appearance operator cannot bind two Characters
+        // independently. Use the actual signed per-subject typed data above
+        // for multiple subjects; never apply one subject's palette globally.
+        val legacy=selected.filter{it.optBoolean("visual")&&(it.getString("profile")!="K01"||characters.length()==1)}
+        val rules=NexusVisualKnowledge.production(c,"E01",legacy,signal)
+        for(i in 0 until rules.length()){
+            val rule=rules.getJSONObject(i)
+            if(rule.getString("profile")=="K03"&&scene==null){rule.optJSONObject("relations")?.let{context.put("observedRelations",it)}}
+        }
+        return Prepared(rules,context,evidence)
+    }
+}

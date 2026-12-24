@@ -5,6 +5,16 @@ use super::*;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
+/// Learned context is reusable only within the exact pinned native session
+/// and exact construction digest, never across revisions or source changes.
+pub(super) struct ArtworkContextCache{
+    key:String,
+    primary:Value,
+    pages:Vec<Value>,
+    bytes:u64,
+    _reservation:memory::Reservation,
+}
+
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum ArtworkPhase { Foundation, IdentityGeometry, MaterialLight, FineConstruction, FinalCoherence, Enhancement }
@@ -117,9 +127,38 @@ impl NativeSession{
             !matches!(manifest.profile,Some(Profile::Executable(1|2))){
             return Err("E_PERMISSION: current self-contained signed image intelligence required".into())
         }
+        let studio=q["artworkStudio"]==true;
+        if studio&&manifest.profile!=Some(Profile::Executable(1)){return Err("E_SCOPE: Artwork studio requires E01".into())}
         let mut choices=manifest.exports.keys().filter_map(|s|s.strip_prefix("owned/")?.strip_suffix("/flow-source"));
-        let label=choices.next().ok_or("E_UNAVAILABLE: missing acquired regional flow")?;
-        if choices.next().is_some(){return Err("E_AMBIGUOUS: regional image head".into())}
+        let first=choices.next().ok_or("E_UNAVAILABLE: missing acquired regional flow")?;
+        let label=if studio{
+            let requested=q.get("artworkHead").and_then(Value::as_str);
+            let transport=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes);
+            let mut selected=None::<(&str,u64,u64)>;
+            for choice in std::iter::once(first).chain(choices){
+                b.check()?;
+                if requested.is_some_and(|id|id!=choice){continue;}
+                let size=self.canvas_program(&format!("owned/{choice}/source-encode"),b);
+                let Ok(size)=size else{if requested.is_some(){return Err("E_UNAVAILABLE: selected Artwork head".into())}else{continue}};
+                let Ok([channels,h,w])=extent(&size["inputs"]["media"]["shape"])else{continue};
+                let Ok(flow)=self.canvas_program(&format!("owned/{choice}/flow-source"),b)else{continue};
+                let i=&flow["field"]["inputs"];
+                let Ok([lc,lh,lw])=extent(&i["state"]["shape"])else{continue};
+                let Ok(slots)=axis(&i["native"]["shape"][1],65536)else{continue};
+                let Ok(dim)=axis(&i["native"]["shape"][2],65536)else{continue};
+                let pixels=w as u64*h as u64;
+                let latent=lc as u64*lh as u64*lw as u64;
+                let reserve=pixels*channels as u64*240+latent*192+slots as u64*dim as u64*192+1048576;
+                // Tile size follows the actual signed grid, current native
+                // working set and host transport envelope, not a demo extent.
+                if !matches!(channels,3|4)||w.min(h)<8||pixels*8+65536>transport||reserve>self.available_memory()?.min(b.limits.memory_bytes){continue;}
+                if selected.is_none_or(|(id,area,cells)|(pixels,latent,std::cmp::Reverse(choice))>(area,cells,std::cmp::Reverse(id))){selected=Some((choice,pixels,latent));}
+            }
+            selected.ok_or("E_RESOURCE_EXHAUSTED: no acquired Artwork head fits the actual working memory and transport")?.0
+        }else{
+            if choices.next().is_some(){return Err("E_AMBIGUOUS: regional image head".into())}
+            first
+        };
         let op=|name:&str|format!("owned/{label}/{name}");
         let [channels,h,w]=extent(&self.canvas_program(&op("source-encode"),b)?["inputs"]["media"]["shape"])?;
         let flow=self.canvas_program(&op("flow-source"),b)?;
@@ -141,16 +180,17 @@ impl NativeSession{
         let steps=q.get("artworkSteps").map(|v|v.as_u64().filter(|n|*n>0&&*n<=regional_max)
             .ok_or("E_RESOURCE_EXHAUSTED: signed image integration allowance")).transpose()?;
         if steps.is_some()&&artwork.is_none(){return Err("E_SCOPE: Artwork steps need a production phase".into())}
-        if !matches!(channels,3|4)||w.min(h)<8||w*h>65536||lc*lh*lw>1048576||dim*slots>1048576{
+        if !matches!(channels,3|4)||w.min(h)<8||!studio&&(w*h>65536||lc*lh*lw>1048576||dim*slots>1048576){
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
-        let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision(),
+        let mut config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision(),
             "nativeRefinement":REFINEMENT,"artworkDefaultSteps":regional_steps,"artworkMaximumSteps":regional_max,"reviewResources":{"schema":"asterion.canvas-review-resources/1",
                 "maximumWorkingBytes":self.available_memory()?.min(b.limits.memory_bytes)/2,
                 "maximumWork":b.limits.work.saturating_sub(b.work)/2,
                 "fixedBytes":scene_review::FIXED_BYTES,"sceneBytesPerPixel":scene_review::SCENE_PIXEL_BYTES,
                 "sceneBytesPerItem":scene_review::SCENE_ITEM_BYTES,"rasterBytesPerPixel":scene_review::RASTER_PIXEL_BYTES,
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
+        if studio{config["artworkHead"]=json!(label);}
         if q["mode"]=="inspect"{return Ok(config)}
         if q["mode"]=="reviewRaster"{
             let workspace=scene_review::raster_workspace(q)?;
@@ -215,6 +255,19 @@ impl NativeSession{
         }else{
         let text=operative::field(q,"instruction")?;
         if text.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
+        let context_key=if artwork.is_some() && q.get("artworkConstruction").is_some(){
+            Some(operative::digest_metered("asterion.artwork-native-context/1",&json!({"revision":self.source.revision(),"instruction":text,
+                "construction":q["artworkConstruction"],"head":label}),&mut |n|b.charge(n,0))?)
+        }else{None};
+        let mut _cached_copy=None;
+        let cached={let held=self.artwork_context_cache.borrow();
+            if let Some(v)=held.as_ref().filter(|v|context_key.as_ref()==Some(&v.key)){
+                _cached_copy=Some(self.reserve_external(v.bytes)?);
+                Some((v.primary.clone(),v.pages.clone(),v.bytes))
+            }else{None}};
+        let (primary,construction_pages)=if let Some((primary,pages,bytes))=cached{
+            b.charge(bytes.div_ceil(16)+1,0)?;(primary,pages)
+        }else{
         let mut brief=if stage=="flowProbe"{
             q["brief"].clone()
         }else{call("context",json!({"text":text}),b)?};
@@ -227,6 +280,45 @@ impl NativeSession{
             v.resize(slots*stride,json!(0));brief[port]["shape"]=shape;
         }
         if stage=="contextProbe"{return emit("brief",brief,b)}
+        let mut construction_pages=Vec::<Value>::new();
+        if let Some(construction)=q.get("artworkConstruction"){
+            if artwork.is_none(){return Err("E_SCOPE: native Artwork construction is not a generic canvas override".into())}
+            let graph=self.canvas_program(&op("native-construction"),b)?;
+            let labels=&graph["inputs"]["labels"]["shape"];
+            let profile=json!({"construction":{"nodes":labels[1],"label_tokens":labels[2]}});
+            let encoder=self.canvas_program(&op("context"),b)?;
+            let native_nodes=axis(&labels[1],slots)?;
+            if t.checked_add(native_nodes).is_none_or(|v|v>slots){return Err("E_SHAPE: acquired visual context and construction slots".into())}
+            let per_page=(slots*dim+slots)as u64*40+8192;
+            let page_limit=b.limits.memory_bytes/4;
+            crate::native_session::initial_acquisition::visual_field_pages(construction,&profile,&encoder["tokenizer"]["merges"],b,|fields,b|{
+                let size=per_page.checked_mul(construction_pages.len()as u64+1).ok_or("E_LIMIT: artwork context pages")?;
+                if size>page_limit{return Err("E_RESOURCE_EXHAUSTED: complete artwork context storage".into())}
+                let encoded=call("native-construction",fields,b)?;
+                let outputs=&encoded["outputs"];
+                if outputs["context"]["shape"]!=json!([1,native_nodes,dim])||outputs["mask"]["shape"]!=json!([1,1,1,native_nodes]){
+                    return Err("E_SHAPE: learned native artwork context".into())
+                }
+                let mut native=brief["context"].clone();let mut mask=brief["mask"].clone();
+                for (target,name,offset,count) in [(&mut native,"context",t*dim,native_nodes*dim),(&mut mask,"mask",t,native_nodes)]{
+                    let values=outputs[name]["values"].as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: native artwork context samples")?;
+                    let dest=target["values"].as_array_mut().ok_or("E_SHAPE: visual context buffer")?;
+                    dest[offset..offset+count].clone_from_slice(values);
+                }
+                construction_pages.push(json!({"native":native,"native_mask":mask}));Ok(())
+            })?;
+        }
+            let primary=if construction_pages.is_empty(){json!({"native":brief["context"],"native_mask":brief["mask"]})}else{construction_pages.remove(0)};
+            if let Some(key)=context_key{
+                let size=construction_pages.iter().try_fold(crate::native_program::value_bytes(&primary,b.limits.memory_bytes,0)?,|sum,v|->Result<u64>{
+                    sum.checked_add(crate::native_program::value_bytes(v,b.limits.memory_bytes,0)?).ok_or_else(||"E_LIMIT: retained Artwork context".into())})?;
+                *self.artwork_context_cache.borrow_mut()=None;
+                if let Ok(reservation)=self.reserve_external(size){
+                    *self.artwork_context_cache.borrow_mut()=Some(ArtworkContextCache{key,primary:primary.clone(),pages:construction_pages.clone(),bytes:size,_reservation:reservation});
+                }
+            }
+            (primary,construction_pages)
+        };
         let seed=bytes(operative::field(q,"seed")?,32)?;
         let mut key=Sha256::new();
         key.update(b"asterion.canvas-noise/1");key.update(seed);
@@ -251,9 +343,9 @@ impl NativeSession{
                 noise.push((a/libm::sqrt(z)) as f32);
             }
         }}
-        let mut args=json!({"native":brief["context"],"native_mask":brief["mask"],
+        let mut args=json!({"native":primary["native"],"native_mask":primary["native_mask"],
             "state":{"shape":[1,lc,lh,lw],"values":noise},"time":{"shape":[1],"values":[0]}});
-        drop(brief);drop(noise);
+        drop(noise);
         if !overview{
             let rgba=bytes(operative::field(q,"rgba")?,n*4)?;
             let values=(0..channels).flat_map(|k|rgba.chunks_exact(4).map(move|p|source_value(p,k))).collect::<Vec<_>>();
@@ -264,7 +356,12 @@ impl NativeSession{
         }
         // Use the runtime's signed flow integration control, not a
         // caller-supplied graph. The kernel bounds steps by its own program.
-        if let Some(steps)=steps{args=json!({"tensors":args,"controls":{"steps":steps}});}
+        if steps.is_some()||!construction_pages.is_empty(){
+            let mut controls=json!({});
+            if let Some(steps)=steps{controls["steps"]=json!(steps);}
+            if !construction_pages.is_empty(){controls["artworkContexts"]=json!(construction_pages);}
+            args=json!({"tensors":args,"controls":controls});
+        }
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
         let state=evolved["outputs"]["state"].take();
         if stage=="flowProbe"{return emit("state",state,b)}
@@ -365,6 +462,7 @@ impl NativeSession{
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));}
+        if studio{answer["artworkHead"]=json!(label);}
         b.output(&answer)?;Ok(answer)
     }
 }
@@ -372,6 +470,19 @@ impl NativeSession{
 #[cfg(test)]
 mod coverage_tests{
     use super::*;
+
+    #[test]
+    fn e01_paged_artwork_passes_have_distinct_numeric_responsibilities(){
+        let identity=ArtworkPhase::IdentityGeometry.residual(8.,24.,0.8);
+        let lighting=ArtworkPhase::MaterialLight.residual(8.,24.,0.8);
+        let fine=ArtworkPhase::FineConstruction.residual(8.,24.,0.8);
+        let final_pass=ArtworkPhase::FinalCoherence.residual(8.,24.,0.8);
+        assert_ne!(identity,lighting);assert_ne!(lighting,fine);assert_ne!(fine,final_pass);
+        assert!(final_pass.abs()<fine.abs());
+        // High-detail finishing does not introduce a low-frequency shift.
+        assert_eq!(ArtworkPhase::FineConstruction.residual(0.,24.,0.8),0.);
+        assert_eq!(ArtworkPhase::Enhancement.residual(0.,24.,0.8),0.);
+    }
 
     #[test]
     fn transparent_rgb_is_not_encoder_or_lift_evidence(){

@@ -506,8 +506,30 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
              let steps=usize::try_from(q["inputs"]["controls"]["steps"].as_u64().or_else(||plan["steps"].as_u64()).ok_or("E_TYPE: integration steps")?)?;
             if steps==0||steps as u64>plan["maximumSteps"].as_u64().ok_or("E_TYPE: integration limit")?{return Err("E_RESOURCE_EXHAUSTED: integration steps".into());}
             let time_shape=shape(&plan["timeShape"])?;let time_extent=time_shape.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: time extent"))?;
+            // Every page is an independently encoded portion of one native
+            // scene. Combine velocities at the same latent/time, not pixels
+            // from unrelated independent renders or oversized context tensors.
+            let mut artwork_contexts=Vec::new();
+            if let Some(raw)=q["inputs"]["controls"].get("artworkContexts"){
+                if source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1)){
+                    return Err("E_SCOPE: paged artwork context belongs to E01".into());
+                }
+                let expected_native=inputs.get("native").ok_or("E_TYPE: artwork native context")?;
+                let expected_mask=inputs.get("native_mask").ok_or("E_TYPE: artwork native mask")?;
+                for page in raw.as_array().ok_or("E_TYPE: artwork context pages")?{
+                    numeric.charge(1,cancelled)?;
+                    if page.as_object().is_none_or(|v|v.len()!=2)||page["native"]["shape"]!=json!(expected_native.shape)||
+                        page["native_mask"]["shape"]!=json!(expected_mask.shape){return Err("E_SHAPE: artwork context page".into())}
+                    numeric.reserve(expected_native.bytes()?.checked_add(expected_mask.bytes()?).ok_or("E_LIMIT: artwork context memory")?)?;
+                    let native=tensor_for(&page["native"],&signatures["native"])?;
+                    let mask=tensor_for(&page["native_mask"],&signatures["native_mask"])?;
+                    if mask.values.iter().any(|v|*v!=0.&&*v!=1.){return Err("E_NUMERIC: artwork context mask".into())}
+                    artwork_contexts.push((native,mask));
+                }
+            }
             let spill=if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None};
             let output=if let Some(storage)=spill{
+                if !artwork_contexts.is_empty(){return Err("E_RESOURCE_EXHAUSTED: paged artwork needs a resident vector-field window".into());}
                 owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?
             }else{
                 if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
@@ -518,7 +540,23 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 let result=(||{
                     let mut arguments=inputs.clone();arguments.insert(state_name.into(),state.clone());
                     arguments.insert(time_name.into(),Tensor::new(time_shape.clone(),vec![time as f32;time_extent])?);
-                    owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or_else(||"E_TYPE: field velocity output".into())
+                    let mut combined=owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or("E_TYPE: field velocity output")?;
+                    if !artwork_contexts.is_empty(){
+                        let amount=combined.bytes()?;
+                        b.reserve(amount)?;
+                        let result:Result<()>=(||{
+                            for (index,(native,mask)) in artwork_contexts.iter().enumerate(){
+                                arguments.insert("native".into(),native.clone());arguments.insert("native_mask".into(),mask.clone());
+                                let next=owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or("E_TYPE: artwork page velocity")?;
+                                if next.shape!=combined.shape{return Err("E_SHAPE: artwork page velocity".into());}
+                                b.charge(combined.values.len()as u64*4,cancelled)?;
+                                let count=(index+2) as f32;
+                                for (a,z) in combined.values.iter_mut().zip(next.values){*a+= (z-*a)/count;}
+                            }
+                            Ok(())
+                        })();b.release(amount);result?;
+                    }
+                    Ok(combined)
                 })();b.release(scratch);result
             })?};
             BTreeMap::from([(operative::field(plan,"output")?.to_owned(),output)])

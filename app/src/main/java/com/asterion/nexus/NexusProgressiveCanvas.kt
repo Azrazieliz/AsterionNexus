@@ -421,7 +421,8 @@ internal object NexusProgressiveCanvas {
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
-        val rules=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
+        val nativeArtwork=artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal)}
+        val rules=nativeArtwork?.rules?:route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)
         val regional=JSONArray()
@@ -433,7 +434,12 @@ internal object NexusProgressiveCanvas {
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
-        if(artwork!=null)record.put("artworkPlan",artwork.wire())
+        if(artwork!=null){
+            record.put("artworkPlan",artwork.wire())
+            record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
+            val nativePlan=checkNotNull(nativeArtwork)
+            record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
+        }
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
@@ -512,7 +518,10 @@ internal object NexusProgressiveCanvas {
                     "Insufficient working space for the canvas and its journal"
                 }
                 NexusVisualKnowledge.read(c,pin,signal){native->
-                    fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
+                    fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
+                        if(artwork!=null){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
+                            approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}}
+                    }
                     val spec=JSONObject(native.request(request("inspect").toString()))
                     NexusCanvasRefinement.requireNative(spec)
                     val tw=spec.getInt("width");val th=spec.getInt("height")
@@ -522,14 +531,14 @@ internal object NexusProgressiveCanvas {
                         NexusVisualReview.check(canvas,NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
                     }
                     if(approved!=null){
-                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
+                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th,if(artwork!=null)spec.getString("artworkHead")else null))
                         record.put("maximumPngBytes",approved.output).put("plannedWindows",approved.windows)
                             .put("peakCanvasBytes",approved.peakFor(oneCopy))
                     }
-                    require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
+                    require(tw in 8..4096&&th in 8..4096&&(if(artwork==null)tw*th<=65536 else tw.toLong()*th*8+65536<=JNI_REQUEST_BYTES))
                     require(width.toLong()*th<=Int.MAX_VALUE/4&&width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val livePlan=approved?:if(measurement!=null)null else NexusCanvasCapacity.Plan(
-                        NexusCanvasCapacity.Grid(pin.revision,tw,th),width,height,source!=null,artwork)
+                        NexusCanvasCapacity.Grid(pin.revision,tw,th,if(artwork!=null)spec.getString("artworkHead")else null),width,height,source!=null,artwork)
                     if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     val base=File(dir,"base.rgba")
                     fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage)
@@ -585,6 +594,7 @@ internal object NexusProgressiveCanvas {
                             val phase=if(enhancement)"enhancement" else if(mode=="layout")"foundation"
                                 else (currentPhase?.takeUnless{it==NexusArtworkPlan.Phase.FOUNDATION}?:NexusArtworkPlan.Phase.IDENTITY_GEOMETRY).wire
                             q.put("artworkPhase",phase)
+                            nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                             artwork.steps?.let{q.put("artworkSteps",it)}
                         }
                         if(src!=null){
@@ -595,7 +605,7 @@ internal object NexusProgressiveCanvas {
                             val r=JSONObject(native.request(wire))
                             require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
                             if(src!=null)NexusCanvasRefinement.requireNative(r)
-                            if(artwork!=null)require(r.getString("artworkPhase")==q.getString("artworkPhase")&&
+                            if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (artwork.steps==null||r.getInt("artworkSteps")==artwork.steps))
                             rgba(r.getString("rgba"))
                         }
@@ -700,6 +710,7 @@ internal object NexusProgressiveCanvas {
                                 val winner=coverLayer(File(dir,"artwork-winner-${phase.ordinal}.rgba"),width,height)
                                 val candidates=JSONArray()
                                 var best:JSONObject?=null
+                                var bestAudit:JSONObject?=null
                                 var bestSeed=""
                                 for(attempt in 0 until artwork.candidates){
                                     signal.throwIfCanceled()
@@ -709,13 +720,15 @@ internal object NexusProgressiveCanvas {
                                         generate(journal,"refine",width,height,x,y,data)
                                     }
                                     val measured=observe(trial,parentObservation)
-                                    val trialSha=rasterDigest(trial,signal)
+                                    val audit=NexusArtworkAudit.inspect(trial.file,width,height,tw,th,signal)
+                                    val trialSha=audit.getString("rgbaSha256")
                                     candidates.put(JSONObject().put("seed",layoutSeed).put("rasterSha256",trialSha)
-                                        .put("observation",measured).put("changes",NexusSceneGoals.changes(parentObservation,measured)))
+                                        .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured)))
                                     val currentBest=best
-                                    if(currentBest==null||artwork.compare(phase,currentBest,measured)){
+                                    if(currentBest==null||artwork.compare(phase,currentBest,measured)||
+                                        (!artwork.compare(phase,measured,currentBest)&&NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit))){
                                         trial.file.copyTo(winner.file,overwrite=true)
-                                        best=measured;bestSeed=layoutSeed
+                                        best=measured;bestAudit=audit;bestSeed=layoutSeed
                                     }
                                 }
                                 trial.file.delete()
@@ -733,10 +746,11 @@ internal object NexusProgressiveCanvas {
                                     .put("winnerSeed",if(use)bestSeed else JSONObject.NULL).put("winnerRasterSha256",rasterDigest(layer,signal)))
                             }
                             // Keep the genuine five-phase raw result independently reopenable.
+                            val rawAudit=NexusArtworkAudit.inspect(layer.file,width,height,tw,th,signal)
                             val rawWinner=File(dir,"artwork-raw-winner.png")
                             val rawSha=png(layer,rawWinner,signal,NexusCanvasCapacity.encoded(width,height))
                             record.put("artworkRawWinner",JSONObject().put("sha256",rawSha).put("bytes",rawWinner.length())
-                                .put("rasterSha256",rasterDigest(layer,signal)).put("width",width).put("height",height))
+                                .put("rasterSha256",rawAudit.getString("rgbaSha256")).put("fullRaster",rawAudit).put("width",width).put("height",height))
                             enhancement=true
                             val raw=layer;val rawObservation=observation
                             val enhanced=coverLayer(File(dir,"artwork-enhanced.rgba"),width,height)
@@ -746,11 +760,14 @@ internal object NexusProgressiveCanvas {
                                 generate(journal,"refine",width,height,x,y,data)
                             }
                             val refined=observe(enhanced,rawObservation)
+                            val enhancedAudit=NexusArtworkAudit.inspect(enhanced.file,width,height,tw,th,signal)
                             val accepted=artwork.defects(refined).isEmpty()&&
                                 NexusSceneGoals.changes(rawObservation,refined).getJSONArray("losses").length()==0&&
-                                artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)
+                                !artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,refined,rawObservation)&&
+                                (artwork.compare(NexusArtworkPlan.Phase.FINAL_COHERENCE,rawObservation,refined)||NexusArtworkAudit.preferable(rawAudit,enhancedAudit))
                             record.put("artworkEnhancement",JSONObject().put("rawSha256",rawSha).put("observation",refined)
-                                .put("candidateRasterSha256",rasterDigest(enhanced,signal)).put("selected",accepted))
+                                .put("fullRaster",enhancedAudit).put("candidateRasterSha256",enhancedAudit.getString("rgbaSha256")).put("selected",accepted))
+                            record.put("artworkFullRaster",if(accepted)enhancedAudit else rawAudit)
                             if(accepted){layer=enhanced;observation=refined}else enhanced.file.delete()
                             record.put("artworkPhases",artworkPhases).put("artisticAcceptance","unreviewed")
                             val defects=artwork.defects(observation)
@@ -775,13 +792,16 @@ internal object NexusProgressiveCanvas {
                             try{
                                 val raw=MessageDigest.getInstance("SHA-256")
                                 val sha=png(layer,target,signal,approved?.output?:NexusCanvasCapacity.encoded(width,height),raw)
-                                record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,p.hex(raw.digest()),sha,signal))
+                                val decodedRaw=p.hex(raw.digest())
+                                if(artwork!=null)require(record.getJSONObject("artworkFullRaster").getString("rgbaSha256")==decodedRaw){"The reopened artwork differs from the full-resolution candidate"}
+                                record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,decodedRaw,sha,signal))
                                 val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                                 BitmapFactory.decodeFile(target.path,bounds)
                                 require(bounds.outWidth==width&&bounds.outHeight==height)
                                 signal.throwIfCanceled()
                                 route?.check(c)
                                 checkSignedTask?.invoke(native)
+                                if(artwork!=null)selected.forEach{NexusKnowledgeFiles.requireStudySelection(c,it)}
                                 signal.throwIfCanceled()
                                 record.put("levels",levels).put("window",spec).put("canvasWork",workId).put("encodedSha256",sha)
                                 val retained=if(previousPublication==null){

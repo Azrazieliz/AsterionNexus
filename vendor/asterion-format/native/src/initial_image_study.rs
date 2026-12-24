@@ -151,36 +151,14 @@ fn walk<'a>(
     Ok(())
 }
 
-pub(crate) fn typed(
-    construction: &Value,
-    profile: &Value,
-    merges: &Value,
-    fields: &mut Value,
-    b: &mut Budget<'_>,
-) -> Result<()> {
-    let n = extent(&profile["construction"]["nodes"], 32)?;
-    let capacity = extent(&profile["construction"]["label_tokens"], 256)?;
-    let mut rows = Vec::new();
-    if construction.as_object().is_none_or(|m| m.is_empty()) {
-        return Err("E_TYPE: nonempty visual construction".into());
-    }
-    walk(
-        construction,
-        None,
-        &mut Vec::new(),
-        0,
-        &Value::Null,
-        &Value::Null,
-        n,
-        &mut rows,
-    )?;
+fn encode_page(rows:&[Row<'_>],offset:usize,n:usize,capacity:usize,merges:&Value,b:&mut Budget<'_>)->Result<Value>{
     let empty = json!({"path":[],"kind":"null","text":null,"unit":null,"frame":null});
     let mut labels = Vec::with_capacity(n * capacity);
     let mut numbers = Vec::with_capacity(n * 16);
     let mut adjacency = Vec::with_capacity(n * n);
     let mut valid = Vec::with_capacity(n);
     for i in 0..n {
-        let row = rows.get(i);
+        let row = rows.get(offset+i);
         labels.extend(encode(
             &serde_json::to_vec(row.map_or(&empty, |r| &r.label))?,
             merges,
@@ -192,9 +170,9 @@ pub(crate) fn typed(
         let mut edges = Vec::with_capacity(n);
         for j in 0..n {
             let adjacent = i == j
-                || row.zip(rows.get(j)).is_some_and(|(l, r)| {
-                    l.parent == Some(j)
-                        || r.parent == Some(i)
+                || row.zip(rows.get(offset+j)).is_some_and(|(l, r)| {
+                    l.parent == Some(offset+j)
+                        || r.parent == Some(offset+i)
                         || l.value.as_str().is_some_and(|s| Some(s) == r.identity)
                         || r.value.as_str().is_some_and(|s| Some(s) == l.identity)
                 });
@@ -203,11 +181,47 @@ pub(crate) fn typed(
         let total: f32 = edges.iter().sum();
         adjacency.extend(edges.into_iter().map(|x| x / total));
     }
+    let mut fields=json!({});
     fields["labels"] = json!({"dtype":"int32","shape":[1,n,capacity],"values":labels});
     fields["fields"] = json!({"dtype":"f32le","shape":[1,n,16],"values":numbers});
     fields["adjacency"] = json!({"dtype":"f32le","shape":[1,n,n],"values":adjacency});
     fields["valid"] = json!({"dtype":"f32le","shape":[1,n],"values":valid});
+    Ok(fields)
+}
+
+pub(crate) fn typed(
+    construction:&Value,profile:&Value,merges:&Value,fields:&mut Value,b:&mut Budget<'_>,
+)->Result<()> {
+    let n=extent(&profile["construction"]["nodes"],32)?;
+    let capacity=extent(&profile["construction"]["label_tokens"],256)?;
+    if construction.as_object().is_none_or(|m|m.is_empty()){return Err("E_TYPE: nonempty visual construction".into());}
+    let mut rows=Vec::new();
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,n,&mut rows)?;
+    let page=encode_page(&rows,0,n,capacity,merges,b)?;
+    for (name,value) in page.as_object().ok_or("E_TYPE: visual fields")?{fields[name]=value.clone();}
     Ok(())
+}
+
+/// Production can bind an entire independently acquired scene larger than one
+/// learned context. Keep absolute field paths and identities across pages;
+/// the flow integrates the separate contexts at the same latent/time, not
+/// by concatenating beyond its signed tensor capacity or dropping fields.
+pub(crate) fn typed_pages(construction:&Value,profile:&Value,merges:&Value,b:&mut Budget<'_>,mut use_page:impl FnMut(Value,&mut Budget<'_>)->Result<()>)->Result<usize>{
+    let n=extent(&profile["construction"]["nodes"],32)?;
+    let capacity=extent(&profile["construction"]["label_tokens"],256)?;
+    if construction.as_object().is_none_or(|m|m.is_empty()){return Err("E_TYPE: nonempty visual construction".into());}
+    let total=crate::native_program::value_bytes(construction,b.limits.memory_bytes,0)?;
+    let live=total.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: typed Artwork source")?;
+    if live>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: Artwork source projection".into())}
+    b.charge(total.div_ceil(8)+1,0)?;
+    let cap=usize::try_from((b.limits.memory_bytes-live)/8192)?;
+    let mut rows=Vec::new();
+    walk(construction,None,&mut Vec::new(),0,&Value::Null,&Value::Null,cap,&mut rows)?;
+    let remaining=b.limits.memory_bytes.checked_sub(live).ok_or("E_RESOURCE_EXHAUSTED: typed Artwork source")?;
+    b.with_memory_cap(remaining,|b|{
+        for offset in (0..rows.len()).step_by(n){b.check()?;let page=encode_page(&rows,offset,n,capacity,merges,b)?;use_page(page,b)?;}
+        Ok(rows.len().div_ceil(n))
+    })
 }
 
 pub(super) fn project(
@@ -516,5 +530,29 @@ mod tests {
         let mut unselected = request;
         unselected["authority"]["originals"][3] = json!("0".repeat(64));
         reject(&unselected, row, &mut b);
+    }
+}
+
+#[cfg(test)]
+mod e01_paged_construction_fixtures {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn e01_paged_typed_context_covers_every_signed_field_without_truncating() -> Result<()> {
+        let stop=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&stop);
+        let source=json!({"subjects":[{"id":"a","pose":1},{"id":"b","pose":2}],"light":0.6});
+        let profile=json!({"construction":{"nodes":3,"label_tokens":256}});
+        let mut rows=0;let mut pages=0;
+        let count=typed_pages(&source,&profile,&json!([]),&mut b,|value,_|{
+            assert_eq!(value["fields"]["shape"],json!([1,3,16]));
+            rows+=value["valid"]["values"].as_array().unwrap().iter().filter(|v|**v==json!(1)).count();
+            pages+=1;Ok(())
+        })?;
+        // Root, light, subjects array, two objects and their four leaves.
+        assert_eq!(rows,9);
+        assert_eq!(count,pages);
+        assert_eq!(count,3);
+        Ok(())
     }
 }
