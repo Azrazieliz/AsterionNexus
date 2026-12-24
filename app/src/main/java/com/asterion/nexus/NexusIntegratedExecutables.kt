@@ -953,7 +953,7 @@ internal object NexusIntegratedExecutables {
                 prepared:JSONObject?=null,creatorArtwork:JSONObject?=null): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
         val opening=attenuate(granted,identity)
-        if(creatorArtwork!=null)require(profile=="E01"&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
+        if(creatorArtwork!=null)require(profile in setOf("E01","E02")&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
         require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
         if(prepared!=null){
             // External imports must retain the independent copy below. Only

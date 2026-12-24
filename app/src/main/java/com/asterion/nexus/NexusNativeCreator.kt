@@ -334,7 +334,7 @@ internal object NexusNativeCreator {
      * established independent replacement/rollback procedure. */
     fun retainPublishedArtwork(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
                                receipt:JSONObject,signal:CancellationSignal):NexusIntegratedExecutables.Revision{
-        require(grant.profile=="E01"&&grant.target.getBoolean("publicationGrant"))
+        require(grant.profile in setOf("E01","E02")&&g.request.getString("derivative")==grant.profile&&grant.target.getBoolean("publicationGrant"))
         val host=hostRoot(c,g,grant)
         RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
             (handle.channel.tryLock()?:throw IOException("Creator job is active")).use{
@@ -347,7 +347,7 @@ internal object NexusNativeCreator {
                 val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes");val revision=actual.getString("revision")
                 require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
                 val file=NexusPublishedRevisionStore.readback(root(c),P.digest(grant.namespace),sha,bytes)
-                val pin=NexusPrivateReviewSource.Binding("published",P.digest(grant.namespace),grant.namespace,"E01",revision,sha,bytes)
+                val pin=NexusPrivateReviewSource.Binding("published",P.digest(grant.namespace),grant.namespace,grant.profile,revision,sha,bytes)
                 val admission=g.trust.copy(accelerationQualifications=null)
                 NexusNativeHost.initialize(c);inspectFile(file,g,grant,revision)
                 val options=P.copy(admission.trust).put("revision",revision).put("compute",false).put("edit",false).put("preservedBaselineSha256",sha)
@@ -358,7 +358,7 @@ internal object NexusNativeCreator {
                         val closure=JSONObject(native.request("""{"method":"verifyClosure","semanticTables":true}"""))
                         val report=closure.getJSONObject("report");val manifest=report.getString("signedManifestChunk")
                         require(closure.getBoolean("complete")&&P.sha.matches(manifest)&&report.getString("namespace")==pin.namespace&&
-                            report.getString("revision")==revision&&report.getString("profile")=="E01"&&report.getLong("physicalBytes")==bytes&&
+                            report.getString("revision")==revision&&report.getString("profile")==grant.profile&&report.getLong("physicalBytes")==bytes&&
                             report.getLong("committedBytes")==bytes&&report.getLong("ignoredTailBytes")==0L)
                         require(JSONObject(native.request("""{"method":"derivativeValidate"}""")).getString("state")=="structurally-admissible")
                         NexusE09ArtworkAdmission.inspect(native,pin,manifest)
@@ -368,8 +368,8 @@ internal object NexusNativeCreator {
                     .put("revision",revision).put("candidateSha256",sha).put("bytes",bytes).put("producerNamespace",g.namespace)
                     .put("producerRevision",g.revision).put("routeDigest",route).put("verification",actual.getJSONObject("verification"))
                 NexusE09ArtworkAdmission.requirePublication(proof,pin);signal.throwIfCanceled()
-                return NexusIntegratedExecutables.learningLease(c,"E01"){
-                    NexusIntegratedExecutables.install(c,"E01",file,admission,signal,creatorArtwork=proof)
+                return NexusIntegratedExecutables.learningLease(c,grant.profile){
+                    NexusIntegratedExecutables.install(c,grant.profile,file,admission,signal,creatorArtwork=proof)
                 }
             }
         }

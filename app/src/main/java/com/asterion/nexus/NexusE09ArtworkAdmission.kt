@@ -29,14 +29,15 @@ internal object NexusE09ArtworkAdmission {
         require(remaining==0L)
         return p.digest(JSONObject().put("sha256",sha).put("bytes",bytes).put("shape",shape).put("chunks",chunks))
     }
-    internal fun acquiredHead(body:JSONObject,program:JSONObject):String{
+    internal fun acquiredHead(body:JSONObject,program:JSONObject,profile:String="E01"):String{
+        require(profile in setOf("E01","E02"))
         require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="trained_candidate"&&
             body.getString("abi")=="asterion.native/1"&&body.getJSONArray("effects").length()==0)
         val assets=body.getJSONArray("acquiredAssets");require(assets.length()>0)
         val models=mutableSetOf<String>();val expected=mutableSetOf<String>()
         for(i in 0 until assets.length()){
             val asset=assets.getJSONObject(i);val model=asset.getString("model")
-            require(p.sha.matches(model)&&asset.getString("origin")=="asterion-developed"&&asset.getString("profile")=="E01"&&asset.getString("state") in setOf("trained_candidate","accepted"))
+            require(p.sha.matches(model)&&asset.getString("origin")=="asterion-developed"&&asset.getString("profile")==profile&&asset.getString("state") in setOf("trained_candidate","accepted"))
             val lineage=asset.getJSONObject("acquisition")
             require(lineage.getLong("updates")>0&&lineage.getJSONArray("evidence").length()>0&&lineage.getJSONArray("objectives").length()>0)
             models.add(model);expected.add(descriptor(asset.getJSONObject("descriptor")))
@@ -48,7 +49,7 @@ internal object NexusE09ArtworkAdmission {
         return models.single()
     }
     fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
-        require(proof.getString("schema")=="nexus.independently-published-artwork/1"&&pin.profile=="E01"&&
+        require(proof.getString("schema")=="nexus.independently-published-artwork/1"&&pin.profile in setOf("E01","E02")&&
             proof.getString("namespace")==pin.namespace&&proof.getString("revision")==pin.revision&&proof.getString("candidateSha256")==pin.sha&&
             proof.getLong("bytes")==pin.bytes&&p.sha.matches(proof.getString("routeDigest"))&&p.sha.matches(proof.getString("producerRevision")))
         val actual=proof.getJSONObject("verification")
@@ -59,14 +60,14 @@ internal object NexusE09ArtworkAdmission {
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
-        require(pin.profile=="E01"&&p.sha.matches(manifest))
+        require(pin.profile in setOf("E01","E02")&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
             configure(q)
             return JSONObject(native.request(q.toString())).also{require(it.getBoolean("complete")&&it.getString("namespace")==pin.namespace&&it.getString("revision")==pin.revision)}
         }
         val meta=query("manifestMetadata"){it.put("manifestChunk",manifest)}
-        require(meta.getString("manifestChunk")==manifest&&meta.getString("profile")=="E01")
+        require(meta.getString("manifestChunk")==manifest&&meta.getString("profile")==pin.profile)
         val exports=meta.getJSONObject("exports")
         fun record(kind:String,id:String,type:String):JSONObject{
             require(id.startsWith(pin.namespace+":"))
@@ -88,10 +89,11 @@ internal object NexusE09ArtworkAdmission {
         val models=linkedSetOf<String>();val roster=JSONArray()
         for(label in labels){
             val headModels=linkedSetOf<String>()
-            for(role in weighted.sorted()){
+            val actualRoles=if(pin.profile=="E01")weighted else weighted-"analytic-drawing"
+            for(role in actualRoles.sorted()){
                 val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
                 val program=record("objects",body.getString("program"),"owned:constructed-program")
-                headModels.add(acquiredHead(body,program));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+                headModels.add(acquiredHead(body,program,pin.profile));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
             }
             require(headModels.size==1);models.add(headModels.single())
             val exporter=mechanism("owned/$label/export","owned:program-closure")

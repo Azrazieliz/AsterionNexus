@@ -40,6 +40,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         internal const val EXTRA_PRIVATE_ARTIST="nexus.native.private-artist"
         internal const val EXTRA_PRIVATE_MOTION="nexus.native.private-motion"
         internal const val EXTRA_PRIVATE_ARTWORK="nexus.native.private-artwork"
+        internal const val EXTRA_ARTWORK_PROFILE="nexus.native.artwork-profile"
         const val EXTRA_FOCUS_JOB="nexus.native.focus-job"
         internal const val EXTRA_LIBRARY_TRAINING_PROGRESS="nexus.native.library-training-progress"
     }
@@ -60,7 +61,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val privateArtist=intent.getBooleanExtra(EXTRA_PRIVATE_ARTIST,false)&&!researchOnly
         val privateMotion=intent.getBooleanExtra(EXTRA_PRIVATE_MOTION,false)&&!researchOnly
         val privateArtwork=intent.getBooleanExtra(EXTRA_PRIVATE_ARTWORK,false)&&!researchOnly
-        val privateProfile=when{privateArtwork->"E01";privateCharacter->"K01";privateMethodology->"K02";privateTheme->"K03";privateStyle->"K04";privateArtist->"K05";privateMotion->"K06";else->null}
+        val privateProfile=when{privateArtwork->(intent.getStringExtra(EXTRA_ARTWORK_PROFILE)?.takeIf{it in setOf("E01","E02")}?:"E01");privateCharacter->"K01";privateMethodology->"K02";privateTheme->"K03";privateStyle->"K04";privateArtist->"K05";privateMotion->"K06";else->null}
         var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
         var sourceGrantUri by remember{mutableStateOf<Uri?>(null)}
         var sourcePackageUri by remember{mutableStateOf<Uri?>(null)}
@@ -93,7 +94,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         fun preparationSelection():PreparationSelection?{
             if(creatorGrant!=null)return null
             val selected=grant?:return null
-            val artwork=selected.request.optString("derivative")=="E01"&&selected.request.optString("mode")=="original"
+            val artwork=selected.request.optString("derivative") in setOf("E01","E02")&&selected.request.optString("mode")=="original"
             val targetPair=artwork&&targetGrant!=null&&targetGrantUri!=null&&targetKey!=null
             return PreparationSelection(selected,local?:return null,sourceGrantUri?:return null,
                 key?:return null,dependencies.toList(),if(targetPair)targetGrantUri else null,if(targetPair)targetKey else null)
@@ -874,7 +875,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("Configure a different operation")}
             }
             Text(when(privateProfile){
-                "E01"->"Prepare the complete Artwork generator from the actual verified Library, with independent development and review. A component study is not a production Artwork generator."
+                "E01","E02"->"Prepare the complete Artwork generator from the actual verified Library, with independent development and review. A component study is not a production Artwork generator."
                 "K01"->"Create a Character directly with E09. Save the independently reviewed file first; Identification registration follows separately."
                 "K02"->"Create a Methodology directly with E09. Written documents and comparative originals are different acquisition paths; written Methodology does not need image pairs."
                 "K03"->"Create a complete Theme directly with E09, from its approved original references and construction objective. No earlier Theme is required."
@@ -897,7 +898,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             Button(enabled=!foregroundBusy&&!batchBusy&&(if(writtenSource!=null)writtenMatches.isNotEmpty() else
                 NexusNativeAcquisitionSetups.distinct(backgroundJobs).any{
                     privateProfile==null||it.optString("targetDerivative")==privateProfile
-                }),onClick={chooseSetup=true}){Text(when(privateProfile){"E01"->"Use existing Artwork setup";"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";"K03"->"Use existing Theme setup";"K04"->"Use existing Art Style setup";"K05"->"Use existing Artist setup";"K06"->"Use existing Motion setup";else->"Choose retained operation"})}
+                }),onClick={chooseSetup=true}){Text(when(privateProfile){"E01","E02"->"Use existing Artwork setup";"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";"K03"->"Use existing Theme setup";"K04"->"Use existing Art Style setup";"K05"->"Use existing Artist setup";"K06"->"Use existing Motion setup";else->"Choose retained operation"})}
             if(grant==null||showSetup){
                 Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
             }else TextButton(enabled=!busy,onClick={showSetup=true;refresh()}){Text("Change advanced configuration")}
@@ -1090,13 +1091,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     }){Text("Save "+kind+" in File Creator")}
                                 }
                             }
-                            if(review.profile=="E01"&&g!=null){
+                            if(review.profile in setOf("E01","E02")&&g!=null){
                                 Text("Independently reviewed Artwork file. Use it as the ordinary edition when ready.",style=MaterialTheme.typography.bodySmall)
                                 Button(enabled=!busy,onClick={
                                     run{signal->
                                         val edition=withContext(Dispatchers.IO){NexusNativeCreator.retainPublishedArtwork(applicationContext,g,review,dependencies,actual,signal)}
                                         preparationNotice="Reviewed Artwork edition available · "+edition.binding.revision.take(12)
-                                        startActivity(NexusExecutableLearningActivity.production(this@NexusNativeAcquisitionActivity,"E01"))
+                                        startActivity(NexusExecutableLearningActivity.production(this@NexusNativeAcquisitionActivity,review.profile))
                                     }
                                 }){Text("Use independently reviewed Artwork")}
                             }

@@ -24,6 +24,13 @@ class NexusE09ArtworkAdmissionTest {
         assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(body(),program(altered))}.isFailure)
         assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(body(),JSONObject())}.isFailure)
     }
+    @Test fun realisticHeadCannotBeImportedAsAnimeOrViceVersa(){
+        val real=JSONObject(body().toString())
+        real.getJSONArray("acquiredAssets").getJSONObject(0).put("profile","E02")
+        assertEquals(model,NexusE09ArtworkAdmission.acquiredHead(real,program(),"E02"))
+        assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(real,program(),"E01")}.isFailure)
+        assertTrue(runCatching{NexusE09ArtworkAdmission.acquiredHead(body(),program(),"E02")}.isFailure)
+    }
     @Test fun publicationCannotBeSubstitutedByPrivateRating(){
         val pin=NexusPrivateReviewSource.Binding("integrated",sha,"candidate","E01",revision,sha,24)
         val proof=JSONObject().put("schema","nexus.independently-published-artwork/1").put("namespace",pin.namespace)

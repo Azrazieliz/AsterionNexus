@@ -114,7 +114,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                     if(artworkComponentStudy){
                                         TextButton(onClick=openCloud){Text("Saved training and progress")}
                                         TextButton(onClick={startActivity(Intent(this@NexusExecutableLearningActivity,NexusNativeAcquisitionActivity::class.java)
-                                            .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_ARTWORK,true))}){Text("Import an existing signed training approval")}
+                                            .putExtra(NexusNativeAcquisitionActivity.EXTRA_PRIVATE_ARTWORK,true).putExtra(NexusNativeAcquisitionActivity.EXTRA_ARTWORK_PROFILE,profile))}){Text("Import an existing signed training approval")}
                                     }
                                 }else{
                                     Text("Choose the approved originals and evidence on this phone. Reviewing files does not start training.")
