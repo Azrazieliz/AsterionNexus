@@ -78,13 +78,14 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
             Text(if(voice)"Create voice" else "Create sound",style=MaterialTheme.typography.headlineSmall)
             Text(if(voice)
                 "Choose a signed K01 task for this Voice edition. It must bind the words, phrase timing and exact approved vocal evidence."
-            else "Choose a signed K05 task for this Sound edition. The score, tempo, beats and bars come from that file.")
+            else "Choose an Artist for its native musical studio, or reopen a saved signed Sound task.")
+            if(!voice)NexusSoundArtistPicker(activity,pin,project,active==null)
             OutlinedButton(enabled=active==null,onClick={
                 // TeraBox is an existing scoped SAF root; a new account,
                 // copying into Downloads, or a new connection is not required.
                 try{picker.launch(arrayOf(NexusAsterionPackage.MIME,"application/octet-stream"))}
                 catch(_:android.content.ActivityNotFoundException){status="The file picker could not be opened."}
-            }){Text("Choose Knowledge")}
+            }){Text(if(voice)"Choose Knowledge" else "Open signed Sound task")}
             NexusApprovedCarrierPicker(active==null,project,setOf(NexusApprovedAudioTask.carrierProfile(pin.profile))){choice->
                 choose{signal->NexusApprovedAudioTask.prepare(app,pin,project,choice,signal)}
             }

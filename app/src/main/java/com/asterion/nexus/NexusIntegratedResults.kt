@@ -621,6 +621,7 @@ internal object NexusIntegratedResults {
             saved.file=="output-0.wav"&&saved.bytes==extent&&saved.sha==record.getString("waveSha256"))
         val actual=resolve(c,uri(c,saved))
         require(actual.first==saved)
+        if(pin.profile=="E05"&&!record.has("measuredProduction"))runCatching{NexusSoundLibrary.enqueue(c,saved)}
         return saved
     }
     private fun audioTitle(profile:String,record:JSONObject)=when{

@@ -462,6 +462,22 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Export")}
                         }
+                        if(profile=="E05"&&file.mime=="audio/wav") TextButton(enabled=!busy&&pending==null,onClick={
+                            busy=true
+                            val signal=android.os.CancellationSignal();exportSignal=signal
+                            scope.launch{
+                                try{
+                                    val delivery=withContext(Dispatchers.IO){
+                                        NexusSoundLibrary.publish(applicationContext,file,signal)
+                                    }
+                                    message=if(delivery.cloudQueued)"Saved in Library; TeraBox publication queued."
+                                        else "Saved in Library on this device."
+                                }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
+                                catch(e:Exception){message=if(signal.isCanceled)"Stopped. The exact result is retained."
+                                    else e.message?:"Library save unavailable. The exact result is retained."}
+                                finally{if(exportSignal===signal)exportSignal=null;busy=false}
+                            }
+                        }){Text("Save in Library")}
                         val uploadName=NexusGeneratedPublication.name(file)
                         if(uploadName!=null)TextButton(enabled=!busy&&pending==null,onClick={
                             busy=true
