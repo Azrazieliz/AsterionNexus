@@ -692,6 +692,11 @@ impl NativeSession{
             "nativeSteps":state["acquisitionCheckpoint"]["step"],"evidence":state["acquisitionCheckpoint"]["samples"],"numericalPolicy":state["acquisitionCheckpoint"]["numericalPolicy"],
             "actualCompilerReceipt":output["receipt"],"reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
             "sourceEvidence":inputs["evidence"].take(),"initialEvidenceBindings":state["initialEvidenceBindings"],"independentAcceptance":"pending","canonicalWrite":false});
+        if let Some(lineage)=state.get("incrementalLineage"){
+            if native["discovery"].is_null(){native["discovery"]=json!({});}
+            let discovery=native["discovery"].as_object_mut().ok_or("E_TYPE: native Artwork discovery")?;
+            if discovery.insert("incrementalArtworkParent".into(),lineage.clone()).is_some(){return Err("E_INTEGRITY: native constructor supplied a false incremental ancestry".into());}
+        }
         state["candidate"]=native;Ok(())
     }
     pub(super) fn corpus_candidate(&self,work:&Work,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{

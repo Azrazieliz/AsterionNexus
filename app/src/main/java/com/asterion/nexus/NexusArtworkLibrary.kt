@@ -306,7 +306,15 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
             // Legacy explicitly imported approvals are still reusable.
             val exactScope=NexusLibraryNativeTraining.exactSource(source,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))
             val exactCatalogue=exactScope?.let{NexusLibraryInventory.preparedObservation(c,it.id)}?.takeIf{it.capture!=null}
-            var prepared=available.prepared
+            val previous=if(exactScope!=null&&exactCatalogue!=null)NexusArtworkTrainingSetup.prior(c,exactScope.account,
+                NexusLibraryPreparedTraining.capture(exactScope,exactCatalogue).capturePin,signal)else null
+            var prepared=if(previous==null)available.prepared else available.prepared.filter{choice->
+                // A legacy saved new-initialization draft must never replace
+                // a genuinely completed cumulative Artwork history.
+                val row=NexusLibraryPreparedTraining.read(c,choice.id)?:return@filter false
+                val grant=NexusNativeAcquisition.parse(NexusNativeMigration.readText(c,android.net.Uri.parse(row.getString("grantUri")),signal))
+                grant.request.optJSONObject("incrementalParent")?.let{NexusCorpusProtocol.same(it,previous.request())}==true
+            }
             if(prepared.isEmpty()&&exactScope!=null&&exactCatalogue!=null){
                 // A manual stop is not a request for another competing run.
                 val paused=NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E01"&&it.optString("state")=="paused"}
@@ -318,6 +326,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                         NexusArtworkTrainingSetup.State.WAITING_CREATOR->{NexusArtworkLearning.update(c,"Library prepared · waiting for Creator (E09)");return Result.success()}
                         NexusArtworkTrainingSetup.State.WAITING_SIGNER->{NexusArtworkLearning.update(c,"Creator needs its existing Nexus signing identity");return Result.success()}
                         NexusArtworkTrainingSetup.State.ALREADY_STARTED->{NexusArtworkLearning.update(c,if(NexusArtworkLearning.pendingCandidate(c)!=null)"A learned Artwork candidate is ready for visual review" else "This Library revision already has a retained Artwork training run");return Result.success()}
+                        NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->{NexusArtworkLearning.update(c,"Artwork is current · no new or changed learning originals");return Result.success()}
                         NexusArtworkTrainingSetup.State.NO_CONSENT,NexusArtworkTrainingSetup.State.WAITING_POPULATION->Unit
                     }
                 }

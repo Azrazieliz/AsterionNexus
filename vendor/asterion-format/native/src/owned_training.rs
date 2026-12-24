@@ -110,6 +110,8 @@ pub(crate) struct AcquisitionContext{
     pub recipe:Value,
     pub batch:SampleBatch,
     pub slice:AcquisitionSlice,
+    // Authenticated sibling Artwork checkpoint, never caller-provided arrays.
+    pub warm:Option<Value>,
 }
 
 // Only the freshly reconstructed migration can authorize response
@@ -567,9 +569,9 @@ pub(crate) fn acquire_seeded(program:&Value,graphs:&BTreeMap<String,Value>,input
 /// cannot retain its declared maximum window. The signed program/recipe,
 /// bank digest and cumulative sampling history remain exactly the same.
 pub(crate) fn acquire_windowed(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
-    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:&SampleBatch,slice:&AcquisitionSlice)->Result<Value>{
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:&SampleBatch,slice:&AcquisitionSlice,warm:Option<&Value>)->Result<Value>{
     if storage.is_none(){return Err("E_PERMISSION: adaptive acquisition requires authenticated checkpoint storage".into());}
-    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),None,Some(slice),None,None)
+    acquire_admitted(program,graphs,inputs,source,b,c,parse,storage,Some(batch),warm,Some(slice),None,None)
 }
 
 fn acquire_admitted(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
@@ -975,6 +977,24 @@ pub(crate) mod tests{
         assert_eq!(continued["complete"],true);assert_eq!(continued["canonicalWrite"],false);
         assert_eq!(continued["checkpoint"]["parameters"]["weight"]["acquisition"]["updates"],6);
         assert_ne!(parse(&continued["checkpoint"]["parameters"]["weight"]["tensor"],&Value::Null).unwrap().values,vec![0.25]);
+    }
+    #[test]
+    fn new_evidence_warm_successor_keeps_previous_adam_moments_and_clocks(){
+        let c=AtomicBool::new(false);let(program,graphs,mut old)=acquisition_fixture(4);
+        old["recipe"]["steps"]=json!(4);
+        let mut b=Budget::new(1<<26,1<<28);let prior=acquire(&program,&graphs,&old,&Parents,&mut b,&c,&parse,None,None).unwrap();
+        assert_eq!(prior["complete"],true);let retained=prior["checkpoint"].clone();
+        let mut next=old.clone();next["recipe"]["steps"]=json!(1);next["recipe"]["stepsPerCheckpoint"]=json!(1);
+        next["samples"][0]["fields"]["target"]["values"][0]=json!(2.25);next["samples"][0]["evidence"]=json!(["new-observed-artwork"]);
+        let mut b=Budget::new(1<<26,1<<28);
+        let warm=acquire_seeded(&program,&graphs,&next,&Parents,&mut b,&c,&parse,None,None,Some(&retained),None,None).unwrap();
+        let mut b=Budget::new(1<<26,1<<28);let cold=acquire(&program,&graphs,&next,&Parents,&mut b,&c,&parse,None,None).unwrap();
+        let previous=&retained["parameters"]["weight"];let continued=&warm["checkpoint"]["parameters"]["weight"];
+        assert_eq!(warm["checkpoint"]["step"],1);assert_eq!(continued["step"].as_u64().unwrap(),previous["step"].as_u64().unwrap()+1);
+        assert_ne!(continued["first"],cold["checkpoint"]["parameters"]["weight"]["first"]);
+        assert_ne!(continued["second"],cold["checkpoint"]["parameters"]["weight"]["second"]);
+        assert_ne!(continued["tensor"],cold["checkpoint"]["parameters"]["weight"]["tensor"]);
+        assert_eq!(retained,prior["checkpoint"]);
     }
     #[test]
     fn altered_evidence_cannot_resume_and_cancellation_releases_the_admitted_working_set(){

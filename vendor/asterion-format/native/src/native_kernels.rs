@@ -308,7 +308,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 context.program["source"]!="owned-architecture-corpus"||context.program["architecture"]["source"]["revision"]!=source.revision(){
                 return Err("E_INTEGRITY: actual native architecture admission changed before numerical execution".into());
             }
-            let value=crate::owned_training::acquire_windowed(&context.program,&context.graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,&context.batch,&context.slice)?;
+            let value=crate::owned_training::acquire_windowed(&context.program,&context.graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,&context.batch,&context.slice,context.warm.as_ref())?;
             return Ok(value);
         }
         if acquisition_context.is_some()||program["source"]!="authenticated-operational-episodes"{return Err("E_PERMISSION: exact owned acquisition source mode".into());}

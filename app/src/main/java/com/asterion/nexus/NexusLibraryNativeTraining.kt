@@ -114,6 +114,7 @@ internal object NexusLibraryNativeTraining {
         require(constructionFrontiers!=null&&dev==setOf(construction)&&held==setOf(construction)){
             "Independent development and sealed admissions require exact separate source populations"}
         var plan:String?=null;var parent:String?=null;var population:Long?=null;var deferred:Long?=null;var sum=0L
+        var incremental:JSONObject?=null;var freshCount:Long?=null;var observedIncremental:Boolean?=null
         val snapshots=mutableSetOf<String>()
         for((role,frontiers) in listOf("construction" to checkNotNull(constructionFrontiers),"development" to development,"sealed" to sealed)){
             val selected=rows(frontiers).map{it.getJSONObject("admission")}
@@ -124,6 +125,11 @@ internal object NexusLibraryNativeTraining {
             val pending=if(witness.has("deferredCount"))P.integer(witness,"deferredCount",0,count)else 0L
             require(P.sha.matches(id)&&P.sha.matches(source)&&count>0L&&(plan==null||plan==id)&&(parent==null||parent==source)&&
                 (population==null||population==count)&&(deferred==null||deferred==pending)&&selected.getLong("count")>0)
+            val previous=witness.optJSONObject("incrementalParent");val fresh=if(previous!=null)P.integer(witness,"freshConstructionCount",0,count)else null
+            require(observedIncremental==null||observedIncremental==(previous!=null))
+            if(previous!=null){require((incremental==null||P.same(checkNotNull(incremental),previous))&&(freshCount==null||freshCount==fresh))
+                if(role=="construction")require(checkNotNull(fresh)<=selected.getLong("count"));incremental=previous;freshCount=fresh}
+            observedIncremental=previous!=null
             plan=id;parent=source;population=count;deferred=pending;sum=Math.addExact(sum,selected.getLong("count"))
         }
         require(Math.addExact(sum,checkNotNull(deferred))==population){"Artwork partition does not account for its exact frozen population"}

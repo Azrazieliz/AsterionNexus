@@ -157,11 +157,74 @@ internal object NexusArtworkTrainingSetup {
             .put("snapshotId",frontier.getString("snapshotId")).put("selectionDigest",admission.getString("digest"))
             .put("selectionCount",admission.getLong("count")).put("snapshotRevision",admission.getString("revision"))
     }
-    private fun partitions(c:Context,catalogue:NexusLibraryInventory.PreparedObservation,scope:NexusCorpusConsent.Scope):Map<String,JSONObject>?{
+    /** The last successfully acquired sibling and exact previously learned
+     * population. It can be an independently retained candidate; never invent
+     * a cursor from scheduler progress or silently restart if it is missing. */
+    internal data class Prior(val proof:JSONObject){
+        val job get()=proof.getString("job")
+        val requestDigest get()=proof.getString("requestDigest")
+        val creator get()=proof.getString("creatorSha")
+        val namespace get()=proof.getString("sourceNamespace")
+        val revision get()=proof.getString("sourceRevision")
+        val target get()=proof.getString("targetNamespace")
+        val inventory get()=proof.getJSONObject("construction").getString("inventoryId")
+        val snapshot get()=proof.getJSONObject("construction").getString("snapshotId")
+        val count get()=proof.getJSONObject("construction").getLong("selectionCount")
+        val digest get()=proof.getJSONObject("construction").getString("selectionDigest")
+        fun request()=JSONObject().put("job",job).put("requestDigest",requestDigest)
+    }
+    internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal):Prior?{
+        val row=NexusNativeAcquisitionJobs.records(c).firstOrNull{
+            it.optString("targetDerivative")=="E01"&&it.optJSONObject("preparedLibrary")?.optString("account")==account&&
+            it.optJSONObject("preparedLibrary")?.optString("capturePin")!=capturePin&&it.optString("state")=="boundary"&&
+            it.optJSONObject("receipt")?.optString("phase")=="complete"
+        }?:return null
+        signal.throwIfCanceled()
+        val candidate=row.getJSONObject("receipt").optJSONObject("privateCandidate")?:error("The earlier Artwork learning is retained; finish its candidate recovery before adding more originals")
+        require(candidate.optBoolean("signedCandidateReopened")&&candidate.optString("profile")=="E01")
+        val b=candidate.getJSONObject("binding");val g=NexusNativeAcquisitionJobs.retainedAcquisitionGrant(c,row,signal)
+        require(b.getString("sourceNamespace")==g.namespace&&b.getString("sourceRevision")==g.revision&&b.getString("job")==g.job&&
+            b.getString("targetNamespace")==g.request.getString("namespace")&&p.sha.matches(b.getString("requestDigest")))
+        val u=Uri.parse(row.getString("grantUri"));val creator=if(u.authority==c.packageName+".artwork-training"&&u.pathSegments.size==2){
+            stored(c,u.pathSegments.first()).getJSONObject("identity").getString("creator")
+        }else{
+            val exact=NexusIntegratedExecutables.current(c,"E09",signal)
+            require(exact!=null&&exact.binding.namespace==g.namespace&&exact.binding.revision==g.revision){"The earlier Creator edition must be retained for cumulative Artwork learning"}
+            exact.binding.sha
+        }
+        val construction=g.bindings.optJSONObject("artwork")?:g.bindings.keys().asSequence().map{g.bindings.getJSONObject(it)}.distinctBy{it.getString("selectionDigest")}.singleOrNull()
+            ?:error("The earlier Artwork learning has no single retained construction population")
+        return Prior(JSONObject().put("job",g.job).put("requestDigest",b.getString("requestDigest")).put("creatorSha",creator)
+            .put("sourceNamespace",g.namespace).put("sourceRevision",g.revision).put("targetNamespace",g.request.getString("namespace"))
+            .put("construction",p.copy(construction)))
+    }
+    internal fun learnedDirection(asset:JSONObject):String{
+        // Match the source-derived literal direction consumed by native E01.
+        // Rating, path and inventory timestamps alone do not retrain an original.
+        val terms=linkedSetOf<String>()
+        fun add(category:String,raw:Any?){val text=(raw as? String)?.trim()?:return;if(text.isNotEmpty()&&text.none{it.isISOControl()})terms.add("$category $text")}
+        val canonical=asset.optJSONArray("canonicalAssociations")?:JSONArray()
+        for((table,field,category) in listOf(Triple("fusion_image_characters","character_id","character"),Triple("fusion_image_series","series_code","series"),
+            Triple("fusion_image_outfits","outfit_id","outfit"),Triple("fusion_image_artists","artist_id","artist"),Triple("fusion_image_weapons","weapon_id","object"))){
+            for(i in 0 until canonical.length()){val r=canonical.optJSONObject(i)?:continue;if(r.optString("scope")=="image"&&r.optString("sourceTable")==table)add(category,r.optJSONObject("record")?.opt(field))}
+        }
+        val observations=asset.optJSONArray("observations")?:JSONArray()
+        for(i in 0 until observations.length()){val r=observations.optJSONObject(i)?:continue;if(r.optString("scope")!="image")continue
+            val v=r.optJSONObject("record")?:continue
+            if(r.optString("sourceTable")=="fusion_image_canonical_tags")add("observed tag",v.opt("tag_name"))
+            else if(r.optString("sourceTable")=="fusion_image_subjects"&&v.optString("status") in setOf("resolved","confirmed"))add("character",v.opt("resolved_character_id"))
+        }
+        return p.digest(JSONArray(terms.toList()).toString())
+    }
+    private fun partitions(c:Context,catalogue:NexusLibraryInventory.PreparedObservation,scope:NexusCorpusConsent.Scope,prior:Prior?):Map<String,JSONObject>?{
         val matching=NexusNativePreparation.records(c).filter{it.optString("collection")==scope.id&&it.optString("inventoryKey")==catalogue.key&&
             it.optString("reviewedInventoryId")==catalogue.id&&it.optString("state")=="prepared"&&it.optInt("artworkRecipeRevision")==NexusNativePreparation.ARTWORK_RECIPE_REVISION&&it.optString("artworkPartitionRole") in roles}
         val set=matching.groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
-            .values.firstOrNull{it.size==3&&it.map{r->r.getString("artworkPartitionRole")}.toSet()==roles.toSet()}?:return null
+            .values.firstOrNull{rows->rows.size==3&&rows.map{r->r.getString("artworkPartitionRole")}.toSet()==roles.toSet()&&rows.all{r->
+                val witness=r.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition")
+                val parent=witness.optJSONObject("incrementalParent")
+                if(prior==null)parent==null else parent!=null&&p.same(parent,prior.proof)
+            }}?:return null
         for(row in set)require(NexusNativePreparation.requireLiveConnection(c,row,true,catalogue.id,catalogue.capture)==scope)
         return set.associateBy{it.getString("artworkPartitionRole")}
     }
@@ -172,12 +235,18 @@ internal object NexusArtworkTrainingSetup {
      * the same original population. Whole corpus visits, not the initial
      * proposal references, determine the numerical training schedule. */
     internal fun plan(s:Source,trust:JSONObject,namespace:String,revision:String,target:String,job:String,receipt:String,approvedAt:Long,
-                      bound:Map<String,JSONObject>,seed:Long):JSONObject{
+                      bound:Map<String,JSONObject>,seed:Long,prior:Prior?=null,fresh:Long?=null):JSONObject{
         require(bound.keys==roles.toSet()&&namespace!=target&&p.uuid.matches(namespace)&&p.uuid.matches(target)&&p.sha.matches(revision))
         val count=checkNotNull(bound["construction"]).getLong("selectionCount");require(count>0L)
         val res=trust.getJSONObject("resources");val mem=res.getLong("memory_bytes");val store=trust.getLong("maximumStoreBytes")
         val sampleBytes=mem/4;require(sampleBytes>0L)
-        val steps=Math.multiplyExact(Math.multiplyExact(count,stages.size.toLong()),4L)
+        val trainingCount=if(prior==null){require(fresh==null);count}else{
+            require(prior.namespace==namespace&&prior.revision==revision&&prior.target==target&&fresh!=null&&fresh in 1..count)
+            // Every changed/new original is first; bounded old-work replay
+            // preserves existing abilities without a whole-library restart.
+            Math.addExact(fresh,minOf(count-fresh,(fresh/4).coerceAtLeast(1L)))
+        }
+        val steps=Math.multiplyExact(Math.multiplyExact(trainingCount,stages.size.toLong()),if(prior==null)4L else 1L)
         val weights=JSONObject().also{j->stages.forEach{j.put(it,1)}}
         val corpora=JSONObject().also{j->stages.forEach{j.put(it,"artwork")}}
         val opt=s.optimizer;require(opt.getString("kind")=="adamw")
@@ -200,25 +269,35 @@ internal object NexusArtworkTrainingSetup {
             .put("corpora",JSONObject().put("artwork",declaration)).put("protectedGroups",JSONArray()).put("graphAcquisition",graph)
             .put("derivatives",JSONArray().put("E01")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store))
             .put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
-        val evidence=JSONArray();val references=minOf(8L,count)
-        for(i in 0 until references)evidence.put(JSONObject().put("corpus","artwork").put("ordinal",i*(count/references)+minOf(i,count%references)))
+        val evidence=JSONArray();val initialCount=fresh?:count;val references=minOf(8L,initialCount)
+        for(i in 0 until references)evidence.put(JSONObject().put("corpus","artwork").put("ordinal",i*(initialCount/references)+minOf(i,initialCount%references)))
         val request=JSONObject().put("derivative","E01").put("namespace",target).put("identity","Artwork").put("mode","original")
             .put("architectureOperation",s.architecture).put("constructionOperation",s.construction).put("acquisitionOperation","asterion.acquire.architecture")
             .put("architectureObjective",JSONObject().put("goals",objectives).put("constraints",JSONObject()))
             .put("constructionObjective",JSONObject().put("namespace",target).put("identity","Artwork").put("profile_contract",p.copy(s.profileContract))
                 .put("export_policy",p.copy(s.exportPolicy)).put("goals",JSONObject().put("profile","E01")).put("constraints",JSONObject()).put("nativeInputs",JSONObject()))
             .put("seed",seed).put("evidence",evidence)
+        prior?.let{request.put("incrementalParent",it.request())}
         return JSONObject().put("trust",trust).put("namespace",namespace).put("revision",revision).put("acquisition",configuration)
             .put("preparedBindings",JSONObject().put("artwork",bound.getValue("construction"))).put("job",job).put("request",request)
             .put("pageSize",64).put("sourceChunkBytes",MIB).put("maximumOriginalCacheBytes",store).put("maximumOriginalReadWork",res.getLong("work"))
             .put("maximumOpenOriginals",1).put("evaluationBindings",JSONObject().put("development",JSONObject().put("artwork",bound.getValue("development")))
                 .put("sealed",JSONObject().put("artwork",bound.getValue("sealed"))))
     }
-    enum class State { WAITING_POPULATION, WAITING_CREATOR, WAITING_SIGNER, NO_CONSENT, PREPARED, ALREADY_STARTED }
+    enum class State { WAITING_POPULATION, WAITING_CREATOR, WAITING_SIGNER, NO_CONSENT, PREPARED, ALREADY_STARTED, NO_NEW_ORIGINALS }
     @Synchronized fun advance(c:Context,scope:NexusCorpusConsent.Scope,catalogue:NexusLibraryInventory.PreparedObservation,signal:CancellationSignal):State{
         require(NexusArtworkLearning.enabled(c));val approved=consent(c,scope.account)?:return State.NO_CONSENT
-        val parts=partitions(c,catalogue,scope)?:return State.WAITING_POPULATION
-        val e09=NexusIntegratedExecutables.current(c,"E09",signal)?:return State.WAITING_CREATOR
+        val capture=NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin
+        if(NexusNativeAcquisitionJobs.records(c).any{it.optString("targetDerivative")=="E01"&&it.optJSONObject("preparedLibrary")?.optString("account")==scope.account&&
+                it.optJSONObject("preparedLibrary")?.optString("capturePin")==capture&&it.optString("state") in setOf("boundary","cancelled","paused","blocked")})return State.ALREADY_STARTED
+        val parent=prior(c,scope.account,capture,signal)
+        val parts=partitions(c,catalogue,scope,parent)?:return State.WAITING_POPULATION
+        val fresh=if(parent==null)null else parts.getValue("construction").getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getLong("freshConstructionCount")
+        if(fresh==0L)return State.NO_NEW_ORIGINALS
+        // Preserve the actual acquired Creator lineage instead of silently
+        // initializing a different architecture when E09 later evolves.
+        val e09=if(parent==null)NexusIntegratedExecutables.current(c,"E09",signal)?:return State.WAITING_CREATOR else
+            NexusIntegratedExecutables.retained(c,NexusIntegratedExecutables.retainedBinding(c,"E09",parent.creator))
         val signer=NexusExecutableKeys.retainedPublicKey(c)?:return State.WAITING_SIGNER
         val keys=e09.admission.trust.getJSONObject("trustedKeys").optJSONArray(e09.binding.namespace)?:return State.WAITING_SIGNER
         if((0 until keys.length()).none{keys.getString(it).equals(signer,true)})return State.WAITING_SIGNER
@@ -228,18 +307,19 @@ internal object NexusArtworkTrainingSetup {
             val retained=NexusNativeOpeningSettings.dependencies(c,creatorUri,e09.binding.revision,null)
             require(retained!=null&&retained.available&&retained.uris.size==s.dependencyCount){"Creator has an unavailable linked original"};retained.uris
         }
-        val target=NexusIntegratedExecutables.identity(c,"E01")
+        val target=parent?.target?:NexusIntegratedExecutables.identity(c,"E01")
         val bindings=parts.mapValues{binding(it.value)}
         val identity=JSONObject().put("schema",RECORD).put("approval",p.digest(approved)).put("account",scope.account)
             .put("capture",NexusLibraryPreparedTraining.capture(scope,catalogue).capturePin).put("creator",e09.binding.sha)
             .put("revision",e09.binding.revision).put("signer",signer).put("target",target)
             .put("construction",bindings.getValue("construction")).put("development",bindings.getValue("development")).put("sealed",bindings.getValue("sealed"))
+        if(parent!=null)identity.put("incrementalParent",parent.proof).put("freshConstructionCount",fresh)
         val id=p.digest(identity);val job="artwork-"+id
         val working=NexusNativeMigration.retainedBaseline(c,"E09",e09.binding.namespace,e09.binding.revision,e09.admission,signal)
             ?:NexusNativeMigration.importWorkingPackage(c,creatorUri,"E09",e09.binding.namespace,e09.binding.revision,e09.admission,signal)
         val family=NexusAcquisitionReceipts.identity(e09.binding.namespace,e09.binding.revision,job,working.name)
         if(NexusNativeAcquisitionJobs.hasTrainingHistory(c,family))return State.ALREADY_STARTED
-        val grant=plan(s,trust(e09.admission),e09.binding.namespace,e09.binding.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16))
+        val grant=plan(s,trust(e09.admission),e09.binding.namespace,e09.binding.revision,target,job,p.digest(approved),verified(approved).getLong("requestedAt"),bindings,id.take(15).toLong(16),parent,fresh)
         val targetTrust=JSONObject().put("trustedKeys",JSONObject().put(target,JSONArray().put(signer)))
         val material=JSONObject().put("privateMaterializationGrant",true).put("namespace",target).put("profile","E01").put("trust",targetTrust)
             .put("maximumCandidateBytes",e09.admission.maximumStoreBytes).put("authorityEpoch",verified(approved).getLong("requestedAt"))

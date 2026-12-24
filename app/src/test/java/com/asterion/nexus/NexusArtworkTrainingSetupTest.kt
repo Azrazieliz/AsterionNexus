@@ -60,6 +60,31 @@ class NexusArtworkTrainingSetupTest {
         assertEquals(8,actual.request.getJSONArray("evidence").length())
         assertTrue(runCatching{NexusArtworkTrainingSetup.plan(s,trust,creator,digest,target,"artwork-test","owner",1000L,bound-"sealed",123L)}.isFailure)
     }
+    @Test fun successorUsesEveryFreshOriginalThenBoundedReplayAndExactPredecessor(){
+        val trust=JSONObject().put("trustedKeys",JSONObject().put(creator,JSONArray().put(digest)))
+            .put("resources",NexusNativeTaskOptions.defaultResources()).put("maximumStoreBytes",16L*1024*1024*1024)
+        val source=NexusArtworkTrainingSetup.source(metadata(),exports())
+        val prior=NexusArtworkTrainingSetup.Prior(JSONObject().put("job","artwork-old").put("requestDigest",digest)
+            .put("creatorSha",digest).put("sourceNamespace",creator).put("sourceRevision",digest).put("targetNamespace",target)
+            .put("construction",binding("previous",1200)))
+        val bound=mapOf("construction" to binding("construction",1300),"development" to binding("development",100),"sealed" to binding("sealed",100))
+        val raw=NexusArtworkTrainingSetup.plan(source,trust,creator,digest,target,"artwork-next","owner",1000L,bound,321L,prior,100L)
+        val g=NexusNativeAcquisition.parse(raw.toString())
+        assertEquals("artwork-old",g.request.getJSONObject("incrementalParent").getString("job"))
+        assertEquals(digest,g.request.getJSONObject("incrementalParent").getString("requestDigest"))
+        assertEquals(125L*5,g.request.getJSONObject("architectureObjective").getJSONObject("goals").getLong("steps"))
+        val initial=g.request.getJSONArray("evidence");for(i in 0 until initial.length())assertTrue(initial.getJSONObject(i).getLong("ordinal")<100)
+        assertTrue(runCatching{NexusArtworkTrainingSetup.plan(source,trust,creator,digest,target,"artwork-next","owner",1000L,bound,321L,prior,0L)}.isFailure)
+    }
+    @Test fun metadataDirectionOnlyChangesForActualLearnedTerms(){
+        val a=JSONObject().put("canonicalAssociations",JSONArray()).put("observations",JSONArray())
+        val empty=NexusArtworkTrainingSetup.learnedDirection(a)
+        assertEquals(empty,NexusArtworkTrainingSetup.learnedDirection(a.put("ratings",JSONArray().put(80)).put("metadataRevision","another")))
+        val observation=JSONObject().put("scope","image").put("sourceTable","fusion_image_canonical_tags").put("record",JSONObject().put("tag_name","natural light"))
+        a.getJSONArray("observations").put(observation);val learned=NexusArtworkTrainingSetup.learnedDirection(a)
+        assertNotEquals(empty,learned)
+        a.getJSONArray("observations").put(observation);assertEquals(learned,NexusArtworkTrainingSetup.learnedDirection(a))
+    }
     @Test fun actualExportMasterKeepsFormatVariantsInOneWork(){
         assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest"))
         assertEquals(digest,NexusArtworkObservedEvidence.master("artwork/1/locator/$digest/webp"))

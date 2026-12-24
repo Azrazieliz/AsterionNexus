@@ -29,15 +29,54 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "sequence":state["sequence"],"derivative":state["request"]["derivative"],
         "targetNamespace":state["request"]["namespace"],"progress":state["progress"],"pending":state["pending"],"candidateReady":state["phase"]=="complete",
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
+    if let Some(lineage)=state.get("incrementalLineage"){result["incrementalLineage"]=lineage.clone();}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
+
+/// The sibling is a real signed, completed E01 numerical job under this same
+/// Creator revision and target identity. It is not a user-provided parameter
+/// bank, private file path, or a request to publish another candidate.
+pub(super) fn artwork_inheritance_pending(state:&Value)->bool{
+    state["phase"]=="proposal"&&state["request"].get("incrementalParent").is_some()&&state["incrementalLineage"]["prepared"]!=true
+}
+fn incremental_parent<'a>(request:&'a Value,job:&str)->Result<Option<&'a Value>>{
+    let Some(parent)=request.get("incrementalParent")else{return Ok(None)};
+    if request["derivative"]!="E01"||request["mode"]!="original"||parent.as_object().is_none_or(|m|m.len()!=2||m.keys().any(|k|!matches!(k.as_str(),"job"|"requestDigest"))){
+        return Err("E_PERMISSION: exact incremental Artwork predecessor only".into());
+    }
+    let id=operative::field(parent,"job")?;Digest::from_str(operative::field(parent,"requestDigest")?)?;
+    if id==job||id.len()>128||id.is_empty()||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){return Err("E_PERMISSION: exact distinct Artwork predecessor job".into());}
+    Ok(Some(parent))
+}
+fn check_parent_identity(previous:&Value,current:&Value,reference:&Value)->Result<()> {
+    if previous["schema"]!="asterion.native-corpus-acquisition/1"||previous["id"]!=reference["job"]||
+        previous["requestDigest"]!=reference["requestDigest"]||previous["owner"]!=current["owner"]||previous["baseline"]!=current["baseline"]||
+        previous["phase"]!="complete"||previous["request"]["derivative"]!="E01"||previous["request"]["namespace"]!=current["request"]["namespace"]||
+        previous["request"]["identity"]!=current["request"]["identity"]||previous["request"]["architectureOperation"]!=current["request"]["architectureOperation"]||
+        previous["request"]["acquisitionOperation"]!=current["request"]["acquisitionOperation"]||
+        previous["acquisition"]["result"]["complete"]!=true||previous["acquisitionCheckpoint"]["step"]!=previous["proposal"]["result"]["architectureProposal"]["acquisition"]["steps"]||
+        previous["acquisitionCheckpoint"]["step"].as_u64().is_none_or(|n|n==0){return Err("E_EVIDENCE: exact completely acquired Artwork predecessor is unavailable".into());}
+    Ok(())
+}
+fn check_incremental_topology(old:&Value,new:&Value)->Result<()> {
+    let a=&old["architecture"];let z=&new["architecture"];
+    for key in ["profile","version","kind","programs","parameters","boundaries","limits"]{
+        if a.get(key).is_none()||a[key]!=z[key]{return Err("E_MODEL: incremental Artwork requires the actual previous topology and parameter identities".into());}
+    }
+    if a["source"]["imageProfile"]!=z["source"]["imageProfile"]{return Err("E_MODEL: Artwork preparation profile changed; explicit migration required".into());}
+    for key in ["stages","learning_rate","weight_decay","gradient_clip","device","acceleration"]{
+        if old["acquisition"].get(key)!=new["acquisition"].get(key){return Err("E_MODEL: Artwork successor altered its previous operative optimizer or graph objectives".into());}
+    }
+    Ok(())
+}
+
 /// Names the next phase's transport metadata banks without opening any of
 /// them. The signed job or its signed topology proposal selects the names;
 /// the preparation host cannot substitute its own. Actual corpus admission,
 /// graph checks, original authorization and all learning remain in advance.
 fn nexus_index_plan<'a>(configuration:&Value,state:&'a Value,now:u64,b:&mut Budget<'_>)->Result<BTreeSet<&'a str>>{
     let mut names=BTreeSet::new();
-    if acquisition_status(state)?!="active"{return Ok(names);}
+    if acquisition_status(state)?!="active"||artwork_inheritance_pending(state){return Ok(names);}
     let mut add=|name:&'a str,metric:bool|->Result<()>{
         b.branch()?;
         if name.is_empty()||name.len()>1024{return Err("E_TYPE: bounded exact acquisition corpus identity".into());}
@@ -1440,9 +1479,10 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"|"incrementalParent"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
+            incremental_parent(request,job)?;
             if request["constructionObjective"]["namespace"]!=request["namespace"]||request["constructionObjective"]["identity"]!=request["identity"]||
                 request["identity"].as_str().is_none_or(str::is_empty)||!matches!(request["mode"].as_str(),Some("original"|"reconstruction")){
                 return Err("E_AUTHORITY: actual new independently owned target namespace and source-bound entity identity".into());
@@ -1517,7 +1557,7 @@ impl NativeSession{
         if operation=="advance"{
             if status!="active"{return summary(&state,b);}
             let was=operative::field(&state,"phase")?.to_owned();
-            if configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
+            if !artwork_inheritance_pending(&state)&&configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
                 let active=self.nexus_runtime_configuration(&configuration,&state,b,&cancel)?;
                 self.advance_corpus(&work,&active,&mut state,b,cancel)?;
                 nexus::stage_window_release(&mut state,&was)?;
@@ -1531,7 +1571,81 @@ impl NativeSession{
         summary(&state,b)
     }
 
+    /// Reopen the exact previous owner-signed journal. Its old corpus scope
+    /// is deliberately not reused for new originals; the successor has its
+    /// own current immutable acquisition grant.
+    fn artwork_parent(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<(Work,Value)>{
+        let reference=incremental_parent(&state["request"],operative::field(state,"id")?)?.ok_or("E_SCOPE: Artwork predecessor not requested")?;
+        let work=Work::open(configuration,operative::field(reference,"job")?,false)?;
+        let prior=work.load(self.source.namespace(),&self.trust,b)?.ok_or("E_UNAVAILABLE: actual learned Artwork predecessor")?;
+        check_parent_identity(&prior,state,reference)?;Ok((work,prior))
+    }
+    /// A signed resumable transfer of the previous immutable tensor and Adam
+    /// slots. Prefer no-copy hard links; verify the exact complete row before
+    /// advancing the durable cursor. Never mutate or retire the parent.
+    fn prepare_artwork_inheritance(&self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>)->Result<()> {
+        let(parent,prior)=self.artwork_parent(configuration,state,b)?;
+        let resident=crate::native_program::value_bytes(&prior,b.limits.memory_bytes,0)?;let _resident=self.reserve_external(resident)?;
+        let checkpoint=&prior["acquisitionCheckpoint"];
+        let digest=operative::digest_metered("e01-inherited-numerical-checkpoint",checkpoint,&mut |n|b.charge(n,0))?;
+        let rows=checkpoint["parameters"].as_object().filter(|m|!m.is_empty()).ok_or("E_INTEGRITY: previous Artwork parameter and optimizer bank")?;
+        let count=rows.len() as u64;
+        if state.get("incrementalLineage").is_none(){state["incrementalLineage"]=json!({"schema":"asterion.e01-incremental-acquisition/1","parentJob":prior["id"],
+            "parentRequestDigest":prior["requestDigest"],"parentCheckpoint":digest,"parentSteps":checkpoint["step"],"parentSamples":checkpoint["samples"],
+            "parameterCount":count,"verifiedParameters":0,"prepared":false,"optimizerMomentsPreserved":true});}
+        let lineage=&state["incrementalLineage"];
+        if lineage["parentCheckpoint"]!=digest||lineage["parentJob"]!=prior["id"]||lineage["parameterCount"]!=count{return Err("E_STALE: previous Artwork checkpoint changed".into());}
+        let mut cursor=lineage["verifiedParameters"].as_u64().filter(|n|*n<=count).ok_or("E_INTEGRITY: inherited Artwork transfer cursor")?;
+        let initial=cursor;let mut footprint=work.storage_footprint(b)?.bytes;let mut block=[0u8;65536];
+        // Bounded row verification yields between calls, retaining actual
+        // progress even with a large model and a quiet phone resource slice.
+        for (name,row) in rows.iter().skip(usize::try_from(cursor)?){
+            let extent=["tensor","first","second"].iter().try_fold(0u64,|sum,key|sum.checked_add(row[*key]["bytes"].as_u64()?).filter(|n|*n>0)).ok_or("E_INTEGRITY: actual inherited optimizer extent")?;
+            let work_needed=extent.checked_mul(8).and_then(|n|n.checked_add(20_000_000)).ok_or("E_LIMIT: inherited row verification work")?;
+            if b.limits.work.saturating_sub(b.work)<work_needed||b.limits.read_bytes.saturating_sub(b.read_bytes)<extent.saturating_mul(2){
+                if cursor==initial{return Err("E_RESOURCE_EXHAUSTED: one actual inherited Artwork parameter needs a larger numerical slice".into());}break;
+            }
+            for slot in ["tensor","first","second"]{
+                for reference in row[slot]["nativeSpans"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact inherited Artwork spans")?{
+                    b.branch()?;let from=acquisition_storage::span_path(&parent.root,reference)?;let to=acquisition_storage::span_path(&work.root,reference)?;
+                    let n=reference["bytes"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: inherited span extent")?;
+                    let meta=std::fs::symlink_metadata(&from)?;if !meta.file_type().is_file()||meta.len()!=n{return Err("E_INTEGRITY: prior Artwork span changed".into());}
+                    if to.exists(){let info=std::fs::symlink_metadata(&to)?;if !info.file_type().is_file()||info.len()!=n{return Err("E_INTEGRITY: inherited destination span extent".into());}continue;}
+                    footprint=footprint.checked_add(n).filter(|v|*v<=work.storage).ok_or("E_RESOURCE_EXHAUSTED: retained Artwork continuation storage")?;
+                    if std::fs::hard_link(&from,&to).is_ok(){b.charge(1,0)?;continue;}
+                    let stage=work.root.join(format!("acquisition-stage-{}",operative::field(reference,"sha256")?));
+                    if stage.exists(){if !std::fs::symlink_metadata(&stage)?.file_type().is_file(){return Err("E_PERMISSION: inherited span staging type".into());}std::fs::remove_file(&stage)?;}
+                    let copy=(||->Result<()>{
+                        b.output_bytes=b.output_bytes.checked_add(n).filter(|v|*v<=b.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: actual inherited tensor copy")?;
+                        use std::io::Write;let mut input=std::fs::File::open(&from)?;let mut output=std::fs::OpenOptions::new().create_new(true).write(true).open(&stage)?;
+                        let mut remaining=n;while remaining>0{let take=usize::try_from(remaining.min(block.len()as u64))?;b.charge((take as u64)*2,take as u64)?;input.read_exact(&mut block[..take])?;output.write_all(&block[..take])?;remaining-=take as u64;}
+                        let mut extra=[0u8;1];if input.read(&mut extra)?!=0{return Err("E_INTEGRITY: inherited span changed during copy".into());}
+                        output.sync_all()?;std::fs::rename(&stage,&to)?;Ok(())})();
+                    if copy.is_err(){let _=std::fs::remove_file(&stage);}copy?;
+                }
+            }
+            let one=json!({"parameters":{(name):row}});
+            acquisition_storage::verify_retained_checkpoint(&work.root,&one,b)?;
+            cursor+=1;
+        }
+        std::fs::File::open(&work.root)?.sync_all()?;
+        state["incrementalLineage"]["verifiedParameters"]=json!(cursor);
+        state["incrementalLineage"]["prepared"]=json!(cursor==count);
+        state["pending"]=if cursor==count{Value::Null}else{json!("Preserving the previous Artwork tensors and optimizer state")};
+        Ok(())
+    }
+    fn artwork_warm(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>)->Result<Option<Value>>{
+        if state["acquisitionCheckpoint"].is_object()||state["request"].get("incrementalParent").is_none(){return Ok(None);}
+        let(_,mut prior)=self.artwork_parent(configuration,state,b)?;
+        let checkpoint=&prior["acquisitionCheckpoint"];
+        let digest=operative::digest_metered("e01-inherited-numerical-checkpoint",checkpoint,&mut |n|b.charge(n,0))?;
+        if state["incrementalLineage"]["prepared"]!=true||state["incrementalLineage"]["parentCheckpoint"]!=digest||
+            state["incrementalLineage"]["verifiedParameters"]!=state["incrementalLineage"]["parameterCount"]{return Err("E_INTEGRITY: prior Artwork numerical bank was not completely verified".into());}
+        check_incremental_topology(&prior["proposal"]["result"]["architectureProposal"],&state["proposal"]["result"]["architectureProposal"])?;
+        Ok(Some(prior["acquisitionCheckpoint"].take()))
+    }
     fn advance_corpus(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
+        if artwork_inheritance_pending(state){return self.prepare_artwork_inheritance(work,configuration,state,b);}
         let profile=self.corpus_profile(b)?;let request=&state["request"];let derivative=operative::field(request,"derivative")?;
         let mut nexus_index=nexus::IndexRead::default();
         match operative::field(state,"phase")?{
@@ -1671,6 +1785,9 @@ impl NativeSession{
                 }
                 let identity=json!({"schema":"asterion.immutable-acquisition-corpus/1","preparationOwner":{"namespace":self.source.namespace(),"revision":self.source.revision()},"corpora":banks});
                 let checkpoint=&state["acquisitionCheckpoint"];
+                let warm=self.artwork_warm(configuration,state,b)?;
+                let _warm_residency=warm.as_ref().map(|value|self.reserve_external(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)).transpose()?;
+                let inherited_checkpoint=warm.as_ref().unwrap_or(checkpoint);
                 let maximum_sample_bytes=state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"]
                     .as_u64().ok_or("E_MODEL: actual owned sample extent")?;
                 let capture=scheduling::capture_ceiling(state)?;
@@ -1728,7 +1845,7 @@ impl NativeSession{
                 // capability before opening optimizer storage: neither grant
                 // can be rebound or write to a signed input generation.
                 let derived=if crate::owned_artwork_corpus::enabled(&proposal["architecture"])?{
-                    let projection=acquisition_storage::Storage::open(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),b)?;
+                    let projection=acquisition_storage::Storage::open(&work.root,work.storage,(!inherited_checkpoint.is_null()).then_some(inherited_checkpoint),b)?;
                     let metadata=b.limits.memory_bytes/16;
                     let _index=self.reserve_external(metadata)?;projection.admit_metadata(metadata)?;
                     let reads=b.nested_read_meter(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
@@ -1736,7 +1853,7 @@ impl NativeSession{
                     projection.grant(reads.clone(),write)?;
                     let available=self.available_memory()?.min(b.limits.memory_bytes);
                     let result=b.with_memory_cap(available,|b|crate::owned_artwork_corpus::derive(
-                        &proposal["architecture"],&checked,checkpoint,&projection,&mut rows,maximum_sample_bytes,b));
+                        &proposal["architecture"],&checked,inherited_checkpoint,&projection,&mut rows,maximum_sample_bytes,b));
                     b.record_observed(0,reads.used(),true)?;
                     b.output_bytes=b.output_bytes.checked_add(projection.written()).filter(|v|*v<=b.limits.output_bytes)
                         .ok_or("E_RESOURCE_EXHAUSTED: actual Artwork codec projection scratch")?;
@@ -1744,11 +1861,11 @@ impl NativeSession{
                     result?
                 }else{0};
                 let _derived=self.reserve_external(derived)?;
-                let storage=Arc::new(acquisition_storage::Storage::open_with_retention(&work.root,work.storage,(!checkpoint.is_null()).then_some(checkpoint),history,b)?);
+                let storage=Arc::new(acquisition_storage::Storage::open_with_retention(&work.root,work.storage,(!inherited_checkpoint.is_null()).then_some(inherited_checkpoint),history,b)?);
                 drop(history_memory);
                 let metadata=b.limits.memory_bytes/16;let _storage=self.reserve_external(metadata)?;storage.admit_metadata(metadata)?;
                 let context=Arc::new(AcquisitionContext{enrollment:operative::digest("native-acquisition-enrollment",&enrollment)?,program:checked.program,graphs:checked.graphs,
-                    recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows},slice});
+                    recipe:checked.recipe.clone(),batch:SampleBatch{identity,counts,rows},slice,warm});
                 let inputs=json!({"recipe":checked.recipe,"samples":[],"checkpoint":checkpoint,"revision":self.source.revision()});
                 let outcome=self.invoke_architecture_wire(&json!({"operation":request["acquisitionOperation"],"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),
                     &operation,storage.clone(),Arc::clone(&context),b,cancel.clone())?;
@@ -1833,6 +1950,20 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn artwork_successor_requires_exact_prior_owner_target_and_topology(){
+        let pin="a".repeat(64);let parent=json!({"job":"old","requestDigest":pin});
+        let request=json!({"derivative":"E01","mode":"original","namespace":"artwork","identity":"Artwork","architectureOperation":"owned","acquisitionOperation":"fit","incrementalParent":parent});
+        assert!(incremental_parent(&request,"next").unwrap().is_some());assert!(incremental_parent(&request,"old").is_err());
+        let current=json!({"owner":"producer","baseline":"exact","request":request});
+        let old=json!({"schema":"asterion.native-corpus-acquisition/1","id":"old","requestDigest":pin,"owner":"producer","baseline":"exact","phase":"complete",
+            "request":request,"acquisition":{"result":{"complete":true}},"acquisitionCheckpoint":{"step":12},"proposal":{"result":{"architectureProposal":{"acquisition":{"steps":12}}}}});
+        assert!(check_parent_identity(&old,&current,&parent).is_ok());let mut different=old.clone();different["request"]["namespace"]=json!("other");
+        assert!(check_parent_identity(&different,&current,&parent).is_err());
+        let old=json!({"architecture":{"profile":"E01","version":1,"kind":"native-graph","programs":{"a":1},"parameters":{"weight":2},"boundaries":{},"limits":{},"source":{"imageProfile":{"extent":[512,512]}}},
+            "acquisition":{"steps":20,"stages":[],"learning_rate":0.01,"weight_decay":0,"gradient_clip":1,"device":"native"}});
+        let mut next=old.clone();next["acquisition"]["steps"]=json!(5);assert!(check_incremental_topology(&old,&next).is_ok());
+        next["architecture"]["parameters"]["weight"]=json!(3);assert!(check_incremental_topology(&old,&next).is_err());
+    }
     #[test]fn a_parent_catalog_and_retained_descriptor_clones_must_fit_together(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
         let wanted=BTreeSet::from(["voice/embedding".to_owned(),"music/embedding".to_owned()]);

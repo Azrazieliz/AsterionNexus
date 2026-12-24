@@ -41,17 +41,26 @@ internal object NexusArtworkPartitions {
     }
     fun stop(c:Context){for(parent in NexusNativePreparation.records(c).filter{!it.has("artworkPartitionRole")})
         WorkManager.getInstance(c).cancelUniqueWork(job(parent.getString("id")))}
-    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-artwork-partition-plan.sqlite",null,2){
+    private class Database(c:Context):SQLiteOpenHelper(c,"nexus-artwork-partition-plan.sqlite",null,3){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE plans(id TEXT PRIMARY KEY,phase INTEGER NOT NULL DEFAULT 0,next_ordinal INTEGER NOT NULL DEFAULT 0,requests TEXT NOT NULL)")
             db.execSQL("CREATE TABLE nodes(plan TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,value TEXT NOT NULL,parent TEXT NOT NULL,component_root TEXT,processed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(plan,id))")
             db.execSQL("CREATE INDEX artwork_partition_frontier ON nodes(plan,processed,id)")
-            db.execSQL("CREATE TABLE assets(plan TEXT NOT NULL,ordinal INTEGER NOT NULL,id TEXT NOT NULL,node TEXT NOT NULL,root TEXT,grouped INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(plan,ordinal),UNIQUE(plan,id))")
+            db.execSQL("CREATE TABLE assets(plan TEXT NOT NULL,ordinal INTEGER NOT NULL,id TEXT NOT NULL,node TEXT NOT NULL,root TEXT,grouped INTEGER NOT NULL DEFAULT 1,fresh INTEGER NOT NULL DEFAULT 1,direction TEXT NOT NULL DEFAULT '',PRIMARY KEY(plan,ordinal),UNIQUE(plan,id))")
             db.execSQL("CREATE TABLE components(plan TEXT NOT NULL,root TEXT NOT NULL,role TEXT,inherited TEXT,PRIMARY KEY(plan,root))")
             db.execSQL("CREATE TABLE history(node TEXT PRIMARY KEY,role TEXT NOT NULL)")
+            priorTables(db)
+        }
+        private fun priorTables(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE prior_seen(plan TEXT NOT NULL,sha TEXT NOT NULL,direction TEXT NOT NULL,PRIMARY KEY(plan,sha,direction))")
+            db.execSQL("CREATE TABLE prior_progress(plan TEXT PRIMARY KEY,next_ordinal INTEGER NOT NULL DEFAULT 0)")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old==1&&new==2);db.execSQL("ALTER TABLE assets ADD COLUMN grouped INTEGER NOT NULL DEFAULT 1")
+            require(old in 1..2&&new==3)
+            if(old==1)db.execSQL("ALTER TABLE assets ADD COLUMN grouped INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE assets ADD COLUMN fresh INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE assets ADD COLUMN direction TEXT NOT NULL DEFAULT ''")
+            priorTables(db)
         }
     }
     private fun transaction(db:SQLiteDatabase,body:()->Unit){db.beginTransactionNonExclusive();try{body();db.setTransactionSuccessful()}finally{db.endTransaction()}}
@@ -80,21 +89,40 @@ internal object NexusArtworkPartitions {
             try{require(NexusRelationRevision.stamp(registry)==plan.relations){"Artwork source relations changed; rebuild the partition"}}finally{registry.endTransaction()}
         }
     }
-    private fun build(c:Context,store:NexusCorpusStore,inventory:String,snapshot:String,parent:JSONObject,signal:CancellationSignal):Plan{
+    private fun build(c:Context,store:NexusCorpusStore,inventory:String,snapshot:String,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?,signal:CancellationSignal):Plan{
         val total=parent.getLong("count")
         return NexusRegistry(c).corpusReadDatabase().use{registry->
             if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()else registry.beginTransactionNonExclusive()
             try{NexusCorpusEvidence.Reader(c).use{evidence->
                 val relations=NexusRelationRevision.stamp(registry)
-                val id=p.digest(JSONObject().put("schema","nexus.e01-source-partition/2").put("inventory",inventory).put("snapshot",snapshot)
-                    .put("parent",parent.getString("digest")).put("evidence",evidence.revision).put("relations",relations))
-                Database(c).use{helper->
+                val identity=JSONObject().put("schema","nexus.e01-source-partition/3").put("inventory",inventory).put("snapshot",snapshot)
+                    .put("parent",parent.getString("digest")).put("evidence",evidence.revision).put("relations",relations)
+                prior?.let{identity.put("incrementalParent",it.proof)}
+                val id=p.digest(identity)
+                Database(c).use database@{helper->
                     val db=helper.writableDatabase
                     val generated=JSONObject().also{j->roles.forEach{j.put(it,UUID.randomUUID().toString())}}
                     db.execSQL("INSERT OR IGNORE INTO plans(id,requests) VALUES(?,?)",arrayOf(id,generated.toString()))
                     val state=db.rawQuery("SELECT phase,next_ordinal,requests FROM plans WHERE id=?",arrayOf(id)).use{
                         require(it.moveToFirst());Triple(it.getInt(0),it.getLong(1),JSONObject(it.getString(2)))}
                     var phase=state.first;var cursor=state.second
+                    // Reuse the already retained metadata of the last real
+                    // completely learned construction population. No provider
+                    // scan, original download or parameter initialization.
+                    if(prior!=null){
+                        db.execSQL("INSERT OR IGNORE INTO prior_progress(plan) VALUES(?)",arrayOf(prior.digest))
+                        var old=db.rawQuery("SELECT next_ordinal FROM prior_progress WHERE plan=?",arrayOf(prior.digest)).use{require(it.moveToFirst());it.getLong(0)}
+                        repeat(4){
+                            if(old>=prior.count)return@repeat
+                            signal.throwIfCanceled();val page=store.selectedAssets(prior.inventory,prior.snapshot,old,minOf(64L,prior.count-old).toInt())
+                            require(page.length()>0)
+                            transaction(db){for(i in 0 until page.length()){
+                                val a=page.getJSONObject(i);val sha=a.getString("originalSha256");require(p.sha.matches(sha))
+                                db.execSQL("INSERT OR IGNORE INTO prior_seen(plan,sha,direction) VALUES(?,?,?)",arrayOf(prior.digest,sha,NexusArtworkTrainingSetup.learnedDirection(a)))
+                            };old+=page.length();db.execSQL("UPDATE prior_progress SET next_ordinal=? WHERE plan=?",arrayOf(old,prior.digest))}
+                        }
+                        if(old<prior.count)return@database Plan(id,evidence.revision,relations,-1,state.third)
+                    }
                     if(phase==0){repeat(4){
                         if(phase!=0||cursor>=total)return@repeat
                         signal.throwIfCanceled();val page=store.selectedAssets(inventory,snapshot,cursor,minOf(64L,total-cursor).toInt())
@@ -106,7 +134,10 @@ internal object NexusArtworkPartitions {
                             NexusCorpusEvidence.checkPinned(evidence,asset)
                             val sha=node(db,id,"sha",asset.getString("originalSha256"))
                             for(key in keys)link(db,id,sha,node(db,id,"key",key))
-                            db.execSQL("INSERT INTO assets(plan,ordinal,id,node,grouped) VALUES(?,?,?,?,?)",arrayOf(id,cursor+i,asset.getString("assetId"),sha,if(grouped)1 else 0))
+                            val direction=NexusArtworkTrainingSetup.learnedDirection(asset)
+                            val fresh=prior==null||!db.rawQuery("SELECT 1 FROM prior_seen WHERE plan=? AND sha=? AND direction=? LIMIT 1",
+                                arrayOf(prior.digest,asset.getString("originalSha256"),direction)).use{it.moveToFirst()}
+                            db.execSQL("INSERT INTO assets(plan,ordinal,id,node,grouped,fresh,direction) VALUES(?,?,?,?,?,?,?)",arrayOf(id,cursor+i,asset.getString("assetId"),sha,if(grouped)1 else 0,if(fresh)1 else 0,direction))
                         };cursor+=page.length();if(cursor==total){phase=1;cursor=0};db.execSQL("UPDATE plans SET phase=?,next_ordinal=? WHERE id=?",arrayOf(phase,cursor,id))}
                         if(phase!=0)return@repeat
                     }}else if(phase==1){repeat(4){
@@ -166,17 +197,22 @@ internal object NexusArtworkPartitions {
     }
     private fun populationStatus(frontiers:JSONObject):String{
         val deferred=frontiers.getJSONObject("construction").getJSONObject("admission").getJSONObject("artworkPartition").optLong("deferredCount")
-        return "Independent Artwork populations ready · "+(if(deferred>0)"$deferred awaiting actual source grouping · " else "")+"preparing Artwork engine setup"
+        val witness=frontiers.getJSONObject("construction").getJSONObject("admission").getJSONObject("artworkPartition")
+        val changes=if(witness.has("freshConstructionCount"))"${witness.getLong("freshConstructionCount")} new or changed originals · " else ""
+        return "Independent Artwork populations ready · "+changes+(if(deferred>0)"$deferred awaiting actual source grouping · " else "")+"preparing Artwork engine setup"
     }
     private fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,signal:CancellationSignal){
         NexusCorpusPartition.audit(c,client,store,JSONObject().put("artwork",frontiers.getJSONObject("construction")),JSONArray(),signal,
             JSONObject().put("development",JSONObject().put("artwork",frontiers.getJSONObject("development")))
                 .put("sealed",JSONObject().put("artwork",frontiers.getJSONObject("sealed"))))
     }
-    private fun retained(c:Context,parent:JSONObject):JSONObject?{
+    private fun retained(c:Context,parent:JSONObject,prior:NexusArtworkTrainingSetup.Prior?):JSONObject?{
         val sets=NexusNativePreparation.records(c).filter{it.optString("artworkPartitionParent")==parent.getString("id")&&it.optString("state")=="prepared"}
             .groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
-        val rows=sets.values.firstOrNull{it.size==3&&it.map{row->row.getString("artworkPartitionRole")}.toSet()==roles.toSet()}?:return null
+        val rows=sets.values.firstOrNull{rows->rows.size==3&&rows.map{row->row.getString("artworkPartitionRole")}.toSet()==roles.toSet()&&rows.all{row->
+            val ppin=row.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").optJSONObject("incrementalParent")
+            if(prior==null)ppin==null else ppin!=null&&p.same(ppin,prior.proof)
+        }}?:return null
         return JSONObject().also{frontiers->for(row in rows){NexusNativePreparation.requireLiveConnection(c,row,true);frontiers.put(row.getString("artworkPartitionRole"),row.getJSONObject("frontier"))}}
     }
     /** A bounded activation advances actual metadata, no image pixels are
@@ -189,6 +225,7 @@ internal object NexusArtworkPartitions {
         if(latest==null||latest.key!=parentJob.getString("inventoryKey")||latest.id!=parentJob.optString("reviewedInventoryId"))
             return Progress("Library observation advanced; preparing its current Artwork population",true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        val prior=NexusArtworkTrainingSetup.prior(c,scope.account,NexusLibraryPreparedTraining.capture(scope,latest).capturePin,signal)
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
@@ -196,11 +233,12 @@ internal object NexusArtworkPartitions {
             // create three more snapshot indexes. Re-audit the immutable
             // retained populations against current actual relationships.
             // A real overlap or stale source still fails the existing audit.
-            retained(c,parentJob)?.let{frontiers->
+            retained(c,parentJob,prior)?.let{frontiers->
                 audit(c,client,store,frontiers,signal)
                 return Progress(populationStatus(frontiers),true)
             }
-            val plan=build(c,store,inventory,snapshot,parent,signal)
+            val plan=build(c,store,inventory,snapshot,parent,prior,signal)
+            if(plan.phase<0)return Progress("Comparing new originals with the previously learned Library")
             if(plan.phase<5)return Progress("Grouping verified Artwork originals for independent learning and evaluation")
             current(c,plan);val targets=JSONObject()
             try{for(role in roles){signal.throwIfCanceled()
@@ -208,8 +246,11 @@ internal object NexusArtworkPartitions {
                 targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return Progress("Retaining independent Artwork populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,{asset->
-                    db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{require(it.moveToFirst());it.getString(0)}
+                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,{asset->
+                    db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END,a.fresh FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{
+                        require(it.moveToFirst());val role=it.getString(0)
+                        if(prior!=null&&role=="construction")if(it.getInt(1)==1)"construction-new" else "construction-replay" else role
+                    }
                 },64,8,signal)}
             if(!admission.getBoolean("complete"))return Progress("Admitting independent Artwork populations")
             current(c,plan);val frontiers=JSONObject()
@@ -223,6 +264,15 @@ internal object NexusArtworkPartitions {
                 val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND h.role<>c.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
                 require(!conflict){"Artwork group assignment changed after independent observation"}
                 db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))
+                // Save the already audited construction census for the next
+                // actual numerical successor. No second old-bank traversal
+                // when this exact admission becomes the learned predecessor.
+                val admitted=frontiers.getJSONObject("construction").getJSONObject("admission")
+                val digest=admitted.getString("digest");val expected=admitted.getLong("count")
+                val actual=db.rawQuery("SELECT COUNT(*) FROM assets a JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.grouped=1 AND c.role='construction' AND length(a.direction)=64",arrayOf(plan.id)).use{require(it.moveToFirst());it.getLong(0)}
+                require(actual==expected){"Incremental Artwork retained construction census changed"}
+                db.execSQL("INSERT OR IGNORE INTO prior_seen(plan,sha,direction) SELECT ?,n.value,a.direction FROM assets a JOIN nodes n ON n.plan=a.plan AND n.id=a.node JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.grouped=1 AND c.role='construction'",arrayOf(digest,plan.id))
+                db.execSQL("INSERT OR REPLACE INTO prior_progress(plan,next_ordinal) VALUES(?,?)",arrayOf(digest,expected))
             }}
             NexusNativePreparation.retainArtworkPartitions(c,parentJob,plan.id,frontiers)
             return Progress(populationStatus(frontiers),true)
