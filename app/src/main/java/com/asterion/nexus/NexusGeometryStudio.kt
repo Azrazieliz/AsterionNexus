@@ -261,6 +261,10 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         }
         heldoutStatus?.let{held->
             Text(held.optString("message"),style=MaterialTheme.typography.bodySmall)
+            if(held.optString("state")=="blocked"&&candidate!=null)TextButton(enabled=idle,onClick={
+                val id=checkNotNull(candidate);val signal=CancellationSignal();busy=signal
+                scope.launch{try{withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.enqueue(app,id,retryBlocked=true)}}catch(e:Exception){status=e.message?:"Could not continue the review"}finally{if(busy===signal)busy=null}}
+            }){Text("Continue the same review")}
             if(held.optString("state")=="complete"&&candidate!=null)TextButton(enabled=idle,onClick={
                 val id=checkNotNull(candidate);val signal=CancellationSignal();busy=signal
                 scope.launch{try{trial=withContext(Dispatchers.IO){NexusGeometryHeldoutTrial.result(app,id,signal)}}catch(e:Exception){status=e.message?:"Held-out model unavailable"}finally{if(busy===signal)busy=null}}

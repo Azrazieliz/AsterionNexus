@@ -36,10 +36,12 @@ internal object NexusGeometryHeldoutTrial {
         val row=JSONObject().put("schema","nexus.geometry-heldout-trial/1").put("job",id).put("state",state).put("message",message.take(500)).put("updated",System.currentTimeMillis())
         trial?.let{row.put("trial",it)};NexusPhoneReview.save(file(c,id),row)
     }
-    fun enqueue(c:Context,id:String){
+    fun enqueue(c:Context,id:String,retryBlocked:Boolean=false){
         val row=NexusNativeAcquisitionJobs.read(c,id)?:return
         if(row.optString("targetDerivative")!="E03"||row.optString("state")!="boundary"||row.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")!=true)return
-        if(status(c,id)?.optString("state") in setOf("complete","blocked"))return
+        val prior=status(c,id)?.optString("state")
+        if(prior=="complete"||(prior=="blocked"&&!retryBlocked))return
+        if(prior=="blocked")save(c,id,"waiting","Continuing the same independent Geometry trial")
         val work=OneTimeWorkRequestBuilder<NexusGeometryHeldoutTrialWorker>().setInputData(workDataOf("job" to id))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e03-heldout-$id",ExistingWorkPolicy.KEEP,work)
@@ -102,12 +104,17 @@ internal object NexusGeometryHeldoutTrial {
         return NexusGeometryPrivateTrial.runHeldout(c,id,source.proof,source.direction,signal,progress)
     }
     internal class Waiting(message:String):java.io.IOException(message)
+    internal fun retryable(error:Exception):Boolean{
+        val message=error.message.orEmpty()
+        return error is NexusNativeExecutionGate.Busy||message.startsWith("E_PARTNER_PENDING:")||
+            message.startsWith("E_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")
+    }
     fun run(c:Context,id:String,signal:CancellationSignal){try{
         val result=execute(c,id,signal){message->signal.throwIfCanceled();save(c,id,"running",message)}
         signal.throwIfCanceled();save(c,id,"complete","Actual held-out Geometry trial retained for inspection",result.id)
     }catch(e:android.os.OperationCanceledException){throw e}catch(e:Exception){
         val message=e.message?:"Independent Geometry trial unavailable"
-        if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
+        if(retryable(e)){
             save(c,id,"waiting","Waiting for the exact independent source; the same trial is retained");throw Waiting(message)
         }
         save(c,id,"blocked",message);throw e
