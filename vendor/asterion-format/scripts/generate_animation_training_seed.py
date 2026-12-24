@@ -75,7 +75,7 @@ def build():
     profile_contract["outputs"]={"native":native_role("asterion:e04/native","E04:native")}
     dispatch=native_dispatch_relocation(max_input_bytes=512<<20,kernel="media.decode")
     return {"profile":"E04","architecture":name,"construction":construct,"preparation":prep,"metadata":metadata,"decoder":decoder,
-        "animationProfile":profile,"programs":programs,"profileContract":profile_contract,
+        "animationProfile":profile,"animationSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-presentation-clock"},"programs":programs,"profileContract":profile_contract,
         "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
 if __name__=="__main__":
     out=Path(__file__).resolve().parents[1]/"native/src/animation_training_seed.json.gz"

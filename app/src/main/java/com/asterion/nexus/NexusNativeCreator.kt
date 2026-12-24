@@ -334,7 +334,7 @@ internal object NexusNativeCreator {
      * established independent replacement/rollback procedure. */
     fun retainPublishedArtwork(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
                                receipt:JSONObject,signal:CancellationSignal):NexusIntegratedExecutables.Revision{
-        require(grant.profile in setOf("E01","E02","E03")&&g.request.getString("derivative")==grant.profile&&grant.target.getBoolean("publicationGrant"))
+        require(grant.profile in setOf("E01","E02","E03","E04")&&g.request.getString("derivative")==grant.profile&&grant.target.getBoolean("publicationGrant"))
         val host=hostRoot(c,g,grant)
         RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
             (handle.channel.tryLock()?:throw IOException("Creator job is active")).use{
@@ -364,7 +364,7 @@ internal object NexusNativeCreator {
                         NexusE09ArtworkAdmission.inspect(native,pin,manifest)
                     }finally{signal.setOnCancelListener(null)}
                 }
-                val proof=JSONObject().put("schema",if(grant.profile=="E03")"nexus.independently-published-geometry/1" else "nexus.independently-published-artwork/1").put("namespace",pin.namespace)
+                val proof=JSONObject().put("schema",when(grant.profile){"E03"->"nexus.independently-published-geometry/1";"E04"->"nexus.independently-published-animation/1";else->"nexus.independently-published-artwork/1"}).put("namespace",pin.namespace)
                     .put("revision",revision).put("candidateSha256",sha).put("bytes",bytes).put("producerNamespace",g.namespace)
                     .put("producerRevision",g.revision).put("routeDigest",route).put("verification",actual.getJSONObject("verification"))
                 NexusE09ArtworkAdmission.requirePublication(proof,pin);signal.throwIfCanceled()

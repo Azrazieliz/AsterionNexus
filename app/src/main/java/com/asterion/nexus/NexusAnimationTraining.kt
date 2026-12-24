@@ -54,10 +54,10 @@ internal object NexusAnimationTraining {
         val prior=NexusNativePreparation.records(c).firstOrNull{row->row.optBoolean("animationOriginalPreparation")&&!row.has("artworkPartitionRole")&&
             row.optString("collection")==actual.id&&row.optString("inventoryKey")==review.observation?.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")}
         if(prior!=null){return when(prior.getString("state")){
-            "prepared"->{val observed=NexusArtworkPartitions.advanceAnimation(c,prior,signal,parent)
+            "prepared"->{val seed=NexusIndependentAnimationSeed.open(c,signal)
+                val observed=NexusArtworkPartitions.advanceAnimation(c,prior,seed,signal,parent)
                 if(observed.bindings==null)Status(observed.message,pending=true)else {
                     val catalogue=review.observation?:return Status("Waiting for the retained Library catalogue",pending=true)
-                    val seed=NexusIndependentAnimationSeed.open(c,signal)
                     when(NexusArtworkTrainingSetup.prepareAnimation(c,actual,catalogue,seed,observed.bindings,signal,parent)){
                         NexusArtworkTrainingSetup.State.PREPARED->Status("Starting native video and GIF acquisition",pending=true)
                         NexusArtworkTrainingSetup.State.NO_NEW_ORIGINALS->Status("No new videos or GIFs since the retained learning run",choice=true)

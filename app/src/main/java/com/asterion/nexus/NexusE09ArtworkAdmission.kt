@@ -30,7 +30,7 @@ internal object NexusE09ArtworkAdmission {
         return p.digest(JSONObject().put("sha256",sha).put("bytes",bytes).put("shape",shape).put("chunks",chunks))
     }
     internal fun acquiredHead(body:JSONObject,program:JSONObject,profile:String="E01"):String{
-        require(profile in setOf("E01","E02","E03"))
+        require(profile in setOf("E01","E02","E03","E04"))
         require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="trained_candidate"&&
             body.getString("abi")=="asterion.native/1"&&body.getJSONArray("effects").length()==0)
         val assets=body.getJSONArray("acquiredAssets");require(assets.length()>0)
@@ -49,8 +49,8 @@ internal object NexusE09ArtworkAdmission {
         return models.single()
     }
     fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
-        val schema=if(pin.profile=="E03")"nexus.independently-published-geometry/1" else "nexus.independently-published-artwork/1"
-        require(proof.getString("schema")==schema&&pin.profile in setOf("E01","E02","E03")&&
+        val schema=when(pin.profile){"E03"->"nexus.independently-published-geometry/1";"E04"->"nexus.independently-published-animation/1";else->"nexus.independently-published-artwork/1"}
+        require(proof.getString("schema")==schema&&pin.profile in setOf("E01","E02","E03","E04")&&
             proof.getString("namespace")==pin.namespace&&proof.getString("revision")==pin.revision&&proof.getString("candidateSha256")==pin.sha&&
             proof.getLong("bytes")==pin.bytes&&p.sha.matches(proof.getString("routeDigest"))&&p.sha.matches(proof.getString("producerRevision")))
         val actual=proof.getJSONObject("verification")
@@ -61,7 +61,7 @@ internal object NexusE09ArtworkAdmission {
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
-        require(pin.profile in setOf("E01","E02","E03")&&p.sha.matches(manifest))
+        require(pin.profile in setOf("E01","E02","E03","E04")&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
             configure(q)
@@ -131,7 +131,11 @@ internal object NexusE09ArtworkAdmission {
         val models=linkedSetOf<String>();val roster=JSONArray()
         for(label in labels){
             val headModels=linkedSetOf<String>()
-            val actualRoles=if(pin.profile=="E01")weighted else weighted-"analytic-drawing"
+            val actualRoles=when(pin.profile){
+                "E01"->weighted
+                "E04"->setOf("context","native-construction","decode","flow","flow-source","source-encode","edit-localization","artwork-source","spatial-motion","spatial-scene","artwork-correspondence")
+                else->weighted-"analytic-drawing"
+            }
             for(role in actualRoles.sorted()){
                 val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
                 val program=record("objects",body.getString("program"),"owned:constructed-program")
@@ -141,7 +145,7 @@ internal object NexusE09ArtworkAdmission {
             val exporter=mechanism("owned/$label/export","owned:program-closure")
             require(exporter.getString("origin")=="asterion-developed"&&exporter.getString("acquisitionState")=="source-constructed")
         }
-        for(name in listOf("produce/image","produce/image-edit")){
+        for(name in if(pin.profile=="E04")listOf("produce/animation")else listOf("produce/image","produce/image-edit")){
             val body=mechanism(name,"owned:program-closure")
             require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="source-constructed"&&body.getJSONArray("effects").length()==0)
             val program=record("objects",body.getString("program"),"owned:constructed-program")
@@ -150,7 +154,12 @@ internal object NexusE09ArtworkAdmission {
         val production=root.getJSONObject("content").getJSONArray("executable.production")
         require((0 until production.length()).any{i->
             val body=record("objects",production.getString(i),"owned:production-interface")
-            body.optJSONObject("actions")?.optJSONObject("produce")?.optString("operation")=="produce/image"&&
+            if(pin.profile=="E04"){
+                val e=body.optJSONArray("extent")
+                body.optJSONObject("actions")?.optJSONObject("produce")?.optString("operation")=="produce/animation"&&
+                    body.optBoolean("nativeStateRetained")&&body.optInt("contextCapacity")>2&&e?.length()==3&&
+                    e.getInt(0)>=4&&e.getInt(1)>0&&e.getInt(2)>0
+            }else body.optJSONObject("actions")?.optJSONObject("produce")?.optString("operation")=="produce/image"&&
                 body.optJSONObject("gridCorrection")?.optString("operation")=="produce/image-edit"&&body.optBoolean("nativeStateRetained")
         }){"The signed learned Artwork has no actual ordinary production interface"}
         return p.digest(JSONObject().put("candidate",pin.sha).put("revision",pin.revision).put("models",JSONArray(models.toList())).put("heads",roster))

@@ -1492,7 +1492,7 @@ pub(crate) fn standalone_animation_seed_plan(q:&Value,b:&mut Budget<'_>)->Result
         "operations":em.ops,"data":{"domain":"E04","ownedModelState":"untrained-source","standaloneAnimationSeed":marker,
             "architectureProviderOperations":{"E04":[architecture]},"portableProviderOperations":{"E04":[construction]},
             "animationCorpusTrainingProfiles":{(architecture):{"preparation":prep,"metadataPreparation":metadata,"construction":construction,
-                "animationProfile":definition["animationProfile"],"profileContract":definition["profileContract"],"acquisitionPerformed":false}},
+                "animationProfile":definition["animationProfile"],"animationSourcePolicy":definition["animationSourcePolicy"],"profileContract":definition["profileContract"],"acquisitionPerformed":false}},
             "nativePreparationOperations":{(prep):{"mechanism":em.ops[prep],"modality":"video","canonicalWrite":false,
                 "animationVisitSchedule":"per-corpus-epoch"},(metadata):{"mechanism":em.ops[metadata],"modality":"native-record","canonicalWrite":false}},
             "nativeAcquisitionOperations":{"asterion.acquire.architecture":enrollment.ok_or("E_INTEGRITY: animation acquisition enrollment")?},

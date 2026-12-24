@@ -973,6 +973,8 @@ class NexusNativeAcquisitionWorker(context:Context,parameters:WorkerParameters):
                     runCatching{NexusResearchReviewNotice.changed(c)}
                 if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E03")
                     runCatching{NexusGeometryHeldoutTrial.enqueue(c,id)}
+                if(saved&&!incomplete&&outcome.receipt.optJSONObject("privateCandidate")?.optString("profile")=="E04")
+                    runCatching{NexusAnimationHeldoutTrial.enqueue(c,id)}
                 Result.success()
             }
             NexusNativeContinuation.End.WAITING->{

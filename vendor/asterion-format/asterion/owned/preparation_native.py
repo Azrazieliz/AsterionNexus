@@ -466,6 +466,15 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
     source = record(resource=handle, sha256=get(var("read"), "/metadata/sha256"), bytes=get(var("read"), "/metadata/size"),
         mime=get(var("read"), "/metadata/mime"), modality=const(modality), selection=selection,
         interpretation=const("actual-decoded-source"), claimsCanonicalTruth=const(False))
+    eligibility_body=None
+    if modality=="video" and plan.get("animation_corpus_windows") is True:
+        actual=get(var("decoded"),"/native")
+        eligibility=merge(source,record(decodedSourceSha256=get(var("decoded"),"/sourceSha256"),
+            videoEligibility=record(frameCount=get(actual,"/frameCount"),width=get(actual,"/width"),height=get(actual,"/height"),
+                frameClockDigest=get(actual,"/frameClockDigest"),
+                eligible=compare("gt",get(actual,"/frameCount"),const(1)),scope=const("actual-original-presentation-clock"))))
+        eligibility_body=bind(prefix.copy(),record(fields=const({}),source=eligibility,sourceRevision=get(inputs,"/revision"),
+            canonicalWrite=const(False),empiricalTruthNotInvented=const(True)))
     if modality in ("image", "audio", "video"):
         extent = plan["source_extent"]
         functions.update(window_functions(extent))
@@ -652,6 +661,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         raise OwnedFault("unavailable_preparation", "Actual native source modality has no preparation mechanism")
     body = bind(prefix, record(fields=fields, source=source, sourceRevision=get(inputs, "/revision"),
         canonicalWrite=const(False), empiricalTruthNotInvented=const(True)))
+    if eligibility_body is not None:
+        body=branch(compare("eq",get(selection,"/animationEligibilityOnly",False),const(True)),eligibility_body,body)
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
 
 

@@ -20,6 +20,22 @@ import java.util.Arrays;
 public final class NativeVideoDecode {
     private NativeVideoDecode(){}
     private static native boolean cancelled0();
+    private static native long beginObservation0();
+    private static native void cancelObservation0(long token);
+    private static native void endObservation0(long token);
+    private static native String observeOriginal0(long token,String path,String sha,String mime,String request,String limits)throws IOException;
+
+    /** Read actual selected private Library bytes through the very same
+     * authenticated native image/video observation path as E04 training. */
+    public static JSONObject observeOriginal(File source,String sha,String mime,JSONObject request,JSONObject limits,android.os.CancellationSignal signal)throws Exception{
+        long token=beginObservation0();if(token<=0)throw new IOException("E_RESOURCE: native original observation");
+        signal.setOnCancelListener(()->cancelObservation0(token));
+        try{
+            signal.throwIfCanceled();
+            String result=observeOriginal0(token,source.getCanonicalPath(),sha,mime,request.toString(),limits.toString());
+            signal.throwIfCanceled();return new JSONObject(result);
+        }finally{signal.setOnCancelListener(null);endObservation0(token);}
+    }
     private static void check() throws IOException { if(cancelled0()) throw new IOException("E_CANCELLED: original video decode"); }
     private static int positive(JSONObject q,String key)throws Exception{
         long n=q.getLong(key);if(n<=0||n>Integer.MAX_VALUE)throw new IOException("E_RESOURCE: "+key);return (int)n;

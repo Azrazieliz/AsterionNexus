@@ -91,6 +91,7 @@ import org.json.JSONObject
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
         output?.let{result->Button(enabled=idle,onClick={activity.startActivity(result.intent(activity))},modifier=Modifier.fillMaxWidth()){Text("Play and inspect animation")}}
         TextButton(enabled=idle,onClick={training=true}){Text("Train from videos and GIFs")}
+        NexusAnimationHeldoutPanel(idle)
         TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E04",project))}){Text("Saved animations")}
         TextButton(enabled=idle,onClick={signed=!signed}){Text(if(signed)"Hide signed plans" else "Previously approved signed plans")}
         if(signed)NexusSignedE04FileView(null,project.orEmpty(),{result->activity.startActivity(result.intent(activity))},ordinaryInline=true,hostIdle=idle)

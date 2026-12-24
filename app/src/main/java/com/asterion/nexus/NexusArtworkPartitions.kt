@@ -333,37 +333,94 @@ internal object NexusArtworkPartitions {
     /** Video and GIF originals are grouped by actual source work and original
      * identity, just as image/geometry banks are. The three roles remain
      * separate through native observed admission; no training happens here. */
-    @Synchronized fun advanceAnimation(c:Context,parentJob:JSONObject,signal:CancellationSignal,prior:NexusArtworkTrainingSetup.Prior?=null):AnimationProgress{
+    @Synchronized fun advanceAnimation(c:Context,parentJob:JSONObject,seed:NexusIndependentAnimationSeed.Edition,signal:CancellationSignal,prior:NexusArtworkTrainingSetup.Prior?=null):AnimationProgress{
         require(parentJob.optBoolean("animationOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
         NexusNativePreparation.requireLiveConnection(c,parentJob,true)
         val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
         val selection=NexusArtworkTrainingSetup.animationSelection()
-        retained(c,parentJob,prior,selection)?.let{frontiers->
-            val rows=NexusNativePreparation.records(c).filter{it.optString("artworkPartitionParent")==parentJob.getString("id")&&it.optString("state")=="prepared"&&
-                it.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.let{q->
-                    q.optJSONObject("sourceSelection")?.let{r->p.same(r,selection)}==true&&
-                        (if(prior==null)q.optJSONObject("incrementalParent")==null else q.optJSONObject("incrementalParent")?.let{r->p.same(r,prior.proof)}==true)
-                }==true}
-            if(rows.size==3&&rows.map{it.getString("artworkPartitionRole")}.toSet()==roles.toSet())
-                return AnimationProgress("Independent video and GIF originals retained",rows.associate{it.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(it)})
-        }
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot);val plan=build(c,store,inventory,snapshot,parent,prior,selection,signal)
             if(plan.phase<0)return AnimationProgress("Comparing new videos and GIFs with the retained training population")
             if(plan.phase<5)return AnimationProgress("Grouping original moving images for independent learning and evaluation")
-            current(c,plan);val targets=JSONObject()
-            try{for(role in roles){signal.throwIfCanceled();val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,plan.requests.getString(role),null);targets.put(role,pin.getString("id"))}}
+            current(c,plan)
+            val roleSelection=Database(c).use roleScope@{helper->
+                val db=helper.writableDatabase
+                db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_receipts(pin TEXT,sha TEXT,eligible INTEGER,proof TEXT,PRIMARY KEY(pin,sha))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_census(plan TEXT,asset TEXT,eligible INTEGER,proof TEXT,PRIMARY KEY(plan,asset))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS animation_role_balance(plan TEXT PRIMARY KEY)")
+                val pin=p.digest(JSONObject().put("source",seed.sha).put("policy",seed.profile.getJSONObject("animationSourcePolicy")))
+                val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 8",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
+                if(pending.isNotEmpty()){
+                    org.asterion.runtime.NativePackage.openEmbedded(seed.file,seed.admission.trust.toString(),client).use{native->
+                        signal.setOnCancelListener(native::cancel)
+                        try{for((ordinal,id)in pending){
+                            signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
+                            require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
+                            val priorReceipt=db.rawQuery("SELECT eligible,proof FROM animation_role_receipts WHERE pin=? AND sha=?",arrayOf(pin,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1)else null}
+                            val result=priorReceipt?:run{
+                                var eligible=0
+                                val proof=try{
+                                    val exact=store.prepare(client,native,snapshot,id,"library_read",seed.profile.getString("preparation"),seed.revision,
+                                        JSONObject().put("animationEligibilityOnly",true),seed.profile.getJSONObject("animationSourcePolicy").getLong("maximumOriginalBytes"),signal)
+                                    val observed=exact.getJSONObject("observation");require(observed.getJSONObject("fields").length()==0)
+                                    val src=observed.getJSONObject("source");val evidence=src.getJSONObject("videoEligibility")
+                                    require(src.getString("sha256")==sha&&src.getString("decodedSourceSha256")==sha&&p.sha.matches(evidence.getString("frameClockDigest")))
+                                    eligible=if(evidence.getBoolean("eligible"))1 else 0
+                                    p.digest(JSONObject().put("original",sha).put("actualPresentation",evidence))
+                                }catch(e:IOException){
+                                    val error=generateSequence<Throwable>(e){it.cause}.mapNotNull{it.message}.joinToString(" | ")
+                                    // Only actual technical non-observability is an
+                                    // eligibility result. Transient resources,
+                                    // network, access or cancellation remain pending.
+                                    if(!error.contains("E_CAPABILITY:")&&!error.contains("E_CLOCK:"))throw e
+                                    p.digest(JSONObject().put("original",sha).put("actualTechnicalAbsence",error.take(2048)))
+                                }
+                                db.execSQL("INSERT OR IGNORE INTO animation_role_receipts(pin,sha,eligible,proof) VALUES(?,?,?,?)",arrayOf(pin,sha,eligible,proof))
+                                eligible to proof
+                            }
+                            db.execSQL("INSERT OR IGNORE INTO animation_role_census(plan,asset,eligible,proof) VALUES(?,?,?,?)",arrayOf(plan.id,id,result.first,result.second))
+                        }}finally{signal.setOnCancelListener(null)}
+                    }
+                    return@roleScope null
+                }
+                if(!db.rawQuery("SELECT 1 FROM animation_role_balance WHERE plan=?",arrayOf(plan.id)).use{it.moveToFirst()}){
+                    val eligible=db.rawQuery("SELECT DISTINCT a.root FROM assets a JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND g.eligible=1",arrayOf(plan.id)).use{r->buildSet{while(r.moveToNext())add(r.getString(0))}}
+                    val groups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
+                        val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,if(id in eligible)NexusGeometryRoleAssignment.ALL else 0,if(r.isNull(1))null else r.getString(1)))
+                    }}}
+                    val assignment=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)
+                        ?:error("Animation has ${eligible.size} independent works with an observed multi-frame presentation clock; independent learning and evaluation populations are not established.")
+                    transaction(db){for((id,role)in assignment)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,id));db.execSQL("INSERT INTO animation_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
+                }
+                val digest=java.security.MessageDigest.getInstance("SHA-256")
+                db.rawQuery("SELECT a.id,g.eligible,g.proof FROM assets a JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? ORDER BY a.ordinal",arrayOf(plan.id)).use{r->while(r.moveToNext()){
+                    signal.throwIfCanceled();digest.update(p.utf8(JSONObject().put("id",r.getString(0)).put("eligible",r.getInt(1)).put("proof",r.getString(2)).toString()+"\n"))
+                }}
+                JSONObject(selection.toString()).put("census",p.hex(digest.digest()))
+            }?:return AnimationProgress("Verifying actual moving-image clocks and retaining eligibility incrementally")
+            retained(c,parentJob,prior,roleSelection)?.let{
+                val rows=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&row.optString("state")=="prepared"&&
+                    row.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.let{q->q.optJSONObject("sourceSelection")?.let{r->p.same(r,roleSelection)}==true&&
+                        (if(prior==null)q.optJSONObject("incrementalParent")==null else q.optJSONObject("incrementalParent")?.let{r->p.same(r,prior.proof)}==true)}==true}
+                if(rows.size==3&&rows.map{row->row.getString("artworkPartitionRole")}.toSet()==roles.toSet())
+                    return AnimationProgress("Independent video and GIF originals retained",rows.associate{row->row.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(row)})
+            }
+            val rolePlan=p.digest(JSONObject().put("group",plan.id).put("eligibility",roleSelection));val targets=JSONObject();val requests=JSONObject()
+            try{for(role in roles){signal.throwIfCanceled();val request=UUID.nameUUIDFromBytes(p.utf8("E04/$rolePlan/$role")).toString();requests.put(role,request)
+                val pin=NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,request,null);targets.put(role,pin.getString("id"))}}
             catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return AnimationProgress("Retaining independent animation populations");throw e}
             val admission=Database(c).use{helper->val db=helper.readableDatabase
-                store.admitArtworkPartitions(client,inventory,snapshot,plan.id,targets,prior?.proof,selection,{asset->
-                    db.rawQuery("SELECT CASE WHEN a.grouped=0 THEN 'deferred' ELSE c.role END,a.fresh FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{require(it.moveToFirst());val role=it.getString(0);if(prior!=null&&role=="construction")if(it.getInt(1)==1)"construction-new" else "construction-replay" else role}
+                store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,prior?.proof,roleSelection,{asset->
+                    db.rawQuery("SELECT a.grouped,c.role,a.fresh,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.id=?",arrayOf(plan.id,asset.getString("assetId"))).use{r->
+                        require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else if(r.getInt(3)==0)"excluded-role" else{val role=r.getString(1)
+                            if(prior!=null&&role=="construction")if(r.getInt(2)==1)"construction-new"else"construction-replay"else role}}
                 },64,8,signal)}
             if(!admission.getBoolean("complete"))return AnimationProgress("Admitting the exact moving-image populations")
-            current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",plan.requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
+            current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             audit(c,client,store,frontiers,signal);current(c,plan)
             Database(c).use{helper->val db=helper.writableDatabase;transaction(db){val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND h.role<>c.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()};require(!conflict);db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))}}
-            NexusNativePreparation.retainArtworkPartitions(c,parentJob,plan.id,frontiers,animation=true)
+            NexusNativePreparation.retainArtworkPartitions(c,parentJob,rolePlan,frontiers,animation=true)
             return AnimationProgress("Independent video and GIF originals retained")
         }}
     }

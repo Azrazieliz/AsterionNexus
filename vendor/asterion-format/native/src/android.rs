@@ -260,3 +260,33 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_cancel0(
 ) {
     host::cancel(id as u64)
 }
+
+
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativeVideoDecode_beginObservation0(env:JNIEnv,_:JClass)->jlong{
+    boundary(env,|_|Ok(crate::android_video_decode::begin_observation()? as jlong))
+}
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativeVideoDecode_cancelObservation0(_:JNIEnv,_:JClass,token:jlong){
+    crate::android_video_decode::cancel_observation(token as u64);
+}
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativeVideoDecode_endObservation0(_:JNIEnv,_:JClass,token:jlong){
+    crate::android_video_decode::end_observation(token as u64);
+}
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativeVideoDecode_observeOriginal0(env:JNIEnv,_:JClass,token:jlong,path:JString,sha:JString,mime:JString,q:JString,limits:JString)->jstring{
+    boundary(env,|e|{
+        crate::android_video_decode::install(e)?;
+        let path=bounded_string(e,&path,64<<10)?;let sha=bounded_string(e,&sha,1024)?;let mime=bounded_string(e,&mime,1024)?;
+        let q:serde_json::Value=serde_json::from_str(&bounded_string(e,&q,1<<20)?)?;
+        let limits:crate::operative::Limits=serde_json::from_str(&bounded_string(e,&limits,64<<10)?)?;
+        let maximum=limits.memory_bytes;
+        let platform=matches!(mime.as_str(),"video/mp4"|"video/quicktime"|"video/webm"|"video/x-matroska"|"video/matroska"|"application/mp4");
+        let _owned=host::admit_foreign_memory(if platform{maximum-maximum/3}else{maximum})?;
+        let result=crate::android_video_decode::observe_original(token as u64,std::path::Path::new(&path),&sha,&mime,&q,limits)?;
+        let raw=serde_json::to_string(&result)?;
+        if raw.len()as u64>maximum/4{return Err("E_RESOURCE_EXHAUSTED: private video observation result".into());}
+        Ok(e.new_string(raw)?.into_raw())
+    })
+}

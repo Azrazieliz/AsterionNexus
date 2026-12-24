@@ -613,7 +613,8 @@ mod tests{
             "maximumFramePixels":w*h,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":4096});
         let mut b=Budget::new(1<<20,1<<25);
         let desc=decode_packet_window(&q,&mut SliceSource(&raw),&sha,&mut b,&c)?;
-        assert_eq!(desc["frames"]["shape"],json!([1,4,3,h,w]));
+        // EXIF orientation 6 rotates the actual display canvas: height is the raw width.
+        assert_eq!(desc["frames"]["shape"],json!([1,4,3,w,h]));
         assert_eq!(desc["native"]["source"]["defaultImageExcludedFromTimeline"],true);
         assert!(desc["frames"].get("values").is_none());
         q["mode"]=json!("window");q["origin"]=json!([0,1,4,126]);

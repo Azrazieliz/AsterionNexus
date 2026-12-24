@@ -171,7 +171,7 @@ internal object NexusArtworkTrainingSetup {
         if(uri.authority!=c.packageName+".artwork-training"||uri.pathSegments.size!=2)null
         else stored(c,uri.pathSegments.first()).getJSONObject("identity").optJSONObject("trainingSource")
     }.getOrNull()
-    internal fun animationSelection()=JSONObject().put("kind","animation-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.animationMimes))
+    internal fun animationSelection()=JSONObject().put("kind","animation-curriculum").put("originalMimes",JSONArray(NexusNativePreparation.animationMimes)).put("eligibilityPolicy","actual-original-presentation-clock")
     private fun sameSelection(c:Context,row:JSONObject,profile:String,account:String):Boolean=
         row.optString("sourceProfile","E09")==profile&&recordedSelection(c,row)?.let{p.same(it,if(profile=="E04")animationSelection()else NexusArtworkTrainingFolder.selection(c,profile,account))}==true
     internal fun matchesSelection(c:Context,g:NexusNativeAcquisition.Grant,profile:String,account:String):Boolean{
@@ -180,7 +180,7 @@ internal object NexusArtworkTrainingSetup {
         val frontiers=NexusNativeAcquisition.frontiers(c,g)
         return frontiers.length()>0&&frontiers.keys().asSequence().all{name->
             frontiers.getJSONObject(name).getJSONObject("admission").optJSONObject("artworkPartition")
-                ?.optJSONObject("sourceSelection")?.let{p.same(it,expected)}==true
+                ?.optJSONObject("sourceSelection")?.let{selection->val stable=p.copy(selection);if(profile=="E04")stable.remove("census");p.same(stable,expected)}==true
         }
     }
     internal fun prior(c:Context,account:String,capturePin:String,signal:CancellationSignal,profile:String="E01"):Prior?{

@@ -100,22 +100,31 @@ fn parse(raw:&[u8],q:&Value,sha:&str,mime:&str,b:&mut Budget<'_>)->Result<Value>
     };
     Ok(json!({"frames":raster,"positions":positions,"durations":durations,"sourceSha256":sha,"native":native}))
 }
-pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,b:&mut Budget<'_>,mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
-    let (vm,class)=BRIDGE.get().ok_or("E_UNAVAILABLE: Android platform video codec bridge")?;
+pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
     let size=info["size"].as_u64().filter(|n|*n>0&&*n<=q["maximumSourceBytes"].as_u64().unwrap_or(0)).ok_or("E_RESOURCE: actual original video extent")?;
     let sha=info["sha256"].as_str().ok_or("E_INTEGRITY: original video SHA")?;
-    let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
     // Private parent from the active native package host; never supplied by
     // a file program. Temporary bytes are released on cancellation/failure.
     if !scratch.is_dir()||scratch.canonicalize()?!=scratch.to_path_buf(){return Err("E_PERMISSION: private video decode directory".into());}
-    let remaining=b.limits.output_bytes.saturating_sub(b.output_bytes);
-    if size>remaining{return Err("E_RESOURCE_EXHAUSTED: original video needs temporary private decoding space".into());}
+    // A temporary private codec spool is governed by the explicit
+    // acquisition journal/storage allowance, not a single numerical
+    // response's smaller output allowance. Reads/work stay fully metered.
+    let available=fs2::available_space(scratch)?;
+    if size>scratch_limit||size>available.saturating_sub(64<<20){
+        return Err("E_RESOURCE_EXHAUSTED: original video needs temporary private decoding space within its owner grant".into());
+    }
     let mut file=tempfile::Builder::new().prefix("native-video-").tempfile_in(scratch)?;
     let mut hasher=Sha256::new();let mut at=0;
     while at<size{b.check()?;let z=(at+(1<<20)).min(size);let bytes=read(at,z,b)?;if bytes.len()as u64!=z-at{return Err("E_INTEGRITY: actual source video bytes".into());}
         b.charge(bytes.len()as u64/8+1,0)?;file.write_all(&bytes)?;hasher.update(&bytes);at=z;}
     if format!("{:x}",hasher.finalize())!=sha{return Err("E_INTEGRITY: platform video source hash changed".into());}
-    file.as_file_mut().flush()?;b.output_bytes=b.output_bytes.checked_add(size).ok_or("E_LIMIT: platform decode spool")?;
+    file.as_file_mut().flush()?;
+    decode_authenticated_file(q,info,file.path(),b)
+}
+fn decode_authenticated_file(q:&Value,info:&Value,path:&Path,b:&mut Budget<'_>)->Result<Value>{
+    let (vm,class)=BRIDGE.get().ok_or("E_UNAVAILABLE: Android platform video codec bridge")?;
+    let sha=info["sha256"].as_str().ok_or("E_INTEGRITY: original video SHA")?;
+    let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
     let memory=b.limits.memory_bytes/3;
     #[cfg(target_os="android")] let admission=crate::host::admit_foreign_memory(memory)?;
     #[cfg(not(target_os="android"))] let admission=();
@@ -124,7 +133,7 @@ pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,b:&mut Budget<'_>,mut re
     let raw:Vec<u8>={
         let mut env=vm.attach_current_thread()?;
         env.with_local_frame(16,|env|->Result<Vec<u8>>{
-            let path=JObject::from(env.new_string(file.path().to_str().ok_or("E_TYPE: private platform video path")?)?);
+            let path=JObject::from(env.new_string(path.to_str().ok_or("E_TYPE: private platform video path")?)?);
             let request=JObject::from(env.new_string(serde_json::to_string(&request_value)?)?);
             let c:&JClass=class.as_obj().into();
             let result=env.call_static_method(c,"decode","(Ljava/lang/String;Ljava/lang/String;J)[B",
@@ -141,4 +150,52 @@ pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,b:&mut Budget<'_>,mut re
         })?
     };
     drop(admission);b.check()?;parse(&raw,q,sha,mime,b)
+}
+
+
+#[cfg(target_os="android")]
+mod review_registry{
+    use super::*;
+    use std::{collections::BTreeMap,sync::{Arc,Mutex,atomic::AtomicU64}};
+    static NEXT:AtomicU64=AtomicU64::new(1);
+    static TOKENS:OnceLock<Mutex<BTreeMap<u64,Arc<AtomicBool>>>>=OnceLock::new();
+    fn bank()->&'static Mutex<BTreeMap<u64,Arc<AtomicBool>>>{TOKENS.get_or_init(||Mutex::new(BTreeMap::new()))}
+    pub(super) fn begin()->Result<u64>{let id=NEXT.fetch_add(1,Ordering::Relaxed);let mut rows=bank().lock().map_err(|_|"E_INTERNAL: video review registry")?;
+        if id==0||rows.len()>=16{return Err("E_RESOURCE: concurrent private video observations".into());}
+        rows.insert(id,Arc::new(AtomicBool::new(false)));Ok(id)}
+    pub(super) fn cancel(id:u64){if let Ok(rows)=bank().lock(){if let Some(c)=rows.get(&id){c.store(true,Ordering::Release);}}}
+    pub(super) fn end(id:u64){if let Ok(mut rows)=bank().lock(){rows.remove(&id);}}
+    pub(super) fn get(id:u64)->Result<Arc<AtomicBool>>{bank().lock().map_err(|_|"E_INTERNAL: video review registry")?.get(&id).cloned().ok_or_else(||"E_PERMISSION: actual private video review token".into())}
+}
+#[cfg(target_os="android")]
+pub(crate) fn begin_observation()->Result<u64>{review_registry::begin()}
+#[cfg(target_os="android")]
+pub(crate) fn cancel_observation(id:u64){review_registry::cancel(id)}
+#[cfg(target_os="android")]
+pub(crate) fn end_observation(id:u64){review_registry::end(id)}
+#[cfg(target_os="android")]
+pub(crate) fn observe_original(id:u64,path:&Path,sha:&str,mime:&str,q:&Value,limits:crate::operative::Limits)->Result<Value>{
+    use std::io::{Seek,SeekFrom};
+    let cancel=review_registry::get(id)?;
+    let actual=path.canonicalize()?;
+    if actual!=path||!actual.is_file()||sha.len()!=64||!sha.bytes().all(|n|n.is_ascii_hexdigit()){
+        return Err("E_PERMISSION: actual retained private original video required".into());
+    }
+    let mut file=std::fs::File::open(&actual)?;let size=file.metadata()?.len();
+    let mut b=Budget::new(limits,&cancel);
+    let mut read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{
+        let n=z.checked_sub(a).filter(|n|z<=size&&*n<=b.limits.memory_bytes/4).ok_or("E_RANGE: original retained video bytes")?;
+        b.charge(n.div_ceil(16)+1,n)?;let mut data=vec![0u8;usize::try_from(n)?];file.seek(SeekFrom::Start(a))?;file.read_exact(&mut data)?;Ok(data)
+    };
+    let info=json!({"sha256":sha,"mime":mime,"size":size});
+    let value=if matches!(mime,"video/mp4"|"video/quicktime"|"video/webm"|"video/x-matroska"|"video/matroska"|"application/mp4"){
+        // The review already owns a verified private original; authenticate
+        // its exact bytes again and let the platform decode that same file,
+        // avoiding a second source-sized disk copy.
+        let mut hash=Sha256::new();let mut at=0;
+        while at<size{b.check()?;let z=(at+(1<<20)).min(size);hash.update(read(at,z,&mut b)?);at=z;}
+        if format!("{:x}",hash.finalize())!=sha{return Err("E_INTEGRITY: held-out platform original hash".into());}
+        decode_authenticated_file(q,&info,&actual,&mut b)?
+    }else{crate::native_session::observe_original_video(q,&info,&mut b,read)?};
+    b.output(&value)?;Ok(value)
 }

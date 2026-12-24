@@ -774,9 +774,10 @@ public final class NexusCorpusStore implements Closeable {
                         if(!artworkFolderMatches(asset,sourceSelection)){if(!replay)excludedInPage++;continue;}
                         String role=selector.role(asset);String id=asset.getString("assetId");
                         if("excluded-role".equals(role)){
-                            NexusCorpusClient.require(incremental==null&&sourceSelection!=null&&"geometry-role".equals(sourceSelection.optString("kind"))&&artworkGroupingComplete(asset),"E_EVIDENCE: geometry-role exclusion requires independently grouped original and a frozen role census");
+                            NexusCorpusClient.require(sourceSelection!=null&&(("geometry-role".equals(sourceSelection.optString("kind"))&&incremental==null)||"animation-curriculum".equals(sourceSelection.optString("kind")))&&artworkGroupingComplete(asset),"E_EVIDENCE: technical role exclusion requires independently grouped original and frozen observed source eligibility");
+                            if("animation-curriculum".equals(sourceSelection.optString("kind")))NexusCorpusClient.require("actual-original-presentation-clock".equals(sourceSelection.optString("eligibilityPolicy")),"E_EVIDENCE: actual animation eligibility receipt");
                             NexusCorpusClient.digest(sourceSelection.getString("census"));
-                            excludedInPage++;continue;
+                            if(!replay)excludedInPage++;continue;
                         }
                         if(incremental!=null){
                             if(replay){if(!"construction-replay".equals(role))continue;role="construction";}
