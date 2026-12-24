@@ -40,7 +40,7 @@ internal object NexusGeometryTraining {
         }
         val review=NexusNativePreparation.review(c,source)
         val prior=NexusNativePreparation.records(c).firstOrNull{row->
-            row.optBoolean("geometryOriginalPreparation")&&row.optString("collection")==source.id&&
+            row.optBoolean("geometryOriginalPreparation")&&!row.has("artworkPartitionRole")&&row.optString("collection")==source.id&&
                 row.optString("inventoryKey")==review.observation?.key&&row.optString("state") in setOf("queued","running","prepared","paused","blocked")
         }
         if(prior!=null){
@@ -90,7 +90,7 @@ internal object NexusGeometryTrainingContinuation {
         }
         val request=OneTimeWorkRequestBuilder<NexusGeometryTrainingWorker>()
             .setInputData(workDataOf("account" to account,"connection" to source.connectionEpoch.toString()))
-            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
         WorkManager.getInstance(c).enqueueUniqueWork(work+account+"-"+epoch,ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
@@ -128,9 +128,17 @@ class NexusGeometryTrainingWorker(context:Context,parameters:WorkerParameters):W
             return Result.success()
         }
         return try{
-            val actual=NexusGeometryTraining.advance(c,account,signal,epoch)
-            signal.throwIfCanceled()
-            NexusGeometryTrainingContinuation.record(c,account,epoch,actual)
+            val deadline=android.os.SystemClock.elapsedRealtime()+7*60_000L
+            var actual=NexusGeometryTraining.advance(c,account,signal,epoch)
+            while(true){
+                signal.throwIfCanceled();NexusGeometryTrainingContinuation.record(c,account,epoch,actual)
+                if(!actual.pending||android.os.SystemClock.elapsedRealtime()>=deadline)break
+                if(!NexusGeometryTrainingContinuation.current(c,account,epoch))break
+                // Let external inventory/preparation jobs progress, but keep
+                // local curriculum census and source setup moving in one run.
+                if(actual.message.startsWith("Preparing retained")||actual.message.startsWith("Preparing genuine"))Thread.sleep(1500)
+                actual=NexusGeometryTraining.advance(c,account,signal,epoch)
+            }
             if(actual.pending)Result.retry()else Result.success()
         }catch(e:OperationCanceledException){Result.retry()}
         catch(e:Exception){

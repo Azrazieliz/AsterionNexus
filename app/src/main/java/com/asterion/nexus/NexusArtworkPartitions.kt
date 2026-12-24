@@ -242,14 +242,9 @@ internal object NexusArtworkPartitions {
             Database(c).use{helper->val db=helper.writableDatabase
                 db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_receipts(pin TEXT NOT NULL,role TEXT NOT NULL,sha TEXT NOT NULL,eligible INTEGER NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(pin,role,sha))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_census(plan TEXT NOT NULL,role TEXT NOT NULL,asset TEXT NOT NULL,eligible INTEGER NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(plan,role,asset))")
-                val bound=linkedMapOf<String,Map<String,JSONObject>>()
+                db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_balance(plan TEXT PRIMARY KEY)")
                 for(curriculum in geometryRoles){
                     signal.throwIfCanceled();current(c,plan)
-                    val retainedRows=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&row.optString("state")=="prepared"&&
-                        row.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.optJSONObject("sourceSelection")?.let{it.optString("kind")=="geometry-role"&&it.optString("curriculum")==curriculum&&it.optString("groupPlan")==plan.id&&it.optString("sourceRevision")==seed.revision}==true}
-                    if(retainedRows.size==3&&retainedRows.map{it.getString("artworkPartitionRole")}.toSet()==roles.toSet()){
-                        bound[curriculum]=retainedRows.associate{it.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(it)};continue
-                    }
                     val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id AND g.role=? WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 4",arrayOf(curriculum,plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
                     if(pending.isNotEmpty()){
                         org.asterion.runtime.NativePackage.openEmbedded(seed.file,seed.admission.trust.toString(),client).use{native->
@@ -279,6 +274,27 @@ internal object NexusArtworkPartitions {
                             }}finally{signal.setOnCancelListener(null)}
                         }
                         return GeometryProgress("Learning-source inspection: $curriculum")
+                    }
+                }
+                val balanced=db.rawQuery("SELECT 1 FROM geometry_role_balance WHERE plan=?",arrayOf(plan.id)).use{it.moveToFirst()}
+                if(!balanced){
+                    val masks=linkedMapOf<String,Int>()
+                    db.rawQuery("SELECT DISTINCT a.root,g.role FROM assets a JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND g.eligible=1",arrayOf(plan.id)).use{r->while(r.moveToNext()){
+                        signal.throwIfCanceled();val root=r.getString(0);val bit=geometryRoles.indexOf(r.getString(1));require(bit>=0);masks[root]=(masks[root]?:0) or (1 shl bit)
+                    }}
+                    val groups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
+                        signal.throwIfCanceled();val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,masks[id]?:0,if(r.isNull(1))null else r.getString(1)))
+                    }}}
+                    val assignments=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)?:error("Geometry originals cannot cover every learning role in independent work groups. Existing assignments are preserved.")
+                    transaction(db){for((root,role) in assignments)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,root));db.execSQL("INSERT INTO geometry_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
+                }
+                val bound=linkedMapOf<String,Map<String,JSONObject>>()
+                for(curriculum in geometryRoles){
+                    signal.throwIfCanceled();current(c,plan)
+                    val retainedRows=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&row.optString("state")=="prepared"&&
+                        row.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.optJSONObject("sourceSelection")?.let{it.optString("kind")=="geometry-role"&&it.optString("curriculum")==curriculum&&it.optString("groupPlan")==plan.id&&it.optString("sourceRevision")==seed.revision}==true}
+                    if(retainedRows.size==3&&retainedRows.map{it.getString("artworkPartitionRole")}.toSet()==roles.toSet()){
+                        bound[curriculum]=retainedRows.associate{it.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(it)};continue
                     }
                     val hash=java.security.MessageDigest.getInstance("SHA-256");var count=0L
                     db.rawQuery("SELECT a.id,g.eligible,g.proof FROM assets a JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND g.role=? ORDER BY a.ordinal",arrayOf(plan.id,curriculum)).use{r->while(r.moveToNext()){

@@ -212,6 +212,9 @@ internal object NexusNativePreparation {
             requireReviewActive()
             requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),previous)
             val id=it.getString("id")
+            if(automaticGeometry&&!it.optBoolean("geometryOriginalPreparation")){
+                it.put("geometryOriginalPreparation",true);write(c,it)
+            }
             if(it.getString("state")!="prepared"&&!automaticArtwork)resume(c,id)
             return id
         }
