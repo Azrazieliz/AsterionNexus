@@ -30,7 +30,7 @@ internal object NexusE09ArtworkAdmission {
         return p.digest(JSONObject().put("sha256",sha).put("bytes",bytes).put("shape",shape).put("chunks",chunks))
     }
     internal fun acquiredHead(body:JSONObject,program:JSONObject,profile:String="E01"):String{
-        require(profile in setOf("E01","E02"))
+        require(profile in setOf("E01","E02","E03"))
         require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="trained_candidate"&&
             body.getString("abi")=="asterion.native/1"&&body.getJSONArray("effects").length()==0)
         val assets=body.getJSONArray("acquiredAssets");require(assets.length()>0)
@@ -49,7 +49,8 @@ internal object NexusE09ArtworkAdmission {
         return models.single()
     }
     fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
-        require(proof.getString("schema")=="nexus.independently-published-artwork/1"&&pin.profile in setOf("E01","E02")&&
+        val schema=if(pin.profile=="E03")"nexus.independently-published-geometry/1" else "nexus.independently-published-artwork/1"
+        require(proof.getString("schema")==schema&&pin.profile in setOf("E01","E02","E03")&&
             proof.getString("namespace")==pin.namespace&&proof.getString("revision")==pin.revision&&proof.getString("candidateSha256")==pin.sha&&
             proof.getLong("bytes")==pin.bytes&&p.sha.matches(proof.getString("routeDigest"))&&p.sha.matches(proof.getString("producerRevision")))
         val actual=proof.getJSONObject("verification")
@@ -60,7 +61,7 @@ internal object NexusE09ArtworkAdmission {
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
-        require(pin.profile in setOf("E01","E02")&&p.sha.matches(manifest))
+        require(pin.profile in setOf("E01","E02","E03")&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
             configure(q)
@@ -82,6 +83,47 @@ internal object NexusE09ArtworkAdmission {
             val exported=exports.getJSONObject(name).getString("object")
             require(operations.getString(name)==exported)
             return record("mechanisms",exported,type)
+        }
+        if(pin.profile=="E03"){
+            // A reviewed full Geometry file may have several resource profiles
+            // and auxiliary modeling tools. Select actual principal cards,
+            // not the old fixed-strip producer or a preview-only attachment.
+            val production=root.getJSONObject("content").getJSONArray("executable.production")
+            val names=exports.keys().asSequence().toSet()
+            val cards=(0 until production.length()).map{i->
+                record("objects",production.getString(i),"owned:production-interface")
+            }
+            val candidates=cards.mapNotNull{card->NexusGeometryProduction.productionCard(card,names)?.let{it to card}}
+            require(candidates.isNotEmpty()){"The reviewed Geometry file has no full editable-surface producer"}
+            val roster=JSONArray();val models=linkedSetOf<String>()
+            for((route,card) in candidates){
+                val label=route.operation.removePrefix("produce/")
+                val roles=linkedSetOf("context","reference-fields","surface","reference-correspondence","rig-construction","depth-fields")
+                if(card.getJSONObject("resourceProfile").optJSONObject("texture")!=null)
+                    roles.addAll(listOf("texture-material","texture-flow","texture-decode"))
+                val headModels=linkedSetOf<String>()
+                for(role in roles){
+                    val name="owned/$label/$role"
+                    val body=mechanism(name,"owned:learned-closure")
+                    val program=record("objects",body.getString("program"),"owned:constructed-program")
+                    headModels.add(acquiredHead(body,program,"E03"))
+                    roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+                }
+                require(headModels.size==1)
+                models.add(headModels.single())
+                val body=mechanism(route.operation,"owned:program-closure")
+                require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="source-constructed"&&body.getJSONArray("effects").length()==0)
+                val program=record("objects",body.getString("program"),"owned:constructed-program")
+                require(program.getString("schema")=="asterion.program/1")
+                for(role in listOf("glb","inspect-glb")){
+                    val codec=mechanism("owned/$label/$role","owned:program-closure")
+                    require(codec.getString("origin")=="asterion-developed"&&codec.getString("acquisitionState")=="source-constructed")
+                    roster.put(JSONObject().put("operation","owned/$label/$role").put("body",codec.getString("bodySha256")))
+                }
+                roster.put(JSONObject().put("operation",route.operation).put("body",body.getString("bodySha256")))
+            }
+            return p.digest(JSONObject().put("candidate",pin.sha).put("revision",pin.revision)
+                .put("models",JSONArray(models.toList())).put("heads",roster))
         }
         val labels=exports.keys().asSequence().filter{it.startsWith("owned/")&&it.endsWith("/flow-source")}
             .map{it.removePrefix("owned/").removeSuffix("/flow-source")}.toList()

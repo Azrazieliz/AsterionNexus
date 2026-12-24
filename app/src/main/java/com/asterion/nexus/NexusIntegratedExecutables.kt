@@ -595,7 +595,10 @@ internal object NexusIntegratedExecutables {
                 require(rows.length()==1)
                 val payload=rows.getJSONObject(0).getJSONObject("payload")
                 val operation=NexusJointActivation.operation(pin.profile)
-                require(payload.getJSONObject("operations").has(operation)&&
+                // Full E03 uses its exact per-resource production export,
+                // already checked by the independent publication admission.
+                // The old fixed produce/geometry route is not required.
+                require((creatorArtwork!=null&&pin.profile=="E03"||payload.getJSONObject("operations").has(operation))&&
                     (creatorArtwork!=null||payload.getJSONObject("content").getJSONArray("executable.production").length()==1)){
                     "The learned state has no operational production workspace"
                 }
@@ -953,7 +956,7 @@ internal object NexusIntegratedExecutables {
                 prepared:JSONObject?=null,creatorArtwork:JSONObject?=null): Revision = locked(c, profile) { directory ->
         val identity = state(directory, profile)
         val opening=attenuate(granted,identity)
-        if(creatorArtwork!=null)require(profile in setOf("E01","E02")&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
+        if(creatorArtwork!=null)require(profile in setOf("E01","E02","E03")&&candidateBaseline==null&&evidence==null&&journal==null&&prepared==null)
         require(source.isFile && source.length() in 1..opening.maximumStoreBytes)
         if(prepared!=null){
             // External imports must retain the independent copy below. Only

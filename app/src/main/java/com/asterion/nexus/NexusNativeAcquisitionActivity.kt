@@ -1091,15 +1091,16 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     }){Text("Save "+kind+" in File Creator")}
                                 }
                             }
-                            if(review.profile in setOf("E01","E02")&&g!=null){
-                                Text("Independently reviewed Artwork file. Use it as the ordinary edition when ready.",style=MaterialTheme.typography.bodySmall)
+                            if(review.profile in setOf("E01","E02","E03")&&g!=null){
+                                val kind=if(review.profile=="E03")"Geometry" else "Artwork"
+                                Text("Independently reviewed "+kind+" file. Use it as the ordinary edition when ready.",style=MaterialTheme.typography.bodySmall)
                                 Button(enabled=!busy,onClick={
                                     run{signal->
                                         val edition=withContext(Dispatchers.IO){NexusNativeCreator.retainPublishedArtwork(applicationContext,g,review,dependencies,actual,signal)}
-                                        preparationNotice="Reviewed Artwork edition available · "+edition.binding.revision.take(12)
+                                        preparationNotice="Reviewed "+kind+" edition available · "+edition.binding.revision.take(12)
                                         startActivity(NexusExecutableLearningActivity.production(this@NexusNativeAcquisitionActivity,review.profile))
                                     }
-                                }){Text("Use independently reviewed Artwork")}
+                                }){Text("Use independently reviewed "+kind)}
                             }
                             TextButton(enabled=!busy,onClick={
                                 creatorExportReceipt=actual
