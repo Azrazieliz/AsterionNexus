@@ -266,28 +266,69 @@ fn acoustic_window(request:&Value)->Result<u64>{
     }
     Ok(n)
 }
+pub(super) const ACOUSTIC_CODEC_WINDOW:&str="asterion.e06-acoustic-codec-window-migration/1";
+fn acoustic_codec_window(request:&Value)->Result<u64>{
+    let acoustic=acoustic_window(request)?;
+    let source=&request["proposal"]["architecture"]["source"];
+    let graph=&request["proposal"]["architecture"]["programs"]["voice.waveform-continuation"];
+    let size=graph["inputs"]["media"]["shape"][2].as_u64().ok_or("E_SHAPE: Voice codec window")?;
+    if graph["inputs"]["media"]["shape"]!=json!([1,1,size])||
+        !(size==16&&source.get("codecObservationFrames").is_none()||
+          size==acoustic&&source["codecObservationFrames"]==size){return Err("E_SHAPE: actual observed Voice codec window".into())}
+    Ok(size)
+}
 fn acoustic_window_migration(old:&mut owned_graph::Checked,new:&owned_graph::Checked,source:&Value,request:&Value,
                              b:&mut Budget<'_>)->Result<Value>{
     let from=acoustic_window(source)?;let to=acoustic_window(request)?;
-    if from==to{return Err("E_INCOMPATIBLE: acoustic graph changed without a window transition".into())}
+    let old_codec=acoustic_codec_window(source)?;let new_codec=acoustic_codec_window(request)?;
+    if from==to&&old_codec==new_codec{return Err("E_INCOMPATIBLE: acoustic graph changed without a window transition".into())}
     let graph=old.graphs.get_mut("voice.waveform-continuation").ok_or("E_MODEL: prior acoustic graph")?;
     graph["inputs"]["acousticMedia"]["shape"]=json!([1,1,to]);
-    let mut count=0;
+    graph["inputs"]["media"]["shape"]=json!([1,1,new_codec]);
+    let mut count=0;let mut codec_count=0;
     for node in graph["nodes"].as_array_mut().ok_or("E_MODEL: acquired acoustic nodes")?{
         b.branch()?;
-        if !operative::field(node,"id")?.starts_with("acoustic/"){continue}
-        let (before,after)=match operative::field(node,"op")?{
-            "conv"|"silu"=>(json!([1,8,from/4]),json!([1,8,to/4])),
-            "transpose"|"linear"=>(json!([1,from/4,8]),json!([1,to/4,8])),
-            _=>return Err("E_INCOMPATIBLE: nonlocal acoustic extent dependency".into())
-        };
-        if node["shape"]!=before{return Err("E_INCOMPATIBLE: unexpected changed acoustic port".into())}
-        node["shape"]=after;count+=1;
+        let id=operative::field(node,"id")?;
+        if id.starts_with("acoustic/"){
+            let (before,after)=match operative::field(node,"op")?{
+                "conv"|"silu"=>(json!([1,8,from/4]),json!([1,8,to/4])),
+                "transpose"|"linear"=>(json!([1,from/4,8]),json!([1,to/4,8])),
+                _=>return Err("E_INCOMPATIBLE: nonlocal acoustic extent dependency".into())
+            };
+            if node["shape"]!=before{return Err("E_INCOMPATIBLE: unexpected changed acoustic port".into())}
+            node["shape"]=after;count+=1;
+        }else if id.starts_with("codec/"){
+            let shape=node["shape"].as_array().filter(|v|v.len()==3&&v[0]==1).ok_or("E_SHAPE: acquired Voice codec node")?;
+            let channels=shape[1].as_u64().ok_or("E_SHAPE: acquired Voice codec channels")?;
+            let (before,after)=match operative::field(node,"op")?{
+                "conv"|"group_norm"|"silu"|"add" if matches!(channels,4|8)=>(old_codec/2,new_codec/2),
+                "conv_transpose" if channels==1=>(old_codec,new_codec),
+                _=>return Err("E_INCOMPATIBLE: unsupported Voice codec extent dependency".into())
+            };
+            if shape[2]!=before{return Err("E_INCOMPATIBLE: unexpected changed codec port".into())}
+            node["shape"]=json!([1,channels,after]);codec_count+=1;
+        }
     }
-    // Every operator, parameter edge, unaffected node and graph output
-    // must match after only the four local context extent changes.
-    if count!=4||old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: acoustic shape transition changed its learned computation".into())}
-    Ok(json!({"schema":ACOUSTIC_WINDOW,"previous":from,"next":to,"newLearnedParameters":0,"qualityEvaluated":false}))
+    // Both graphs must be exactly equal after reconstructing the shape
+    // change. Preserve operator attributes, graph edges and all parameters.
+    if count!=4||codec_count!=18||old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: acoustic or codec shape changed learned computation".into())}
+    if old_codec==new_codec{
+        Ok(json!({"schema":ACOUSTIC_WINDOW,"previous":from,"next":to,"newLearnedParameters":0,"qualityEvaluated":false}))
+    }else{
+        Ok(json!({"schema":ACOUSTIC_CODEC_WINDOW,"previous":[from,old_codec],"next":[to,new_codec],
+            "newLearnedParameters":0,"qualityEvaluated":false}))
+    }
+}
+pub(super) fn check_acoustic_codec_window_record(record:&Value,request:&Value)->Result<()>{
+    exact(record,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
+    let before:[u64;2]=serde_json::from_value(record["previous"].clone())?;
+    let after=[acoustic_window(request)?,acoustic_codec_window(request)?];
+    if record["schema"]!=ACOUSTIC_CODEC_WINDOW||record["next"]!=json!(after)||before==after
+        ||!(12..=4096).contains(&before[0])||before[0]%4!=0||!(before[1]==16||before[1]==before[0])
+        ||before[1]==after[1]||record["newLearnedParameters"]!=0||record["qualityEvaluated"]!=false{
+        return Err("E_INTEGRITY: observed acoustic and codec window migration".into())
+    }
+    Ok(())
 }
 pub(super) fn check_acoustic_window_record(record:&Value,request:&Value)->Result<()>{
     exact(record,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
@@ -445,7 +486,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     if transfer{check_voice_transfer_record(&migration,request)?;}
     else if raw_voice_component(&source)||raw_voice_component(request){
-        if !migration.is_null(){check_acoustic_window_record(&migration,request)?;}
+        if !migration.is_null(){if migration["schema"]==ACOUSTIC_CODEC_WINDOW{check_acoustic_codec_window_record(&migration,request)?;}else{check_acoustic_window_record(&migration,request)?;}}
         admit_voice_component_parent(&source,request,&proof,parent)?;
     }else{
         bootstrap_component_admission::admit(&source,&proof,b)?;

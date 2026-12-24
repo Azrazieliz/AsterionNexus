@@ -30,6 +30,8 @@ class NexusVoiceAcousticInputTest {
         assertFalse(selection.getBoolean("claimsPhoneme"))
         val fields=request.getJSONArray("samples").getJSONObject(0).getJSONObject("fields")
         assertTrue(fields.has("acousticMedia"));assertTrue(fields.has("laterAcoustics"));assertTrue(fields.has("media"))
+        assertEquals("[1,1,4096]",fields.getJSONObject("media").getJSONArray("shape").toString())
+        assertEquals(fields.getJSONObject("acousticMedia").getJSONArray("values").toString(),fields.getJSONObject("media").getJSONArray("values").toString())
         assertFalse(fields.has("phones"));assertFalse(fields.has("transcript"))
     }
 }

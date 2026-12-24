@@ -62,10 +62,10 @@ object NexusVoiceAcousticRefinementReplay {
             val base=refined.getJSONObject("refinementBase")
             require(base.getString("checkpointSha256")==hash(first.checkpoint))
             val migration=base.getJSONObject("capacityMigration")
-            require(migration.getString("schema")=="asterion.e06-acoustic-window-migration/1"&&
-                migration.getInt("previous")==256&&migration.getInt("next")==4096&&migration.getInt("newLearnedParameters")==0)
+            require(migration.getString("schema")=="asterion.e06-acoustic-codec-window-migration/1"&&
+                migration.getJSONArray("previous").toString()=="[256,256]"&&migration.getJSONArray("next").toString()=="[4096,4096]"&&migration.getInt("newLearnedParameters")==0)
             require(refined.getBoolean("complete")&&!refined.getBoolean("packageCreated")&&!refined.getBoolean("qualityVerified"))
-            println("Verified two native acoustic optimizer batches across 256 → 4096 measured context frames; exact parent retained and parameter update clock advanced from ${earlier.getInt("step")} to ${later.getInt("step")}.")
+            println("Verified two native acoustic optimizer batches across 256 → 4096 measured context and codec frames; exact parent retained and parameter update clock advanced from ${earlier.getInt("step")} to ${later.getInt("step")}.")
         }finally{require(temp.deleteRecursively())}
     }
 }

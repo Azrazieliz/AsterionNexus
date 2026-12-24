@@ -233,6 +233,13 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                         return Err("E_INTEGRITY: acoustic initialization parent receipt changed".into())
                     }
                 },
+                Some(super::refinement::ACOUSTIC_CODEC_WINDOW)=>{
+                    super::refinement::check_acoustic_codec_window_record(growth,request)?;
+                    let pin=&request["proposal"]["architecture"]["source"]["componentAcousticParent"];
+                    if pin["requestSha256"]!=base["requestSha256"]||pin["checkpointSha256"]!=base["checkpointSha256"]{
+                        return Err("E_INTEGRITY: acoustic codec window parent changed".into())
+                    }
+                },
                 Some(super::refinement::ACOUSTIC_WINDOW)=>{
                     super::refinement::check_acoustic_window_record(growth,request)?;
                     let pin=&request["proposal"]["architecture"]["source"]["componentAcousticParent"];

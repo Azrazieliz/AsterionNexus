@@ -20,16 +20,18 @@ internal class NexusCreatorCodec(val profile: String) {
     private val image = profile == "E01" || profile == "E02"
     private val channels = when (profile) { "E06" -> 1; "E05" -> 2; else -> 4 }
     private val animation = profile == "E04"
-    private val spatial = when {
+    private var voiceExtent=16
+    private val spatial get() = when {
         animation -> listOf(FRAMES, SIDE, SIDE)
         image -> listOf(SIDE, SIDE)
+        profile=="E06" -> listOf(voiceExtent)
         else -> listOf(16)
     }
     private val axes = spatial.size
-    private val mediaShape = listOf(1, channels) + spatial
+    private val mediaShape get() = listOf(1, channels) + spatial
     private val hidden = 8
     private val latent = 4
-    private val half = spatial.map { it / 2 }
+    private val half get() = spatial.map { it / 2 }
     val member = when (profile) { "E05" -> "audio"; "E06" -> "waveform"; else -> "" }
     private val prefix = "parameter/" + if (member.isEmpty()) "codec." else member + ".codec."
     private var sampleRate: Int? = null
@@ -41,6 +43,10 @@ internal class NexusCreatorCodec(val profile: String) {
         else -> emptyMap()
     }
     val responses = listOf("reconstruction") + differences.values
+    fun configureObservedVoiceExtent(frames:Int){
+        require(profile=="E06"&&frames in 12..4096&&frames%4==0)
+        voiceExtent=frames
+    }
     fun architecture(): JSONObject = JSONObject().put("profile", profile)
         .put("width", 16).put("depth", 1).put("heads", 2).put("latent_channels", latent)
         .put("codec_widths", JSONArray(listOf(hidden))).put("context_width", 8).put("vocabulary", 264)

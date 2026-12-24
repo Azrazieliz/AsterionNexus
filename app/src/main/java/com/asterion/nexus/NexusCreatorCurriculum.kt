@@ -238,7 +238,9 @@ internal class NexusCreatorCurriculum(
             boundary.put("inputs",JSONObject().put("image",contract("image")).put("native",contract("image-context")))
             boundary.put("outputs",JSONObject().put("mask_logits",contract("subject-mask")))
         }
+        val codecObservation=acoustic?.observedCodecExtent()
         codec?.let { coder ->
+            codecObservation?.let{frames->coder.configureObservedVoiceExtent(frames);source.put("codecObservationFrames",frames)}
             coder.append(graph, declarations)
             source.put("ownedArchitecture", coder.architecture()).put("mediaRoot", coder.member)
                 .put("codecEntries",JSONArray(listOf("codec.encode", "codec.decode")))
@@ -282,7 +284,7 @@ internal class NexusCreatorCurriculum(
             .put("sequenceRoot", if (profile == "E09") "program" else "")
             .put("contextEncoding", "preceding-literal-bytes-msb-bipolar/1")
         val limits = JSONObject().put("maximum_nodes", 64).put("maximum_parameters", 64)
-            .put("maximum_tensor_elements", 16384).put("maximum_total_elements", 65536)
+            .put("maximum_tensor_elements", 16384).put("maximum_total_elements",if(codecObservation==null)65536 else 524288)
         return JSONObject().put("version", 1).put("kind", "native-graph").put("profile", profile)
             .put("source", source).put("limits", limits).put("parameters", declarations)
             .put("programs", JSONObject().put(task, graph)).put("boundaries", JSONObject().put(task, boundary))
@@ -310,7 +312,7 @@ internal class NexusCreatorCurriculum(
         }
         return JSONObject().put("seed", approvalBinding.take(12).toLong(16)).put("steps", STEPS)
             .put("learning_rate", .001).put("weight_decay", .001).put("gradient_clip", 1.0)
-            .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes", 262144)
+            .put("checkpoint_every", CHECKPOINT).put("device", "cpu").put("maximum_sample_bytes",if(acoustic?.observedCodecExtent()==null)262144 else 524288)
             .put("stages", JSONArray().put(stage))
     }
 

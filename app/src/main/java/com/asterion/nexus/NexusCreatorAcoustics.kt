@@ -80,6 +80,8 @@ internal class NexusCreatorAcoustics {
         }
     }
 
+    fun observedCodecExtent():Int?=windows.takeIf{it.isNotEmpty()&&it.all{w->w.projection!=null}}?.minOf{it.prefix.size}
+
     private fun tensor(shape: List<Int>) = JSONObject().put("shape", JSONArray(shape)).put("dtype", "f32le")
 
     /** One graph shape per signed request. Short originals narrow the common
@@ -105,6 +107,7 @@ internal class NexusCreatorAcoustics {
                 }
             }
             fields.put("acousticMedia", tensor(listOf(1, 1, n)).put("values", JSONArray(prefix)))
+            if(window.projection!=null)fields.put("media",tensor(listOf(1,1,n)).put("values",JSONArray(prefix)))
                 .put("laterAcoustics", tensor(listOf(1, n / stride, width)).put("values", target))
             manifest.put(JSONObject().put("sourceSha256", window.sha).put("sampleRate", window.hz)
                 .put("sourceFrames", window.frames).put("sourceChannels", window.channels)
