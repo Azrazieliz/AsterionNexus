@@ -132,7 +132,10 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
                             Text("Automatic Library training",style=MaterialTheme.typography.titleMedium)
-                            Text(if(automatic)NexusArtworkLearning.status(app) else "Off",style=MaterialTheme.typography.bodySmall)
+                            val currentTraining by produceState(if(automatic)NexusArtworkLearning.status(app) else "Off",automatic){
+                                while(automatic){value=withContext(Dispatchers.IO){NexusArtworkLearning.status(app)};delay(1500)}
+                            }
+                            Text(currentTraining,style=MaterialTheme.typography.bodySmall)
                         }
                         Switch(checked=automatic,onCheckedChange={on->automatic=on;scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}})
                     }

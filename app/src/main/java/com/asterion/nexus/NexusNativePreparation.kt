@@ -141,6 +141,24 @@ internal object NexusNativePreparation {
     /** E01's standing Library learning switch also authorizes preparing the
      * actual verified image population. This never creates, expands or
      * replaces an acquisition/teaching grant. Do not resume a manual stop. */
+    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject){
+        require(NexusArtworkLearning.enabled(c)&&NexusCorpusProtocol.sha.matches(plan))
+        val current=read(c,parent.getString("id"))?:error("Artwork preparation no longer retained")
+        require(current.getString("state")=="prepared"&&NexusCorpusProtocol.same(current.getJSONObject("frontier"),parent.getJSONObject("frontier")))
+        requireLiveConnection(c,current,true)
+        for(role in listOf("construction","development","sealed")){
+            val f=frontiers.getJSONObject(role);val proof=f.getJSONObject("admission").getJSONObject("artworkPartition")
+            require(proof.getString("role")==role&&proof.getString("plan")==plan&&proof.getBoolean("complete")&&f.getBoolean("complete"))
+            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("E01-native-partition/$plan/$role")).toString()
+            val saved=read(c,id)
+            if(saved!=null){require(NexusCorpusProtocol.same(saved.getJSONObject("frontier"),f));continue}
+            val row=JSONObject(current.toString()).put("id",id).put("generation",1L).put("state","prepared")
+                .put("frontier",f).put("snapshotRequestId",f.getString("snapshotRequestId")).put("artworkPartitionRole",role)
+                .put("artworkPartitionParent",parent.getString("id")).put("updated",System.currentTimeMillis()).put("error","")
+            row.remove("automaticArtwork")
+            requireLiveConnection(c,row,true);write(c,row)
+        }
+    }
     @Synchronized fun startArtwork(c:Context,review:SourceReview):String?{
         require(NexusArtworkLearning.enabled(c))
         val observation=review.observation?.takeIf{it.capture!=null&&"image/*" in it.mediaTypes}?:return null
@@ -149,8 +167,20 @@ internal object NexusNativePreparation {
     }
     @Synchronized fun stopArtwork(c:Context){
         for(job in records(c).filter{it.optBoolean("automaticArtwork")&&it.optString("state") in setOf("queued","running")}){
-            pause(c,job.getString("id"))
+            pauseArtwork(c,job.getString("id"))
         }
+    }
+    @Synchronized internal fun pauseArtwork(c:Context,id:String){
+        val row=read(c,id)?:return
+        if(!row.optBoolean("automaticArtwork")||row.optString("state") !in setOf("queued","running"))return
+        pause(c,id)
+        read(c,id)?.takeIf{it.optString("state")=="paused"}?.let{it.put("automaticArtworkStopped",true);write(c,it)}
+    }
+    @Synchronized fun resumeArtworkStopped(c:Context,id:String):Boolean{
+        if(!NexusArtworkLearning.enabled(c))return false
+        val row=read(c,id)?:return false
+        if(!row.optBoolean("automaticArtwork")||!row.optBoolean("automaticArtworkStopped")||row.optString("state")!="paused")return false
+        row.remove("automaticArtworkStopped");write(c,row);resume(c,id,manual=false);return true
     }
     @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -164,7 +194,7 @@ internal object NexusNativePreparation {
         val policy=mimes.distinct().sorted()
         require(policy.size in 1..64&&policy.all{it.matches(Regex("[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|[*])"))})
         val encoded=JSONArray(policy).toString()
-        records(c).firstOrNull{it.getString("collection")==collection&&it.getJSONArray("mimes").toString()==encoded&&
+        records(c).firstOrNull{!it.has("artworkPartitionRole")&&it.getString("collection")==collection&&it.getJSONArray("mimes").toString()==encoded&&
             it.getString("state") in setOf("queued","running","paused","blocked","prepared")&&
             (previous==null||it.getString("inventoryKey")==previous.key)&&
             runCatching{requireLiveConnection(c,it,it.getString("state")=="prepared",previous?.id,previous?.capture)}.isSuccess}?.let{
@@ -205,8 +235,8 @@ internal object NexusNativePreparation {
         if(!job.has("connectionEpoch")){job.put("connectionEpoch",liveScope.connectionEpoch);write(c,job)}
         val state=job.getString("state")
         val wasAutomatic=job.optBoolean("automaticArtwork")
-        if(wasAutomatic&&!manual&&!NexusArtworkLearning.enabled(c)){pause(c,id);return}
-        if(wasAutomatic&&manual){job.remove("automaticArtwork");write(c,job)}
+        if(wasAutomatic&&!manual&&!NexusArtworkLearning.enabled(c)){pauseArtwork(c,id);return}
+        if(wasAutomatic&&manual){job.remove("automaticArtwork");job.remove("automaticArtworkStopped");write(c,job)}
         var generation=job.optLong("generation",0L)
         if(state in setOf("paused","blocked")||wasAutomatic&&manual){
             if(wasAutomatic&&manual)WorkManager.getInstance(c).cancelUniqueWork(name(id,generation))
@@ -354,7 +384,7 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
                 val current=NexusNativePreparation.read(c,id)?:return Result.success()
                 if(current.optLong("generation",0L)!=generation)return Result.success()
                 if(current.optBoolean("automaticArtwork")&&!NexusArtworkLearning.enabled(c)){
-                    NexusNativePreparation.pause(c,id);return Result.success()
+                    NexusNativePreparation.pauseArtwork(c,id);return Result.success()
                 }
                 val receipt=NexusNativePreparation.advance(c,current,signal)
                 val stage=receipt.getString("stage")

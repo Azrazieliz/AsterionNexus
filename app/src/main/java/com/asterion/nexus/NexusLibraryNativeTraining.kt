@@ -101,13 +101,30 @@ internal object NexusLibraryNativeTraining {
         return pin.count
     }
 
-    fun requireIndependentInventories(construction:String,development:JSONObject,sealed:JSONObject){
-        fun ids(role:JSONObject)=role.keys().asSequence().map{
-            role.getJSONObject(it).getJSONObject("inventory").getString("inventoryId")
-        }.toSet()
+    fun requireIndependentInventories(construction:String,development:JSONObject,sealed:JSONObject,constructionFrontiers:JSONObject?=null){
+        fun rows(role:JSONObject)=role.keys().asSequence().map{role.getJSONObject(it)}.toList()
+        fun ids(role:JSONObject)=rows(role).map{it.getJSONObject("inventory").getString("inventoryId")}.toSet()
         val dev=ids(development);val held=ids(sealed)
-        require(dev.isNotEmpty()&&held.isNotEmpty()&&construction !in dev&&construction !in held&&
-            dev.intersect(held).isEmpty()){"Independent development and sealed admissions must not reuse a construction or evaluation observation"}
+        if(dev.isNotEmpty()&&held.isNotEmpty()&&construction !in dev&&construction !in held&&dev.intersect(held).isEmpty())return
+        // The native store can now retain three exact disjoint selections of
+        // one frozen E01 Library source. Reusing the account alone is not
+        // proof of independence: every signed role must carry the same parent
+        // partition witness. The normal complete identity/derivative audit
+        // still checks all actual members before any optimizer is opened.
+        require(constructionFrontiers!=null&&dev==setOf(construction)&&held==setOf(construction)){
+            "Independent development and sealed admissions require exact separate source populations"}
+        var plan:String?=null;var parent:String?=null;var population:Long?=null;var sum=0L
+        val snapshots=mutableSetOf<String>()
+        for((role,frontiers) in listOf("construction" to checkNotNull(constructionFrontiers),"development" to development,"sealed" to sealed)){
+            val selected=rows(frontiers).map{it.getJSONObject("admission")}
+                .distinctBy{listOf(it.getString("snapshotId"),it.getString("digest"))}.singleOrNull()?:error("One exact E01 partition role required")
+            val witness=selected.getJSONObject("artworkPartition")
+            require(witness.getBoolean("complete")&&witness.getString("role")==role&&selected.getBoolean("complete")&&snapshots.add(selected.getString("snapshotId")))
+            val id=witness.getString("plan");val source=witness.getString("parentDigest");val count=witness.getLong("population")
+            require(P.sha.matches(id)&&P.sha.matches(source)&&count>0L&&(plan==null||plan==id)&&(parent==null||parent==source)&&(population==null||population==count))
+            plan=id;parent=source;population=count;sum=Math.addExact(sum,selected.getLong("count"))
+        }
+        require(sum==population){"Artwork partition does not cover its exact frozen population"}
     }
 
     internal fun requireReviewedIdentity(review:Review,source:NexusCorpusConsent.Scope?,

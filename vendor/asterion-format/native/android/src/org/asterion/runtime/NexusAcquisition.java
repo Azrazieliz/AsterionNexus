@@ -102,7 +102,10 @@ public final class NexusAcquisition {
         NexusCorpusClient.require(id.equals(admission.getString("inventoryId"))&&snapshot.equals(admission.getString("snapshotId"))&&
             inventory.getBoolean("compatibleOriginalsVerified")&&admission.getBoolean("complete")&&
             !admission.getBoolean("claimsCanonicalTruth")&&admission.getLong("count")>0&&
-            admission.getLong("count")==inventory.getJSONObject("counts").getLong("verified")&&
+            (admission.getLong("count")==inventory.getJSONObject("counts").getLong("verified")||
+                (admission.optJSONObject("artworkPartition")!=null&&admission.getJSONObject("artworkPartition").getBoolean("complete")&&
+                 "construction".equals(admission.getJSONObject("artworkPartition").getString("role"))&&
+                 admission.getJSONObject("artworkPartition").getLong("population")==inventory.getJSONObject("counts").getLong("verified")))&&
             admission.getLong("nextObserved")==inventory.getLong("nextOrdinal"),
             "E_INTEGRITY: completed selection changed inventory, snapshot or observed population");
         String digest=NexusCorpusClient.nonempty(admission,"digest");NexusCorpusClient.digest(digest);
@@ -139,6 +142,8 @@ public final class NexusAcquisition {
                 JSONObject binding=corpusBindings.getJSONObject(corpus);
                 String inventory=binding.getString("inventoryId"),snapshot=binding.getString("snapshotId");
                 JSONObject admitted=store.requireObservedAdmission(client,inventory,snapshot);
+                JSONObject partition=admitted.optJSONObject("artworkPartition");
+                NexusCorpusClient.require(partition==null||"construction".equals(partition.getString("role")),"E_SCOPE: independent Artwork evaluator population cannot enter construction");
                 requirePreparedSelection(binding,admitted);
                 // Refresh the existing read lease before opening computation,
                 // never by beginning a replacement or wider snapshot. The

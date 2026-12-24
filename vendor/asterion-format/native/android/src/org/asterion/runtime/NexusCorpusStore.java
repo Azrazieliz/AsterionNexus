@@ -91,8 +91,8 @@ public final class NexusCorpusStore implements Closeable {
             try{
                 int version=db.getVersion();
                 if(version==0)createSchema(db);
-                else if(version!=6)upgradeSchema(db,version);
-                if(version!=6)db.setVersion(6);
+                else if(version!=7)upgradeSchema(db,version);
+                if(version!=7)db.setVersion(7);
                 checkStorage();
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
@@ -120,17 +120,33 @@ public final class NexusCorpusStore implements Closeable {
         createVerificationFrontier(database);
         createObservedQueryBindings(database);
         createObservedCounts(database);
+        createArtworkPartitions(database);
     }
 
     private static void upgradeSchema(SQLiteDatabase database,int oldVersion){
-        if(oldVersion<1||oldVersion>5)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
+        if(oldVersion<1||oldVersion>6)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
         if(oldVersion==1)createObservedTables(database);
         if(oldVersion<3)createObservedAdmissions(database);
         if(oldVersion<4)createVerificationFrontier(database);
         if(oldVersion<5)createObservedQueryBindings(database);
-        createObservedCounts(database);
+        if(oldVersion<6)createObservedCounts(database);
+        createArtworkPartitions(database);
     }
 
+    /** E01 may derive independently audited partitions from one already
+     * verified population. Three real provider snapshot leases are retained;
+     * each admitted selection contains only its actual partition members. */
+    private static void createArtworkPartitions(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE IF NOT EXISTS artwork_partition_batches(run TEXT NOT NULL,plan TEXT NOT NULL,parent_snapshot TEXT NOT NULL,parent_digest TEXT NOT NULL,population INTEGER NOT NULL,next_selected INTEGER NOT NULL DEFAULT 0,complete INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(run,plan),FOREIGN KEY(run,parent_snapshot) REFERENCES observed_admissions(run,snapshot) ON DELETE CASCADE)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS artwork_partition_roles(run TEXT NOT NULL,plan TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('construction','development','sealed')),snapshot TEXT NOT NULL,PRIMARY KEY(run,snapshot),UNIQUE(run,plan,role),FOREIGN KEY(run,plan) REFERENCES artwork_partition_batches(run,plan) ON DELETE CASCADE,FOREIGN KEY(run,snapshot) REFERENCES observed_admissions(run,snapshot) ON DELETE CASCADE)");
+    }
+    private JSONObject artworkPartition(String inventory,String snapshotId)throws Exception{
+        try(Cursor row=db.rawQuery("SELECT r.plan,r.role,b.parent_snapshot,b.parent_digest,b.population,b.complete FROM artwork_partition_roles r JOIN artwork_partition_batches b ON b.run=r.run AND b.plan=r.plan WHERE r.run=? AND r.snapshot=?",new String[]{inventory,snapshotId})){
+            if(!row.moveToFirst())return null;
+            return new JSONObject().put("plan",row.getString(0)).put("role",row.getString(1)).put("parentSnapshot",row.getString(2))
+                .put("parentDigest",row.getString(3)).put("population",row.getLong(4)).put("complete",row.getInt(5)!=0);
+        }
+    }
     private static void createObservedCounts(SQLiteDatabase db){
         // Backfill once, in the same bounded schema transaction. The existing
         // (run,state,ordinal) index supplies GROUP BY order without a sort.
@@ -530,9 +546,11 @@ public final class NexusCorpusStore implements Closeable {
     private JSONObject admission(String inventory,String snapshotId)throws Exception{
         try(Cursor row=db.rawQuery("SELECT revision,next_observed,selected_count,chain,complete FROM observed_admissions WHERE run=? AND snapshot=?",new String[]{inventory,snapshotId})){
             NexusCorpusClient.require(row.moveToFirst(),"E_PENDING: observed snapshot has no admitted selection");
-            return new JSONObject().put("inventoryId",inventory).put("snapshotId",snapshotId).put("revision",row.getString(0))
+            JSONObject result=new JSONObject().put("inventoryId",inventory).put("snapshotId",snapshotId).put("revision",row.getString(0))
                 .put("nextObserved",row.getLong(1)).put("count",row.getLong(2)).put("digest",row.getString(3)).put("complete",row.getInt(4)!=0)
                 .put("claimsCanonicalTruth",false);
+            JSONObject partition=artworkPartition(inventory,snapshotId);if(partition!=null)result.put("artworkPartition",partition);
+            return result;
         }
     }
     /** A provider snapshot can include other previously verified files. Admit
@@ -542,6 +560,7 @@ public final class NexusCorpusStore implements Closeable {
     public synchronized JSONObject admitObservedSnapshot(NexusCorpusClient client,String inventory,String snapshotId,int pageSize,int maximumPages,CancellationSignal cancelled)throws IOException{
         try{
             NexusCorpusClient.require(client.isEmbedded()&&pageSize>0&&pageSize<=256&&maximumPages>0&&maximumPages<=128,"E_RESOURCE: bounded embedded observed snapshot admission");
+            NexusCorpusClient.require(artworkPartition(inventory,snapshotId)==null,"E_SCOPE: use the exact Artwork partition continuation");
             JSONObject pin=snapshot(snapshotId),observed=observedProgress(inventory);
             long count=observed.getJSONObject("counts").optLong("verified");
             String revision=pin.getString("revision");
@@ -595,16 +614,99 @@ public final class NexusCorpusStore implements Closeable {
         }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_PENDING: exact observed acquisition admission remains resumable",e);}
     }
 
+    @FunctionalInterface public interface ArtworkRole { String role(JSONObject verifiedAsset)throws Exception; }
+    private static final String[] ARTWORK_ROLES={"construction","development","sealed"};
+    /** Advance one frozen full admission into three exact, disjoint selections.
+     * Role assignment is provided by the owner's retained group plan, never
+     * guessed by the numerical runtime. The host still performs the existing
+     * independent identity/work/derivative audit before constructing anything.
+     * The same parent ordinal is dispatched once, so counts cannot overlap or
+     * silently omit part of the verified population. */
+    public synchronized JSONObject admitArtworkPartitions(NexusCorpusClient client,String inventory,String parentSnapshot,
+            String plan,JSONObject targets,ArtworkRole selector,int pageSize,int maximumPages,CancellationSignal cancelled)throws IOException{
+        try{
+            NexusCorpusClient.digest(plan);
+            NexusCorpusClient.require(client.isEmbedded()&&targets.length()==3&&selector!=null&&pageSize>0&&pageSize<=256&&maximumPages>0&&maximumPages<=128,"E_RESOURCE: exact Artwork partition activation");
+            JSONObject parent=requireObservedAdmission(client,inventory,parentSnapshot);
+            NexusCorpusClient.require(parent.optJSONObject("artworkPartition")==null,"E_SCOPE: partition the complete verified parent, not another partition");
+            JSONObject observed=observedProgress(inventory);long total=parent.getLong("count");String parentDigest=parent.getString("digest");
+            Set<String> unique=new HashSet<>();unique.add(parentSnapshot);
+            JSONObject pins=new JSONObject();
+            for(String role:ARTWORK_ROLES){String id=targets.getString(role);NexusCorpusClient.require(unique.add(id),"E_SCOPE: distinct provider snapshot leases required");
+                JSONObject pin=snapshot(id);validateStoredObservedQuery(inventory,id,observed,pin);
+                NexusCorpusClient.require(pin.getString("authorityEpoch").equals(observed.getString("authorityEpoch")),"E_STALE: Artwork partition source changed");
+                pins.put(role,pin);
+            }
+            beginStorageTransaction();try{
+                db.execSQL("INSERT OR IGNORE INTO artwork_partition_batches(run,plan,parent_snapshot,parent_digest,population) VALUES(?,?,?,?,?)",new Object[]{inventory,plan,parentSnapshot,parentDigest,total});
+                try(Cursor batch=db.rawQuery("SELECT parent_snapshot,parent_digest,population FROM artwork_partition_batches WHERE run=? AND plan=?",new String[]{inventory,plan})){
+                    NexusCorpusClient.require(batch.moveToFirst()&&parentSnapshot.equals(batch.getString(0))&&parentDigest.equals(batch.getString(1))&&total==batch.getLong(2),"E_STALE: Artwork partition parent changed");
+                }
+                for(String role:ARTWORK_ROLES){String id=targets.getString(role);String revision=pins.getJSONObject(role).getString("revision");
+                    JSONObject existing=artworkPartition(inventory,id);
+                    if(existing==null){
+                        try(Cursor collision=db.rawQuery("SELECT 1 FROM observed_admissions WHERE run=? AND snapshot=?",new String[]{inventory,id})){
+                            NexusCorpusClient.require(!collision.moveToFirst(),"E_CONFLICT: target already has an independent admission");}
+                        db.execSQL("INSERT INTO observed_admissions(run,snapshot,revision,chain) VALUES(?,?,?,?)",new Object[]{inventory,id,revision,NexusCorpusClient.sha256Text("ASTERION/observed-selection/1")});
+                        db.execSQL("INSERT INTO artwork_partition_roles(run,plan,role,snapshot) VALUES(?,?,?,?)",new Object[]{inventory,plan,role,id});
+                    }else NexusCorpusClient.require(plan.equals(existing.getString("plan"))&&role.equals(existing.getString("role")),"E_STALE: Artwork partition role changed");
+                }
+                checkStorage();db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            for(int page=0;page<maximumPages;page++){
+                if(cancelled!=null)cancelled.throwIfCanceled();
+                long first;boolean completed;
+                try(Cursor batch=db.rawQuery("SELECT next_selected,complete FROM artwork_partition_batches WHERE run=? AND plan=?",new String[]{inventory,plan})){
+                    NexusCorpusClient.require(batch.moveToFirst(),"E_INTEGRITY: Artwork partition frontier");first=batch.getLong(0);completed=batch.getInt(1)!=0;
+                }
+                if(completed)break;
+                boolean materialized=true;
+                for(String role:ARTWORK_ROLES){String id=targets.getString(role);if(!progress(id).getBoolean("assetComplete")){advance(client,id,pageSize,1,false,cancelled);materialized=false;}}
+                if(!materialized)continue;
+                JSONArray rows=selectedAssets(inventory,parentSnapshot,first,(int)Math.min(pageSize,total-first));
+                NexusCorpusClient.require(rows.length()>0,"E_INTEGRITY: empty Artwork partition page");
+                beginStorageTransaction();try{
+                    for(int i=0;i<rows.length();i++){
+                        if(cancelled!=null)cancelled.throwIfCanceled();JSONObject asset=rows.getJSONObject(i);
+                        String role=selector.role(asset);NexusCorpusClient.require(targets.has(role),"E_EVIDENCE: missing exact Artwork work-group assignment");
+                        String target=targets.getString(role),id=asset.getString("assetId");JSONObject destination=admission(inventory,target);
+                        JSONObject match=reconcileObservedOriginal(inventory,id,target).getJSONObject("verifiedAsset");
+                        NexusCorpusClient.require(asset.getString("originalSha256").equals(match.getString("originalSha256"))&&asset.getString("assetRevision").equals(match.getString("assetRevision"))&&asset.getString("metadataRevision").equals(match.getString("metadataRevision")),"E_STALE: Artwork role original differs from the frozen source");
+                        String chain=observedSelectionStep(destination.getString("digest"),match);long selected=destination.getLong("count");
+                        db.execSQL("INSERT INTO observed_selection(run,snapshot,ordinal,asset) VALUES(?,?,?,?)",new Object[]{inventory,target,selected,id});
+                        db.execSQL("UPDATE observed_admissions SET selected_count=?,chain=? WHERE run=? AND snapshot=? AND complete=0",new Object[]{selected+1,chain,inventory,target});
+                    }
+                    long next=Math.addExact(first,rows.length());boolean all=next==total;
+                    if(all){long sum=0;for(String role:ARTWORK_ROLES){String target=targets.getString(role);long count=admission(inventory,target).getLong("count");
+                            NexusCorpusClient.require(count>0,"E_EVIDENCE: fewer than three independent nonempty Artwork populations");sum=Math.addExact(sum,count);
+                            db.execSQL("UPDATE observed_admissions SET next_observed=?,complete=1 WHERE run=? AND snapshot=?",new Object[]{observed.getLong("nextOrdinal"),inventory,target});}
+                        NexusCorpusClient.require(sum==total,"E_INTEGRITY: Artwork partition is not an exact coverage of the parent");}
+                    db.execSQL("UPDATE artwork_partition_batches SET next_selected=?,complete=? WHERE run=? AND plan=? AND next_selected=?",new Object[]{next,all?1:0,inventory,plan,first});
+                    checkStorage();db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }
+            JSONObject result=new JSONObject();boolean complete=true;for(String role:ARTWORK_ROLES){JSONObject row=admission(inventory,targets.getString(role));complete&=row.getBoolean("complete");result.put(role,row);}
+            return new JSONObject().put("complete",complete).put("roles",result).put("plan",plan);
+        }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_PENDING: exact Artwork partition remains resumable",e);}
+    }
+
     public synchronized JSONObject requireObservedAdmission(NexusCorpusClient client,String inventory,String snapshotId)throws IOException{
         try{
             JSONObject state=admission(inventory,snapshotId),pin=snapshot(snapshotId),observed=observedProgress(inventory),retained=progress(snapshotId);
             NexusCorpusClient.require(client.isEmbedded()&&state.getBoolean("complete")&&retained.getBoolean("assetComplete")&&observed.getBoolean("compatibleOriginalsVerified")
                 &&state.getString("revision").equals(pin.getString("revision"))&&state.getLong("nextObserved")==observed.getLong("nextOrdinal")
-                &&state.getLong("count")==observed.getJSONObject("counts").optLong("verified")
+                &&((state.optJSONObject("artworkPartition")==null&&state.getLong("count")==observed.getJSONObject("counts").optLong("verified"))||
+                    (state.optJSONObject("artworkPartition")!=null&&state.getJSONObject("artworkPartition").getBoolean("complete")&&state.getLong("count")>0&&state.getJSONObject("artworkPartition").getLong("population")==observed.getJSONObject("counts").optLong("verified")))
                 &&retained.getLong("assetCount")==pin.getLong("assetCount")&&observed.getString("authorityEpoch").equals(pin.getString("authorityEpoch"))
                 &&pin.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),
                 "E_PENDING: exact observed selection admission not current or incomplete");
             validateStoredObservedQuery(inventory,snapshotId,observed,pin);
+            JSONObject partition=state.optJSONObject("artworkPartition");
+            if(partition!=null){JSONObject parent=admission(inventory,partition.getString("parentSnapshot"));
+                NexusCorpusClient.require(parent.optJSONObject("artworkPartition")==null&&parent.getBoolean("complete")&&parent.getLong("count")==partition.getLong("population")&&parent.getString("digest").equals(partition.getString("parentDigest")),"E_STALE: frozen Artwork partition parent changed");
+                try(Cursor roles=db.rawQuery("SELECT COUNT(*),SUM(a.selected_count),MIN(a.complete) FROM artwork_partition_roles r JOIN observed_admissions a ON a.run=r.run AND a.snapshot=r.snapshot WHERE r.run=? AND r.plan=?",new String[]{inventory,partition.getString("plan")})){
+                    NexusCorpusClient.require(roles.moveToFirst()&&roles.getInt(0)==3&&roles.getLong(1)==parent.getLong("count")&&roles.getInt(2)==1,"E_INTEGRITY: Artwork partition coverage changed");}
+            }
             return state;
         }catch(IOException e){throw e;}catch(Exception e){throw storageFailure("E_PENDING: observed acquisition admission",e);}
     }

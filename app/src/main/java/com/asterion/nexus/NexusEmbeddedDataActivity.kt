@@ -252,7 +252,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                             val state=job.getString("state")
                             val source=scopes.firstOrNull{it.id==job.getString("collection")}
                             Text((source?.let{if(it.kind=="terabox")"TeraBox Library" else it.root}
-                                ?: "Disconnected source")+" · "+state)
+                                ?: "Disconnected source")+" · "+state+job.optString("artworkPartitionRole").takeIf{it.isNotBlank()}?.let{" · Artwork $it"}.orEmpty())
                             Text(job.getJSONArray("mimes").toString())
                             job.optJSONObject("frontier")?.let{frontier->
                                 Text(frontier.optString("stage"))
@@ -267,6 +267,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                 }
                                 if(frontier.optBoolean("complete")){
                                     Text("Evidence selection admitted by native runtime. No intelligence executed.")
+                                    job.optString("artworkPartitionRole").takeIf{it.isNotBlank()}?.let{Text("$it · ${frontier.optJSONObject("admission")?.optLong("count")?:0} original images")}
                                     val admission=frontier.optJSONObject("admission")
                                     if(state=="prepared"&&inventory!=null&&admission!=null)TextButton(onClick={
                                         // Expose only the immutable admission reference.

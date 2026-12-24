@@ -157,7 +157,29 @@ internal object NexusArtworkLearning {
     fun enabled(c:Context)=prefs(c).getBoolean("enabled",false)
     fun status(c:Context)=prefs(c).getString("status","Ready when a training source is approved").orEmpty()
     fun update(c:Context,message:String){prefs(c).edit().putString("status",message).apply()}
-    fun set(c:Context,on:Boolean){
+    @Synchronized fun trackDispatched(c:Context,id:String){
+        val row=NexusNativeAcquisitionJobs.read(c,id)?:return
+        require(row.optString("targetDerivative")=="E01")
+        prefs(c).edit().putString("automaticJob",id).putLong("automaticGeneration",row.getLong("generation")).putBoolean("automaticPaused",false).commit()
+        if(!enabled(c))pauseDispatched(c)
+    }
+    @Synchronized private fun pauseDispatched(c:Context){
+        val state=prefs(c);val id=state.getString("automaticJob",null)?:return
+        val row=NexusNativeAcquisitionJobs.read(c,id)?:return
+        if(row.optString("targetDerivative")!="E01"||row.optLong("generation")!=state.getLong("automaticGeneration",-1)||row.optString("state") !in setOf("queued","running","waiting"))return
+        NexusNativeAcquisitionJobs.pause(c,id)
+        val paused=NexusNativeAcquisitionJobs.read(c,id)?:return
+        if(paused.optString("state")=="paused")state.edit().putLong("automaticGeneration",paused.getLong("generation")).putBoolean("automaticPaused",true).commit()
+    }
+    /** Only resume a job paused by this switch, never a manually paused or
+     * changed run. The ordinary exact Library review still owns resumption. */
+    @Synchronized fun resumeDispatched(c:Context,choices:List<NexusLibraryNativeTraining.Review>,signal:CancellationSignal):Boolean{
+        val state=prefs(c);if(!enabled(c)||!state.getBoolean("automaticPaused",false))return false
+        val id=state.getString("automaticJob",null)?:return false;val generation=state.getLong("automaticGeneration",-1)
+        val choice=choices.singleOrNull{it.job.id==id&&it.job.generation==generation&&it.job.derivative=="E01"}?:return false
+        signal.throwIfCanceled();NexusNativeAcquisitionJobs.resumeFromCloudLibrary(c,choice,signal);trackDispatched(c,id);return true
+    }
+    @Synchronized fun set(c:Context,on:Boolean){
         prefs(c).edit().putBoolean("enabled",on).commit()
         if(on){
             recover(c)
@@ -167,6 +189,8 @@ internal object NexusArtworkLearning {
             WorkManager.getInstance(c).cancelUniqueWork(KEY)
             WorkManager.getInstance(c).cancelUniqueWork("$KEY-first")
             NexusNativePreparation.stopArtwork(c)
+            NexusArtworkPartitions.stop(c)
+            pauseDispatched(c)
         }
     }
     private fun constraints()=Constraints.Builder().setRequiresCharging(true).setRequiresBatteryNotLow(true)
@@ -197,13 +221,17 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 it.optString("state") in setOf("queued","running","waiting")}
             if(active){NexusArtworkLearning.update(c,"Training from Library");return Result.success()}
             val available=NexusLibraryNativeTraining.available(c,source,signal,"E01")
+            if(NexusArtworkLearning.resumeDispatched(c,available.choices,signal)){
+                NexusArtworkLearning.update(c,"Resuming exact Artwork Library training");return Result.success()
+            }
             if(available.prepared.isNotEmpty()){
                 signal.throwIfCanceled()
                 if(!NexusArtworkLearning.enabled(c))return Result.success()
                 val next=available.prepared.first()
                 require(next.derivative=="E01")
                 NexusPhoneBudget.ready(c,signal)
-                NexusLibraryPreparedTraining.dispatch(c,next,signal)
+                val dispatched=NexusLibraryPreparedTraining.dispatch(c,next,signal)
+                NexusArtworkLearning.trackDispatched(c,dispatched)
                 NexusArtworkLearning.update(c,"Full Artwork training queued · ${next.originals} originals")
             }else if(available.preparation!=null){
                 // Only metadata preparation; it does not manufacture a
@@ -220,7 +248,7 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                 val scope=NexusLibraryNativeTraining.exactSource(source,NexusCorpusConsent.scopes(c,owner))
                 val reviewed=scope?.let{NexusNativePreparation.review(c,it)}
                 val catalogue=reviewed?.observation?.takeIf{it.capture!=null}
-                val existing=catalogue?.let{observation->NexusNativePreparation.records(c).firstOrNull{it.optString("inventoryKey")==observation.key}}
+                val existing=catalogue?.let{observation->NexusNativePreparation.records(c).firstOrNull{it.optString("inventoryKey")==observation.key&&!it.has("artworkPartitionRole")}}
                 if(reviewed==null||catalogue==null)NexusArtworkLearning.update(c,"Waiting for the Library catalogue")
                 else if(existing!=null){
                     val state=existing.optString("state")
@@ -228,8 +256,11 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
                     val verified=counts?.optLong("verified")?:0L
                     NexusArtworkLearning.update(c,when(state){
                         "queued","running"->"Preparing original images · $verified verified"
-                        "prepared"->"Library evidence ready · $verified verified · waiting for Artwork teaching setup"
-                        "paused"->"Library preparation paused"
+                        "prepared"->{
+                            NexusArtworkPartitions.schedule(c,existing)
+                            NexusArtworkLearning.status(c).takeIf{it.contains("Artwork")&&it.contains("population")}?:"Preparing independent Artwork populations"
+                        }
+                        "paused"->if(NexusNativePreparation.resumeArtworkStopped(c,existing.getString("id")))"Resuming verified Library original preparation" else "Library preparation paused"
                         "blocked"->"Library preparation waiting: ${existing.optString("error")}"
                         else->"Waiting for Artwork source preparation"
                     })

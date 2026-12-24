@@ -47,7 +47,8 @@ internal object NexusCorpusPartition {
             // opening, so this host audit must independently bind that revision.
             P.require(actual.opt("complete")==true&&actual.getString("inventoryId")==inventory&&
                 actual.getString("snapshotId")==snapshot&&revision.isNotBlank()&&actual.getString("revision")==revision&&
-                actual.getString("digest")==digest&&actual.getLong("count")==count&&count>0L,
+                actual.getString("digest")==digest&&actual.getLong("count")==count&&count>0L&&
+                (actual.optJSONObject("artworkPartition")?.let{it.getBoolean("complete")&&it.getString("role")==role}!=false),
                 "STALE","Independent partition source admission changed")
         }
     }
@@ -88,7 +89,7 @@ internal object NexusCorpusPartition {
         db.beginTransactionNonExclusive()
         try{action();db.setTransactionSuccessful()}finally{db.endTransaction()}
     }
-    private fun neighbors(registry:SQLiteDatabase,shas:List<String>,receive:(String)->Unit){
+    internal fun neighbors(registry:SQLiteDatabase,shas:List<String>,receive:(String)->Unit){
         if(shas.isEmpty())return
         val marks=shas.joinToString(","){"?"}
         fun edges(table:String){

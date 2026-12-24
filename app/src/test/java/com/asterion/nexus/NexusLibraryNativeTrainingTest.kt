@@ -42,6 +42,19 @@ class NexusLibraryNativeTrainingTest {
         }
     }
 
+    @Test fun oneFrozenArtworkLibraryCanHaveThreeIndependentlyBoundSelections(){
+        fun role(name:String,count:Long):JSONObject{
+            val row=frontier("inventory","snapshot-$name",count)
+            row.getJSONObject("admission").put("snapshotId","snapshot-$name").put("complete",true)
+                .put("artworkPartition",JSONObject().put("complete",true).put("role",name).put("plan","a".repeat(64))
+                    .put("parentDigest","b".repeat(64)).put("population",100L))
+            return JSONObject().put(name,row)
+        }
+        val construction=role("construction",80);val development=role("development",10);val sealed=role("sealed",10)
+        NexusLibraryNativeTraining.requireIndependentInventories("inventory",development,sealed,construction)
+        assertThrows(IllegalArgumentException::class.java){NexusLibraryNativeTraining.requireIndependentInventories("inventory",development,role("sealed",11),construction)}
+        assertThrows(IllegalArgumentException::class.java){NexusLibraryNativeTraining.requireIndependentInventories("inventory",development,development,construction)}
+    }
     @Test fun holdoutsDoNotReuseConstructionOrCompetingEvaluationAdmission(){
         val D=JSONObject().put("development",frontier("dev"))
         val S=JSONObject().put("sealed",frontier("sealed"))
