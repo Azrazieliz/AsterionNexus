@@ -330,3 +330,69 @@ pub(super) fn paired<'a>(
     let _ = value_bytes(&plan, b.limits.memory_bytes, 0)?;
     document(&plan, usize::try_from(b.limits.output_bytes)?, b, c)
 }
+
+/// Finalize the actual acquired *direct* Voice producer without claiming a
+/// general request interpreter. Standalone lowering opens the same signed
+/// target journal and checks all nine-role source-bound observations. The
+/// paired path above remains mandatory for an edition that claims the
+/// separately learned general request resolver.
+pub(super) fn direct_voice<'a>(mut em:Emitter<'a>,epoch:u64,catalog:&str,token_pin:&str,
+    studies:Vec<String>,evidence_roots:BTreeSet<String>,boundaries:&Value,
+    b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
+    let registry=em.registry;
+    let namespace=em.owner.to_string();
+    if registry["profile"]!="E06"||registry["productionSourceBound"]!=true||registry["job"]==namespace||
+        em.creator_seed.is_some()||em.creator_operational{
+        return Err("E_PERMISSION: exact standalone source-bound Voice journal required".into())
+    }
+    let primary=std::mem::take(&mut em.primary);
+    if primary.is_empty()||!primary.iter().all(|op|em.exports.get(op).is_some())||
+        em.records["objects"][em.id("production")]["type"]!="owned:production-interface"||
+        em.records["objects"][catalog]["type"]!="owned:request-catalog"||
+        em.exports.get("produce/voice").is_none()||em.exports.get("plan/voice").is_none()||
+        em.exports.get("asterion.request.resolve").is_some()||studies.is_empty()||
+        studies.iter().any(|id|em.records["objects"][id]["type"]!="owned:mechanism-study")||
+        evidence_roots.is_empty()||!evidence_roots.is_subset(&em.roots)||
+        boundaries.as_array().is_none_or(|rows|rows.is_empty()||rows.len()>64||
+            rows.iter().any(|row|row.as_str().is_none_or(|s|s.trim().is_empty()||s.len()>2048)))||
+        token_pin.parse::<Digest>()?==Digest::default(){
+        return Err("E_INTEGRITY: missing direct Voice production, planning, observations or tokenizer".into())
+    }
+    let expected=object(&registry["manifest"],"parameters")?;
+    let model=nonempty(registry,"modelRevision")?;
+    if em.parents.as_object().is_none_or(|p|p.len()!=expected.len()||
+        expected.keys().any(|k|!p.contains_key(&format!("{model}/{k}")))){
+        return Err("E_INTEGRITY: missing acquired Voice parameter".into())
+    }
+    let (learn,graph_names,parameter_names)=learning(&mut em,b)?;
+    if parameter_names.len()!=expected.len(){
+        return Err("E_INTEGRITY: missed direct Voice parameter in live learning closure".into())
+    }
+    let evolution=em.object("evolution","owned:evolution-evidence",json!({
+        "title":"Acquired direct Voice revision","status":"trained-candidate","independentAcceptance":"pending",
+        "acquisitionComponents":registry["components"],"evidence":registry["manifest"]["evidence_roots"],
+        "sourceRevision":registry["modelRevision"],"improvements":[],"regressions":[],"boundaries":boundaries}),b)?;
+    let mut roots=em.ops.as_object().ok_or("E_INTERNAL: direct Voice operations")?.values()
+        .map(|id|json!({"table":"mechanisms","id":id})).collect::<Vec<_>>();
+    let profile=em.object("asterion.profile","asterion:profile",json!({
+        "content":{"executable.production":[em.id("production")],"executable.mechanisms":studies,"executable.evolution":[evolution]},
+        "operations":em.ops,"data":{"domain":"E06","ownedModelState":"trained_candidate",
+            "acquisitionSteps":registry["step"],"ownedArchitecture":registry["manifest"]["architecture"],
+            "initialOwnedAcquisition":{"profile":"E06","modelRevision":registry["modelRevision"],
+                "selectorDigest":registry["selectorDigest"],"tokenizerRevision":token_pin,
+                "qualityAccepted":false,"primaryOperations":primary,
+                "directVoiceOnly":true,"requestInterpreter":"not-included"},
+            "nativeAcquisitionOperations":{"asterion.acquire.parameters":{"mechanism":learn,
+                "program":em.id("program/asterion.acquire.parameters"),"source":"authenticated-operational-episodes",
+                "graphs":graph_names,"parameters":parameter_names,"canonicalWrite":false,"independentReleaseRequired":true}}
+        }}),b)?;
+    roots.push(json!({"table":"objects","id":profile}));
+    em.exports["asterion.profile"]=json!({"object":profile,"contract":em.templates["profileContract"],
+        "policy":{"scope":"private","publication":false},"closureRoots":roots});
+    let plan=json!({"schema":"nexus.first-file-plan/1","namespace":namespace,"profile":"E06","authorityEpoch":epoch,
+        "ownedRoots":em.roots,"evidenceRoots":evidence_roots,"dependencies":[],
+        "discovery":{"initialOwnedRegistry":pin(registry),"directVoiceOnly":true},
+        "records":em.records,"exports":em.exports,"chunks":em.chunks});
+    let _=value_bytes(&plan,b.limits.memory_bytes,0)?;
+    document(&plan,usize::try_from(b.limits.output_bytes)?,b,c)
+}

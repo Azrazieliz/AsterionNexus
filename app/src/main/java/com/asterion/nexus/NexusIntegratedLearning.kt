@@ -171,6 +171,11 @@ internal object NexusIntegratedLearning {
         }
     }
 
+    /** Direct Voice owns the acquired pronunciation and timing producer.
+     * Other paired Executables retain their existing Writing prerequisite;
+     * general Voice interpretation still uses a real E07 if retained. */
+    internal fun requiresWriting(profile:String)=profile !in setOf("E06","E07")
+
     fun reconcile(c: Context, profile: String, signal: CancellationSignal,
                   allowance:NexusPhoneBudget.Edition?=null,
                   expectedCheckpoint:String?=null,
@@ -206,7 +211,7 @@ internal object NexusIntegratedLearning {
                 val resolver=if(profile=="E07")null else NexusIntegratedExecutables.operationalJournal(c,"E07")
                 basis?.checkSource(profile,digest,resolver?.getString("checkpointSha256"))
                 if(basis!=null)basis.checkParent(NexusIntegratedExecutables.preparationHead(c,profile)?.sha)
-                if(profile!="E07"&&resolver==null){
+                if(requiresWriting(profile)&&resolver==null){
                     NexusIntegratedExecutables.learning(c,profile,learned.getString("job"),"learned",
                         "Checkpoint retained. Waiting for the integrated Writing interpreter’s learned state.",learned)
                     return
@@ -326,6 +331,10 @@ internal object NexusIntegratedLearning {
                             history.put("acquiredRoots",JSONArray(known.toList()))
                         }
                         if(writing!=null)history.put("resolverCheckpoint",writing.checkpointSha)
+                        else if(profile=="E06"){
+                            require(literal["discovery"]?.jsonObject?.get("directVoiceOnly")==JsonPrimitive(true))
+                            history.put("directVoiceOnly",true)
+                        }
                         if(basis!=null&&writing!=null)basis.checkSource(profile,digest,
                             NexusIntegratedExecutables.operationalJournal(c,"E07")?.getString("checkpointSha256"))
                         val retained=NexusIntegratedExecutables.install(c,profile,candidate,admission,signal,baseline?.binding?.sha,image,history,prepared)

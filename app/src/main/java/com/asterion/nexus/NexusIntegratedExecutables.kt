@@ -200,7 +200,7 @@ internal object NexusIntegratedExecutables {
             )
         }
         // Never hold two identity locks while checking the shared interpreter.
-        if (profile == "E07" || saved.trial || (saved.edition && saved.learning != "learned")) return saved
+        if (!NexusIntegratedLearning.requiresWriting(profile) || saved.trial || (saved.edition && saved.learning != "learned")) return saved
         return saved.copy(needsWriting = operationalJournal(c, "E07") == null)
     }
     fun isCurrentCheckpoint(c:Context,profile:String,sha:String):Boolean=locked(c,profile){dir->

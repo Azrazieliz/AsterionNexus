@@ -344,3 +344,27 @@ pub(super) fn compile(
         c,
     )
 }
+
+/// No synthetic interpreter or second executable is required for a user
+/// choosing the Voice studio directly. All real Voice evidence and learned
+/// parameters must still pass the identical acquired-source closure.
+pub(super) fn compile_direct<'a>(target:Acquired<'a>,namespace:&str,epoch:u64,maximum:u64,
+    sink:&'a mut dyn FnMut(&[u8])->Result<()>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Vec<u8>>{
+    if target.registry["profile"]!="E06"||target.registry["productionSourceBound"]!=true||
+        target.request["job"]==namespace||maximum==0{
+        return Err("E_PERMISSION: exact standalone Voice acquisition required".into())
+    }
+    let arch=&target.request["proposal"]["architecture"];
+    let assets=&arch["source"]["ownedAssets"];
+    let observed=observation::collect(target.request,target.work,b)?;
+    let vocabulary=dimension(&arch["source"]["ownedArchitecture"]["vocabulary"])?;
+    let (lex,token_pin)=tokenizer(assets,vocabulary,b)?;
+    let mut em=new_emitter(namespace.parse()?,target.registry,maximum,sink,b)?;
+    let mut templates=parse(include_bytes!("bootstrap_voice.json"),b)?;
+    for k in ["sequence.encode","media.encode","tensor.flow","profileContract"]{em.templates[k]=templates[k].take();}
+    em.acquired(target.request,target.proof,target.work,None,b)?;
+    let refs=heads(&mut em,arch,&lex,b)?;
+    let (studies,roots)=observed.emit(&mut em,&refs,b)?;
+    let catalog=window(&mut em,arch,namespace,refs,&mut templates,b)?;
+    finish::direct_voice(em,epoch,&catalog,&token_pin,studies,roots,&assets["initialVoice"]["declaredBoundaries"],b,c)
+}
