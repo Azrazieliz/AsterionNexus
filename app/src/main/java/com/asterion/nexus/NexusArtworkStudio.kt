@@ -129,6 +129,9 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                         }
                         Switch(checked=automatic,onCheckedChange={on->automatic=on;scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}})
                     }
+                    Text("Artistic preference",style=MaterialTheme.typography.titleMedium)
+                    val learned by produceState("Checking rated works",automatic){value=withContext(Dispatchers.IO){NexusArtworkPreference.summary(app)}}
+                    Text(learned,style=MaterialTheme.typography.bodyMedium)
                     Button(onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E01",project))}){Text("Training and improvement")}
                 }
             }

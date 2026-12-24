@@ -135,6 +135,10 @@ class NexusArtworkLearningWorker(c:Context,p:WorkerParameters):Worker(c,p){
         val c=applicationContext
         if(!NexusArtworkLearning.enabled(c))return Result.success()
         return try{
+            // Preference is a separate optional learned decision, with its
+            // own held-out evidence; its absence never blocks full training.
+            runCatching{NexusArtworkPreference.refresh(c,signal)}
+            signal.throwIfCanceled()
             val source=com.openlocal.office.core.FgTeraboxClient.accounts(c).map{it.scope}.distinct().singleOrNull()
             if(source==null){NexusArtworkLearning.update(c,"Waiting for the Library connection");return Result.success()}
             // Never undo a manual stop or start a competing optimizer. Active

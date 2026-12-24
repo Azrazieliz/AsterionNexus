@@ -101,7 +101,10 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
         if(ratingEdit){
             Text(if(rating<0)"Not rated" else "Your rating: ${rating.toInt()}/100")
             Slider(value=if(rating<0)50f else rating,onValueChange={rating=it},valueRange=0f..100f,
-                onValueChangeFinished={if(rating>=0)scope.launch(Dispatchers.IO){NexusRegistry(app).setFileRating(exact.sha,rating.toInt())}})
+                onValueChangeFinished={if(rating>=0){val score=rating.toInt();scope.launch(Dispatchers.IO){
+                    NexusRegistry(app).setFileRating(exact.sha,score)
+                    review?.native?.let{NexusArtworkPreference.record(app,exact,it)}
+                }}})
         }
         if(status.isNotBlank())Text(status)
         Text("Recent artwork",style=MaterialTheme.typography.titleMedium)

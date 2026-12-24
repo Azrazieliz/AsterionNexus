@@ -65,9 +65,10 @@ internal object NexusArtworkJobs {
         })
         val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true)
         // Request identity excludes mutable progress and must survive restart.
+        val studiedPlan=plan.copy(preference=NexusArtworkPreference.snapshot(c))
         val request=JSONObject().put("producer",NexusPrivateReviewSource.uri(c,pin).toString())
             .put("knowledge",knowledge).put("width",w).put("height",h).put("seed",seed).put("project",project.orEmpty())
-            .put("plan",plan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
+            .put("plan",studiedPlan.wire()).put("head",checkNotNull(grid.artworkHead)).put("gridWidth",grid.w).put("gridHeight",grid.h)
         val id=p.digest(request);val old=read(c,id)
         if(old!=null&&old.getString("state") in setOf("queued","running","complete"))return id
         val next=JSONObject().put("schema",schema).put("id",id).put("request",request)
@@ -116,7 +117,7 @@ internal object NexusArtworkJobs {
         require(raw.getString("schema")=="nexus.artwork-five-phases/1")
         val score=raw.optJSONObject("themeScores")?:JSONObject()
         return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
-            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)})
+            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"))
     }
 }
 class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){

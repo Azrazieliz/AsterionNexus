@@ -731,7 +731,9 @@ internal object NexusProgressiveCanvas {
                                         .put("observation",measured).put("fullRaster",audit).put("changes",NexusSceneGoals.changes(parentObservation,measured)))
                                     val currentBest=best
                                     if(currentBest==null||artwork.compare(phase,currentBest,measured)||
-                                        (!artwork.compare(phase,measured,currentBest)&&NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit))){
+                                        (!artwork.compare(phase,measured,currentBest)&&(NexusArtworkAudit.preferable(checkNotNull(bestAudit),audit)||
+                                            (!NexusArtworkAudit.preferable(audit,checkNotNull(bestAudit))&&
+                                                NexusArtworkPreference.prefer(artwork.preference,currentBest,checkNotNull(bestAudit),measured,audit))))){
                                         trial.file.copyTo(winner.file,overwrite=true)
                                         best=measured;bestAudit=audit;bestSeed=layoutSeed
                                     }
