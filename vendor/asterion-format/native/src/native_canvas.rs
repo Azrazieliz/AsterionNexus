@@ -2,6 +2,7 @@
 //! host supplies exact source windows, never parameters or graph programs.
 use super::*;
 #[path="native_scene_review.rs"] mod scene_review;
+#[path="native_canvas_analytic.rs"] mod analytic;
 use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
@@ -378,6 +379,9 @@ impl NativeSession{
         if studio{
             config["artworkHead"]=json!(label);
             if texture_available{config["artworkTextureCodec"]=json!(true);}
+            if manifest.exports.contains_key(&format!("produce/drawing/{label}")){
+                config["artworkAnalyticFoundation"]=json!(true);
+            }
             if w%lw==0&&h%lh==0&&(lc as u64*lh as u64*lw as u64*8+65536)<=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes){
                 config["artworkLattice"]=json!({"schema":"asterion.artwork-shared-heun/1","latentChannels":lc,"pixelStride":[w/lw,h/lh]});
             }
@@ -464,6 +468,12 @@ impl NativeSession{
         }else{(axis(&q["width"],8192)?,axis(&q["height"],8192)?)};
         let x=q["x"].as_u64().filter(|n|*n<cw as u64).ok_or("E_FRAME: window x")? as usize;
         let y=q["y"].as_u64().filter(|n|*n<ch as u64).ok_or("E_FRAME: window y")? as usize;
+        if q["artworkAnalyticFoundation"]==true{
+            if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||q.get("artworkLattice").is_some(){
+                return Err("E_SCOPE: acquired analytic Artwork foundation alternative".into());
+            }
+            return self.artwork_analytic_foundation(q,label,w,h,b,&cancel);
+        }
         let lattice=q.get("artworkLattice");
         let lattice_kind=if let Some(row)=lattice{
             if !studio||!creative_coverage||correction||texture_requested||artwork!=Some(ArtworkPhase::Foundation)||stage!="layout"||

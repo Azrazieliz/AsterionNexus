@@ -129,6 +129,10 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                 native.optJSONObject("artworkFoundationFrame")?.optJSONObject("sharedLattice")?.let{lattice->
                     Text("Shared global latent · ${lattice.getInt("completedSteps")} synchronized steps · ${lattice.getInt("decodedWindows")} learned windows",style=MaterialTheme.typography.bodySmall)
                 }
+                native.optJSONObject("artworkFoundationFrame")?.optJSONObject("analyticConstruction")?.let{drawing->
+                    Text("Acquired analytic foundation · ${drawing.optInt("curves")} planar curves · ${drawing.optInt("patches")} anatomical patches · ${drawing.optInt("joints")} joints",style=MaterialTheme.typography.bodySmall)
+                    if(drawing.optBoolean("structuredStateRetained"))Text("Actual native drawing construction preserved in this result",style=MaterialTheme.typography.bodySmall)
+                }
                 val enhancement=native.optJSONObject("artworkEnhancement")
                 val texture=native.optJSONObject("artworkTextureCodec")
                 if(texture?.optBoolean("selected")==true)Text("Acquired texture reconstruction selected")

@@ -6,7 +6,7 @@ import kotlin.math.abs
 /** The owner-approved Artwork protocol, independent of Originals and E02.
  * Candidate count and solver steps are genuine execution parameters. No score
  * here purports to be the owner's artistic rating. */
-internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG,val frameFit:String="aspect-native/1",val subjectReconciliation:Boolean=true,val observeLatentPreference:Boolean=true,val globalContextFusion:Boolean=true,val overlapEvidence:Boolean=true,val textureCodecAlternative:Boolean=true,val sharedFoundationLattice:Boolean=true){
+internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG,val frameFit:String="aspect-native/1",val subjectReconciliation:Boolean=true,val observeLatentPreference:Boolean=true,val globalContextFusion:Boolean=true,val overlapEvidence:Boolean=true,val textureCodecAlternative:Boolean=true,val sharedFoundationLattice:Boolean=true,val analyticFoundation:Boolean=true){
     init { require(candidates>0 && (steps==null||steps>0)&&themeScores.values.all{it.isFinite()}&&renderingProtocol in setOf("legacy/1","coverage-native/2")&&frameFit in setOf("stretch/legacy","aspect-native/1")) }
     enum class Format(val wire:String,val mime:String,val extension:String,val title:String){
         PNG("png","image/png","png","PNG"), WEBP("webp-lossless","image/webp","webp","WebP lossless"),
@@ -34,6 +34,7 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
         .also{if(overlapEvidence)it.put("overlapEvidence","actual-window/1")}
         .also{if(textureCodecAlternative)it.put("textureCodecAlternative","same-original-acquired/1")}
         .also{if(sharedFoundationLattice)it.put("sharedFoundationLattice","shared-heun/1")}
+        .also{if(analyticFoundation)it.put("analyticFoundation","acquired-analytic/1")}
     /** Candidate paths share one immutable parent. Quality ordering uses
      * actual technical observations, not the strength of saturation or detail
      * as a proxy for taste. Prefer structural fidelity before local changes. */

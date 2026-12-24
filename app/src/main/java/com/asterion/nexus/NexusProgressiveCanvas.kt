@@ -506,7 +506,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak")){
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak")){
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
@@ -871,6 +871,49 @@ internal object NexusProgressiveCanvas {
                                     .put("fieldWindows",g.tiles.size).put("decodedWindows",g.tiles.size)
                                     .put("sameStateAndTime",true).put("latentSha256",NexusArtworkLattice.digest(final.values))))
                         }
+                        fun analyticFoundation(seed:String,previous:JSONObject):Foundation?{
+                            if(artwork?.analyticFoundation!=true||artwork.renderingProtocol!="coverage-native/2"||
+                                !spec.optBoolean("artworkAnalyticFoundation"))return null
+                            val sidecar=AtomicFile(File(dir,"artwork-analytic-foundation.signed"))
+                            val q=request("layout").put("width",width).put("height",height).put("x",0).put("y",0).put("seed",seed)
+                                .put("instruction",scene.getString("text")).put("knowledge",rules).put("artworkPhase","foundation")
+                                .put("artworkCompositor","coverage-native/2").put("artworkAnalyticFoundation",true)
+                            nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
+                            approved?.let{q.put("progressiveFrame",it.wire())}
+                            val key=p.digest(q)
+                            fun verified(answer:JSONObject):Pair<ByteArray,JSONObject>{
+                                require(answer.getString("revision")==pin.revision&&answer.getString("artworkHead")==spec.getString("artworkHead")&&
+                                    answer.getInt("width")==tw&&answer.getInt("height")==th&&answer.getInt("artworkSteps")==0)
+                                val proof=answer.getJSONObject("artworkAnalyticFoundation")
+                                val raw=rgba(answer.getString("rgba"))
+                                require(proof.getString("schema")=="asterion.artwork-acquired-analytic-foundation/1"&&proof.getString("producerRevision")==pin.revision&&
+                                    proof.getString("operation")=="produce/drawing/"+spec.getString("artworkHead")&&proof.getString("rgbaSha256")==p.hex(digest(raw))&&
+                                    raw.size==tw*th*4&&p.sha.matches(proof.getString("pngSha256"))&&p.sha.matches(proof.getString("constructionSha256")))
+                                return raw to proof
+                            }
+                            if(NexusPhoneBudget.spendable(dir)<tw.toLong()*th*12+(2L shl 20))return null
+                            progress("Comparing the acquired analytic drawing and structural construction")
+                            val retained=NexusPhoneReview.load(sidecar)
+                            val answer=if(retained?.optString("request")==key&&retained.optString("schema")=="nexus.artwork-analytic-foundation/1"){
+                                retained.getJSONObject("response").also{verified(it)}
+                            }else{
+                                val actual=JSONObject(native.request(q.toString()));verified(actual)
+                                NexusPhoneReview.save(sidecar,JSONObject().put("schema","nexus.artwork-analytic-foundation/1").put("request",key).put("response",actual))
+                                actual
+                            }
+                            val (raw,proof)=verified(answer)
+                            val selected=materializeFoundation(raw,File(dir,"artwork-analytic-foundation.rgba"),previous)
+                            val frame=selected.framing?:JSONObject().put("schema","nexus.artwork-foundation-frame/1")
+                                .put("nativeResolution",JSONArray(listOf(tw,th))).put("nativeRasterSha256",p.hex(digest(raw)))
+                            val summary=p.copy(proof)
+                            val actualConstruction=summary.optJSONObject("nativeConstruction")
+                            val available=9L*1024*1024-record.toString().length.toLong()*4-131072
+                            if(actualConstruction==null||actualConstruction.toString().length.toLong()*4>available/4){
+                                summary.remove("nativeConstruction");summary.put("structuredStateRetained",false)
+                            }else summary.put("structuredStateRetained",true)
+                            frame.put("analyticConstruction",summary)
+                            return Foundation(selected.layer,selected.observed,frame)
+                        }
                         val foundation=if(source==null){
                             progress("Constructing the global composition")
                             materializeFoundation(generate(journal,"layout",width,height,0,0,null),base)
@@ -889,6 +932,7 @@ internal object NexusProgressiveCanvas {
                         if(route==null&&source==null&&(artwork!=null||observation.getJSONObject("errors").length()>0)){
                             val alternateFile=File(dir,"alternative.rgba")
                             var winner=layoutSeed
+                            var analyticAttempted=false
                             for(attempt in 1 until (artwork?.candidates?:3)){
                                 val errors=observation.getJSONObject("errors")
                                 if(artwork==null&&errors.keys().asSequence().none{errors.getDouble(it)>0.025})break
@@ -901,11 +945,23 @@ internal object NexusProgressiveCanvas {
                                     if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")||message.contains("E_UNAVAILABLE")))throw e
                                     record.put("artworkLatticeStatus","temporarily-unavailable");null
                                 }else null
-                                val proposal=shared?:materializeFoundation(generate(journal,"layout",width,height,0,0,null),alternateFile,observation)
+                                val analytic=if(shared==null&&!analyticAttempted&&artwork?.analyticFoundation==true){
+                                    analyticAttempted=true
+                                    try{analyticFoundation(layoutSeed,observation)}catch(e:Exception){
+                                        signal.throwIfCanceled()
+                                        val message=e.message.orEmpty()
+                                        if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_PENDING")||message.contains("E_UNAVAILABLE")))throw e
+                                        record.put("artworkAnalyticStatus","not-realized");null
+                                    }
+                                }else null
+                                val proposal=shared?:analytic?:materializeFoundation(generate(journal,"layout",width,height,0,0,null),alternateFile,observation)
                                 val measured=proposal.observed
                                 val change=NexusSceneGoals.changes(observation,measured)
                                 val evidence=JSONObject().put("seed",layoutSeed).put("against",winner)
-                                    .put("observation",measured).put("change",change).also{row->proposal.framing?.let{row.put("framing",it)}}
+                                    .put("observation",measured).put("change",change).also{row->proposal.framing?.let{framing->
+                                        val copy=p.copy(framing);copy.optJSONObject("analyticConstruction")?.remove("nativeConstruction")
+                                        row.put("framing",copy)
+                                    }}
                                 val choose=if(artwork==null)change.getBoolean("prefer")else {
                                     val phase=NexusArtworkPlan.Phase.FOUNDATION
                                     val better=artwork.compare(phase,observation,measured)
@@ -929,7 +985,7 @@ internal object NexusProgressiveCanvas {
                                 }
                                 solutions.put(evidence)
                                 if(choose){
-                                    if(shared!=null){layer=proposal.layer}
+                                    if(shared!=null||analytic!=null){layer=proposal.layer}
                                     else{proposal.layer.file.copyTo(base,overwrite=true);layer=coverLayer(base,proposal.layer.w,proposal.layer.h)}
                                     winner=layoutSeed;observation=measured;selectedFrame=proposal.framing
                                 }
@@ -1142,7 +1198,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak"))File(dir,name).delete()
+                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-texture.rgba","artwork-frame-trial.rgba","artwork-lattice-foundation.rgba","artwork-lattice-state.bin","artwork-lattice-state.bin.new","artwork-lattice-state.bin.bak","artwork-analytic-foundation.rgba","artwork-analytic-foundation.signed","artwork-analytic-foundation.signed.new","artwork-analytic-foundation.signed.bak"))File(dir,name).delete()
                     }
                 }
             }
