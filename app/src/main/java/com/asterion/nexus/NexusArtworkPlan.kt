@@ -6,7 +6,7 @@ import kotlin.math.abs
 /** The owner-approved Artwork protocol, independent of Originals and E02.
  * Candidate count and solver steps are genuine execution parameters. No score
  * here purports to be the owner's artistic rating. */
-internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG,val frameFit:String="aspect-native/1"){
+internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG,val frameFit:String="aspect-native/1",val subjectReconciliation:Boolean=true){
     init { require(candidates>0 && (steps==null||steps>0)&&themeScores.values.all{it.isFinite()}&&renderingProtocol in setOf("legacy/1","coverage-native/2")&&frameFit in setOf("stretch/legacy","aspect-native/1")) }
     enum class Format(val wire:String,val mime:String,val extension:String,val title:String){
         PNG("png","image/png","png","PNG"), WEBP("webp-lossless","image/webp","webp","WebP lossless"),
@@ -28,6 +28,7 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
         .put("preference",preference?:JSONObject.NULL).also{if(renderingProtocol!="legacy/1")it.put("renderingProtocol",renderingProtocol)}
         .also{if(outputFormat!=Format.PNG)it.put("outputFormat",outputFormat.wire)}
         .also{if(frameFit!="stretch/legacy")it.put("frameFit",frameFit)}
+        .also{if(subjectReconciliation)it.put("subjectReconciliation","localized-native/1")}
     /** Candidate paths share one immutable parent. Quality ordering uses
      * actual technical observations, not the strength of saturation or detail
      * as a proxy for taste. Prefer structural fidelity before local changes. */
@@ -56,6 +57,20 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
         // rewarding indiscriminate sharpening or contrast increases.
         if(clip!=0 && (phase==Phase.FINAL_COHERENCE || abs(a.getDouble("saturationBoundary")-b.getDouble("saturationBoundary"))>0.03))return clip>0
         return false
+    }
+    fun improvesObservedIdentity(before:JSONObject,after:JSONObject):Boolean{
+        fun residuals(row:JSONObject):Map<String,Double>{
+            val errors=row.getJSONObject("errors")
+            return errors.keys().asSequence().filter{it.startsWith("identity/")}.associateWith{errors.getDouble(it)}
+        }
+        val old=residuals(before);val next=residuals(after)
+        // Missing observations are never an improvement. Nor can a gain
+        // for one Character purchase a regression for another Character.
+        if(old.isEmpty()||old.keys!=next.keys||old.any{(k,v)->next.getValue(k)>v+1e-8})return false
+        val losses=NexusSceneGoals.changes(before,after).getJSONArray("losses")
+        if((0 until losses.length()).any{losses.getString(it).startsWith("scale collapse/")})return false
+        return next.values.sum()+1e-8<old.values.sum()&&
+            !preserveParent(Phase.IDENTITY_GEOMETRY,before,after)&&defects(after).isEmpty()
     }
     /** A phase is a controlled artistic alternative, not a requirement that
      * every descriptive statistic simultaneously improves. Keep the actual

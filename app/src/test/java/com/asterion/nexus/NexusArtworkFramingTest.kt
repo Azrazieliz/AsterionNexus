@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import org.junit.Assert.*
+import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Test
 
 class NexusArtworkFramingTest {
@@ -23,10 +25,24 @@ class NexusArtworkFramingTest {
         assertArrayEquals(expected,crop.bytes(pixels,4,6))
     }
     @Test fun oldArtworkPlansStillReopenWithoutMutatingTheirRequestIdentity(){
-        val legacy=NexusArtworkPlan(frameFit="stretch/legacy").wire()
+        val legacy=NexusArtworkPlan(frameFit="stretch/legacy",subjectReconciliation=false).wire()
         assertFalse(legacy.has("frameFit"))
         assertEquals("stretch/legacy",NexusArtworkJobs.plan(legacy).frameFit)
+        assertFalse(NexusArtworkJobs.plan(legacy).subjectReconciliation)
         val current=NexusArtworkPlan().wire()
         assertEquals("aspect-native/1",NexusArtworkJobs.plan(current).frameFit)
+        assertTrue(NexusArtworkJobs.plan(current).subjectReconciliation)
     }
+    @Test fun noCharacterCanTradeItsIdentityForAnotherAndMissingEvidenceIsNotAGain(){
+        fun review(a:Double,b:Double?=null,contrast:Double=0.1)=JSONObject()
+            .put("errors",JSONObject().put("identity/subject-0/color",a).also{if(b!=null)it.put("identity/subject-1/color",b)})
+            .put("saturationBoundary",0.0).put("ambiguous",JSONArray())
+            .put("scales",JSONArray(listOf(contrast,contrast,contrast))).put("observedResolution",JSONArray(listOf(128,128)))
+        val plan=NexusArtworkPlan();val before=review(0.7,0.3)
+        assertTrue(plan.improvesObservedIdentity(before,review(0.4,0.3)))
+        assertFalse(plan.improvesObservedIdentity(before,review(0.0,0.4)))
+        assertFalse(plan.improvesObservedIdentity(before,review(0.0)))
+        assertFalse(plan.improvesObservedIdentity(before,review(0.4,0.3,0.001)))
+    }
+
 }

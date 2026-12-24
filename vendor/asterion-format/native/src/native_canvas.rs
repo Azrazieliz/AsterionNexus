@@ -125,6 +125,86 @@ fn refined_detail(parent:&[u8],w:usize,h:usize,i:usize,channel:usize,
     Ok((value-mean/support)-(f64::from(parent[4*i+channel])-old/support)+prediction)
 }
 
+/// Reconcile measured per-Character appearance only inside an explicitly
+/// bound, non-overlapping subject region of the chosen global composition.
+/// This is an actual optional numerical operator, not identity inference:
+/// no guessed placement, global palette application or invented masks.
+fn reconcile_artwork_subjects(q:&Value,w:usize,h:usize,b:&mut Budget<'_>)->Result<Value>{
+    use sha2::Digest as _;
+    let n=w.checked_mul(h).ok_or("E_LIMIT: Artwork composition cells")?;
+    let raw=bytes(operative::field(q,"rgba")?,n.checked_mul(4).ok_or("E_LIMIT: Artwork composition bytes")?)?;
+    let mut output=raw.clone();
+    let characters=q["artworkConstruction"]["characters"].as_array().ok_or("E_TYPE: Artwork subjects")?;
+    let scene=&q["artworkConstruction"]["scene"];
+    let mut bounds=Vec::new();
+    for row in characters{
+        b.check()?;let id=operative::field(row,"id")?;
+        bounds.push(scene_review::subject_bounds(scene,id,b)?);
+    }
+    let mut receipts=Vec::new();
+    for (index,row) in characters.iter().enumerate(){
+        b.check()?;let id=operative::field(row,"id")?;
+        let Some(box_) = bounds[index] else {receipts.push(json!({"identity":id,"state":"unlocalized"}));continue;};
+        if row["appearance"].is_null(){receipts.push(json!({"identity":id,"state":"no-measured-appearance","bounds":box_}));continue;}
+        if row["appearance"]["identity"].as_str()!=Some(id){return Err("E_INTEGRITY: Artwork subject and acquired appearance identity disagree".into());}
+        if bounds.iter().enumerate().any(|(i,other)|i!=index&&other.is_some_and(|o|box_[0]<o[2]&&o[0]<box_[2]&&box_[1]<o[3]&&o[1]<box_[3])){
+            receipts.push(json!({"identity":id,"state":"overlapping-subject-support","bounds":box_}));continue;
+        }
+        let (x,y)=((box_[0]*w as f64).floor()as usize,(box_[1]*h as f64).floor()as usize);
+        let (right,bottom)=(((box_[2]*w as f64).ceil()as usize).min(w),((box_[3]*h as f64).ceil()as usize).min(h));
+        let (u,v)=(right-x,bottom-y);
+        if u<8||v<8{receipts.push(json!({"identity":id,"state":"unresolved-raster-support","bounds":box_}));continue;}
+        let area=u*v;
+        b.charge((area as u64).checked_mul(64).ok_or("E_LIMIT: Artwork regional reconciliation")?,0)?;
+        let mut values=Vec::with_capacity(area*4);
+        let mut straight=Vec::with_capacity(area*4);
+        for c in 0..4{for yy in y..bottom{b.check()?;for xx in x..right{
+            let pixel=&raw[4*(yy*w+xx)..4*(yy*w+xx)+4];
+            let value=source_value(pixel,c);
+            straight.push(json!(value));
+            // Match the independent scene observer's neutral matte for
+            // spatial correspondence, while applying proposed corrections
+            // to actual straight RGB and preserving original alpha.
+            values.push(json!(if c<3{value*f32::from(pixel[3])/255.}else{value}));
+        }}}
+        let source=json!({"shape":[1,4,v,u],"values":values});
+        let mut proposed=json!({"shape":[1,4,v,u],"values":straight});
+        let model=json!({"model":row["appearance"],"strength":1});
+        let constrained=crate::knowledge_appearance::constrain(&source,&mut proposed,&model,b);
+        match constrained{
+            Ok(())=>{},
+            Err(e) if e.to_string().starts_with("E_INCONCLUSIVE:")=>{
+                receipts.push(json!({"identity":id,"state":"no-reciprocal-appearance-support","bounds":box_}));continue;
+            },
+            Err(e)=>return Err(e),
+        }
+        let p=proposed["values"].as_array().filter(|v|v.len()==area*4).ok_or("E_SHAPE: Artwork regional appearance output")?;
+        let mut changed=0u64;
+        for yy in 0..v{b.check()?;for xx in 0..u{
+            let i=yy*u+xx;let at=4*((y+yy)*w+x+xx);
+            if raw[at+3]==0{continue;}
+            let edge=xx.min(u-1-xx).min(yy.min(v-1-yy));
+            let feather=(u.min(v)/12).max(1);
+            let gain=(edge as f64/feather as f64).min(1.0);
+            let mut actual=false;
+            for c in 0..3{
+                let target=(sample(&p[c*area+i])?.clamp(-1.,1.)+1.)*127.5;
+                let old=f64::from(raw[at+c]);
+                let value=(old+(target-old)*gain).round().clamp(0.,255.)as u8;
+                actual|=value!=raw[at+c];output[at+c]=value;
+            }
+            if actual{changed+=1;}
+        }}
+        receipts.push(json!({"identity":id,"state":"observed-regional-appearance-proposal","bounds":box_,"changedPixels":changed}));
+    }
+    b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: Artwork regional response")?,0)?;
+    let hex=b"0123456789abcdef";let mut encoded=String::with_capacity(n*8);
+    for v in &output{encoded.push(hex[(v>>4)as usize]as char);encoded.push(hex[(v&15)as usize]as char);}
+    Ok(json!({"schema":"asterion.artwork-subject-reconciliation/1","width":w,"height":h,"rgba":encoded,
+        "sourceRasterSha256":format!("{:x}",Sha256::digest(&raw)),"candidateRasterSha256":format!("{:x}",Sha256::digest(&output)),
+        "subjects":receipts,"canonicalIdentityEstablished":false,"qualityAccepted":false}))
+}
+
 impl NativeSession{
     pub(super) fn canvas_program(&self,op:&str,b:&mut Budget<'_>)->Result<Value>{
         let id=self.source.reader.manifest().manifest.exports.get(op).ok_or("E_INCOMPLETE: signed image operation")?.object.to_string();
@@ -228,6 +308,16 @@ impl NativeSession{
                 "sceneBaseWorkPerPixel":512,"scenePartWorkPerPixel":256,"sceneLinkWorkPerPixel":32}});
         if studio{config["artworkHead"]=json!(label);}
         if q["mode"]=="inspect"{return Ok(config)}
+        if q["mode"]=="artworkSubjectReconciliation"{
+            if !studio||artwork.is_some()||correction{return Err("E_SCOPE: exact creative Artwork subject review".into());}
+            let actual_w=axis(&q["width"],w)?;let actual_h=axis(&q["height"],h)?;
+            let workspace=(actual_w as u64).checked_mul(actual_h as u64).and_then(|n|n.checked_mul(400))
+                .and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Artwork region workspace")?;
+            if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Artwork subject reconciliation".into());}
+            let _held=self.reserve_external(workspace)?;
+            let mut answer=reconcile_artwork_subjects(q,actual_w,actual_h,b)?;
+            answer["revision"]=json!(self.source.revision());answer["artworkHead"]=json!(label);b.output(&answer)?;return Ok(answer)
+        }
         if q["mode"]=="reviewRaster"{
             let workspace=scene_review::raster_workspace(q)?;
             if workspace>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact raster window review grant".into())}

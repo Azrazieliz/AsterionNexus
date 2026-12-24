@@ -43,7 +43,7 @@ fn identity_errors(identity:&Value,prefix:&str,errors:&mut BTreeMap<String,f64>)
 }
 /// A planned subject region must explicitly bind the K01 identity. Never
 /// guess the left or right character because of selection order or colour.
-fn subject_bounds(scene:&Value,identity:&str,b:&mut Budget<'_>)->Result<Option<[f64;4]>>{
+pub(super) fn subject_bounds(scene:&Value,identity:&str,b:&mut Budget<'_>)->Result<Option<[f64;4]>>{
     let mut pending=vec![scene];let mut matches=Vec::new();
     while let Some(node)=pending.pop(){
         b.charge(1,0)?;

@@ -662,9 +662,56 @@ internal object NexusProgressiveCanvas {
                             val alternatives=JSONArray()
                             try{for(crop in crops){
                                 signal.throwIfCanceled()
-                                trial.file.writeBytes(crop.bytes(raw,tw,th))
-                                val measured=observe(trial,compare)
-                                alternatives.put(JSONObject().put("crop",crop.wire()).put("observation",measured))
+                                val original=crop.bytes(raw,tw,th);trial.file.writeBytes(original)
+                                var measured=observe(trial,compare)
+                                val alternative=JSONObject().put("crop",crop.wire())
+                                val construction=nativeArtwork?.construction
+                                val subjects=construction?.optJSONArray("characters")
+                                if(artwork.subjectReconciliation&&subjects!=null&&subjects.length()>1&&construction.optJSONObject("scene")!=null){
+                                    // This is a separate actual local proposal
+                                    // from the immutable global layout. The
+                                    // producer sees exact subject IDs and
+                                    // measured appearance, never guesses a
+                                    // region from order or colour.
+                                    val compact=JSONObject().put("characters",JSONArray((0 until subjects.length()).map{i->
+                                        val subject=subjects.getJSONObject(i)
+                                        JSONObject().put("id",subject.getString("id")).also{j->subject.optJSONObject("appearance")?.let{j.put("appearance",it)}}
+                                    })).put("scene",construction.getJSONObject("scene"))
+                                    val q=request("artworkSubjectReconciliation").put("width",crop.width).put("height",crop.height)
+                                        .put("rgba",wire(original)).put("artworkConstruction",compact)
+                                    val encoded=q.toString()
+                                    if(encoded.toByteArray(Charsets.UTF_8).size.toLong()<=JNI_REQUEST_BYTES){
+                                        try{
+                                            val result=JSONObject(native.request(encoded))
+                                            require(result.getString("schema")=="asterion.artwork-subject-reconciliation/1"&&
+                                                result.getString("revision")==pin.revision&&result.getString("artworkHead")==spec.getString("artworkHead")&&
+                                                result.getInt("width")==crop.width&&result.getInt("height")==crop.height&&
+                                                result.getString("sourceRasterSha256")==p.hex(digest(original))&&!result.getBoolean("canonicalIdentityEstablished"))
+                                            val corrected=rgba(result.getString("rgba"));result.remove("rgba")
+                                            require(corrected.size==original.size&&result.getString("candidateRasterSha256")==p.hex(digest(corrected)))
+                                            if(!corrected.contentEquals(original)){
+                                                trial.file.writeBytes(corrected)
+                                                val observed=observe(trial,measured)
+                                                if(artwork.improvesObservedIdentity(measured,observed)){measured=observed;result.put("selection","observed-improvement")}
+                                                else{trial.file.writeBytes(original);result.put("selection","original-composition-retained")}
+                                            }else result.put("selection","unchanged")
+                                            alternative.put("subjectReconciliation",result)
+                                        }catch(cancel:android.os.OperationCanceledException){throw cancel}
+                                        catch(e:Exception){
+                                            signal.throwIfCanceled()
+                                            // An optional appearance transfer
+                                            // may be unavailable on this
+                                            // admitted native working set.
+                                            // A genuine integrity fault is not
+                                            // converted into an aesthetic result.
+                                            val message=e.message.orEmpty()
+                                            if(!(message.contains("E_RESOURCE")||message.contains("E_BUDGET")||message.contains("E_UNAVAILABLE")))throw e
+                                            trial.file.writeBytes(original)
+                                            alternative.put("subjectReconciliation",JSONObject().put("selection","unavailable"))
+                                        }
+                                    }else alternative.put("subjectReconciliation",JSONObject().put("selection","transport-capacity"))
+                                }
+                                alternatives.put(alternative.put("observation",measured))
                                 val previous=chosenObservation
                                 if(previous==null||artwork.compare(NexusArtworkPlan.Phase.FOUNDATION,previous,measured)){
                                     trial.file.copyTo(layer.file,overwrite=true)
