@@ -21,6 +21,10 @@ class NexusAnimationStudioPlanTest {
         assertEquals(images.first(),take.shots.single().originalKeys.last().original);assertEquals(95,take.shots.single().originalKeys.last().frame)
         assertEquals(2,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
     }
+    @Test fun actualFrameRateIsPreservedByTheTakeAndReopening(){
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,"A short scene",emptyList(),emptyList(),7,60,false,resolution=1280 to 720)
+        assertEquals(1280 to 720,take.studioResolution);assertEquals(60,take.fps);assertEquals(420,take.check());assertEquals(take,E04Take.read(take.json()))
+    }
     @Test fun timingAllocationDoesNotDropReferencesOrFrames(){
         assertEquals(listOf(4,6),NexusAnimationStudioPlan.allocate(10,listOf(2,2),listOf(1,2)))
         assertEquals(listOf(0,4,9),NexusAnimationStudioPlan.referenceKeys(listOf(original('a'),original('b'),original('c')),10,false).map{it.frame})

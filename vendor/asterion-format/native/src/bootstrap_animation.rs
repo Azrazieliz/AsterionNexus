@@ -67,7 +67,7 @@ fn add_heads(em: &mut Emitter<'_>, arch: &Value, lex: &Value, b: &mut Budget<'_>
         };
         refs[key] = json!(em.mechanism(&name, program, kernel, boundary, true, b)?);
     }
-    if em.primary.len() != 11 {
+    if em.primary.len() != 12 {
         return Err("E_MODEL: E04 has an unbound learned head".into());
     }
     let name = format!("owned/{label}/export");
@@ -185,7 +185,7 @@ fn retain(
     // are not contact, camera, tracking or temporal accuracy measurements.
     for (role, heads) in [
         ("movement", &["context", "flow", "decode"][..]),
-        ("continuity", &["flow-source", "source-encode"][..]),
+        ("continuity", &["flow-source", "source-encode", "clip-encoder"][..]),
         ("contact", &["native-construction", "spatial-motion"][..]),
         (
             "camera",

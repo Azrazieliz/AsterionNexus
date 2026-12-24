@@ -32,6 +32,22 @@ fn encode(v:&[u8])->String{
     for &byte in v{out.push(digits[(byte>>4)as usize]as char);out.push(digits[(byte&15)as usize]as char);}
     out
 }
+// Exact little-endian binary32 wire for a spatial tile of the signed
+// NCTHW latent. No external graph, weights or arbitrary tensor dimensions.
+fn detail_tensor(q:&Value,shape:&Value,count:usize,b:&mut Budget<'_>)->Result<Value>{
+    let raw=super::canvas::bytes(operative::field(q,"state")?,product(&[count,4])?)?;
+    b.charge(count as u64*24,0)?;
+    let mut values=Vec::with_capacity(count);
+    for value in raw.chunks_exact(4){let v=f32::from_le_bytes(value.try_into()?);if !v.is_finite(){return Err("E_NUMERIC: temporal latent wire".into());}values.push(v);}
+    Ok(json!({"shape":shape,"values":values}))
+}
+fn detail_wire(tensor:&Value,shape:&Value,count:usize,b:&mut Budget<'_>)->Result<String>{
+    if tensor["shape"]!=*shape{return Err("E_SHAPE: refined temporal latent".into());}
+    let values=tensor["values"].as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: refined temporal values")?;
+    let mut raw=Vec::with_capacity(product(&[count,4])?);
+    for value in values{b.charge(16,0)?;let v=finite(value)? as f32;if !v.is_finite(){return Err("E_NUMERIC: temporal latent".into());}raw.extend_from_slice(&v.to_le_bytes());}
+    Ok(encode(&raw))
+}
 // Match at least one pair of actual previous and generated frames. Weight
 // velocity as well as color, trim the duplicate overlap, then decay the
 // measured boundary residual. Never extrapolate this across a camera cut.
@@ -136,7 +152,8 @@ impl NativeSession{
         use crate::owned_codec::{movie_header,movie_table_with_mix,MovieMix};
         let lengths=q["pngBytes"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual PNG extents")?;
         let fps=positive(&q["fps"])?;
-        let rate=positive(&q["rate"])?;
+        let sound=q["mode"]!="movie-silent";
+        let rate=if sound{positive(&q["rate"])?}else{0};
         if fps>65535||rate>65535{return Err("E_CLOCK: unsupported video or audio scale".into())}
         let n=lengths.len();
         let memory=movie_index_reserve(n,b.limits.memory_bytes)?;
@@ -159,9 +176,9 @@ impl NativeSession{
         let end=position.checked_add(u64::from(samples)*4).ok_or("E_LIMIT: movie PCM")?;
         let mdat=end-header.len()as u64;
         header.extend_from_slice(&1u32.to_be_bytes());header.extend_from_slice(b"mdat");header.extend_from_slice(&mdat.to_be_bytes());
-        let trailer=movie_table_with_mix(w,h,fps as u64,&vec![1;n],duration,&offsets,&sizes,Some(audio))?;
+        let trailer=movie_table_with_mix(w,h,fps as u64,&vec![1;n],duration,&offsets,&sizes,sound.then_some(audio))?;
         let bytes=end.checked_add(trailer.len()as u64).ok_or("E_LIMIT: movie extent")?;
-        result["format"]=json!("quicktime-png-sowt/1");result["fps"]=json!(fps);result["rate"]=json!(rate);
+        result["format"]=json!(if sound{"quicktime-png-sowt/1"}else{"quicktime-png/1"});result["fps"]=json!(fps);result["rate"]=json!(rate);
         result["header"]=json!(encode(&header));result["trailer"]=json!(encode(&trailer));
         result["audioOffset"]=json!(position);result["audioFrames"]=json!(samples);result["bytes"]=json!(bytes);
         b.output(&result)?;Ok(result)
@@ -250,10 +267,22 @@ impl NativeSession{
             "width":w,"height":h,"frames":frames,"contextCapacity":capacity,"workspaceBytes":reserve,"family":label,"qualityAccepted":false});
         // Authority, revision and the trained workspace were checked above.
         // Do not hold generation scratch while saving completed samples.
-        if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
+        if matches!(q["mode"].as_str(),Some("movie"|"movie-silent")){
+            let (ow,oh)=if q.get("outputWidth").is_some()||q.get("outputHeight").is_some(){
+                let size=(positive(&q["outputWidth"])?,positive(&q["outputHeight"])?);
+                if size.0>65535||size.1>65535||!m.exports.contains_key(&op("clip-encoder")){return Err("E_SHAPE: temporal detail movie dimensions".into());}
+                size
+            }else{(w,h)};
+            return self.animation_movie(q,ow,oh,result,b)
+        }
         if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
         let _held=self.reserve_external(reserve)?;
-        if q["mode"]=="inspect"{if q["studioControls"]==true{result["flowSteps"]=json!(default_steps);result["maximumFlowSteps"]=json!(maximum_steps);}b.output(&result)?;return Ok(result)}
+        if q["mode"]=="inspect"{if q["studioControls"]==true{result["flowSteps"]=json!(default_steps);result["maximumFlowSteps"]=json!(maximum_steps);
+            if m.exports.contains_key(&op("clip-encoder")){
+                let head=self.animation_head(&op("clip-encoder"),b)?;
+                if head["inputs"]["media"]["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: acquired temporal refinement encoder".into());}
+                result["temporalDetail"]=json!({"schema":"asterion.e04-shared-heun/1","latentShape":latent,"tile":[w,h],"frames":frames});
+            }}b.output(&result)?;return Ok(result)}
         let (_trajectory,reserve)=if (q["mode"]=="project"||q["mode"]=="surface")&&
             (q.get("cameraKeys").is_some()||q.get("focus").is_some()){
             let extra=camera::motion::reserve(q)?;
@@ -279,9 +308,7 @@ impl NativeSession{
             }else{None};
             return camera::window(q,w,h,frames,result,b)
         }
-        if q["mode"]!="generate"&&q["mode"]!="localize"{return Err("E_TYPE: E04 sequence window operation".into())}
-        let prompt=operative::field(q,"instruction")?;
-        if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}
+        if !matches!(q["mode"].as_str(),Some("generate"|"localize"|"detail-encode"|"detail-velocity"|"detail-decode")){return Err("E_TYPE: E04 sequence window operation".into())}
         let call=|key:&str,inputs:Value,b:&mut Budget<'_>|->Result<Value>{
             let mut reply=self.invoke_metered(&json!({"operation":op(key),"inputs":inputs}),b,cancel.clone())?;
             if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
@@ -290,6 +317,34 @@ impl NativeSession{
             self.check_output_retention(&reply["dependencies"],"export",&cancel)?;
             Ok(reply["result"].take())
         };
+        if matches!(q["mode"].as_str(),Some("detail-encode"|"detail-velocity"|"detail-decode")){
+            let head=self.animation_head(&op("clip-encoder"),b)?;
+            if head["inputs"]["media"]["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: actual temporal encoder".into());}
+            result["detailSchema"]=json!("asterion.e04-shared-heun/1");
+            if q["mode"]=="detail-encode"{
+                let clip=super::canvas::bytes(operative::field(q,"rgba")?,samples)?;
+                b.charge(samples as u64*16,0)?;
+                let values=(0..4).flat_map(|k|clip.chunks_exact(4).map(move|p|p[k]as f32/127.5-1.)).collect::<Vec<_>>();
+                let mut out=call("clip-encoder",json!({"media":{"shape":[1,4,frames,h,w],"values":values}}),b)?;
+                result["sourceSha256"]=json!(format!("{:x}",Sha256::digest(&clip)));
+                result["latentWire"]=json!(detail_wire(&out["outputs"]["latent"].take(),latent,latents,b)?);
+                b.output(&result)?;return Ok(result);
+            }
+            if q["mode"]=="detail-decode"{
+                let state=detail_tensor(q,latent,latents,b)?;
+                let mut out=call("decode",json!({"latent":state}),b)?;
+                let tensor=out["outputs"]["media"].take();
+                if tensor["shape"]!=json!([1,4,frames,h,w]){return Err("E_SHAPE: decoded detail tile".into());}
+                let values=tensor["values"].as_array().filter(|v|v.len()==samples).ok_or("E_SHAPE: decoded detail samples")?;
+                let mut rgba=Vec::with_capacity(samples);
+                for i in 0..samples/4{b.charge(48,0)?;for ch in 0..4{rgba.push(((finite(&values[ch*(samples/4)+i])?.clamp(-1.,1.)+1.)*127.5).round()as u8);}}
+                result["inputWireSha256"]=json!(format!("{:x}",Sha256::digest(operative::field(q,"state")?.as_bytes())));
+                result["sha256"]=json!(format!("{:x}",Sha256::digest(&rgba)));result["orderedRgba"]=json!(encode(&rgba));
+                b.output(&result)?;return Ok(result);
+            }
+        }
+        let prompt=operative::field(q,"instruction")?;
+        if prompt.trim().is_empty(){return Err("E_TYPE: an Animation brief is required".into())}
         let mut text=if let Some(document)=q.get("writing"){
             let graph=self.animation_head(&op("native-construction"),b)?;
             let shape=&graph["inputs"]["labels"]["shape"];
@@ -324,7 +379,7 @@ impl NativeSession{
         let mut construction_pages=Vec::<Value>::new();
         let mut _context_copy=None;
         if let Some(construction)=q.get("animationConstruction"){
-            if q["mode"]!="generate"||q.get("writing").is_some(){return Err("E_SCOPE: native ordinary Animation scene construction".into());}
+            if !matches!(q["mode"].as_str(),Some("generate"|"detail-velocity"))||q.get("writing").is_some(){return Err("E_SCOPE: native ordinary Animation scene construction".into());}
             let construction_digest=operative::digest("animation-native-construction",construction)?;
             let context_key=operative::digest_metered("asterion.animation-native-context/1",&json!({"source":self.source.revision(),"prompt":prompt,"construction":construction_digest}),&mut |n|b.charge(n,0))?;
             let cached={let held=self.artwork_context_cache.borrow();if let Some(row)=held.as_ref().filter(|v|v.key==context_key){
@@ -372,6 +427,16 @@ impl NativeSession{
             }
             text["context"]=first["native"].take();text["mask"]=first["native_mask"].take();
             }
+        }
+        if q["mode"]=="detail-velocity"{
+            let time=finite(&q["time"])? as f32;if !(0.0..=1.0).contains(&time){return Err("E_RANGE: shared temporal integration time".into());}
+            let state=detail_tensor(q,latent,latents,b)?;
+            let mut answer=call("flow",json!({"tensors":{"state":state,"time":{"shape":[1],"values":[time]},
+                "native":text["context"].take(),"native_mask":text["mask"].take()},"controls":{"animationVelocityProbe":true,"animationContexts":construction_pages}}),b)?;
+            if answer["animationVelocityProbe"]!=true{return Err("E_INTEGRITY: actual temporal field did not return a velocity".into());}
+            result["time"]=json!(time);result["inputWireSha256"]=json!(format!("{:x}",Sha256::digest(operative::field(q,"state")?.as_bytes())));
+            result["latentWire"]=json!(detail_wire(&answer["outputs"]["state"].take(),latent,latents,b)?);
+            b.output(&result)?;return Ok(result);
         }
         if q["mode"]=="localize"{
             // The acquired BCE head estimates *editable* probability, not

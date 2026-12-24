@@ -18,11 +18,16 @@ internal object NexusAnimationLibrary {
                 require(it.length==bytes&&it.sha256==sha&&it.mime==mime&&registry.verifyOriginal(it))
             }
         }
-        val mime=if(format==NexusAnimationStudioPlan.Format.APNG)"image/apng" else if(result.take.cues.isEmpty())"video/mp4" else "video/quicktime"
+        val opaque=if(format==NexusAnimationStudioPlan.Format.VIDEO&&result.take.cues.isEmpty()){
+            if(result.record.has("opaque"))result.record.getBoolean("opaque")else NexusAnimationSilentMovie.opaque(result,signal)
+        }else false
+        val mime=if(format==NexusAnimationStudioPlan.Format.APNG)"image/apng" else if(result.take.cues.isEmpty()&&opaque)"video/mp4" else "video/quicktime"
         val item=existing?.also{require(it.mime==mime&&registry.verifyOriginal(it))}?:when(format){
             NexusAnimationStudioPlan.Format.APNG->{require(result.take.cues.isEmpty());ingest(result.file,saved.bytes,saved.sha,mime,"apng")}
-            NexusAnimationStudioPlan.Format.VIDEO->if(result.take.cues.isEmpty())NexusE04RetainedMp4.export(c,pin,result,signal){stage->ingest(stage.file,stage.bytes,stage.sha256,mime,"mp4")}
-            else{val movie=NexusAnimationMovie.verified(NexusAnimationTakes.base(c,pin),result,signal);val proof=result.record.getJSONObject("movie");ingest(movie,proof.getLong("bytes"),proof.getString("sha256"),mime,"mov")}
+            NexusAnimationStudioPlan.Format.VIDEO->if(result.take.cues.isEmpty()){
+                if(opaque)NexusE04RetainedMp4.export(c,pin,result,signal){stage->ingest(stage.file,stage.bytes,stage.sha256,mime,"mp4")}
+                else NexusAnimationSilentMovie.export(c,pin,result,signal){file,bytes,sha->ingest(file,bytes,sha,mime,"mov")}
+            }else{val movie=NexusAnimationMovie.verified(NexusAnimationTakes.base(c,pin),result,signal);val proof=result.record.getJSONObject("movie");ingest(movie,proof.getLong("bytes"),proof.getString("sha256"),mime,"mov")}
         }
         signal.throwIfCanceled();NexusCloudPublication.enqueueIfConnected(c,item);return item
     }

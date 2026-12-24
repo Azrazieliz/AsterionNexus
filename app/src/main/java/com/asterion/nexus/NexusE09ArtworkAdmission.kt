@@ -133,7 +133,7 @@ internal object NexusE09ArtworkAdmission {
             val headModels=linkedSetOf<String>()
             val actualRoles=when(pin.profile){
                 "E01"->weighted
-                "E04"->setOf("context","native-construction","decode","flow","flow-source","source-encode","edit-localization","artwork-source","spatial-motion","spatial-scene","artwork-correspondence")
+                "E04"->setOf("context","native-construction","decode","flow","flow-source","source-encode","edit-localization","artwork-source","spatial-motion","spatial-scene","artwork-correspondence") + if(exports.has("owned/$label/clip-encoder"))setOf("clip-encoder")else emptySet()
                 else->weighted-"analytic-drawing"
             }
             for(role in actualRoles.sorted()){

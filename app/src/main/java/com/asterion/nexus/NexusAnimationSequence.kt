@@ -243,18 +243,24 @@ internal object NexusAnimationSequence {
             if(route!=null)require(take.shots.all{it.frames>window}){"Each reviewed camera shot must exceed $window frames."}
             val pictureCount=draft?.frames?:total
             val binding=NexusAnimationDraft.scope(pin.sha,key,layout,closure)
-            val codec=NexusAnimationFrames(width,height,pictureCount,take.fps)
-            val stride=codec.stride
+            val detail=take.studioResolution?.let{size->NexusAnimationDetail.layout(layout,size.first,size.second)}
+            // The Director and original learned plates retain their exact
+            // native geometry. The ordinary studio can produce a larger
+            // temporal lattice without changing the model's signed tile.
+            if(detail!=null)require(take.studioBrief!=null&&draft==null&&take.reviseOnly==null)
+            val codec=NexusAnimationFrames(detail?.w?:width,detail?.h?:height,pictureCount,take.fps)
+            val stride=Math.multiplyExact(Math.multiplyExact(width,height),4)
             val publicationReserve=NexusIntegratedResults.PUBLICATION_RESERVE
-            val pictureReserve=Math.addExact(stride.toLong(),publicationReserve)
+            val pictureReserve=Math.addExact(codec.stride.toLong(),publicationReserve)
             val windowBytes=Math.multiplyExact(stride,window)
             require(windowBytes.toLong()*40<Runtime.getRuntime().maxMemory()){"Animation window exceeds managed memory allowance"}
             val grant=NexusIntegratedResults.animationGrant(c,pin,take)
             val maximum=minOf(grant,codec.limit,NexusCreatorSpans.STORAGE_LIMIT)
             val record=JSONObject().put("schema",store.SCHEMA).put("revision",pin.revision).put("executable",pin.sha)
                 .put("project",take.project).put("sequence",take.sequence).put("plan",key).put("previous",take.parent)
-                .put("layout",layout).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
+                .put("layout",if(detail==null)layout else JSONObject(layout.toString()).put("width",detail.w).put("height",detail.h)).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
+            if(detail!=null)record.put("nativeLayout",layout).put("temporalDetailSchema",NexusAnimationDetail.SCHEMA)
             route?.mark(record)
             approvedTask?.let{record.put("signedTask",it.receipt())}
             if(route!=null)record.getJSONObject("measuredProduction").put("operation",
@@ -318,7 +324,7 @@ internal object NexusAnimationSequence {
             val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
             val pulses=E04PulseSession.Sources(c,take,total,signal)
             val shotEvidence=JSONArray()
-            var unseen=0L
+            var unseen=0L;var opaque=true
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
                 codec.write(animation,::pictureRoom){sink->
                 var done=0;var nextFrame=0
@@ -348,11 +354,13 @@ internal object NexusAnimationSequence {
                     if(before!=null)require(before.getString("id")==shot.id&&before.getInt("frames")==shot.frames)
                     val content=MessageDigest.getInstance("SHA-256")
                     val plates=MessageDigest.getInstance("SHA-256")
+                    val detailDigest=MessageDigest.getInstance("SHA-256");var detailWindows=0
                     var gaps=0L
                     fun emit(bytes:ByteArray){
                         signal.throwIfCanceled()
                         require(NexusPhoneBudget.spendable(work)>pictureReserve){"Storage reserve reached. The completed Animation windows are safe."}
                         promotion?.accept(bytes)
+                        if(opaque)for(alpha in 3 until bytes.size step 4){if((alpha and 0xffff)==3)signal.throwIfCanceled();if(bytes[alpha].toInt()!=-1){opaque=false;break}}
                         content.update(bytes)
                         sink.frame(bytes)
                         require(animation.length()<=maximum){"The animation exceeds this edition's output allowance"}
@@ -426,6 +434,11 @@ internal object NexusAnimationSequence {
                         }else mesh.observe(projection,checkNotNull(surface),count)
                         if(stage==null)require(!projection.has("stageEvidence"))else stage.observe(projection,offset,count)
                         val missing=projection.getJSONArray("unobservedPixels");require(missing.length()==count)
+                        if(detail!=null){
+                            val detailReceipt=NexusAnimationDetail.render(detail,base,pixels,count,shot.instruction,semantic,pin.sha,seed,
+                                take.studioSteps?:layout.getInt("flowSteps"),signal,::invoke,report,::emit)
+                            detailDigest.update(p.utf8(p.canonical(detailReceipt)));detailWindows++
+                        }
                         repeat(count){j->
                             val missingPixels=missing.getLong(j)
                             require(missingPixels in 0 until stride.toLong()/4)
@@ -441,7 +454,7 @@ internal object NexusAnimationSequence {
                                 }else null
                                 guard.enforce(offset+j,original,frame,mask){signal.throwIfCanceled()}
                             }
-                            emit(frame)
+                            if(detail==null)emit(frame)
                         }
                         done+=count;offset+=count
                     }
@@ -462,7 +475,7 @@ internal object NexusAnimationSequence {
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
-                        .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))}}))
+                        .apply{semantic?.let{put("nativeConstructionDigest",p.digest(it))};if(detail!=null)put("temporalDetail",JSONObject().put("windows",detailWindows).put("digest",p.hex(detailDigest.digest()))) }))
                 }
                 prior?.finish()
                 }
@@ -497,7 +510,7 @@ internal object NexusAnimationSequence {
             }
             store.write(File(identities,sha(checkNotNull(identity))),checkNotNull(identity))
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
-                .put("coverageGaps",unseen).put("exactTiming",true)
+                .put("coverageGaps",unseen).put("exactTiming",true).put("opaque",opaque)
                 .put("projection",when{
                     take.shots.any{it.surface?.skin!=null}->E04Rig.PROJECTION
                     take.shots.any{it.surface!=null}->NexusAnimationSurface.SCHEMA

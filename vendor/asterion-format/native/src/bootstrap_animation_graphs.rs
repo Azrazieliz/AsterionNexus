@@ -1,4 +1,4 @@
-//! Recover the actual eleven E04 inference interiors from the seven visited
+//! Recover the actual twelve E04 inference interiors from the seven visited
 //! V2 programs. No separately supplied inference graph or parameter table.
 use super::super::finish::{at, edge, extract, key, producer};
 use super::{json, nonempty, BTreeMap, Budget, Result, Value};
@@ -278,11 +278,8 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     ] {
         cut(&mut heads, &arch["programs"][role], role, b)?;
     }
-    // Clip encoding is only used for training: source-encode and
-    // artwork-source own its shared parameters at inference.
-    heads
-        .remove("clip-encoder")
-        .ok_or("E_MODEL: E04 clip encoder")?;
+    // The acquired temporal encoder is also needed to refine an actual
+    // coarse moving-image window. It retains exactly the trained slots.
     let profile = &arch["source"]["animationProfile"];
     let spec = &arch["source"]["ownedArchitecture"];
     let dimension = |x: &Value| {
@@ -296,7 +293,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     let shape = |head: &str, port: &str| &heads[head]["inputs"][port]["shape"];
     let latent = shape("flow", "state");
     let patches = dimension(&latent[3])? * dimension(&latent[4])?;
-    if heads.len() != 11
+    if heads.len() != 12
         || spec["input_channels"] != 4
         || count < 3
         || *shape("context", "tokens") != json!([1, count])
@@ -305,6 +302,7 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
         || shape("flow-source", "state") != latent
         || shape("flow-source", "source") != latent
         || shape("decode", "latent") != latent
+        || *shape("clip-encoder", "media") != json!([1,4,profile["extent"][0],profile["extent"][1],profile["extent"][2]])
         || shape("source-encode", "media") != shape("artwork-source", "media")
         || [
             "flow",

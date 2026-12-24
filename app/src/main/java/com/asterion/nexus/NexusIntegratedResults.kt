@@ -808,7 +808,7 @@ internal object NexusIntegratedResults {
         val anchor=record.getString("identityReference")
         require(p.sha.matches(anchor))
         val identity=File(base,"anchors/"+anchor)
-        require(identity.canonicalFile==identity&&identity.isFile&&identity.length()==result.codec.stride.toLong()&&
+        require(identity.canonicalFile==identity&&identity.isFile&&identity.length()==(record.optJSONObject("nativeLayout")?.let{Math.multiplyExact(Math.multiplyExact(it.getInt("width"),it.getInt("height")),4)}?:result.codec.stride).toLong()&&
             NexusAnimationSequence.sha(identity.readBytes())==identity.name){"The saved Animation appearance changed."}
         authorize(result)
         signal.throwIfCanceled()

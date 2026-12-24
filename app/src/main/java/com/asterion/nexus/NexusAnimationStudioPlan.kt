@@ -60,7 +60,7 @@ internal object NexusAnimationStudioPlan {
         return result
     }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
@@ -104,8 +104,8 @@ internal object NexusAnimationStudioPlan {
         val cues=sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
             (i.toLong()*(starts.size-1)/(sounds.size-1)).toInt()])}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
-            shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
-            studioBrief=brief,studioLoop=loop,studioSteps=steps)
+            fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
+            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution)
         require(take.check()==total);return take
     }
 }

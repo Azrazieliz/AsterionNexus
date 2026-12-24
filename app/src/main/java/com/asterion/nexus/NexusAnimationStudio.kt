@@ -25,7 +25,7 @@ import org.json.JSONObject
     var mode by remember(project){mutableStateOf(NexusAnimationStudioPlan.Mode.PLANNED)}
     var format by remember(project){mutableStateOf(NexusAnimationStudioPlan.Format.VIDEO)}
     var plan by remember(project){mutableStateOf("")};var seconds by remember(project){mutableStateOf("8")};var fps by remember(project){mutableStateOf("24")};var steps by remember(project){mutableStateOf("")}
-    var loop by remember(project){mutableStateOf(false)};var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
+    var resolution by remember(project){mutableStateOf("")};var loop by remember(project){mutableStateOf(false)};var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
     var all by remember(project){mutableStateOf<List<JSONObject>?>(null)};var picker by remember{mutableStateOf<String?>(null)};var filter by remember{mutableStateOf("")}
     var references by remember(project){mutableStateOf<List<E04Original>>(emptyList())};var sounds by remember(project){mutableStateOf<List<E04Sound>>(emptyList())}
     var audioPicker by remember{mutableStateOf(false)};var signed by remember{mutableStateOf(false)};var training by remember{mutableStateOf(false)}
@@ -52,8 +52,12 @@ import org.json.JSONObject
     var rigModel by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     fun create(){if(!idle)return;val n=seconds.toIntOrNull();val rate=fps.toIntOrNull();if(n==null||rate==null||n<=0||rate<=0){status="Enter a positive duration and frame rate";return}
         val chosenSteps=steps.takeIf{it.isNotBlank()}?.toIntOrNull();if(steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
+        val chosenResolution=if(resolution.isBlank())null else {
+            val parts=resolution.trim().split(Regex("[xX×]"));val w=parts.getOrNull(0)?.trim()?.toIntOrNull();val h=parts.getOrNull(1)?.trim()?.toIntOrNull()
+            if(parts.size!=2||w==null||h==null||w<=0||h<=0){status="Enter a resolution such as 1280 × 720, or leave Automatic";return};w to h
+        }
         val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(mode==NexusAnimationStudioPlan.Mode.PLANNED)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
-        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps)}
+        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps,chosenResolution)}
             job=id;state="queued";status="Animation queued";refresh++
         }catch(e:Exception){status=e.message?:"Animation unavailable"}catch(e:LinkageError){status="The matching native Animation runtime is unavailable"}finally{if(busy===signal)busy=null}}
     }
@@ -78,6 +82,7 @@ import org.json.JSONObject
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f));OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))}
         OutlinedTextField(steps,{steps=it},enabled=idle,singleLine=true,label={Text("Integration steps (Automatic if empty)")},modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(resolution,{resolution=it},enabled=idle,label={Text("Resolution (Automatic if empty)")},singleLine=true,modifier=Modifier.fillMaxWidth())
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){for(option in NexusAnimationStudioPlan.Format.entries)FilterChip(format==option,{format=option},enabled=idle&&(option!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()),label={Text(option.label)})}
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
         TextButton(enabled=idle,onClick={audioPicker=!audioPicker}){Text(if(audioPicker)"Hide retained sound" else "Sound and dialogue · ${sounds.size}")}

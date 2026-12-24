@@ -592,8 +592,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             // Exact velocity observation for one global Artwork lattice
             // stage. The caller integrates all intersecting signed field
             // windows together; this is not a completed local flow result.
-            let velocity_probe=q["inputs"]["controls"]["artworkVelocityProbe"]==true;
-            if velocity_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1))||
+            let artwork_probe=q["inputs"]["controls"]["artworkVelocityProbe"]==true;
+            let animation_probe=q["inputs"]["controls"]["animationVelocityProbe"]==true;
+            if artwork_probe&&animation_probe{return Err("E_TYPE: separate field probe families".into());}
+            if animation_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(4))||inputs.contains_key("source")||global_source.is_some()){
+                return Err("E_SCOPE: Animation detail velocity requires the signed unconditional temporal field".into());}
+            let velocity_probe=artwork_probe||animation_probe;
+            if artwork_probe&&(source.reader.manifest().manifest.profile!=Some(crate::neutral::identity::Profile::Executable(1))||
                 inputs.contains_key("source")||global_source.is_some()){
                 return Err("E_SCOPE: shared foundation velocity requires the signed unconditional Artwork field".into());
             }
@@ -666,6 +671,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());
         if q["inputs"]["controls"]["artworkVelocityProbe"]==true{value["artworkVelocityProbe"]=json!(true);}
     }
+    if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(4))&&q["inputs"]["controls"]["animationVelocityProbe"]==true{value["animationVelocityProbe"]=json!(true);}
     Ok(value)
     })();
     // Revocation prevents publication, not accounting for a child that already executed.

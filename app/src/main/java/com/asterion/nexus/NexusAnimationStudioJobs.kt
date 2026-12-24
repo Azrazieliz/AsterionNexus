@@ -40,7 +40,7 @@ internal object NexusAnimationStudioJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request).result.get(30,TimeUnit.SECONDS)
     }
     @Synchronized fun enqueue(c:Context,project:String?,mode:NexusAnimationStudioPlan.Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null):String{
+                              format:NexusAnimationStudioPlan.Format,sounds:List<E04Sound>,signal:CancellationSignal,rigModel:NexusIntegratedResults.Saved?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null):String{
         require(knowledge.all{NexusVisualKnowledge.accepts(it,"E04")&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}})
         require(knowledge.isNotEmpty()||references.isNotEmpty()||plan.isNotBlank()||rigModel!=null){"Choose Knowledge, a plan or an original illustration"}
         val producer=NexusOrdinaryVisualEdition.open(c,"E04",signal)
@@ -51,7 +51,9 @@ internal object NexusAnimationStudioJobs {
             info
         }
         if(steps!=null)require(steps in 1..layout.getInt("maximumFlowSteps")){"The selected learned edition supports up to "+layout.getInt("maximumFlowSteps")+" integration steps"}
-        val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,surface,layout.getInt("contextCapacity"),steps)
+        val detail=resolution?.takeUnless{it.first==layout.getInt("width")&&it.second==layout.getInt("height")}
+        detail?.let{val expanded=NexusAnimationDetail.layout(layout,it.first,it.second);require(expanded.memory()<Runtime.getRuntime().maxMemory()/2){"The selected resolution exceeds available working memory"}}
+        val take=NexusAnimationStudioPlan.build(project,mode,plan,knowledge,references,seconds,fps,loop,sounds,surface,layout.getInt("contextCapacity"),steps,detail)
         require(format!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()){"Choose video format to keep the selected synchronized sound"}
         val chosen=JSONArray(knowledge.map{row->val selected=NexusKnowledgeFiles.requireStudySelection(c,row)
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,selected).toString()).put("manifest",row.getString("manifestChunk"))})

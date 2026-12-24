@@ -17,15 +17,20 @@ internal object NexusArtworkLattice {
     private const val schema="nexus.artwork-shared-heun/1"
     private val hex="0123456789abcdef".toCharArray()
     data class Tile(val x:Int,val y:Int)
-    data class Geometry(val w:Int,val h:Int,val channels:Int,val tw:Int,val th:Int,val px:Int,val py:Int){
+    data class Geometry(val w:Int,val h:Int,val channels:Int,val tw:Int,val th:Int,val px:Int,val py:Int,val expanded:Boolean=false){
         init{require(w>=tw&&h>=th&&channels>0&&tw>0&&th>0&&px>0&&py>0)}
         val count=Math.multiplyExact(Math.multiplyExact(w,h),channels)
         val nativeCount=Math.multiplyExact(Math.multiplyExact(tw,th),channels)
         val frameW=Math.multiplyExact(w,px);val frameH=Math.multiplyExact(h,py)
         val tileW=Math.multiplyExact(tw,px);val tileH=Math.multiplyExact(th,py)
-        private fun origins(n:Int,t:Int)=if(n==t)listOf(0)else listOf(0,n-t)
+        private fun origins(n:Int,t:Int):List<Int>{
+            if(n==t)return listOf(0)
+            if(!expanded||n<=t+t/2)return listOf(0,n-t)
+            val step=(t*3L/4).toInt().coerceAtLeast(1)
+            return buildList{var i=0;while(i<n-t){add(i);i=(i.toLong()+step).coerceAtMost((n-t).toLong()).toInt()};add(n-t)}
+        }
         val tiles=origins(h,th).flatMap{y->origins(w,tw).map{x->Tile(x,y)}}
-        init{require(w.toLong()<=2L*tw&&h.toLong()<=2L*th)}
+        init{require(expanded||w.toLong()<=2L*tw&&h.toLong()<=2L*th)}
         fun slice(state:FloatArray,tile:Tile):FloatArray{
             require(state.size==count&&tile in tiles)
             val out=FloatArray(nativeCount)

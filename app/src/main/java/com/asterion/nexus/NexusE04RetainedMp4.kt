@@ -31,9 +31,7 @@ internal object NexusE04RetainedMp4 {
         require(codec.count==saved.take.check()&&codec.fps==saved.take.fps&&
             saved.record.getInt("frames")==codec.count&&saved.record.getInt("fps")==codec.fps&&
             saved.record.get("exactTiming")==true)
-        val admission=NexusIntegratedExecutables.retained(c,pin).admission
-        val limit=minOf(NexusCreatorSpans.STORAGE_LIMIT,
-            NexusNativeTaskOptions.positiveInteger(admission.resources,"output_bytes"))
+        val limit=NexusIntegratedResults.animationGrant(c,pin,saved.take)
         val trailer=NexusE04RetainedAvc.trailerReserve(codec.count.toLong())
         val base=NexusAnimationTakes.base(c,pin)
         val work=NexusAnimationTakes.directory(base,"work")

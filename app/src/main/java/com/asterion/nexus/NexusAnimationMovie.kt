@@ -164,7 +164,7 @@ internal object NexusAnimationMovie{
                     reader.finish()
                 }
                 val start=target.filePointer
-                val layout=invoke(JSONObject().put("mode","movie").put("rate",rate).put("fps",take.fps).put("pngBytes",sizes))
+                val layout=invoke(JSONObject().put("mode","movie").put("rate",rate).put("fps",take.fps).put("pngBytes",sizes).apply{if(take.studioResolution!=null)put("outputWidth",codec.w).put("outputHeight",codec.h)} )
                 require(layout.getString("format")=="quicktime-png-sowt/1"&&layout.getLong("audioOffset")==start&&
                     layout.getInt("fps")==take.fps&&layout.getInt("rate")==rate&&layout.getLong("audioFrames")==samples)
                 val head=sequence.unpack(layout.getString("header"),36)
