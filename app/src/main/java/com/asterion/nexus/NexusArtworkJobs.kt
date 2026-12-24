@@ -89,7 +89,8 @@ internal object NexusArtworkJobs {
             JSONObject().put("uri",NexusPrivateReviewSource.uri(c,exact).toString()).put("manifest",row.getString("manifestChunk"))
         })
         if(variation!=null)require(variation.producer==pin&&variation.seed==seed)
-        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead)
+        val grid=NexusCanvasCapacity.inspect(c,pin,signal,artwork=true,preferredArtworkHead=variation?.grid?.artworkHead,
+            artworkTarget=if(plan.frameFit=="aspect-native/1")w to h else null)
         if(variation!=null)require(grid==variation.grid){"The original acquired Artwork head is not currently available"}
         // Request identity excludes mutable progress and must survive restart.
         // A controlled variation pins its original ranking hypothesis too.
@@ -146,7 +147,7 @@ internal object NexusArtworkJobs {
         require(raw.getString("schema")=="nexus.artwork-five-phases/1")
         val score=raw.optJSONObject("themeScores")?:JSONObject()
         return NexusArtworkPlan(raw.getInt("candidates"),if(raw.isNull("steps"))null else raw.getInt("steps"),
-            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")))
+            raw.opt("themeVersion") as? String,score.keys().asSequence().associateWith{score.getDouble(it)},raw.optJSONObject("preference"),raw.optString("renderingProtocol","legacy/1"),NexusArtworkPlan.Format.fromWire(raw.optString("outputFormat","png")),raw.optString("frameFit","stretch/legacy"))
     }
 }
 class NexusArtworkWorker(c:Context,p:WorkerParameters):Worker(c,p){

@@ -6,8 +6,8 @@ import kotlin.math.abs
 /** The owner-approved Artwork protocol, independent of Originals and E02.
  * Candidate count and solver steps are genuine execution parameters. No score
  * here purports to be the owner's artistic rating. */
-internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG){
-    init { require(candidates>0 && (steps==null||steps>0)&&themeScores.values.all{it.isFinite()}&&renderingProtocol in setOf("legacy/1","coverage-native/2")) }
+internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,val themeVersion:String?=null,val themeScores:Map<String,Double> = emptyMap(),val preference:JSONObject?=null,val renderingProtocol:String="coverage-native/2",val outputFormat:Format=Format.PNG,val frameFit:String="aspect-native/1"){
+    init { require(candidates>0 && (steps==null||steps>0)&&themeScores.values.all{it.isFinite()}&&renderingProtocol in setOf("legacy/1","coverage-native/2")&&frameFit in setOf("stretch/legacy","aspect-native/1")) }
     enum class Format(val wire:String,val mime:String,val extension:String,val title:String){
         PNG("png","image/png","png","PNG"), WEBP("webp-lossless","image/webp","webp","WebP lossless"),
         JPEG("jpeg","image/jpeg","jpg","JPEG (white matte)");
@@ -27,6 +27,7 @@ internal data class NexusArtworkPlan(val candidates:Int=3,val steps:Int?=null,va
         .put("themeVersion",themeVersion?:JSONObject.NULL).put("themeScores",JSONObject(themeScores.toSortedMap()))
         .put("preference",preference?:JSONObject.NULL).also{if(renderingProtocol!="legacy/1")it.put("renderingProtocol",renderingProtocol)}
         .also{if(outputFormat!=Format.PNG)it.put("outputFormat",outputFormat.wire)}
+        .also{if(frameFit!="stretch/legacy")it.put("frameFit",frameFit)}
     /** Candidate paths share one immutable parent. Quality ordering uses
      * actual technical observations, not the strength of saturation or detail
      * as a proxy for taste. Prefer structural fidelity before local changes. */

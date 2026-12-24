@@ -104,6 +104,10 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
             if(native.optJSONObject("artworkFullRaster")!=null)Text("Full-resolution pixels independently read back",style=MaterialTheme.typography.bodySmall)
             TextButton(onClick={report=!report}){Text(if(report)"Hide construction review" else "Construction review")}
             if(report){
+                native.optJSONObject("artworkFoundationFrame")?.let{frame->
+                    val source=frame.getJSONArray("nativeResolution");val crop=frame.getJSONObject("crop")
+                    Text("Foundation framing: ${source.getInt(0)} × ${source.getInt(1)} native → ${crop.getInt("width")} × ${crop.getInt("height")} undistorted composition · ${frame.getJSONArray("alternatives").length()} placements reviewed",style=MaterialTheme.typography.bodySmall)
+                }
                 val phases=native.getJSONArray("artworkPhases")
                 for(i in 0 until phases.length()){
                     val phase=phases.getJSONObject(i)

@@ -148,7 +148,14 @@ impl NativeSession{
         let label=if studio{
             let requested=q.get("artworkHead").and_then(Value::as_str);
             let transport=q["maximumWireBytes"].as_u64().unwrap_or(b.limits.output_bytes).min(b.limits.output_bytes);
-            let mut selected=None::<(&str,u64,u64)>;
+            let target=q.get("artworkTarget").map(|v|->Result<(u64,u64)>{
+                let dims=v.as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: Artwork frame selection")?;
+                let (w,h)=(axis(&dims[0],i32::MAX as usize/4)? as u64,axis(&dims[1],i32::MAX as usize/4)? as u64);
+                if w.checked_mul(h).is_none_or(|v|v>i32::MAX as u64/4){return Err("E_LIMIT: Artwork frame extent".into())}
+                Ok((w,h))
+            }).transpose()?;
+            if target.is_some()&&q["mode"]!="inspect"{return Err("E_SCOPE: Artwork target only selects a native head".into())}
+            let mut selected=None::<(&str,u64,u64,u64)>;
             for choice in std::iter::once(first).chain(choices){
                 b.check()?;
                 if requested.is_some_and(|id|id!=choice){continue;}
@@ -166,7 +173,15 @@ impl NativeSession{
                 // Tile size follows the actual signed grid, current native
                 // working set and host transport envelope, not a demo extent.
                 if !matches!(channels,3|4)||w.min(h)<8||pixels*8+65536>transport||reserve>self.available_memory()?.min(b.limits.memory_bytes){continue;}
-                if selected.is_none_or(|(id,area,cells)|(pixels,latent,std::cmp::Reverse(choice))>(area,cells,std::cmp::Reverse(id))){selected=Some((choice,pixels,latent));}
+                // Choose by the actually visible, undistorted composition
+                // extent for the requested aspect, then latent capacity.
+                let visible=target.map_or(pixels,|(fw,fh)|{
+                    let (u,v)=(w as u64,h as u64);
+                    if u*fh>v*fw { v*(v*fw/fh).max(1) } else { u*(u*fh/fw).max(1) }
+                });
+                if selected.is_none_or(|(id,area,cells,full)|(visible,latent,pixels,std::cmp::Reverse(choice))>(area,cells,full,std::cmp::Reverse(id))){
+                    selected=Some((choice,visible,latent,pixels));
+                }
             }
             selected.ok_or("E_RESOURCE_EXHAUSTED: no acquired Artwork head fits the actual working memory and transport")?.0
         }else{

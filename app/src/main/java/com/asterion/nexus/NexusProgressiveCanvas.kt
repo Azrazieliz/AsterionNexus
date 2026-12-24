@@ -481,7 +481,7 @@ internal object NexusProgressiveCanvas {
                 fun releaseCompletedDraft(){
                     if(windows.exists()&&windows.canonicalFile==windows&&windows.isFile)
                         RandomAccessFile(windows,"rw").use{it.setLength(0)}
-                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba")){
+                    for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-frame-trial.rgba")){
                         val file=File(dir,name)
                         if(file.exists()&&file.canonicalFile==file&&file.isFile)file.delete()
                     }
@@ -647,19 +647,52 @@ internal object NexusProgressiveCanvas {
                                 }
                             }
                         }
-                        var layer=if(source==null){
-                            progress("Constructing the global composition")
-                            base.writeBytes(generate(journal,"layout",width,height,0,0,null))
-                            coverLayer(base,tw,th)
-                        }else coverLayer(base,width,height).also{
-                            if(lossless)straightOriginal(c,source,it,checkNotNull(retainedEdit).sha,signal)
-                            else original(source,it,signal,route!=null)
+                        val crops=NexusArtworkFraming.candidates(tw,th,width,height,artwork?.frameFit=="aspect-native/1")
+                        val firstCrop=crops.first()
+                        data class Foundation(val layer:Layer,val observed:JSONObject,val framing:JSONObject?)
+                        fun materializeFoundation(raw:ByteArray,target:File,compare:JSONObject?=null):Foundation{
+                            if(artwork?.frameFit!="aspect-native/1"){
+                                target.writeBytes(raw);val layer=coverLayer(target,tw,th)
+                                return Foundation(layer,observe(layer,compare),null)
+                            }
+                            require(raw.size.toLong()==tw.toLong()*th*4)
+                            val trial=coverLayer(File(dir,"artwork-frame-trial.rgba"),firstCrop.width,firstCrop.height)
+                            val layer=coverLayer(target,trial.w,trial.h)
+                            var chosen=firstCrop;var chosenObservation:JSONObject?=null
+                            val alternatives=JSONArray()
+                            try{for(crop in crops){
+                                signal.throwIfCanceled()
+                                trial.file.writeBytes(crop.bytes(raw,tw,th))
+                                val measured=observe(trial,compare)
+                                alternatives.put(JSONObject().put("crop",crop.wire()).put("observation",measured))
+                                val previous=chosenObservation
+                                if(previous==null||artwork.compare(NexusArtworkPlan.Phase.FOUNDATION,previous,measured)){
+                                    trial.file.copyTo(layer.file,overwrite=true)
+                                    chosen=crop;chosenObservation=measured
+                                }
+                            }}finally{trial.file.delete()}
+                            return Foundation(layer,checkNotNull(chosenObservation),JSONObject()
+                                .put("schema","nexus.artwork-foundation-frame/1").put("nativeResolution",JSONArray(listOf(tw,th)))
+                                .put("nativeRasterSha256",p.hex(digest(raw))).put("targetResolution",JSONArray(listOf(width,height)))
+                                .put("crop",chosen.wire()).put("alternatives",alternatives))
                         }
-                        var observation=observe(layer)
-                        val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation))
+                        val foundation=if(source==null){
+                            progress("Constructing the global composition")
+                            materializeFoundation(generate(journal,"layout",width,height,0,0,null),base)
+                        }else{
+                            val layer=coverLayer(base,width,height)
+                            if(lossless)straightOriginal(c,source,layer,checkNotNull(retainedEdit).sha,signal)
+                            else original(source,layer,signal,route!=null)
+                            Foundation(layer,observe(layer),null)
+                        }
+                        var layer=foundation.layer
+                        var observation=foundation.observed
+                        var selectedFrame=foundation.framing
+                        val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation)
+                            .also{row->selectedFrame?.let{row.put("framing",it)}})
                         record.put("options",solutions)
                         if(route==null&&source==null&&(artwork!=null||observation.getJSONObject("errors").length()>0)){
-                            val alternate=coverLayer(File(dir,"alternative.rgba"),tw,th)
+                            val alternateFile=File(dir,"alternative.rgba")
                             var winner=layoutSeed
                             for(attempt in 1 until (artwork?.candidates?:3)){
                                 val errors=observation.getJSONObject("errors")
@@ -667,20 +700,20 @@ internal object NexusProgressiveCanvas {
                                 signal.throwIfCanceled()
                                 layoutSeed=p.digest(record.getString("seed")+"/layout/"+attempt)
                                 progress("Comparing materialized layout "+(attempt+1))
-                                alternate.file.writeBytes(generate(journal,"layout",width,height,0,0,null))
-                                val measured=observe(alternate,observation)
+                                val proposal=materializeFoundation(generate(journal,"layout",width,height,0,0,null),alternateFile,observation)
+                                val measured=proposal.observed
                                 val change=NexusSceneGoals.changes(observation,measured)
                                 solutions.put(JSONObject().put("seed",layoutSeed).put("against",winner)
-                                    .put("observation",measured).put("change",change))
+                                    .put("observation",measured).put("change",change).also{row->proposal.framing?.let{row.put("framing",it)}})
                                 if(if(artwork!=null)artwork.compare(NexusArtworkPlan.Phase.FOUNDATION,observation,measured) else change.getBoolean("prefer")){
-                                    alternate.file.copyTo(base,overwrite=true)
-                                    winner=layoutSeed
-                                    observation=measured
+                                    proposal.layer.file.copyTo(base,overwrite=true)
+                                    winner=layoutSeed;observation=measured;selectedFrame=proposal.framing
                                 }
                             }
                             layoutSeed=winner
-                            alternate.file.delete()
+                            alternateFile.delete()
                         }
+                        selectedFrame?.let{record.put("artworkFoundationFrame",it)}
                         record.put("selectedSeed",layoutSeed)
                         val artworkPhases=JSONArray()
                         if(artwork!=null)artworkPhases.put(JSONObject().put("phase","foundation")
@@ -846,7 +879,7 @@ internal object NexusProgressiveCanvas {
                         }
                         // Keep incomplete journals for recovery. A retained PNG is independent.
                         f.setLength(0)
-                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba"))File(dir,name).delete()
+                        for(name in listOf("level-0.rgba","level-1.rgba","base.rgba","output.png","artwork-candidate.rgba","artwork-winner-1.rgba","artwork-winner-2.rgba","artwork-winner-3.rgba","artwork-winner-4.rgba","artwork-enhanced.rgba","artwork-frame-trial.rgba"))File(dir,name).delete()
                     }
                 }
             }
