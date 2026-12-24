@@ -481,7 +481,7 @@ internal object NexusIntegratedResults {
         val extent=source.length()
         retainCanvas(c,pin,source,record,signal,project)
         val saved=canvasCapture(c,pin,record,extent,project).first
-        if(record.has("artworkPlan"))runCatching{NexusArtworkLibrary.enqueue(c,saved)}
+        if(record.has("artworkPlan")||record.optBoolean("artworkCorrection"))runCatching{NexusArtworkLibrary.enqueue(c,saved)}
         return saved
     }
 

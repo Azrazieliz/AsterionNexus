@@ -34,7 +34,7 @@ internal class NexusCanvasDraft:androidx.lifecycle.ViewModel(){
 private data class CanvasKnowledgeListing(val rows:List<JSONObject>,val complete:Boolean)
 
 class NexusCanvasActivity:ComponentActivity(){
-    companion object{const val ARTWORK_RESULT="artworkCorrectionResult"}
+    companion object{const val ARTWORK_RESULT="artworkCorrectionResult";const val ARTWORK_REFERENCE="artworkReferenceEdit";const val ARTWORK_HEAD="artworkOriginalHead"}
     private val draft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusCanvasDraft::class.java]}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
@@ -90,6 +90,8 @@ class NexusCanvasActivity:ComponentActivity(){
         var knowledgeRetry by remember(pin.sha){mutableIntStateOf(0)}
         var knowledge by remember(pin.sha,knowledgeRetry){mutableStateOf<CanvasKnowledgeListing?>(null)}
         val editing=sourceKey!=null
+        val artworkEdit=pin.profile=="E01"&&permit==null&&(intent.hasExtra(ARTWORK_RESULT)||intent.getBooleanExtra(ARTWORK_REFERENCE,false))
+        fun applicable(profile:String)=NexusCanvasKnowledgeScope.applies(profile,editing)||(artworkEdit&&editing&&profile=="K01")
         val area=source?.let{NexusCanvasCrop.parse(box,it.width,it.height)}
         val pixels=source?.let{it.width.toLong()*it.height}
         val validArea=!editing||area!=null&&(permit==null||area.area!=pixels)
@@ -103,13 +105,18 @@ class NexusCanvasActivity:ComponentActivity(){
         val project=intent.getStringExtra("project")
         val idle=job==null&&intake==null&&openingOutput==null
         val oneCopy=remember{NexusCanvasCapacity.samePrivateVolume(applicationContext)}
-        val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
+        val extended=artworkEdit||(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
         val validDimensions=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt())}.getOrNull()
         val enoughPixels=permit==null||(validDimensions?:0L)>=1048576L
         val plan=if(extended)grid?.let{tile->runCatching{
             NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),editing)
         }.getOrNull()}else null
         DisposableEffect(Unit){onDispose{intake?.cancel();job?.cancel();openingOutput?.cancel()}}
+        LaunchedEffect(pin.sha,artworkEdit){if(artworkEdit){
+            val signal=CancellationSignal()
+            try{grid=withContext(Dispatchers.IO){NexusCanvasCapacity.inspect(applicationContext,pin,signal,artwork=true,preferredArtworkHead=intent.getStringExtra(ARTWORK_HEAD))}}
+            catch(e:CancellationException){signal.cancel();throw e}catch(e:Exception){status=e.message?:"The acquired Artwork correction head is unavailable"}
+        }}
         LaunchedEffect(pin.sha,permit,knowledgeRetry){
             if(permit==null)try{
                 knowledge=withContext(Dispatchers.IO){
@@ -214,7 +221,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text(if(pin.profile=="E01")"Anime canvas" else "Realistic canvas",style=MaterialTheme.typography.headlineSmall)
-                Text(if(editing)"Edit the original" else "Progressive generation",
+                Text(if(artworkEdit)"Reference and correction" else if(editing)"Edit the original" else "Progressive generation",
                     color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelLarge)
                 if(permit==null)NexusAssetBriefPanel(this@NexusCanvasActivity,pin,idle,
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
@@ -228,9 +235,9 @@ class NexusCanvasActivity:ComponentActivity(){
                         pending=NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved)
                     })else null)
                 OutlinedTextField(brief,{brief=it},Modifier.fillMaxWidth(),enabled=idle,
-                    minLines=2,maxLines=8,label={Text(if(editing)"Describe the change" else "Visual brief")})
+                    minLines=2,maxLines=8,label={Text(if(editing||artworkEdit)"Describe the change" else "Visual brief")})
                 if(permit!=null)Text("Reviewed canvas · plain instructions, opaque images of at least one megapixel and partial rectangular edits only. Seed 0 and pinned Knowledge. No scene markup or calibrated reference work.")
-                if(!editing)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(!editing&&!artworkEdit)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     OutlinedTextField(width,{width=it.take(8)},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Width")})
                     OutlinedTextField(height,{height=it.take(8)},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Height")})
                 }
@@ -246,7 +253,7 @@ class NexusCanvasActivity:ComponentActivity(){
                 }
                 if(editing){
                     if(visible==null&&idle)TextButton(onClick={bind(null,sourceKey)}){Text("Retry opening original")}
-                    TextButton(enabled=idle,onClick={source=null;sourceKey=null;signedCrop=null;box="";status=""}){Text("Return to generation")}
+                    if(!artworkEdit)TextButton(enabled=idle,onClick={source=null;sourceKey=null;signedCrop=null;box="";status=""}){Text("Return to generation")}
                 }
                 if(intake!=null){
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -262,9 +269,9 @@ class NexusCanvasActivity:ComponentActivity(){
                     }
                     val currentKnowledge=knowledge
                     val rows=currentKnowledge?.rows.orEmpty().filter{
-                        NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)
+                        applicable(it.getString("profile"))
                     }
-                    val choices=selected.filter{NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)}
+                    val choices=selected.filter{applicable(it.getString("profile"))}
                     Text("Knowledge files",style=MaterialTheme.typography.titleMedium)
                     when{
                         currentKnowledge==null->Text("Checking retained Knowledge…")
@@ -307,7 +314,7 @@ class NexusCanvasActivity:ComponentActivity(){
                         status="Reading the signed window dimensions"
                         scope.launch{
                             try{
-                                grid=withContext(Dispatchers.IO){NexusCanvasCapacity.inspect(applicationContext,pin,signal)}
+                                grid=withContext(Dispatchers.IO){NexusCanvasCapacity.inspect(applicationContext,pin,signal,artwork=artworkEdit,preferredArtworkHead=if(artworkEdit)intent.getStringExtra(ARTWORK_HEAD)else null)}
                                 status=""
                             }catch(e:CancellationException){throw e}
                             catch(e:Exception){status=e.message?:"Window dimensions unavailable"}
@@ -326,7 +333,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     Text("The phone may pause between windows for heat, power or memory. A larger frame does not establish finer learned detail.")
                 }
                 Text("Use the same inputs and settings to resume interrupted windows.",style=MaterialTheme.typography.bodySmall)
-                if(idle)Button(enabled=validArea&&validDimensions!=null&&enoughPixels&&brief.isNotBlank()&&seed.isNotBlank()&&(!extended||plan!=null),onClick={
+                if(idle)Button(enabled=(!artworkEdit||editing)&&validArea&&validDimensions!=null&&enoughPixels&&brief.isNotBlank()&&seed.isNotBlank()&&(!extended||plan!=null),onClick={
                     val signal=CancellationSignal()
                     job=signal;status="Opening the signed image intelligence"
                     savedImage=null
@@ -335,7 +342,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     val direction=brief
                     // Keep the owner's whole-image choices in the draft;
                     // a regional run only gets the applicable explicit roots.
-                    val chosen=selected.filter{NexusCanvasKnowledgeScope.applies(it.getString("profile"),editing)}
+                    val chosen=selected.filter{applicable(it.getString("profile"))}
                     val fixedSeed=seed
                     var findings=""
                     var produced:NexusIntegratedResults.Saved?=null

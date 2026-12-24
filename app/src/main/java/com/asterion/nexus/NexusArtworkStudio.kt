@@ -57,11 +57,11 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
     // Same exact inputs/seed resume the interrupted native window journal.
     var seed by rememberSaveable{mutableStateOf(UUID.randomUUID().toString())}
     val idle=busy==null&&!running&&hostIdle
-    val profileLabels=linkedMapOf("K01" to "Character", "K03" to "Theme", "K04" to "Art style", "K02" to "Methodology (optional)")
+    val profileLabels=linkedMapOf("K01" to "Character", "K03" to "Theme", "K04" to "Art style")
     val access=remember(project,refresh){CancellationSignal()}
     DisposableEffect(access){onDispose{access.cancel();busy?.cancel()}}
     LaunchedEffect(access){
-        rows=try{withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,access).filter(NexusArtworkKnowledge::compatible)
+        rows=try{withContext(Dispatchers.IO){NexusKnowledgeFiles.entries(app,access).filter(NexusArtworkKnowledge::compatible).filter{it.optString("profile") in profileLabels.keys}
             .filter{it.optString("project").let{p->p.isEmpty()||p==project.orEmpty()}}
             .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}}} catch (cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
     }
@@ -228,6 +228,16 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
             },modifier=Modifier.fillMaxWidth()){Text("Resume")}
             TextButton(enabled=idle,onClick={variation=null;currentJob=null;jobState="";seed=UUID.randomUUID().toString();status=""}){Text("New artwork")}
         }else Button(onClick=::run,enabled=idle&&valid&&rows!=null,modifier=Modifier.fillMaxWidth()){Text(if(variation!=null)"Create variation" else if(jobState=="complete")"Generate another" else "Run")}
+        TextButton(enabled=idle,onClick={
+            val signal=CancellationSignal();busy=signal
+            scope.launch{
+                try{val original=withContext(Dispatchers.IO){NexusOrdinaryVisualEdition.open(app,"E01",signal)}
+                    activity.startActivity(android.content.Intent(activity,NexusCanvasActivity::class.java).setData(NexusPrivateReviewSource.uri(app,original))
+                        .putExtra("project",project).putExtra(NexusCanvasActivity.ARTWORK_REFERENCE,true))
+                }catch(cancel:CancellationException){signal.cancel();throw cancel}catch(e:Exception){status=e.message?:"Reference editing unavailable"}
+                finally{if(busy===signal)busy=null}
+            }
+        }){Text("Edit or transform an original")}
         if(busy!=null||running){
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(onClick={

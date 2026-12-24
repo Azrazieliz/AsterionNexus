@@ -60,7 +60,10 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
             try{
                 review=withContext(Dispatchers.IO){NexusArtworkLibrary.review(app,exact,signal)}
                 rating=withContext(Dispatchers.IO){NexusRegistry(app).fileRating(NexusArtworkLibrary.ratingIdentity(app,exact,review?.native)).toFloat()}
-            }catch(cancel:CancellationException){throw cancel}catch(_:Exception){failure=true}
+            }catch(cancel:CancellationException){throw cancel}catch(_:Exception){
+                failure=true
+                rating=withContext(Dispatchers.IO){runCatching{NexusRegistry(app).fileRating(NexusArtworkLibrary.ratingIdentity(app,exact)).toFloat()}.getOrDefault(-1f)}
+            }
         }
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -119,8 +122,12 @@ internal fun NexusArtworkLaboratory(activity:Activity,project:String?,recent:Nex
                     try{
                         val intent=withContext(Dispatchers.IO){
                             NexusIntegratedResults.resolve(app,uri).also{(current,file)->require(current==exact);NexusIntegratedResults.verify(file,current,signal)}
-                            val receiver=NexusOrdinaryVisualEdition.open(app,"E01",signal)
+                            val receiver=NexusIntegratedExecutables.retainedBinding(app,"E01",exact.producer)
+                            require(receiver.revision==exact.revision&&receiver.namespace==exact.namespace&&!NexusIntegratedExecutables.retained(app,receiver).candidate)
+                            NexusMeasuredProduction.current(app,receiver,null)
+                            val observation=NexusArtworkLibrary.comparisonSource(app,exact,signal).native
                             Intent(activity,NexusCanvasActivity::class.java).setData(NexusPrivateReviewSource.uri(app,receiver))
+                                .putExtra(NexusCanvasActivity.ARTWORK_HEAD,observation.optString("artworkHead").takeIf{it.isNotBlank()})
                                 .putExtra("project",project).putExtra(NexusCanvasActivity.ARTWORK_RESULT,NexusResultReference.save(app,exact))
                         }
                         activity.startActivity(intent)
@@ -227,23 +234,51 @@ private fun artworkFrame(w:Float,h:Float,imageW:Int,imageH:Int):Pair<Offset,Size
 }
 
 @Composable internal fun NexusArtworkIntelligence(activity:Activity){
-    val app=activity.applicationContext;val scope=rememberCoroutineScope()
-    var edition by remember{mutableStateOf<NexusIntegratedExecutables.Revision?>(null)}
+    val app=activity.applicationContext
+    var editions by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
+    var selected by remember{mutableStateOf<String?>(null)}
+    var ready by remember{mutableStateOf<String?>(null)}
     var capacity by remember{mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
     var status by remember{mutableStateOf("Opening actual Artwork edition")}
     val signal=remember{CancellationSignal()}
     DisposableEffect(signal){onDispose{signal.cancel()}}
     LaunchedEffect(Unit){
-        try{val result=withContext(Dispatchers.IO){val pin=NexusOrdinaryVisualEdition.open(app,"E01",signal)
-            NexusIntegratedExecutables.retained(app,pin) to NexusCanvasCapacity.inspect(app,pin,signal,artwork=true)}
-            edition=result.first;capacity=result.second;status=""
-        }catch(e:Exception){status=e.message?:"No acquired Artwork edition is available"}
+        try{
+            val result=withContext(Dispatchers.IO){
+                val active=try{NexusOrdinaryVisualEdition.open(app,"E01",signal)}
+                catch(cancel:CancellationException){throw cancel}
+                catch(_:Exception){signal.throwIfCanceled();null}
+                val retained=NexusIntegratedExecutables.editions(app,"E01").mapNotNull{row->
+                    runCatching{NexusIntegratedExecutables.retained(app,
+                        NexusIntegratedExecutables.retainedBinding(app,"E01",row.sha))}.getOrNull()
+                }+NexusIntegratedExecutables.candidates(app,"E01")
+                val activeRevision=active?.let{NexusIntegratedExecutables.retained(app,it)}
+                (listOfNotNull(activeRevision)+retained).distinctBy{it.binding.sha} to active?.sha
+            }
+            editions=result.first;ready=result.second;selected=editions.firstOrNull()?.binding?.sha
+            status=if(editions.isEmpty())"No retained Artwork edition or candidate is available." else ""
+        }catch(cancel:CancellationException){throw cancel}
+        catch(e:Exception){status=e.message?:"No acquired Artwork edition is available"}
+    }
+    val edition=editions.firstOrNull{it.binding.sha==selected}
+    LaunchedEffect(edition,ready){
+        capacity=null
+        if(edition!=null&&edition.binding.sha==ready){
+            try{capacity=withContext(Dispatchers.IO){NexusCanvasCapacity.inspect(app,edition.binding,signal,artwork=true)}}
+            catch(cancel:CancellationException){throw cancel}catch(_:Exception){signal.throwIfCanceled()}
+        }
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Text("Artwork intelligence",style=MaterialTheme.typography.titleLarge)
+        if(editions.size>1)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            for(row in editions)FilterChip(selected=row.binding.sha==selected,onClick={selected=row.binding.sha},
+                label={Text(if(row.binding.sha==ready)"Current edition" else (if(row.candidate)"Candidate " else "Retained ")+row.binding.revision.take(8))})
+        }
         capacity?.let{Text("Acquired native window: ${it.w} × ${it.h}")}
         edition?.let{current->
+            Text(when{current.binding.sha==ready->"Current acquired edition";current.candidate->"Private candidate · independent review pending";else->"Retained revision · review only"},style=MaterialTheme.typography.titleSmall)
             Text("Native revision ${current.binding.revision.take(12)}",style=MaterialTheme.typography.labelMedium)
+            key(current.binding.sha){NexusArtworkStudies(activity,current)}
             Button(onClick={NexusPrivateReviewSource.launch(activity,current.binding,current.admission.trust)}){Text("Explore its visual studies")}
         }
         Text("Native studies, construction geometry, rendering and observed revisions are owned by this exact E01 file. A ready edition is not proof of artistic competence.",style=MaterialTheme.typography.bodyMedium)

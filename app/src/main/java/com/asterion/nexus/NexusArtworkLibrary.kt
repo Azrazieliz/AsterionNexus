@@ -22,9 +22,9 @@ internal object NexusArtworkLibrary {
     data class Delivered(val item:NexusRegistry.Item,val cloudQueued:Boolean)
     private fun identity(saved:NexusIntegratedResults.Saved,format:NexusArtworkPlan.Format)="artwork/1/"+saved.locator+"/"+saved.sha+
         if(format==NexusArtworkPlan.Format.PNG)"" else "/"+format.wire
-    private fun format(native:JSONObject)=NexusArtworkPlan.Format.fromWire(native.getJSONObject("artworkPlan").optString("outputFormat","png"))
+    private fun format(native:JSONObject)=NexusArtworkPlan.Format.fromWire(native.optJSONObject("artworkPlan")?.optString("outputFormat","png")?:"png")
     fun ratingIdentity(c:Context,saved:NexusIntegratedResults.Saved,native:JSONObject?=null):String{
-        val selected=format(native?:receipt(c,saved).second)
+        val selected=format(native?:runCatching{receipt(c,saved).second}.getOrElse{comparisonSource(c,saved,CancellationSignal()).native})
         return NexusRegistry(c).findSourceIdentity(KIND,"device",identity(saved,selected))?.sha256?:saved.sha
     }
     private data class Encoded(val file:File,val sha:String,val bytes:Long)
@@ -78,9 +78,18 @@ internal object NexusArtworkLibrary {
         return file to native
     }
     @Synchronized fun publish(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Delivered{
-        val (file,native)=receipt(c,saved)
+        val (file,native)=try{receipt(c,saved)}catch(e:Exception){
+            // A real selective transformation has a different quality
+            // receipt. Do not treat it as a new five-phase generation.
+            val observed=comparisonSource(c,saved,signal);val record=observed.native
+            if(!record.optBoolean("artworkCorrection")||record.has("artworkPlan"))throw e
+            val regime=record.getJSONObject("review").getJSONObject("regime")
+            require(regime.getBoolean("referenceFidelityUsed")&&regime.getString("coverage")=="complete-original-pixels"&&
+                regime.getLong("coveredPixels")==NexusCanvasCapacity.pixels(observed.width,observed.height)&&regime.getLong("changedProtectedPixels")==0L)
+            observed.file to record
+        }
         signal.throwIfCanceled()
-        require(NexusArtworkPlan(native.getJSONObject("artworkPlan").getInt("candidates")).defects(native.getJSONObject("review")).isEmpty())
+        if(native.has("artworkPlan"))require(NexusArtworkPlan(native.getJSONObject("artworkPlan").getInt("candidates")).defects(native.getJSONObject("review")).isEmpty())
         val registry=NexusRegistry(c)
         val selected=format(native);val key=identity(saved,selected)
         val existing=registry.findSourceIdentity(KIND,"device",key)

@@ -115,6 +115,17 @@ internal object NexusArtworkKnowledge {
         }
         return target
     }
+    /** Selective Artwork transformation consumes Character identity as
+     * typed native context without re-laying out the original whole scene.
+     * Actual style/methodology region operators stay distinct. */
+    fun prepareCorrection(c:Context,selected:List<JSONObject>,signal:CancellationSignal):Prepared{
+        val sources=selected.filter{it.optString("profile")=="K01"}.map{source(c,it,signal)}
+        val characters=JSONArray(sources.map{character(c,it,signal)})
+        val context=JSONObject()
+        if(characters.length()>0)context.put("characters",characters)
+        val rules=NexusVisualKnowledge.production(c,"E01",selected.filter{it.optString("profile") in setOf("K02","K04")&&it.optBoolean("visual")},signal)
+        return Prepared(rules,context,JSONArray(sources.map{it.pin}))
+    }
     fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal):Prepared{
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)

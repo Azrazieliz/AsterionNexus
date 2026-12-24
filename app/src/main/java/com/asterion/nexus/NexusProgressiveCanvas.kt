@@ -404,6 +404,9 @@ internal object NexusProgressiveCanvas {
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(artwork==null||(pin.profile=="E01"&&uri==null&&rect==null&&measurement==null&&permit==null&&retainedEdit==null))
         require(approved==null||approved.artwork==artwork)
+        val artworkCorrection=artwork==null&&pin.profile=="E01"&&approved?.grid?.artworkHead!=null&&
+            (uri!=null||retainedEdit!=null)&&rect!=null&&measurement==null&&permit==null
+        val artworkRouting=artwork!=null||artworkCorrection
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
@@ -430,7 +433,7 @@ internal object NexusProgressiveCanvas {
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
-        val nativeArtwork=artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal)}
+        val nativeArtwork=if(artworkCorrection)NexusArtworkKnowledge.prepareCorrection(c,selected,signal)else artwork?.let{NexusArtworkKnowledge.prepare(c,selected,seed,it,signal)}
         val rules=nativeArtwork?.rules?:route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)
         checkSignedConditioning?.invoke(rules)
         NexusSceneGoals.compose(scene,rules)
@@ -448,6 +451,10 @@ internal object NexusProgressiveCanvas {
             record.put("artworkHead",checkNotNull(approved?.grid?.artworkHead){"Choose the exact acquired Artwork head before starting"})
             val nativePlan=checkNotNull(nativeArtwork)
             record.put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
+        }else if(artworkCorrection){
+            val nativePlan=checkNotNull(nativeArtwork)
+            record.put("artworkCorrection",true).put("artworkHead",checkNotNull(approved?.grid?.artworkHead))
+                .put("artworkConstruction",nativePlan.construction).put("artworkKnowledgeEvidence",nativePlan.evidence)
         }
         if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
@@ -528,7 +535,7 @@ internal object NexusProgressiveCanvas {
                 }
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision).also{q->
-                        if(artwork!=null){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
+                        if(artworkRouting){q.put("artworkStudio",true).put("maximumWireBytes",JNI_REQUEST_BYTES)
                             approved?.grid?.artworkHead?.let{q.put("artworkHead",it)}}
                     }
                     val spec=JSONObject(native.request(request("inspect").toString()))
@@ -540,14 +547,14 @@ internal object NexusProgressiveCanvas {
                         NexusVisualReview.check(canvas,NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th))
                     }
                     if(approved!=null){
-                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th,if(artwork!=null)spec.getString("artworkHead")else null))
+                        require(approved.grid==NexusCanvasCapacity.Grid(spec.getString("revision"),tw,th,if(artworkRouting)spec.getString("artworkHead")else null))
                         record.put("maximumPngBytes",approved.output).put("plannedWindows",approved.windows)
                             .put("peakCanvasBytes",approved.peakFor(oneCopy))
                     }
-                    require(tw in 8..4096&&th in 8..4096&&(if(artwork==null)tw*th<=65536 else tw.toLong()*th*8+65536<=JNI_REQUEST_BYTES))
+                    require(tw in 8..4096&&th in 8..4096&&(if(!artworkRouting)tw*th<=65536 else tw.toLong()*th*8+65536<=JNI_REQUEST_BYTES))
                     require(width.toLong()*th<=Int.MAX_VALUE/4&&width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val livePlan=approved?:if(measurement!=null)null else NexusCanvasCapacity.Plan(
-                        NexusCanvasCapacity.Grid(pin.revision,tw,th,if(artwork!=null)spec.getString("artworkHead")else null),width,height,source!=null,artwork)
+                        NexusCanvasCapacity.Grid(pin.revision,tw,th,if(artworkRouting)spec.getString("artworkHead")else null),width,height,source!=null,artwork)
                     if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     val base=File(dir,"base.rgba")
                     fun coverLayer(file:File,w:Int,h:Int)=Layer(file,w,h,coverage)
@@ -608,6 +615,10 @@ internal object NexusProgressiveCanvas {
                             nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
                             artwork.steps?.let{q.put("artworkSteps",it)}
                         }
+                        if(artworkCorrection){
+                            q.put("artworkCorrection",true)
+                            nativeArtwork?.construction?.takeIf{it.length()>0}?.let{q.put("artworkConstruction",it)}
+                        }
                         if(src!=null){
                             q.put("rgba",wire(src))
                             anchor?.let{q.put("composition",it)}
@@ -616,6 +627,7 @@ internal object NexusProgressiveCanvas {
                             val r=JSONObject(native.request(wire))
                             require(r.getString("revision")==pin.revision&&r.getInt("width")==tw&&r.getInt("height")==th)
                             if(src!=null)NexusCanvasRefinement.requireNative(r)
+                            if(artworkCorrection)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getBoolean("artworkCorrection"))
                             if(artwork!=null)require(r.getString("artworkHead")==spec.getString("artworkHead")&&r.getString("artworkPhase")==q.getString("artworkPhase")&&
                                 (artwork.steps==null||r.getInt("artworkSteps")==artwork.steps)&&
                                 (artwork.renderingProtocol=="legacy/1"||r.getString("artworkCompositor")==artwork.renderingProtocol))

@@ -184,6 +184,8 @@ impl NativeSession{
         let regional_max=flow["integration"]["maximumSteps"].as_u64().ok_or("E_TYPE: image integration allowance")?;
         drop(flow);
         let artwork=ArtworkPhase::parse(q)?;
+        let correction=q["artworkCorrection"]==true;
+        if correction&&(!studio||artwork.is_some()||q["mode"]!="refine"){return Err("E_SCOPE: Artwork correction requires an exact source-conditioned refinement".into());}
         let creative_coverage=match q.get("artworkCompositor"){
             None=>false,
             Some(Value::String(name)) if name=="coverage-native/2"&&studio&&artwork.is_some()=>true,
@@ -274,7 +276,7 @@ impl NativeSession{
         }else{
         let text=operative::field(q,"instruction")?;
         if text.trim().is_empty(){return Err("E_TYPE: empty image instruction".into())}
-        let context_key=if artwork.is_some() && q.get("artworkConstruction").is_some(){
+        let context_key=if (artwork.is_some()||correction) && q.get("artworkConstruction").is_some(){
             Some(operative::digest_metered("asterion.artwork-native-context/1",&json!({"revision":self.source.revision(),"instruction":text,
                 "construction":q["artworkConstruction"],"head":label}),&mut |n|b.charge(n,0))?)
         }else{None};
@@ -301,7 +303,7 @@ impl NativeSession{
         if stage=="contextProbe"{return emit("brief",brief,b)}
         let mut construction_pages=Vec::<Value>::new();
         if let Some(construction)=q.get("artworkConstruction"){
-            if artwork.is_none(){return Err("E_SCOPE: native Artwork construction is not a generic canvas override".into())}
+            if artwork.is_none()&&!correction{return Err("E_SCOPE: native Artwork construction is not a generic canvas override".into())}
             let graph=self.canvas_program(&op("native-construction"),b)?;
             let labels=&graph["inputs"]["labels"]["shape"];
             let profile=json!({"construction":{"nodes":labels[1],"label_tokens":labels[2]}});
@@ -484,7 +486,7 @@ impl NativeSession{
                                 .into_iter().map(|(x,y)|(observed_luminance(&parent[4*(y*w+x)..4*(y*w+x)+4],center)-center).abs())
                                 .fold(0.,f64::max).mul_add(4.,0.).min(1.);
                             if creative_coverage{phase.creative_residual(high,value-original,edge)}else{phase.residual(high,value-original,edge)}
-                        }else{high};
+                        }else if correction{ArtworkPhase::IdentityGeometry.creative_residual(high,value-original,0.5)}else{high};
                         value=original+delta*gain;
                         innovation+=delta*delta;
                     }
@@ -497,7 +499,7 @@ impl NativeSession{
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
         if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));if creative_coverage{answer["artworkCompositor"]=json!("coverage-native/2");}}
-        if studio{answer["artworkHead"]=json!(label);}
+        if studio{answer["artworkHead"]=json!(label);if correction{answer["artworkCorrection"]=json!(true);}}
         b.output(&answer)?;Ok(answer)
     }
 }
