@@ -103,6 +103,32 @@ def geometry_event_preparation(operation,source,*,first_window=0):
             "fields":{name:"/"+name for name in _GEOMETRY_EVENT_FIELDS}}
 
 
+def geometry_view_policy(value):
+    required={"events","reference","depth","render"}
+    if not isinstance(value,dict) or set(value)!=required:
+        raise OwnedFault("invalid_geometry_preparation","Actual derived geometry view and render profile required")
+    geometry_event_policy(value["events"])
+    for key,fields in (("reference",{"height","width","views","channels"}),("depth",{"height","width","views"})):
+        row=value[key]
+        if (not isinstance(row,dict) or set(row)!=fields or
+                any(type(n) is not int or not 1<=n<=2**31 for n in row.values())):
+            raise OwnedFault("invalid_geometry_preparation","Exact geometry reference/depth tensor extent")
+    if value["reference"]["channels"] not in (3,4):
+        raise OwnedFault("invalid_geometry_preparation","Geometry reference encoder is RGB or RGBA")
+    if not isinstance(value["render"],dict) or not value["render"]:
+        raise OwnedFault("invalid_geometry_preparation","Signed original model renderer capacity required")
+    return deepcopy(value)
+
+
+def geometry_view_preparation(operation,source,*,first_window=0,kind="reference"):
+    if kind not in ("reference","depth"):
+        raise OwnedFault("invalid_geometry_preparation","Geometry derived study role")
+    recipe=geometry_event_preparation(operation,source,first_window=first_window)
+    recipe["selection"]["geometryViewStudy"]={**recipe["selection"].pop("geometryEvents"),"kind":kind}
+    recipe["fields"]={key:"/"+key for key in (("reference_images","reference_valid") if kind=="reference" else ("depth_images","depth_valid"))}
+    return recipe
+
+
 _MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
 _PHASE_FIELDS=("phaseSeconds","phaseClockValid","phaseValues","phaseValueValid","phaseIncomingRates","phaseIncomingValid",
                "phaseOutgoingRates","phaseOutgoingValid")
@@ -492,17 +518,21 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         has_motion=compare("ne",motion,const(None))
         events=get(selection,"/geometryEvents",None)
         has_events=compare("ne",events,const(None))
+        views=get(selection,"/geometryViewStudy",None)
+        has_views=compare("ne",views,const(None))
         prefix.extend([
             ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
                 const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
             ("scope",require(and_(*[compare("eq",and_(a,z),const(False)) for a,z in
-                ((has_patch,has_motion),(has_patch,has_events),(has_events,has_motion))]),const(True),
+                ((has_patch,has_motion),(has_patch,has_events),(has_events,has_motion),
+                 (has_views,has_patch),(has_views,has_motion),(has_views,has_events))]),const(True),
                 "each original geometry operation must have one exact tensor profile at a time")),
         ])
         for found,selection_,key,validation,operator,name in (
                 (has_patch,patch,"geometry_patch",spatial_patch_policy,"geometry.prepare-acquisition-patch","patch"),
                 (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion"),
-                (has_events,events,"geometry_events",geometry_event_policy,"geometry.prepare-acquisition-events","events")):
+                (has_events,events,"geometry_events",geometry_event_policy,"geometry.prepare-acquisition-events","events"),
+                (has_views,views,"geometry_views",geometry_view_policy,"geometry.prepare-acquisition-views","views")):
             if plan.get(key) is not None:
                 prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
                     "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
@@ -510,7 +540,7 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
                 prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
                     "requested observation requires the actual signed bounded "+name+" preparation")))
                 prefix.append((name,const(None)))
-        chosen=branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion")))
+        chosen=branch(has_views,var("views"),branch(has_events,var("events"),branch(has_patch,var("patch"),var("motion"))))
         prefix.append(("compactSpatial",chosen))
         compact=compare("ne",var("compactSpatial"),const(None))
         fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))

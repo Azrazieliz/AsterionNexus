@@ -527,6 +527,10 @@ class OwnedNeutralMaterializer:
                     prepared[name].update(geometryEventPolicy=deepcopy(descriptor["geometry_events"]),
                         geometryVisitSchedule="per-corpus-epoch",geometryEventFields=list(_GEOMETRY_EVENT_FIELDS),
                         geometryEventGrammar="asterion.geometry-events/1")
+                if descriptor["modality"]=="geometry" and descriptor.get("geometry_views") is not None:
+                    prepared[name].update(geometryViewPolicy=deepcopy(descriptor["geometry_views"]),
+                        geometryVisitSchedule="per-corpus-epoch",geometryViewFields=["reference_images","reference_valid","depth_images","depth_valid"],
+                        geometryViewEvidence="derived-original-model-not-independent-calibration")
                 operation_exports[name] = {"object": identity, "contract": contract_, "policy": descriptor["export_policy"],
                     "closureRoots": [{"table": "mechanisms", "id": identity}]}
                 if descriptor["modality"]=="image":

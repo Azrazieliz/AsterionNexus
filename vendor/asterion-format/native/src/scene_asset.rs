@@ -23,6 +23,8 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_measured_mirror.rs"]pub(crate) mod measured_mirror;
 #[path="scene_thin_optical_acquisition.rs"]pub(crate) mod thin_optical_acquisition;
 #[path="scene_lambertian.rs"]mod lambertian;
+#[path="scene_geometry_corpus_views.rs"] mod geometry_corpus_views;
+pub(crate) use geometry_corpus_views::geometry_corpus_views;
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)
 }

@@ -53,3 +53,18 @@ def test_geometry_event_recipe_projects_actual_graph_learning_fields():
     assert '"geometry.prepare-acquisition-events"' in __import__("json").dumps(body)
     assert '"geometryEvents"' in __import__("json").dumps(body)
     assert "tensors" not in recipe
+
+
+def test_geometry_view_study_is_separate_derived_preparation():
+    from asterion.owned.preparation_native import geometry_event_policy, geometry_view_policy, geometry_view_preparation
+    events=geometry_event_policy({"maximumVertices":256,"maximumFaces":128,"maximumNodes":1024,
+        "tokenCapacity":1024,"jointCapacity":64,"briefCapacity":128})
+    policy=geometry_view_policy({"events":events,"reference":{"height":128,"width":128,"views":4,"channels":4},
+        "depth":{"height":128,"width":128,"views":4},"render":{"resourceBytes":1<<27,"decodedBytes":1<<28}})
+    operation="acquire/prepare/observe/geometry/full"
+    plan={"modality":"geometry","maximum_source_bytes":1<<20,"entries":{"decode":"glb"},"geometry_events":events,"geometry_views":policy}
+    recipe=geometry_view_preparation(operation,"original-glb",kind="reference")
+    assert recipe["selection"]["geometryViewStudy"]["window"]==0
+    assert set(recipe["fields"])=={"reference_images","reference_valid"}
+    body=source_program("owner",plan,{"glb":"owner:actual-glb"})
+    assert '"geometry.prepare-acquisition-views"' in __import__("json").dumps(body)

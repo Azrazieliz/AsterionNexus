@@ -954,7 +954,7 @@ impl NativeSession{
                 }
                 if preparation["selection"]["geometryVisitSchedule"]=="per-corpus-epoch"&&
                     preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/geometry/")){
-                    for field in ["geometryPatch","geometryEvents"]{
+                    for field in ["geometryPatch","geometryEvents","geometryViewStudy"]{
                         if preparation["selection"][field]["schema"]=="asterion.original-spatial-patch-auto/1"{
                             let first=preparation["selection"][field]["window"].as_u64().ok_or("E_TYPE: signed Geometry visit window")?;
                             preparation["selection"][field]["window"]=json!(first.checked_add(epoch).ok_or("E_LIMIT: Geometry visit window")?);

@@ -49,24 +49,30 @@ fn parent_map(nodes:&[Value])->Result<BTreeMap<usize,usize>>{
     }}Ok(parents)
 }
 
+pub(crate) fn patch_policy(policy:&Value)->Result<Value>{
+    let v=size(policy,"maximumVertices")?;let f=size(policy,"maximumFaces")?;
+    let nodes=size(policy,"maximumNodes")?;let t=size(policy,"tokenCapacity")?;
+    let j=size(policy,"jointCapacity")?;let brief=size(policy,"briefCapacity")?;
+    if v<3||f==0||j==0||brief<2||t<7{return Err("E_LIMIT: actual geometry event tensor capacities".into());}
+    let per_window=t.checked_sub(j.checked_add(4).ok_or("E_LIMIT: geometry event grammar")?)
+        .ok_or("E_LIMIT: joint and event capacity")?/7;
+    if per_window==0{return Err("E_LIMIT: one complete geometry face cannot fit signed event capacity".into());}
+    Ok(json!({"maximumVertices":v,"maximumFaces":f.min(per_window),"maximumNodes":nodes}))
+}
+
 /// Partition capacity includes geometry events themselves, not just vertices
 /// and triangles. A patch is a local component study, never the whole asset.
 pub(crate) fn prepare(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
-        let v=size(policy,"maximumVertices")?;let f=size(policy,"maximumFaces")?;
-        let nodes_cap=size(policy,"maximumNodes")?;let t=size(policy,"tokenCapacity")?;
+        let v=size(policy,"maximumVertices")?;let t=size(policy,"tokenCapacity")?;
         let j=size(policy,"jointCapacity")?;let brief=size(policy,"briefCapacity")?;
-        if v<3||f==0||j==0||brief<2||t<7{return Err("E_LIMIT: actual geometry event tensor capacities".into());}
+        let patch_policy=patch_policy(policy)?;
         // Worst case: one skin event plus one vertex event per retained
         // vertex, face event per original triangle, material and three
         // structure events, plus at most j actual joint events.
         let width=(j as u64).checked_add(48).ok_or("E_LIMIT: geometry teacher width")?;
         b.reserve((t as u64).checked_mul(width).and_then(|n|n.checked_mul(36))
             .and_then(|n|n.checked_add((v as u64).checked_mul(96)?)).ok_or("E_LIMIT: geometry teacher workspace")?)?;
-        let per_window=t.checked_sub(j.checked_add(4).ok_or("E_LIMIT: geometry event grammar")?)
-            .ok_or("E_LIMIT: joint and event capacity")?/7;
-        if per_window==0{return Err("E_LIMIT: one complete geometry face cannot fit signed event capacity".into());}
-        let patch_policy=json!({"maximumVertices":v,"maximumFaces":f.min(per_window),"maximumNodes":nodes_cap});
         let patch=super::owned_spatial_corpus_patch::extract(decoded,selection,&patch_policy,b,c)?;
         let positions=field(&patch,"positions")?;let normals=field(&patch,"normals")?;let uv=field(&patch,"texcoords")?;
         let pos_valid=field(&patch,"positionValid")?;let norm_valid=field(&patch,"normalValid")?;let uv_valid=field(&patch,"texcoordValid")?;
