@@ -4,13 +4,14 @@ import android.content.Context
 import android.os.CancellationSignal
 import java.io.File
 import java.io.RandomAccessFile
+import java.io.IOException
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 
 /** Only exact selected Library originals are edited. The source remains
  * immutable, and the derivative is admitted through the ordinary Library. */
 internal object NexusPcmLibraryEdit {
-    data class Source(val item:NexusRegistry.Item,val format:NexusPcmEdit.Format)
+    data class Source(val item:NexusRegistry.Item,val format:NexusPcmEdit.Format,val decodedSha:String?=null)
     data class Saved(val item:NexusRegistry.Item,val result:NexusPcmEdit.Result,val queued:Boolean)
     private fun exact(c:Context,original:NexusRegistry.Item):NexusRegistry.Item =
         requireNotNull(NexusRegistry(c).findLocation(original.locationId,original.sha256))
@@ -21,11 +22,26 @@ internal object NexusPcmLibraryEdit {
         signal.throwIfCanceled()
         if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Audio edit stopped")
     }
+    /** A WAV already in a supported PCM format is kept byte-exact. Other
+     * media use the existing platform decoder into private 24-bit PCM.
+     * Save reopens that same original and rechecks the exact decoded digest. */
+    private fun <T> withPcm(c:Context,original:File,signal:CancellationSignal,
+                            block:(File,NexusPcmEdit.Format,String?)->T):T{
+        val direct=try{RandomAccessFile(original,"r").use{NexusPcmEdit.inspect(it)}}catch(e:IOException){null}
+        if(direct!=null)return block(original,direct,null)
+        active(signal)
+        val stage=File.createTempFile("nexus-decoded-pcm-",".wav",c.cacheDir)
+        try{
+            val digest=NexusAnimationOriginalAudio.convertExistingToWav(original,stage,signal)
+            val format=RandomAccessFile(stage,"r").use{NexusPcmEdit.inspect(it)}
+            return block(stage,format,digest)
+        }finally{stage.delete()}
+    }
     fun inspect(c:Context,original:NexusRegistry.Item,signal:CancellationSignal):Source{
         val item=exact(c,original)
         return NexusCloudRetention.processingFile(c,item){signal.isCanceled}.use{lease->
             active(signal)
-            RandomAccessFile(lease.file,"r").use{Source(item,NexusPcmEdit.inspect(it))}
+            withPcm(c,lease.file,signal){_,format,digest->Source(item,format,digest)}
         }
     }
     fun save(c:Context,source:Source,plan:NexusPcmEdit.Plan,signal:CancellationSignal):Saved{
@@ -35,7 +51,8 @@ internal object NexusPcmLibraryEdit {
         require(expected<=NexusPhoneBudget.spendable(c.cacheDir)/2){
             "Free space for the edited WAV and its verified Library copy"
         }
-        val identity="nexus-pcm-edit-v1:${item.sha256}:${plan.first}:${plan.end}:${plan.channel}:${java.lang.Double.toHexString(plan.gainDb)}"
+        val identity="nexus-pcm-edit-v1:${item.sha256}:${plan.first}:${plan.end}:${plan.channel}:${java.lang.Double.toHexString(plan.gainDb)}"+
+            (source.decodedSha?.let{":decoded:$it"}.orEmpty())
         var scratch:File?=null
         try{
             registry.job(identity,"QUEUED",0,null)
@@ -44,13 +61,17 @@ internal object NexusPcmLibraryEdit {
                 require(expected<=NexusPhoneBudget.spendable(c.cacheDir)/2){"Not enough storage for the output and Library copy"}
                 val output=File.createTempFile("nexus-pcm-edit-",".wav",c.cacheDir).also{scratch=it}
                 val digest=MessageDigest.getInstance("SHA-256")
-                val result=RandomAccessFile(lease.file,"r").use{inFile->
-                    val f=NexusPcmEdit.inspect(inFile)
-                    require(f.offset==source.format.offset&&f.frames==source.format.frames&&
-                        f.rate==source.format.rate&&f.channels==source.format.channels&&f.bits==source.format.bits)
-                    output.outputStream().use{stream->
-                        DigestOutputStream(stream,digest).use{out->
-                            NexusPcmEdit.edit(inFile,f,plan,out){active(signal)}.also{stream.fd.sync()}
+                val result=withPcm(c,lease.file,signal){pcm,f,decodedSha->
+                    require(decodedSha==source.decodedSha&&f.offset==source.format.offset&&f.frames==source.format.frames&&
+                        f.rate==source.format.rate&&f.channels==source.format.channels&&f.bits==source.format.bits){
+                        "The actual decoded recording changed; reopen the source."
+                    }
+                    require(expected<=NexusPhoneBudget.spendable(c.cacheDir)/2){"Not enough storage for edited and retained WAVs"}
+                    RandomAccessFile(pcm,"r").use{inFile->
+                        output.outputStream().use{stream->
+                            DigestOutputStream(stream,digest).use{out->
+                                NexusPcmEdit.edit(inFile,f,plan,out){active(signal)}.also{stream.fd.sync()}
+                            }
                         }
                     }
                 }

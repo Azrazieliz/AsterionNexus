@@ -40,12 +40,15 @@ internal object NexusArrangement {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,
-            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
+            approvedTask:NexusApprovedAudioTask.RunAuthority?=null,durationUs:Long?=null,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
-        val sections=NexusSoundEstimate.sections(lines,bpm,beats,bars)
+        val sections=if(durationUs==null)NexusSoundEstimate.sections(lines,bpm,beats,bars) else NexusSoundEstimate.choices(lines)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        // Elapsed-time work is an ordinary native production path; signed
+        // musical-task and measured review contracts keep their exact clocks.
+        if(durationUs!=null)require(durationUs>0&&route==null&&permit==null&&approvedTask==null&&!barMemory)
         approvedTask?.let{
             require(route==null&&permit==null&&!search&&!barMemory)
             it.sound(brief,lines,bpm,beats,bars,seed)
@@ -68,7 +71,9 @@ internal object NexusArrangement {
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
         approvedTask?.soundCondition(knowledge)
         val record=JSONObject().put("schema","nexus.sound-arrangement/3").put("revision",pin.revision).put("executable",pin.sha)
-            .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
+            .put("brief",brief).put("seed",p.digest(seed))
+            .apply{if(durationUs==null)put("bars",count).put("beats",beats).put("bpm",bpm)
+                else put("clock","elapsed-sample/1").put("durationUsPerSection",durationUs)}
             .put("choices",JSONArray(lines)).put("rules",knowledge)
         route?.mark(record)
         approvedTask?.let{record.put("signedTask",it.witness())}
@@ -120,13 +125,21 @@ internal object NexusArrangement {
             val formCapacity=edition.form
             edition.checkText(brief,sections)
             val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-            val allowance=NexusSoundEstimate.space(edition,sections.size,bpm,beats,bars,barMemory,oneCopy)
+            val allowance=if(durationUs==null)NexusSoundEstimate.space(edition,sections.size,bpm,beats,bars,barMemory,oneCopy)
+                else NexusSoundEstimate.durationSpace(edition,sections.size,durationUs,oneCopy)
             val pad=NexusSoundWaveContainer.pad(allowance.frames,channels)
-            val grid=invoke(JSONObject().put("mode","grid").put("bpm",bpm).put("beats",beats)
-                .put("bars",bars).put("sections",sections.size).apply{if(pad!=0)put("riffWordAligned",true)})
+            val grid=invoke(JSONObject().put("mode","grid").put("sections",sections.size).apply{
+                if(durationUs==null)put("bpm",bpm).put("beats",beats).put("bars",bars)
+                else put("durationUsPerSection",durationUs)
+                if(pad!=0)put("riffWordAligned",true)
+            })
             require(grid.getString("policy")==POLICY)
             val ends=grid.getJSONArray("ends")
             require(ends.length()==sections.size)
+            if(durationUs!=null){
+                val expected=NexusSoundEstimate.durationEnds(rate,sections.size,durationUs)
+                require((0 until ends.length()).all{ends.getLong(it)==expected[it+1]}){"Native elapsed-time boundaries differ"}
+            }
             fun end(i:Int)=if(i==0)0L else ends.getLong(i-1)
             val frames=end(sections.size);val stride=Math.multiplyExact(3,channels)
             if(measured!=null)require(rate==16000&&channels==2&&frames==measured.frames&&frames>window){
@@ -192,7 +205,7 @@ internal object NexusArrangement {
                 return log.length()>0L||sealed.isFile||backup.isFile
             }
             val candidates=NexusSoundWorkIdentity.candidates(record,maximumWave)
-            val selected=NexusSoundWorkIdentity.select(candidates,!barMemory&&route==null&&approvedTask==null,::retained)
+            val selected=NexusSoundWorkIdentity.select(candidates,durationUs==null&&!barMemory&&route==null&&approvedTask==null,::retained)
             val legacy=selected.legacySeed
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=selected.work

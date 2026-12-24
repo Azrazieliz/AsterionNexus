@@ -57,14 +57,23 @@ internal object NexusSoundRetake{
         val row=root.getJSONObject("nativeResult")
         require(root.getString("id")==saved.id&&root.getString("project")==saved.project&&
             !row.has("measuredProduction")&&row.getString("waveSha256")==saved.sha)
-        val grid=boundaries(audio.rate,row.getInt("bpm"),row.getInt("beats"),row.getInt("bars"),
-            row.getJSONArray("plan").length(),audio.samples.toLong())
+        val sections=row.getJSONArray("plan").length()
+        val grid=if(row.optString("clock")=="elapsed-sample/1")
+            NexusSoundEstimate.durationEnds(audio.rate,sections,row.getLong("durationUsPerSection"))
+                .also{require(it.last()==audio.samples.toLong())}
+        else boundaries(audio.rate,row.getInt("bpm"),row.getInt("beats"),row.getInt("bars"),sections,audio.samples.toLong())
         return Take(saved,file,audio,row,grid)
+    }
+    private fun sameClock(a:Take,b:Take):Boolean {
+        val elapsed=a.record.optString("clock")=="elapsed-sample/1"
+        if(elapsed!=(b.record.optString("clock")=="elapsed-sample/1"))return false
+        return if(elapsed)a.record.getLong("durationUsPerSection")==b.record.getLong("durationUsPerSection")
+        else a.record.getInt("bpm")==b.record.getInt("bpm")&&a.record.getInt("beats")==b.record.getInt("beats")&&
+            a.record.getInt("bars")/(a.grid.size-1)==b.record.getInt("bars")/(b.grid.size-1)
     }
     private fun matching(a:Take,b:Take)=a.saved.producer==b.saved.producer&&a.saved.project==b.saved.project&&
         a.saved.revision==b.saved.revision&&a.saved.namespace==b.saved.namespace&&a.sound.rate==b.sound.rate&&a.sound.channels==b.sound.channels&&
-        a.record.getInt("bpm")==b.record.getInt("bpm")&&a.record.getInt("beats")==b.record.getInt("beats")&&
-        a.record.getInt("bars")/(a.grid.size-1)==b.record.getInt("bars")/(b.grid.size-1)&&
+        sameClock(a,b)&&
         p.canonical(a.record.getJSONArray("rules"))==p.canonical(b.record.getJSONArray("rules"))
     private fun compatible(a:Take,b:Take,target:Int,source:Int)=matching(a,b)&&target in 0 until a.grid.lastIndex&&source in 0 until b.grid.lastIndex&&
         a.grid[target+1]-a.grid[target]==b.grid[source+1]-b.grid[source]

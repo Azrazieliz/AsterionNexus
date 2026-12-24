@@ -108,6 +108,19 @@ internal object NexusAnimationOriginalAudio {
             require(samples>0);return Pcm(rate,channels,Math.toIntExact(samples))
         }finally{try{decoder?.release()}finally{extractor.release()}}
     }
+    /** Reuse the already implemented original-audio decoder for other
+     * media workspaces. This is a private conversion of actual samples,
+     * never an E04 result or a generated Sound edition. */
+    internal fun convertExistingToWav(source:File,target:File,signal:CancellationSignal):String{
+        require(source.canonicalFile!=target.canonicalFile&&source.isFile&&target.isFile&&target.length()==0L)
+        RandomAccessFile(target,"rw").use{out->
+            out.seek(44)
+            val pcm=wave(source,out,signal)?:decode(source,out,signal)
+            NexusSoundWaveContainer.finalizePcm(out,pcm.samples.toLong(),pcm.channels,
+                NexusArrangement.header(pcm.samples,pcm.rate,pcm.channels),signal::throwIfCanceled)
+        }
+        return digest(target,signal)
+    }
     fun capture(c:Context,uri:Uri,signal:CancellationSignal):E04Sound=NexusPhoneBudget.exclusive(c,signal){
         val label=runCatching{c.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{r->if(r.moveToFirst())r.getString(0)else null}}.getOrNull()?.take(200)?:"Original audio"
         val base=root(c)

@@ -90,7 +90,7 @@ class NexusSoundEditActivity:ComponentActivity(){
                     item{
                         OutlinedTextField(query,{query=it;page=0},label={Text("Search indexed audio")},singleLine=true,
                             enabled=signal==null,modifier=Modifier.fillMaxWidth())
-                        Text("Choose a PCM WAV recording. AAC tracks can be trimmed from their Library file actions.")
+                        Text("Choose an indexed recording. Supported compressed formats are decoded to PCM; AAC can also be trimmed without re-encoding from Library.")
                         if(searching)LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     items(rows.take(50),key={it.locationId}){row->
@@ -110,6 +110,7 @@ class NexusSoundEditActivity:ComponentActivity(){
                     item{
                         Text(recording.item.displayName,style=MaterialTheme.typography.titleMedium)
                         Text("$duration s · ${f.rate} Hz · ${f.bits}-bit · ${f.channels} channel(s)")
+                        if(recording.decodedSha!=null)Text("Decoded PCM edition. The encoded source stays unchanged.")
                         TextButton(enabled=signal==null,onClick={source=null;saved=null;message=""}){Text("Choose another recording")}
                         TextButton(enabled=signal==null,onClick={
                             NexusFileOpen.open(this@NexusSoundEditActivity,NexusLibraryProvider.uriForItem(app,recording.item),recording.item.mime,recording.item.displayName)
@@ -140,7 +141,7 @@ class NexusSoundEditActivity:ComponentActivity(){
                                 val last=if(toEnd)f.frames else frame(end,f.rate)
                                 NexusPcmEdit.Plan(first,last,channel,gain.toDouble()).also{NexusPcmEdit.outputBytes(f,it)}
                             }.getOrElse{message=it.message?:"Invalid interval";return@Button}
-                            if(plan.first==0L&&plan.end==f.frames&&plan.channel<0&&plan.gainDb==0.0){
+                            if(recording.decodedSha==null&&plan.first==0L&&plan.end==f.frames&&plan.channel<0&&plan.gainDb==0.0){
                                 message="Nothing changed; your original already has these settings.";return@Button
                             }
                             val stop=CancellationSignal();signal=stop;saved=null;message="Editing and verifying the new WAV…"

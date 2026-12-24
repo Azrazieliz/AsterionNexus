@@ -25,9 +25,27 @@ pub(crate) fn header(frames:usize,rate:u32,channels:usize)->Result<Vec<u8>>{
     out.extend(stride.to_le_bytes());out.extend(24u16.to_le_bytes());out.extend(b"data");out.extend(data.to_le_bytes());
     Ok(out)
 }
+/// Absolute sample-clock timeline for effects, recorded ambience and other
+/// timed sound. Cumulative rounding avoids a fractional-frame drift.
+pub(crate) fn duration_ends(micros:u64,count:usize,rate:u32)->Result<Vec<usize>>{
+    if micros==0||!(1..=128).contains(&count)||rate==0{return Err("E_TYPE: duration and section count".into())}
+    let mut previous=0usize;
+    (1..=count).map(|i|{
+        let frame=usize::try_from(micros.checked_mul(i as u64).and_then(|n|n.checked_mul(u64::from(rate)))
+            .and_then(|n|n.checked_add(500_000)).ok_or("E_LIMIT: duration sample clock")?/1_000_000)?;
+        if frame<=previous{return Err("E_CLOCK: empty timed section".into())}
+        previous=frame;Ok(frame)
+    }).collect()
+}
 pub(super) fn grid(q:&Value,layout:&Layout,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge(16384,0)?;
-    let ends=ends(dimension(&q["bpm"])?,dimension(&q["beats"])?,dimension(&q["bars"])?,dimension(&q["sections"])?,layout.rate)?;
+    let count=dimension(&q["sections"])?;
+    let ends=if let Some(value)=q.get("durationUsPerSection"){
+        if ["bpm","beats","bars"].iter().any(|key|q.get(*key).is_some()){
+            return Err("E_TYPE: choose either elapsed time or musical clock".into())
+        }
+        duration_ends(value.as_u64().ok_or("E_TYPE: elapsed section microseconds")?,count,layout.rate)?
+    }else{ends(dimension(&q["bpm"])?,dimension(&q["beats"])?,dimension(&q["bars"])?,count,layout.rate)?};
     let header=header(*ends.last().ok_or("E_TYPE: missing section")?,layout.rate,layout.channels)?;
     let result=json!({"revision":revision,"policy":POLICY,"ends":ends,"header":header});
     b.output(&result)?;
@@ -266,5 +284,18 @@ mod form_tests {
         let result=frontier(&paths).unwrap();
         assert_eq!(result.iter().map(|p|p.order[1]).collect::<Vec<_>>(),vec![0,1,5,2]);
         assert!(frontier(&paths[1..]).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod timed_grid_tests {
+    use super::*;
+    #[test] fn absolute_time_rounds_cumulative_boundaries() {
+        assert_eq!(duration_ends(33_333,3,48_000).unwrap(),vec![1600,3200,4800]);
+        assert_eq!(duration_ends(21,3,48_000).unwrap(),vec![1,2,3]);
+        assert_eq!(duration_ends(125_000,1,16_000).unwrap(),vec![2000]);
+        assert!(duration_ends(1,1,48_000).is_err());
+        assert!(duration_ends(u64::MAX,2,48_000).is_err());
     }
 }

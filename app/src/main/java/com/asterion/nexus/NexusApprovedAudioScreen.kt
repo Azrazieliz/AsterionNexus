@@ -120,7 +120,14 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
             TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile,project))}){
                 Text(if(voice)"Saved Voice performances" else "Saved sounds")
             }
-            if(!voice)OutlinedButton(enabled=active==null,onClick={NexusSoundEditActivity.open(activity)}){Text("Edit Library recording")}
+            if(!voice){
+                OutlinedButton(enabled=active==null,onClick={NexusSoundEditActivity.open(activity)}){Text("Edit Library recording")}
+                OutlinedButton(enabled=active==null,onClick={
+                    activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)
+                        .setData(NexusPrivateReviewSource.uri(activity,pin)).putExtra("project",project)
+                        .putExtra(NexusArrangementActivity.ELAPSED_SOUND,true))
+                }){Text("Effects / ambience")}
+            }
             TextButton(enabled=active==null,onClick={
                 if(!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@TextButton
                 activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)

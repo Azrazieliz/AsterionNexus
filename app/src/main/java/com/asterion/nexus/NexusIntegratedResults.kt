@@ -623,8 +623,11 @@ internal object NexusIntegratedResults {
         require(actual.first==saved)
         return saved
     }
-    private fun audioTitle(profile:String,record:JSONObject)=if(profile=="E05")
-        "Arrangement · ${record.getInt("bars")} bars" else "Voice · ${record.getJSONArray("phrases").length()} phrases"
+    private fun audioTitle(profile:String,record:JSONObject)=when{
+        profile!="E05"->"Voice · ${record.getJSONArray("phrases").length()} phrases"
+        record.optString("clock")=="elapsed-sample/1"->"Sound · ${record.getLong("frames").toDouble()/record.getInt("sampleRate")} s"
+        else->"Arrangement · ${record.getInt("bars")} bars"
+    }
 
     fun recoverAudioCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
                              sourceAvailable:Boolean,signal:CancellationSignal,project:String?,

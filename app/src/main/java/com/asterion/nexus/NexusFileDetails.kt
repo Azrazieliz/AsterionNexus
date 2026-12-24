@@ -696,7 +696,7 @@ object NexusFileDetails {
                     setOnClickListener{mediaAction{NexusMediaActions.trimAudio(activity,it)}}
                 })
                 body.addView(android.widget.Button(activity).apply{
-                    text="Edit PCM recording"
+                    text="Edit recording"
                     setOnClickListener{mediaAction{NexusSoundEditActivity.open(activity,it)}}
                 })
             }

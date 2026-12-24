@@ -54,6 +54,9 @@ internal object NexusSoundEstimate {
 
     fun sections(lines:List<String>,bpm:Int,beats:Int,bars:Int):List<List<String>>{
         require(bpm in 30..300&&beats in 1..16&&bars in 1..128){"Use 30–300 BPM, 1–16 beats and 1–128 bars per section."}
+        return choices(lines)
+    }
+    fun choices(lines:List<String>):List<List<String>>{
         require(lines.size in 1..128){"Use 1–128 nonempty score lines."}
         return lines.mapIndexed{i,line->
             line.splitToSequence('|').map{it.trim()}.distinct().take(5).toList().also{options->
@@ -68,13 +71,28 @@ internal object NexusSoundEstimate {
     fun space(layout:Edition,count:Int,bpm:Int,beats:Int,bars:Int,memory:Boolean,oneCopy:Boolean):Space{
         require(count in 1..128&&bpm in 30..300&&beats in 1..16&&bars in 1..128)
         val frames=(count.toLong()*bars*beats*60*layout.rate+bpm/2)/bpm
+        return spaceAt(layout,frames,if(memory)count*bars else count,memory,oneCopy)
+    }
+    fun durationEnds(rate:Int,count:Int,micros:Long):LongArray{
+        require(rate>0&&count in 1..128&&micros>0){"Enter a positive duration for each section."}
+        val ends=LongArray(count+1){i->
+            Math.addExact(Math.multiplyExact(Math.multiplyExact(micros,i.toLong()),rate.toLong()),500_000L)/1_000_000L
+        }
+        require((1..count).all{ends[it]>ends[it-1]}){"A section must contain at least one sample frame."}
+        return ends
+    }
+    fun durationSpace(layout:Edition,count:Int,micros:Long,oneCopy:Boolean):Space=
+        spaceAt(layout,durationEnds(layout.rate,count,micros).last(),count,false,oneCopy)
+    fun parseDuration(seconds:String):Long=
+        java.math.BigDecimal(seconds.trim()).movePointRight(6).longValueExact().also{require(it>0){"Duration must be positive."}}
+    private fun spaceAt(layout:Edition,frames:Long,sections:Int,memory:Boolean,oneCopy:Boolean):Space{
         val stride=3*layout.channels
         require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
             "This score exceeds a single WAV. Shorten it or divide it into separate takes."
         }
         val wave=NexusSoundWaveContainer.alignedBytes(frames,layout.channels)
         val minimumWindow=layout.window-layout.prefix-minOf(layout.prefix/4,(layout.window-layout.prefix-2)/2)
-        val rows=(frames+minimumWindow-1)/minimumWindow+(if(memory)count*bars else count)
+        val rows=(frames+minimumWindow-1)/minimumWindow+sections
         val bytes=if(memory)NexusSoundPulse.RECORD_BYTES else 36L
         val peak=NexusPhoneBudget.privateAudioPeak(wave,rows*bytes+NexusIntegratedResults.PUBLICATION_RESERVE,oneCopy)
         return Space(frames,wave,rows,bytes,peak)
@@ -94,6 +112,19 @@ internal object NexusSoundEstimate {
     }
 
     data class Preview(val summary:String,val problem:String?=null)
+    fun durationPreview(info:Snapshot?,brief:String,score:String,seconds:String,approved:Long?):Preview{
+        if(approved==null)return Preview("","Set a per-WAV storage allowance.")
+        if(brief.isBlank()||score.isBlank())return Preview("")
+        return try{
+            val rows=lines(score);val choices=choices(rows);val micros=parseDuration(seconds)
+            val layout=info?.layout?:return Preview("")
+            layout.checkText(brief.trim(),choices)
+            val size=durationSpace(layout,rows.size,micros,info.oneCopy)
+            val summary="${size.frames.toDouble()/layout.rate} s · ${size.wave} bytes · 24-bit PCM · ${layout.rate} Hz · ${layout.channels} ch"+
+                "\nAbout ${(size.peak+MIB-1)/MIB} MiB required including recovery."
+            Preview(summary,if(size.minimumMiB>approved)"Set the WAV allowance to at least ${size.minimumMiB} MiB." else null)
+        }catch(e:Exception){Preview("",e.message?:"Check elapsed duration.")}
+    }
     fun preview(info:Snapshot?,brief:String,score:String,tempo:String,beats:String,bars:String,
                 approved:Long?,memory:Boolean,reviewed:Boolean):Preview{
         if(approved==null)return Preview("","Set a per-WAV limit of 1–4,096 MiB.")

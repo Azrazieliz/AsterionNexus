@@ -15,6 +15,7 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 class NexusArrangementActivity:ComponentActivity(){
+    companion object{const val ELAPSED_SOUND="com.asterion.nexus.elapsed-sound"}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
@@ -41,7 +42,10 @@ class NexusArrangementActivity:ComponentActivity(){
         var beats by remember{mutableStateOf("4")}
         var bars by remember{mutableStateOf("1")}
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
-        val simpleTask = permit == null && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
+        val timedEntry=permit==null&&intent.getBooleanExtra(ELAPSED_SOUND,false)
+        var elapsed by remember{mutableStateOf(timedEntry)}
+        var seconds by remember{mutableStateOf("5")}
+        val simpleTask = permit == null && (timedEntry||intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false))
         var details by remember { mutableStateOf(false) }
         val showDetails = !simpleTask || details
         var seed by remember{mutableStateOf(if(permit==null)"1" else "0")}
@@ -57,6 +61,13 @@ class NexusArrangementActivity:ComponentActivity(){
         var snapshot by remember(inspectSignal){mutableStateOf<NexusSoundEstimate.Snapshot?>(null)}
         var notice by remember(inspectSignal){mutableStateOf("")}
         var knowledgeNotice by remember(pin){mutableStateOf("")}
+        val project=intent.getStringExtra("project").orEmpty()
+        var savedDirections by remember(project){mutableStateOf(emptyList<NexusSoundDirectionStore.Direction>())}
+        var showSavedDirections by remember{mutableStateOf(false)}
+        var saveDirection by remember{mutableStateOf(false)}
+        var directionTitle by remember{mutableStateOf("")}
+        var draftArtistMissing by remember{mutableStateOf(false)}
+        LaunchedEffect(project){savedDirections=withContext(Dispatchers.IO){NexusSoundDirectionStore.list(applicationContext,project)}}
         DisposableEffect(pin){onDispose{job?.cancel()}}
         DisposableEffect(inspectSignal){onDispose{inspectSignal.cancel()}}
         LaunchedEffect(inspectSignal){
@@ -82,15 +93,20 @@ class NexusArrangementActivity:ComponentActivity(){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
-                Text(if(simpleTask)"Create sound" else "Arrange a score",style=MaterialTheme.typography.headlineSmall)
+                Text(if(elapsed)"Create effects / ambience" else if(simpleTask)"Create sound" else "Arrange a score",style=MaterialTheme.typography.headlineSmall)
                 val full=snapshot?.fullArrangement==true
                 if(permit!=null)Text("Reviewed route · fixed seed 0 and pinned Knowledge. Use distinct phrases, fixed ends and a middle section with alternatives. The ending may reprise the opening. "+
                     if(full)"Search and bar memory are available together or separately." else "Use the general edition for whole-form search and bar memory.")
-                Text(if(showDetails)
+                if(permit==null)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    FilterChip(!elapsed,{elapsed=false},label={Text("Music clock")},enabled=job==null&&!retaking)
+                    FilterChip(elapsed,{elapsed=true;barMemory=false},label={Text("Elapsed time")},enabled=job==null&&!retaking)
+                }
+                Text(if(elapsed)"Choose a saved sound direction or enter one. Set the duration in seconds; no musical clock is required."
+                else if(showDetails)
                     "Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning."
                 else "Describe what you want to hear. Nexus uses your words for one short section with the current timing. Sound options lets you add more sections.")
                 val idle=job==null&&!retaking
-                if(showDetails&&brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
+                if(!elapsed&&showDetails&&brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
                     brief="Soft felt piano over brushed drums"
                     score=if(permit==null)"D minor, bass pulse and a rising piano line"
                         else "Low piano pulse\nHigh reply | Brushes answer\nLow piano pulse"
@@ -104,7 +120,50 @@ class NexusArrangementActivity:ComponentActivity(){
                             status="Score and timing copied into this draft. Choose the seed and any approved Knowledge yourself."
                         }else status="Your current draft is not blank. It was kept."
                     },allowScopedSound=true,soundBusyChanged={retaking=it})
-                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief")})
+                if(permit==null){
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        OutlinedButton(enabled=idle&&savedDirections.isNotEmpty(),onClick={showSavedDirections=true}){Text("Saved directions")}
+                        TextButton(enabled=idle&&brief.isNotBlank(),onClick={directionTitle="";saveDirection=true}){Text("Save direction")}
+                    }
+                    if(showSavedDirections)AlertDialog(onDismissRequest={showSavedDirections=false},title={Text("Choose a saved sound direction")},
+                        text={
+                            Column(Modifier.heightIn(max=300.dp).verticalScroll(rememberScrollState())){
+                                for(d in savedDirections)Row{
+                                    TextButton(modifier=Modifier.weight(1f),onClick={
+                                        brief=d.brief;score=d.sections;elapsed=d.elapsed;seconds=d.seconds
+                                        tempo=d.tempo;beats=d.beats;bars=d.bars;seed=d.seed
+                                        search=d.search;barMemory=d.barMemory&&!d.elapsed
+                                        chosen=artists.singleOrNull{it.optString("sha256")==d.artistSha}
+                                        draftArtistMissing=d.artistSha!=null&&chosen==null
+                                        if(draftArtistMissing)details=true
+                                        showSavedDirections=false;status="Saved direction opened."
+                                    }){Text(d.title)}
+                                    TextButton(onClick={
+                                        scope.launch{
+                                            withContext(Dispatchers.IO){NexusSoundDirectionStore.remove(applicationContext,project,d)}
+                                            savedDirections=savedDirections.filterNot{it==d}
+                                        }
+                                    }){Text("Remove")}
+                                }
+                            }
+                        },confirmButton={TextButton(onClick={showSavedDirections=false}){Text("Close")}})
+                    if(saveDirection)AlertDialog(onDismissRequest={saveDirection=false},title={Text("Save this direction")},
+                        text={OutlinedTextField(directionTitle,{directionTitle=it},label={Text("Name")},singleLine=true)},
+                        confirmButton={Button(enabled=directionTitle.isNotBlank()&&!draftArtistMissing,onClick={
+                            val draft=NexusSoundDirectionStore.Direction(directionTitle.trim(),brief,score,elapsed,seconds,
+                                tempo,beats,bars,seed,chosen?.getString("sha256"),search,barMemory)
+                            saveDirection=false
+                            scope.launch{
+                                try{
+                                    savedDirections=withContext(Dispatchers.IO){
+                                        NexusSoundDirectionStore.save(applicationContext,project,draft)
+                                        NexusSoundDirectionStore.list(applicationContext,project)
+                                    };status="Direction saved."
+                                }catch(e:Exception){status=e.message?:"Direction not saved"}
+                            }
+                        }){Text("Save")}},dismissButton={TextButton(onClick={saveDirection=false}){Text("Cancel")}})
+                }
+                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound direction")})
                 if(showDetails)snapshot?.layout?.let{layout->
                     val used=NexusCorpusProtocol.utf8(brief.trim()).size
                     val floor=layout.briefFloor
@@ -116,43 +175,49 @@ class NexusArrangementActivity:ComponentActivity(){
                     Text("$help Each score choice: up to ${layout.phraseBytes} UTF-8 bytes.",style=MaterialTheme.typography.bodySmall)
                 }
                 if(showDetails)OutlinedTextField(score,{score=it},enabled=idle,minLines=3,
-                    label={Text(if(simpleTask)"Score sections (optional)" else "Score sections")},
+                    label={Text(if(elapsed)"Sound sections (optional)" else if(simpleTask)"Score sections (optional)" else "Score sections")},
                     supportingText=if(simpleTask){{Text("Leave blank for one section from your brief.")}}else null)
                 else if(score.isNotBlank())Text("Using your saved or edited score. Open Sound options to review it.")
                 if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
                     Text(if(details)"Hide sound options" else "Sound options")
                 }
+                if(elapsed)OutlinedTextField(seconds,{seconds=it},enabled=idle,label={Text("Seconds per section")},singleLine=true)
                 if(showDetails) {
-                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    if(!elapsed)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                         OutlinedTextField(tempo,{tempo=it},Modifier.weight(1f),enabled=idle,label={Text("BPM")})
                         OutlinedTextField(beats,{beats=it},Modifier.weight(1f),enabled=idle,label={Text("Beats")})
                         OutlinedTextField(bars,{bars=it},Modifier.weight(1f),enabled=idle,label={Text("Bars each")})
                     }
                     OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
                     if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
+                    if(draftArtistMissing){
+                        Text("The saved Artist edition is no longer selected. Choose its current edition or continue without one.",color=MaterialTheme.colorScheme.error)
+                        TextButton(enabled=idle,onClick={draftArtistMissing=false;chosen=null}){Text("Continue without Artist")}
+                    }
                     for(a in artists)Row{
-                        Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
+                        Checkbox(chosen===a,{chosen=if(it)a else null;draftArtistMissing=false},enabled=idle)
                         Text(NexusVisualKnowledge.label(a))
                     }
                     if(permit==null||full)Row{
                         Checkbox(search,{search=it},enabled=idle)
                         Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
                     }
-                    if(permit==null||full)Row{
+                    if(!elapsed&&(permit==null||full))Row{
                         Checkbox(barMemory,{barMemory=it},enabled=idle)
                         Text("Follow the previous bar · use 2 or more bars per section. Compare two generated continuations at matching beats and keep the closer rhythm only if tone and the join hold up. Short tails and section reprises use one pass.")
                     }
                     OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
                 }
                 val approved=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
-                val taskScore=remember(simpleTask,brief,score){NexusSoundEstimate.taskScore(simpleTask,brief,score)}
-                val plan=remember(snapshot,brief,taskScore,tempo,beats,bars,approved,barMemory,permit){
-                    NexusSoundEstimate.preview(snapshot,brief,taskScore.score,tempo,beats,bars,approved,barMemory,permit!=null)
+                val taskScore=remember(simpleTask,elapsed,brief,score){NexusSoundEstimate.taskScore(simpleTask||elapsed,brief,score)}
+                val plan=remember(snapshot,brief,taskScore,tempo,beats,bars,seconds,elapsed,approved,barMemory,permit){
+                    if(elapsed)NexusSoundEstimate.durationPreview(snapshot,brief,taskScore.score,seconds,approved)
+                    else NexusSoundEstimate.preview(snapshot,brief,taskScore.score,tempo,beats,bars,approved,barMemory,permit!=null)
                 }
                 val preflightProblem=taskScore.problem?:plan.problem
                 if(inspecting)Text(if(simpleTask)"Checking this Sound edition…" else "Reading this edition’s clock and limits…")
                 if(notice.isNotEmpty())Text(notice)
-                if(showDetails&&plan.summary.isNotEmpty())Text(plan.summary)
+                if((showDetails||elapsed)&&plan.summary.isNotEmpty())Text(plan.summary)
                 preflightProblem?.let{problem->
                     Text(if(!showDetails&&taskScore.fromBrief&&(problem.startsWith("Shorten the sound brief")||
                         problem.startsWith("Section 1: keep each choice")))
@@ -164,18 +229,19 @@ class NexusArrangementActivity:ComponentActivity(){
                 if(!inspecting&&idle&&(showDetails||notice.isNotEmpty()))TextButton(onClick={inspection++}){
                     Text(if(simpleTask)"Check again" else "Refresh limits and free space")
                 }
-                if(idle)Button(enabled=!inspecting&&preflightProblem==null&&approved!=null&&brief.isNotBlank()&&
+                if(idle)Button(enabled=!inspecting&&!draftArtistMissing&&preflightProblem==null&&approved!=null&&brief.isNotBlank()&&(!elapsed||snapshot!=null)&&
                     taskScore.score.isNotBlank()&&seed.isNotBlank()&&(!taskScore.fromBrief||snapshot!=null),onClick={
                     if(job!=null||retaking)return@Button
                     // Bind the exact brief and the same resolved score that
                     // passed preflight, without changing any renderer gate.
                     val direction=brief.trim()
                     val lines=NexusSoundEstimate.lines(taskScore.score)
-                    val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
+                    val time=if(elapsed)NexusSoundEstimate.parseDuration(seconds) else null
+                    val options=if(time!=null)listOf(120,4,1) else listOf(tempo,beats,bars).map{it.trim().toInt()}
                     val fixedSeed=seed
                     val artist=chosen
                     val useSearch=search
-                    val useBarMemory=barMemory
+                    val useBarMemory=barMemory&&!elapsed
                     val limit=requireNotNull(approved) shl 20
                     val signal=CancellationSignal()
                     job=signal;completed=null
@@ -185,7 +251,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             val saved=withContext(Dispatchers.IO){
                                 NexusArrangement.run(applicationContext,pin,direction,lines,options[0],options[1],options[2],
                                     fixedSeed,artist,signal,useSearch,limit,project=intent.getStringExtra("project"),
-                                    permit=permit,barMemory=useBarMemory){step->
+                                    permit=permit,barMemory=useBarMemory,durationUs=time){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
@@ -196,7 +262,7 @@ class NexusArrangementActivity:ComponentActivity(){
                         catch(_:LinkageError){status="Native runtime unavailable"}
                         finally{job=null}
                     }
-                }){Text(if(simpleTask)"Create sound" else "Generate or resume")}
+                }){Text(if(elapsed||simpleTask)"Create sound" else "Generate or resume")}
                 else if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 Text(status)
                 completed?.let{saved->
