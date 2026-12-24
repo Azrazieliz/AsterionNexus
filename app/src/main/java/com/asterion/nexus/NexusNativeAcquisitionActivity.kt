@@ -1091,8 +1091,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                     }){Text("Save "+kind+" in File Creator")}
                                 }
                             }
-                            if(review.profile in setOf("E01","E02","E03","E04")&&g!=null){
-                                val kind=when(review.profile){"E03"->"Geometry";"E04"->"Animation";else->"Artwork"}
+                            if(review.profile in setOf("E01","E02","E03","E04","E05")&&g!=null){
+                                val kind=when(review.profile){"E03"->"Geometry";"E04"->"Animation";"E05"->"Sound";else->"Artwork"}
                                 Text("Independently reviewed "+kind+" file. Use it as the ordinary edition when ready.",style=MaterialTheme.typography.bodySmall)
                                 Button(enabled=!busy,onClick={
                                     run{signal->

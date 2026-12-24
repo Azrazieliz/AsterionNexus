@@ -30,7 +30,7 @@ internal object NexusE09ArtworkAdmission {
         return p.digest(JSONObject().put("sha256",sha).put("bytes",bytes).put("shape",shape).put("chunks",chunks))
     }
     internal fun acquiredHead(body:JSONObject,program:JSONObject,profile:String="E01"):String{
-        require(profile in setOf("E01","E02","E03","E04"))
+        require(profile in setOf("E01","E02","E03","E04","E05"))
         require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="trained_candidate"&&
             body.getString("abi")=="asterion.native/1"&&body.getJSONArray("effects").length()==0)
         val assets=body.getJSONArray("acquiredAssets");require(assets.length()>0)
@@ -49,8 +49,8 @@ internal object NexusE09ArtworkAdmission {
         return models.single()
     }
     fun requirePublication(proof:JSONObject,pin:NexusPrivateReviewSource.Binding){
-        val schema=when(pin.profile){"E03"->"nexus.independently-published-geometry/1";"E04"->"nexus.independently-published-animation/1";else->"nexus.independently-published-artwork/1"}
-        require(proof.getString("schema")==schema&&pin.profile in setOf("E01","E02","E03","E04")&&
+        val schema=when(pin.profile){"E03"->"nexus.independently-published-geometry/1";"E04"->"nexus.independently-published-animation/1";"E05"->"nexus.independently-published-sound/1";else->"nexus.independently-published-artwork/1"}
+        require(proof.getString("schema")==schema&&pin.profile in setOf("E01","E02","E03","E04","E05")&&
             proof.getString("namespace")==pin.namespace&&proof.getString("revision")==pin.revision&&proof.getString("candidateSha256")==pin.sha&&
             proof.getLong("bytes")==pin.bytes&&p.sha.matches(proof.getString("routeDigest"))&&p.sha.matches(proof.getString("producerRevision")))
         val actual=proof.getJSONObject("verification")
@@ -61,7 +61,7 @@ internal object NexusE09ArtworkAdmission {
         require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
     }
     fun inspect(native:NativePackage,pin:NexusPrivateReviewSource.Binding,manifest:String):String{
-        require(pin.profile in setOf("E01","E02","E03","E04")&&p.sha.matches(manifest))
+        require(pin.profile in setOf("E01","E02","E03","E04","E05")&&p.sha.matches(manifest))
         fun query(op:String,configure:(JSONObject)->Unit):JSONObject{
             val q=JSONObject().put("method","nativeQuery").put("operation",op).put("namespace",pin.namespace).put("revision",pin.revision)
             configure(q)
@@ -83,6 +83,35 @@ internal object NexusE09ArtworkAdmission {
             val exported=exports.getJSONObject(name).getString("object")
             require(operations.getString(name)==exported)
             return record("mechanisms",exported,type)
+        }
+        if(pin.profile=="E05"){
+            // Reopen the actual acquired acoustic heads, not a legacy
+            // Genesis certificate or a successful-looking output fixture.
+            val labels=exports.keys().asSequence().filter{it.startsWith("owned/")&&it.endsWith("/flow-continuation")}
+                .map{it.removePrefix("owned/").removeSuffix("/flow-continuation")}.toList()
+            require(labels.size==1)
+            val label=labels.single();val models=linkedSetOf<String>();val roster=JSONArray()
+            val roles=listOf("context","source-audio-context","decode","native-construction","structure","long-form","score-context","flow","flow-continuation")
+            for(role in roles){
+                val name="owned/$label/$role";val body=mechanism(name,"owned:learned-closure")
+                val program=record("objects",body.getString("program"),"owned:constructed-program")
+                models.add(acquiredHead(body,program,"E05"));roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+            }
+            require(models.size==1)
+            for(name in listOf("owned/$label/score-tokens","owned/$label/wav","produce/sound")){
+                val body=mechanism(name,"owned:program-closure")
+                require(body.getString("origin")=="asterion-developed"&&body.getString("acquisitionState")=="source-constructed"&&body.getJSONArray("effects").length()==0)
+                roster.put(JSONObject().put("operation",name).put("body",body.getString("bodySha256")))
+            }
+            val production=root.getJSONObject("content").getJSONArray("executable.production")
+            require((0 until production.length()).any{i->
+                val card=record("objects",production.getString(i),"owned:production-interface")
+                card.optJSONObject("actions")?.optJSONObject("produce")?.optString("operation")=="produce/sound"&&card.optBoolean("nativeStateRetained")
+            })
+            val actual=JSONObject(native.request(JSONObject().put("method","nativeSoundSequence").put("mode","inspect").put("expected",pin.revision).toString()))
+            val layout=NexusSoundEstimate.edition(actual,pin.revision)
+            require(layout.rate==root.getJSONObject("data").getJSONObject("soundSequence").getInt("rate"))
+            return p.digest(JSONObject().put("candidate",pin.sha).put("revision",pin.revision).put("models",JSONArray(models.toList())).put("heads",roster))
         }
         if(pin.profile=="E03"){
             // A reviewed full Geometry file may have several resource profiles

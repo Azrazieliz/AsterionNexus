@@ -67,7 +67,7 @@ def build():
     sequence={"schema":"asterion.sound-sequence/1","frames":profile["extent"][0],"prefix":profile["long_form"]["prefixSamples"],"rate":spec.sample_rate,"channels":spec.input_channels,
         "latentChannels":spec.latent_channels,"latentFrames":template["architecture"]["programs"]["audio-flow"]["inputs"]["state"]["shape"][2],
         "context":profile["context_capacity"]+profile["construction"]["nodes"],"width":spec.context_width,"score":profile["token_capacity"],"form":profile["long_form"]["formTokenCapacity"]}
-    construction=full_file_program("@owner",{"derivative":"E05","standalone_sound_training":True,"sound_production_card":card,"sound_sequence":sequence,
+    construction=full_file_program("@owner",{"derivative":"E05","standalone_sound_training":True,"sound_production_card":card,"sound_sequence":sequence,"sound_architecture":template["architecture"]["source"]["ownedArchitecture"],
         "construction_asset_catalog":{},"mechanism_max_input_bytes":64<<20},{})
     programs=[
         {"operation":construct,"program":construction,"kernel":"native.program","contract":contract(construct,["evidence","objective","seed","revision","deterministic","mediaAssets","acquiredAssets","acquiredGraphs","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"])},

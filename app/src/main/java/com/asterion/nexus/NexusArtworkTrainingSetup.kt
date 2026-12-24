@@ -470,7 +470,7 @@ internal object NexusArtworkTrainingSetup {
                 .put("maximumSteps",steps).put("maximumSampleBytes",sampleBytes).put("maximumStages",stages.size).put("maximumScheduleWeight",stages.size)
                 .put("learningRateRange",range(rate)).put("weightDecayRange",range(decay)).put("gradientClipRange",range(clip)))
             .put("derivatives",JSONArray().put("E05")).put("resourceCapabilities",JSONObject()).put("maximumStateBytes",minOf(64*MIB,store)).put("maximumJournalBytes",store).put("acquisitionRollbackGenerations",2)
-        val goals=JSONObject().put("schema","asterion.e04-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
+        val goals=JSONObject().put("schema","asterion.e05-native-corpus-objective/1").put("corpora",corpora).put("steps",steps).put("numericalSeed",numericalSeed).put("stepsPerCheckpoint",1)
             .put("learningRate",rate).put("weightDecay",decay).put("gradientClip",clip).put("maximumSampleBytes",sampleBytes).put("device","native")
         val request=JSONObject().put("derivative","E05").put("namespace",target).put("identity","Sound").put("mode","original")
             .put("architectureOperation",seed.profile.getString("architecture")).put("constructionOperation",seed.profile.getString("construction")).put("acquisitionOperation","asterion.acquire.architecture")

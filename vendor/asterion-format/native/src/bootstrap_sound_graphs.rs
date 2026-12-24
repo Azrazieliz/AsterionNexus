@@ -464,3 +464,39 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<BTreeMap<&'sta
     }
     Ok(h)
 }
+
+#[cfg(test)]
+mod corpus_tests {
+    use super::*;
+    use std::{io::Read,sync::atomic::AtomicBool};
+    #[test]
+    fn full_sound_source_recovers_actual_acoustic_heads()->Result<()> {
+        // Use the real reproducible signed-source topology, not a toy
+        // unrelated graph or a separately invented inference network.
+        let mut bytes=Vec::new();flate2::read::GzDecoder::new(include_bytes!("sound_training_seed.json.gz").as_slice()).read_to_end(&mut bytes)?;
+        let seed:Value=serde_json::from_slice(&bytes)?;
+        let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
+        let bindings=program["body"]["bindings"].as_array().unwrap();
+        let constant=|name:&str|bindings.iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let mut architecture=constant("architecture");architecture["source"]=constant("source");
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:64<<20,output_bytes:64<<20,memory_bytes:512<<20,..Default::default()},&cancel);
+        let heads=recover(&architecture,&mut b)?;
+        assert_eq!(heads.len(),9);
+        assert_eq!(heads["source-audio-context"]["inputs"]["media"]["shape"],json!([1,2,16384]));
+        assert_eq!(heads["flow"]["inputs"]["state"]["shape"],json!([1,8,512]));
+        assert_eq!(heads["flow-continuation"]["inputs"]["source"]["shape"],json!([1,8,512]));
+        let enrolled=&seed["programs"].as_array().unwrap().iter().find(|r|r["kernel"]=="tensor.acquire").unwrap()["program"];
+        let mut stages=program["body"]["body"]["fields"]["architectureProposal"]["fields"]["acquisition"]["fields"]["stages"]["value"]["value"].clone();
+        for stage in stages.as_array_mut().ok_or("E_TEST: exact signed Sound stages")?{stage["corpus"]=json!("sound");}
+        let opt=&enrolled["policy"]["optimizer"];
+        let proposal=json!({"architecture":architecture,"acquisition":{"seed":1,"steps":24,"learning_rate":opt["learningRate"],"weight_decay":opt["weightDecay"],
+            "gradient_clip":opt["gradientClip"],"checkpoint_every":1,"device":"native","stages":stages,"maximum_sample_bytes":512<<20}});
+        let authority=json!({"architectureLimits":enrolled["architectureLimits"],"devices":["native"],"maximumSteps":24,"maximumSampleBytes":512<<20,"maximumStages":6,"maximumScheduleWeight":6,
+            "learningRateRange":[opt["learningRate"],opt["learningRate"]],"weightDecayRange":[opt["weightDecay"],opt["weightDecay"]],"gradientClipRange":[opt["gradientClip"],opt["gradientClip"]]});
+        let mut grant=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:64<<20,output_bytes:64<<20,memory_bytes:2<<30,..Default::default()},&cancel);
+        let admitted=crate::owned_graph::admit(&proposal,enrolled,&authority,&json!({}),&mut grant)?;
+        assert_eq!(admitted.recipe["stages"].as_array().unwrap().len(),6);
+        assert!(admitted.graphs["audio-continuation"]["inputs"].get("prefix").is_some());
+        Ok(())
+    }
+}

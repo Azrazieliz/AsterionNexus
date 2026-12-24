@@ -714,7 +714,7 @@ def full_file_program(namespace, plan, operations):
             "assertions":[],"relations":[],"mechanisms":[],
             "content":{"executable.evolution":[{"nativeRef":"standalone-sound-evolution" if standalone_sound else "standalone-animation-evolution" if standalone_animation else "standalone-geometry-evolution" if standalone_geometry else "standalone-image-evolution"}]},
             "operations":{},"exports":{},"data":{("standaloneSoundTraining" if standalone_sound else "standaloneAnimationTraining" if standalone_animation else "standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True,
-                **({"soundSequence":plan["sound_sequence"]} if standalone_sound else {})},
+                **({"soundSequence":plan["sound_sequence"],"ownedArchitecture":plan["sound_architecture"]} if standalone_sound else {})},
             "uncertainty":["Actual learned Sound quality requires independent listening and review" if standalone_sound else "Actual learned animation quality requires independent review" if standalone_animation else "Actual learned geometry quality requires independent review" if standalone_geometry else "Actual learned image quality requires independent review"],"discovery":{("standaloneSoundTraining" if standalone_sound else "standaloneAnimationTraining" if standalone_animation else "standaloneGeometryTraining" if standalone_geometry else "standaloneImageTraining"):True}
         }))] if standalone else [
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=decoder_task,
