@@ -272,7 +272,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "const"=>return Ok(()),
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|"statistics.row-correlation"|"statistics.row-path"|
-                    "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
+                    "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"numeric.repeat"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"linear.rowProjection"|"geometry.proportions"|"appearance.compare"|"artist.transfer"|"voice.envelope"|"animation.transfer"|"image.transfer"|"image.rgba8"|"image.tileSlice"|"image.protectedMask"|"image.extentMask"|"image.textureCondition"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"geometry.projected-footprint"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"numeric.bound-motion-curve"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"statistics.fit-joint-identity-calibration"|"statistics.apply-joint-identity-calibration"|"statistics.fit-pregraph-group-likelihood"|"statistics.apply-pregraph-group-likelihood"|"statistics.apply-pregraph-group-page"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.diagnose-proposal"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-events"|"geometry.prepare-acquisition-views"|"geometry.prepare-acquisition-surface"|"geometry.prepare-acquisition-texture"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "image.recognition-relations"|"bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"semantic.reason"|"semantic.observe"|"semantic.compose"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
@@ -454,7 +454,7 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
             "keys"=>self.eval_values(op,e,scope,depth),
             "normalize"|"digest"|"identity"=>self.eval_identity(op,e,scope,depth),
             "random"=>self.eval_random(op,e,scope,depth),
-            "integer"|"rational"|"range"=>self.eval_integral(op,e,scope,depth),
+            "integer"|"rational"|"range"|"numeric.repeat"=>self.eval_integral(op,e,scope,depth),
             "iterate"|"attempt"=>self.eval_iteration(op,e,scope,depth),
             "map"|"filter"|"fold"|"group"=>self.eval_collection(op,e,scope,depth),
             "concat"|"merge"|"sort"|"unique"=>self.eval_ordered(op,e,scope,depth),
@@ -682,6 +682,16 @@ impl<'a,'b,'c> Machine<'a,'b,'c>{
                 let numerator=(i128::from(product.numerator)*i128::from(offset.denominator)).checked_add(i128::from(offset.numerator)*i128::from(product.denominator)).ok_or("E_NUMERIC: rational addition")?;
                 let result=reduce_rational(numerator,u128::from(product.denominator)*u128::from(offset.denominator))?;
                 if e["float"]==true{finite(result.numerator as f64/result.denominator as f64)?}else{self.memory.reserve(MAP_BASE+2*MAP_ENTRY+64)?;serde_json::to_value(result)?}
+            }
+            "numeric.repeat"=>{
+                let scalar=self.eval(&e["value"],scope,depth+1)?;
+                if scalar.as_f64().is_none_or(|value|!value.is_finite()){return Err("E_NUMERIC: repeated scalar must be finite".into());}
+                let count=self.eval(&e["count"],scope,depth+1)?.as_u64().ok_or("E_TYPE: numeric repeat count")?;
+                self.budget.charge(count,0)?;self.memory.reserve(count.checked_mul(VALUE_BYTES).ok_or("E_LIMIT: repeated scalar extent")?)?;
+                let count=usize::try_from(count)?;let mut values=Vec::new();values.try_reserve_exact(count)?;
+                // Bound cancellation latency during the actual value creation.
+                while values.len()<count{self.budget.check()?;let end=(values.len()+4096).min(count);values.resize(end,scalar.clone());}
+                Value::Array(values)
             }
             "range"=>{
                 let start=self.eval(&e["start"],scope,depth+1)?.as_i64().ok_or("E_TYPE: range start")?;
@@ -2889,6 +2899,15 @@ mod tests{
         let extreme=Rational::new(-1,u64::MAX)?;
         assert!(rational_fractional_ratio(extreme,period)?<1.);
         assert!(rational_fractional_ratio(large,Rational::new(-1,1)?).is_err());
+        Ok(())
+    }
+    #[test]
+    fn compact_numeric_repeat_materializes_exact_values_and_respects_grants()->Result<()>{
+        let source=program(json!({"op":"numeric.repeat","value":{"op":"const","value":0.0},"count":{"op":"input","path":""}}));
+        let cancel=AtomicBool::new(false);
+        assert_eq!(run(&source,&json!(4),limits(),&cancel)?,json!([0.0,0.0,0.0,0.0]));
+        let mut bounded=limits();bounded.work=100;assert!(run(&source,&json!(1000),bounded,&cancel).is_err());
+        assert!(run(&source,&json!(-1),limits(),&cancel).is_err());
         Ok(())
     }
     #[test]

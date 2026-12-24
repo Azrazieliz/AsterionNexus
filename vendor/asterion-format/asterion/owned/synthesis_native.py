@@ -185,7 +185,7 @@ def geometry_corpus_architecture_program(namespace,plan):
         compare("eq",length(keys(get(objective,"/corpora"))),const(len(GEOMETRY_ROLES))),
         *[compare("ne",get(get(objective,"/corpora"),"/"+role,None),const(None)) for role in GEOMETRY_ROLES],
         compare("gt",length(get(inputs,"/evidence")),const(0))),const(True),"actual-complete-E03-corpus-objective")),
-        ("source",source),("architecture",merge(const(architecture),record(source=var("source"))))],
+        ("source",source),("architecture",merge(const({k:v for k,v in architecture.items() if k!="source"}),record(source=var("source"))))],
         record(architectureProposal=record(architecture=var("architecture"),acquisition=schedule,
             rationale=const("Full native geometry, surface, depth, reference, material, and conditioned construction curriculum"),
             uncertainty=const(["No parameters acquired; original supervision and independent output qualification remain required"]),

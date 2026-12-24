@@ -41,7 +41,7 @@ internal object NexusArtworkPrivateReview {
     fun open(c:Context,job:String,signal:CancellationSignal):Opening{
         require(p.sha.matches(job))
         val row=checkNotNull(NexusNativeAcquisitionJobs.read(c,job)){"The learned Artwork review job is unavailable"}
-        require(row.optString("targetDerivative") in setOf("E01","E02")&&row.optString("state")=="boundary")
+        require(row.optString("targetDerivative") in setOf("E01","E02","E03")&&row.optString("state")=="boundary")
         val receipt=row.getJSONObject("receipt").getJSONObject("privateCandidate")
         require(receipt.getString("protocol")=="nexus-private-acquired-candidate/1"&&receipt.getBoolean("signedCandidateReopened")&&
             !receipt.getBoolean("published")&&!receipt.getBoolean("accepted")&&receipt.getString("profile")==row.getString("targetDerivative"))

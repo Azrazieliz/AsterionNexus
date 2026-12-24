@@ -51,9 +51,9 @@ internal object NexusGeometryJobs {
         WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
             .result.get(30,TimeUnit.SECONDS)
     }
-    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal):String{
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal,reviewJob:String?=null):String{
         require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
-        val producer=NexusOrdinaryVisualEdition.open(c,"E03",signal)
+        val producer=if(reviewJob==null)NexusOrdinaryVisualEdition.open(c,"E03",signal) else NexusArtworkPrivateReview.open(c,reviewJob,signal).pin.also{require(it.profile=="E03")}
         val id=UUID.randomUUID().toString()
         val knowledge=JSONArray(rows.map{row->
             val source=NexusKnowledgeFiles.requireStudySelection(c,row)
@@ -62,6 +62,7 @@ internal object NexusGeometryJobs {
         })
         val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
             .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",UUID.randomUUID().toString())
+        reviewJob?.let{request.put("privateReviewJob",it)}
         val row=JSONObject().put("schema","nexus.geometry-job/1").put("id",id).put("request",request)
             .put("requestDigest",p.digest(request)).put("generation",1L).put("state","queued")
             .put("message","Queued").put("updated",System.currentTimeMillis())
@@ -107,8 +108,21 @@ internal object NexusGeometryJobs {
             (lock?:throw Busy()).use{run()}
         }
     }
+    @Synchronized fun finishReview(c:Context,id:String,generation:Long,result:NexusGeometryPrivateTrial.Result):Boolean{
+        val row=current(c,id,generation)?:return false;val q=row.getJSONObject("request")
+        require(q.getString("privateReviewJob")==result.job&&NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))==result.pin)
+        row.put("privateTrial",result.id).put("state","complete").put("message","Actual learned model ready for private inspection").put("updated",System.currentTimeMillis());write(c,row);return true
+    }
+    fun privateResult(c:Context,row:JSONObject,signal:CancellationSignal):NexusGeometryPrivateTrial.Result?{
+        val q=row.getJSONObject("request");val id=row.optString("privateTrial");val review=q.optString("privateReviewJob")
+        if(id.isEmpty()||review.isEmpty())return null
+        val result=NexusGeometryPrivateTrial.reopen(c,review,id,signal)
+        require(result.pin==NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer"))))
+        return result
+    }
     fun result(c:Context,row:JSONObject,signal:CancellationSignal,cleanup:Boolean):NexusIntegratedResults.Saved?{
         val q=row.getJSONObject("request");val id=q.getString("id")
+        if(q.has("privateReviewJob"))return null
         val result=if(cleanup)NexusIntegratedResults.recoverGeometry(c,id,signal)else{
             val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
                 .appendPath("E03").appendPath(id).appendPath(NexusGeometryRetained.FILE).build()
@@ -149,16 +163,22 @@ class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parame
                 }
                 progress("Checking retained model")
                 val q=row.getJSONObject("request")
+                fun selectedRows():List<JSONObject>{val selected=q.getJSONArray("knowledge");return (0 until selected.length()).map{i->
+                    signal.throwIfCanceled();val input=selected.getJSONObject(i)
+                    val source=NexusPrivateReviewSource.parse(c,Uri.parse(input.getString("uri")))
+                    val actual=NexusKnowledgeFiles.metadata(c,source)
+                    require(actual.getString("manifestChunk")==input.getString("manifest"))
+                    NexusKnowledgeFiles.requireStudySelection(c,actual);actual
+                }}
+                if(q.has("privateReviewJob")){
+                    val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))
+                    val review=q.getString("privateReviewJob");require(NexusArtworkPrivateReview.open(c,review,signal).pin==pin)
+                    val result=NexusGeometryPrivateTrial.run(c,review,q.getString("project"),selectedRows(),q.getString("seed"),signal,::progress)
+                    require(result.pin==pin);NexusGeometryJobs.finishReview(c,id,generation,result);return@locked Result.success()
+                }
                 val result=NexusGeometryJobs.result(c,row,signal,cleanup=true)?:run{
                     val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))
-                    val selected=q.getJSONArray("knowledge")
-                    val rows=(0 until selected.length()).map{i->
-                        signal.throwIfCanceled();val input=selected.getJSONObject(i)
-                        val source=NexusPrivateReviewSource.parse(c,Uri.parse(input.getString("uri")))
-                        val actual=NexusKnowledgeFiles.metadata(c,source)
-                        require(actual.getString("manifestChunk")==input.getString("manifest"))
-                        NexusKnowledgeFiles.requireStudySelection(c,actual);actual
-                    }
+                    val rows=selectedRows()
                     val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
                         pin,id,row.getString("requestDigest"),::progress)
                     require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)

@@ -7,6 +7,16 @@ internal object NexusGeometryRoleAssignment {
     private val partitions=listOf("construction","development","sealed")
     const val ALL=255
     data class Group(val id:String,val mask:Int,val retained:String?)
+    data class Shortfall(val role:Int,val independentGroups:Int,val missingPartitions:List<String>,val unassignedGroups:Int)
+    /** Diagnose the already measured masks; no media is reopened. A role
+     * with enough works can still be impossible when previous assignments
+     * have reserved them all for the same independent partition. */
+    fun shortfalls(groups:List<Group>):List<Shortfall> = (0..7).mapNotNull{role->
+        val actual=groups.filter{it.mask and (1 shl role)!=0}
+        val missing=partitions.filter{part->actual.none{it.retained==part}}
+        val free=actual.count{it.retained==null}
+        if(actual.size<3||free<missing.size)Shortfall(role,actual.size,missing,free)else null
+    }
     fun solve(groups:List<Group>,check:()->Unit):Map<String,String>?{
         require(groups.map{it.id}.distinct().size==groups.size&&groups.all{it.mask in 0..ALL&&it.retained?.let(partitions::contains)!=false})
         val coverage=IntArray(3);val result=linkedMapOf<String,String>()

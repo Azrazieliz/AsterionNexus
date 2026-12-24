@@ -285,7 +285,12 @@ internal object NexusArtworkPartitions {
                     val groups=db.rawQuery("SELECT root,inherited FROM components WHERE plan=? ORDER BY root",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext()){
                         signal.throwIfCanceled();val id=r.getString(0);add(NexusGeometryRoleAssignment.Group(id,masks[id]?:0,if(r.isNull(1))null else r.getString(1)))
                     }}}
-                    val assignments=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)?:error("Geometry originals cannot cover every learning role in independent work groups. Existing assignments are preserved.")
+                    val assignments=NexusGeometryRoleAssignment.solve(groups,signal::throwIfCanceled)?:run{
+                        val missing=NexusGeometryRoleAssignment.shortfalls(groups)
+                        val detail=if(missing.isEmpty())"Every role has enough individual works, but their existing group assignments cannot jointly cover independent training and evaluation."
+                        else missing.joinToString("; "){m->"${geometryRoles[m.role]} has ${m.independentGroups} independent eligible works (${m.unassignedGroups} unassigned, ${m.missingPartitions.size} unfilled roles)"}
+                        error("Geometry learning sources: $detail. Existing original measurements are retained.")
+                    }
                     transaction(db){for((root,role) in assignments)db.execSQL("UPDATE components SET role=? WHERE plan=? AND root=?",arrayOf(role,plan.id,root));db.execSQL("INSERT INTO geometry_role_balance(plan) VALUES(?)",arrayOf(plan.id))}
                 }
                 val bound=linkedMapOf<String,Map<String,JSONObject>>()

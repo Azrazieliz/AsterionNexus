@@ -21,4 +21,11 @@ class NexusGeometryRoleAssignmentTest {
         val groups=(0..5).map{NexusGeometryRoleAssignment.Group("g-$it",127,null)}
         assertNull(NexusGeometryRoleAssignment.solve(groups){})
     }
+    @Test fun diagnoseMissingIndependentWorksAndPinnedRoles(){
+        val groups=listOf(NexusGeometryRoleAssignment.Group("first",255,"construction"),
+            NexusGeometryRoleAssignment.Group("second",255,"construction"),NexusGeometryRoleAssignment.Group("third",127,null))
+        val failures=NexusGeometryRoleAssignment.shortfalls(groups)
+        assertTrue(failures.any{it.role==7&&it.independentGroups==2})
+        assertTrue(failures.any{it.role==0&&it.independentGroups==3&&it.unassignedGroups==1&&it.missingPartitions.size==2})
+    }
 }

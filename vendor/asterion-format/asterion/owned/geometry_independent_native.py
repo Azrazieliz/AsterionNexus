@@ -63,10 +63,10 @@ def direct_program(namespace,architecture,production,operations):
             "this-original-model-operation-does-not-claim-measured-reference-calibration")),
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction",""))),"/result")),
         *condition_bindings(inputs),
-        ("surface_context",record(shape=const([1,total,width]),values=concat(get(var("encoded"),"/context/values"),const([0.]*(extra*width))))),
+        ("surface_context",record(shape=const([1,total,width]),values=concat(get(var("encoded"),"/context/values"),{"op":"numeric.repeat","value":const(0.),"count":const(extra*width)}))),
         ("surface_mask",record(
             shape=const([1,1,1,total]),
-            values=concat(get(var("encoded"),"/mask/values"),const([0.]*extra)))),
+            values=concat(get(var("encoded"),"/mask/values"),{"op":"numeric.repeat","value":const(0.),"count":const(extra)}))),
         ("decoded",get(native_invocation(namespace,entries["structure"],record(context_tensor=var("surface_context"),context_mask=var("surface_mask"))),"/result")),
         ("decoded",merge(var("decoded"),record(values=filter_(
             get(var("decoded"),"/values"),"candidate",

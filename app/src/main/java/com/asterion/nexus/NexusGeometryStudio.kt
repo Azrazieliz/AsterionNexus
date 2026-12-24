@@ -44,7 +44,7 @@ internal object NexusGeometryProduction {
         is JSONArray->(0 until value.length()).fold(1L){n,i->Math.addExact(n,constructionNodes(value.get(i)))}
         else->1L
     }
-    private fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding,need:Long):Edition{
+    internal fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding,need:Long):Edition{
         fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
             .put("namespace",pin.namespace).put("revision",pin.revision)
         val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
@@ -80,7 +80,7 @@ internal object NexusGeometryProduction {
             compareBy<Edition>{it.vertices}.thenBy{it.faces}.thenBy{it.constructionNodes}.thenBy{it.operation})
             ?:error("The selected construction needs a larger acquired Geometry context. No selected Knowledge was discarded.")
     }
-    private fun selected(c:Context,rows:List<JSONObject>,project:String?):List<JSONObject>{
+    internal fun selected(c:Context,rows:List<JSONObject>,project:String?):List<JSONObject>{
         require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
         val exact=rows.map{row->
             require(row.getString("profile") in roles&&NexusArtworkKnowledge.compatible(row))
@@ -177,6 +177,8 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     var busy by remember{mutableStateOf<CancellationSignal?>(null)}
     var status by remember{mutableStateOf("")}
     var result by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var trial by remember(project){mutableStateOf<NexusGeometryPrivateTrial.Result?>(null)}
+    val candidate by produceState<String?>(null,project,training){while(true){value=withContext(Dispatchers.IO){NexusGeometryPrivateTrial.latest(app)};delay(1500)}}
     var job by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf<String?>(null)}
     var state by remember(project){mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
@@ -192,6 +194,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
             state=row.getString("state");status=row.optString("message")
             if(state in setOf("complete","paused","blocked")){
                 result=withContext(Dispatchers.IO){runCatching{NexusGeometryJobs.result(app,row,read,cleanup=false)}.getOrNull()}
+                trial=withContext(Dispatchers.IO){runCatching{NexusGeometryJobs.privateResult(app,row,read)}.getOrNull()}
                 break
             }
             delay(700)
@@ -205,13 +208,13 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         }}catch(cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
     }
     fun label(row:JSONObject)=row.optString("title").ifBlank{labels.getValue(row.getString("profile"))}
-    fun create(){
+    fun create(reviewJob:String?=null){
         if(!idle||selected.isEmpty())return
         val exact=selected.values.toList()
-        val signal=CancellationSignal();busy=signal;result=null;status="Preparing E03"
+        val signal=CancellationSignal();busy=signal;result=null;trial=null;status="Preparing E03"
         scope.launch{
             try{
-                val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal)}
+                val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal,reviewJob)}
                 signal.throwIfCanceled();job=id;state="queued";status="Model production queued";refresh++
             }catch(cancel:CancellationException){signal.cancel();throw cancel}
             catch(e:Exception){status=if(signal.isCanceled)"Stopped. Previously completed models are retained." else e.message?:"Model unavailable"}
@@ -235,7 +238,10 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
             val id=job?:return@OutlinedButton
             scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.pause(app,id)};refresh++}
         },modifier=Modifier.fillMaxWidth()){Text("Pause")}
-        else if(busy==null)Button(onClick=::create,enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Create model")}
+        else if(busy==null){
+            Button(onClick={create()},enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Create model")}
+            candidate?.let{review->OutlinedButton(onClick={create(review)},enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Test learned model")}}
+        }
         else OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
         if(state in setOf("paused","blocked")&&job!=null)TextButton(enabled=idle,onClick={
             val id=job?:return@TextButton
@@ -248,6 +254,10 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
                     check(NexusFileOpen.openNative(activity,NexusIntegratedResults.uri(app,saved),saved.mime,saved.name+".glb",-1L))
                 }catch(_:Exception){activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}
             },modifier=Modifier.fillMaxWidth()){Text("Inspect model in 3D")}
+        }
+        trial?.let{review->
+            Text("Actual private trial · independent structural readback. Artistic quality is not yet accepted.",style=MaterialTheme.typography.bodySmall)
+            Button(enabled=idle,onClick={activity.startActivity(android.content.Intent(activity,NexusGltfActivity::class.java).setData(NexusGeometryPrivateTrial.uri(app,review)).putExtra("title","Private Geometry review"))},modifier=Modifier.fillMaxWidth()){Text("Inspect learned model in 3D")}
         }
         TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E03",project))}){
             Text("Saved models")

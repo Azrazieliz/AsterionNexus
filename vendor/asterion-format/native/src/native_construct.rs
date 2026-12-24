@@ -845,8 +845,8 @@ pub(crate) fn stage_clinical_panel(q:&Value,marker:&Value,cancel:&AtomicBool,bud
 }
 fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["standaloneGeometryTrainingSeed"]==true{
-        let prepared=crate::native_session::standalone_geometry_seed_plan(q,budget)?;
-        return stage_variant(&prepared,cancel,key,budget,None);
+        let prepared=crate::native_session::standalone_geometry_seed_plan(q,budget).map_err(|e|format!("E03 signed source planning: {e}"))?;
+        return stage_variant(&prepared,cancel,key,budget,None).map_err(|e|format!("E03 signed source materialization: {e}").into());
     }
     if q["standaloneImageTrainingSeed"]==true{
         let prepared=crate::native_session::standalone_image_seed_plan(q,budget)?;
@@ -938,7 +938,7 @@ mod stage_visibility_tests{
             "trustedKeys":{(namespace):[public]},"path":directory.path().join("unused.asterion"),
             "stagingPath":directory.path().join("private.asterion")});
         let mut budget=operative::Budget::new(operative::Limits::signed_construction(),&cancel);
-        let prepared=crate::native_session::standalone_geometry_seed_plan(&q,&mut budget)?;
+        let prepared=crate::native_session::standalone_geometry_seed_plan(&q,&mut budget).map_err(|e|format!("E03 actual source plan test: {e}"))?;
         assert_eq!(prepared["discovery"]["standaloneGeometrySeed"]["profile"],"E03");
         assert!(prepared["exports"].get("construct/architecture/E03/main/geometry-corpus").is_some());
         assert!(prepared["exports"].get("acquire/prepare/observe/geometry/main/geometry-corpus").is_some());

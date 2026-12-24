@@ -1,0 +1,68 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.*
+
+/** Independent readback of the emitted GLB, using the existing interchange
+ * reader rather than trusting the generator's geometry or quality receipts.
+ * These are measured local-mesh facts, not an artistic or semantic verdict. */
+internal object NexusGeometryTrialObservation {
+    private fun array(root:JSONObject,name:String)=root.optJSONArray(name)?:JSONArray()
+    private fun rows(a:JSONArray)= (0 until a.length()).map{a.getJSONObject(it)}
+    private fun extent(buffer:ByteBuffer,doc:JSONObject,a:JSONObject,width:Int,elementBytes:Int):Pair<Int,Int>?{
+        if(a.has("sparse")||!a.has("bufferView"))return null
+        val view=array(doc,"bufferViews").getJSONObject(a.getInt("bufferView"))
+        if(view.optJSONObject("extensions")?.has("EXT_meshopt_compression")==true)return null
+        val start=Math.addExact(view.optInt("byteOffset",0),a.optInt("byteOffset",0));val stride=view.optInt("byteStride",elementBytes)
+        val n=a.getInt("count");require(n>0&&stride>=elementBytes&&width>0)
+        val end=Math.addExact(start.toLong(),Math.addExact(Math.multiplyExact((n-1).toLong(),stride.toLong()),elementBytes.toLong()))
+        require(start>=0&&end<=buffer.capacity());return start to stride
+    }
+    private fun observedIndex(b:ByteBuffer,position:Int,type:Int):Long=when(type){
+        5121->(b.get(position).toInt() and 255).toLong();5123->(b.getShort(position).toInt() and 65535).toLong()
+        5125->b.getInt(position).toLong() and 0xffffffffL;else->error("Unknown GLB index representation")
+    }
+    fun inspect(bytes:ByteBuffer,check:()->Unit):JSONObject{
+        check();val admitted=NexusGltfAdmission.inspect(bytes.duplicate());val doc=admitted.json()
+        val binary=bytes.duplicate().apply{position(admitted.offset());limit(Math.addExact(admitted.offset(),admitted.length()))}.slice().order(ByteOrder.LITTLE_ENDIAN)
+        val nodes=array(doc,"nodes");val meshes=array(doc,"meshes");val accessors=array(doc,"accessors");val scenes=array(doc,"scenes")
+        val active=linkedSetOf<Int>();val stack=ArrayDeque<Int>();val roots=scenes.getJSONObject(doc.optInt("scene",0)).getJSONArray("nodes")
+        for(i in 0 until roots.length())stack.add(roots.getInt(i))
+        while(stack.isNotEmpty()){check();val n=stack.removeLast();if(!active.add(n))continue;val children=array(nodes.getJSONObject(n),"children");for(i in 0 until children.length())stack.add(children.getInt(i))}
+        var triangles=0L;var vertices=0L;var degenerates=0L;var measured=0L;var unknown=0;var parts=0;var uv=0;var rigged=0;var material=0
+        var area=0.0;val lo=DoubleArray(3){Double.POSITIVE_INFINITY};val hi=DoubleArray(3){Double.NEGATIVE_INFINITY}
+        for(n in active){val node=nodes.getJSONObject(n);if(!node.has("mesh"))continue
+            for(part in rows(meshes.getJSONObject(node.getInt("mesh")).getJSONArray("primitives"))){
+                check();if(part.optInt("mode",4)!=4){unknown++;continue};parts++
+                val attrs=part.getJSONObject("attributes");val pos=accessors.getJSONObject(attrs.getInt("POSITION"));val count=pos.getInt("count")
+                vertices=Math.addExact(vertices,count.toLong());if(attrs.has("TEXCOORD_0"))uv++;if(node.has("skin")&&attrs.has("JOINTS_0")&&attrs.has("WEIGHTS_0"))rigged++;if(part.has("material"))material++
+                val indices=if(part.has("indices"))accessors.getJSONObject(part.getInt("indices"))else null
+                val amount=indices?.getInt("count")?:count;require(amount%3==0);triangles=Math.addExact(triangles,amount.toLong()/3)
+                if(pos.getInt("componentType")!=5126||pos.getString("type")!="VEC3"){unknown++;continue}
+                val coords=extent(binary,doc,pos,4,12);if(coords==null){unknown++;continue}
+                val type=indices?.getInt("componentType")?:0
+                val size=when(type){0,5121->1;5123->2;5125->4;else->error("Unknown GLB index type")}
+                val ix=indices?.let{extent(binary,doc,it,size,size)}
+                if(indices!=null&&ix==null){unknown++;continue}
+                fun point(i:Int):DoubleArray{
+                    require(i in 0 until count);val at=Math.addExact(coords.first,Math.multiplyExact(i,coords.second))
+                    return DoubleArray(3){k->binary.getFloat(at+4*k).toDouble().also{require(it.isFinite())}}
+                }
+                fun index(i:Int):Int=if(ix==null)i else Math.toIntExact(observedIndex(binary,Math.addExact(ix.first,Math.multiplyExact(i,ix.second)),type))
+                for(i in 0 until count){if(i%2048==0)check();val v=point(i);for(k in 0..2){lo[k]=min(lo[k],v[k]);hi[k]=max(hi[k],v[k])}}
+                for(i in 0 until amount step 3){if(i%2046==0)check();val a=point(index(i));val b=point(index(i+1));val c=point(index(i+2));val x=DoubleArray(3){b[it]-a[it]};val y=DoubleArray(3){c[it]-a[it]}
+                    val cross=doubleArrayOf(x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]);val twice=hypot(hypot(cross[0],cross[1]),cross[2]);require(twice.isFinite())
+                    if(twice==0.0)degenerates++ else area+=twice/2;measured++
+                }
+            }
+        }
+        check();require(area.isFinite());return JSONObject().put("schema","nexus.geometry-trial-observation/1")
+            .put("activeNodes",active.size).put("trianglePrimitives",parts).put("vertices",vertices).put("triangles",triangles).put("measuredTriangles",measured)
+            .put("zeroAreaTriangles",degenerates).put("localSurfaceArea",area).put("localBounds",if(lo.all{it.isFinite()}&&hi.all{it.isFinite()})JSONArray().put(JSONArray(lo.toList())).put(JSONArray(hi.toList()))else JSONObject.NULL)
+            .put("uvPrimitives",uv).put("riggedPrimitives",rigged).put("materialPrimitives",material).put("materials",array(doc,"materials").length()).put("embeddedImages",array(doc,"images").length())
+            .put("unmeasuredPrimitives",unknown).put("independentStructuralReadback",true).put("artisticAcceptance",false).put("measurementFrame","primitive-local; counts include active instances")
+    }
+}

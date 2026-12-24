@@ -1334,7 +1334,8 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     }
     let namespace=operative::field(q,"namespace")?;let owner:NamespaceId=namespace.parse()?;
     let limit=8u64<<20;
-    if b.limits.memory_bytes<limit*16{return Err("E_RESOURCE_EXHAUSTED: full geometry definition workspace".into());}
+    let source_memory=b.limits.memory_bytes;
+    if source_memory<limit*16{return Err("E_RESOURCE_EXHAUSTED: full geometry definition workspace".into());}
     let mut raw=Vec::new();
     flate2::read::GzDecoder::new(include_bytes!("geometry_training_seed.json.gz").as_slice()).take(limit+1).read_to_end(&mut raw)?;
     if raw.len()as u64>limit{return Err("E_LIMIT: bundled geometry source definition".into());}
@@ -1410,5 +1411,12 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
     let mut result=q.clone();result.as_object_mut().ok_or("E_TYPE: geometry seed")?.remove("standaloneGeometryTrainingSeed");
     result["records"]=records;result["exports"]=exports;result["chunks"]=json!(inline);result["ownedRoots"]=json!(roots);
     result["evidenceRoots"]=json!([]);result["dependencies"]=json!([]);result["discovery"]=json!({"standaloneGeometrySeed":marker});
+    // The parsed definition and emitter templates have been replaced by the
+    // actual construction record table. Release their dead reservations and
+    // charge the live plan exactly once before the downstream signed writer.
+    drop(definition);drop(raw);drop(packed);
+    let live=value_bytes(&result,source_memory,0).map_err(|e|format!("E03 live signed source plan: {e}"))?;
+    b.limits.memory_bytes=source_memory.checked_sub(live).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: retained Geometry construction plan")?;
+    b.check()?;
     Ok(result)
 }
