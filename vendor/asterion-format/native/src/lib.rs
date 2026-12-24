@@ -342,6 +342,8 @@ impl Package {
 }
 #[cfg(target_os="android")]
 mod android;
+#[cfg(any(target_os="android",feature="phone-qualification-fixtures"))]
+mod android_video_decode;
 pub mod evolution;
 pub mod host;
 mod inspection;

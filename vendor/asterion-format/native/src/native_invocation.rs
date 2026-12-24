@@ -137,7 +137,7 @@ impl NativeRouter{
             output_bytes:usize::try_from(self.resources.output_bytes)?.min(total_memory/4),fuel:mechanism["fuel"].as_u64().unwrap_or(remaining_work/2).min(remaining_work/2),
             host_work:remaining_work/2,request_work:remaining_work/2,allowed_imports:imports,seed,total_memory,runtime_reservation};
         let mut path=self.path.clone();path.push(call_id);
-        let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
+        let calls=NativeRouter{media_scratch:self.media_scratch.clone(),sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
             trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
             consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),
             active_projection_source:self.active_projection_source.clone(),

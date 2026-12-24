@@ -132,6 +132,7 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_request0(
     q: JString,
 ) -> jstring {
     boundary(env, |e| {
+        if crate::android_video_decode::install(e).is_err()&&e.exception_check()?{e.exception_clear()?;}
         let(memory,work)=string_extent(e,&q,4<<20)?;
         let encoded=host::request_encoded_transfer(id as u64,memory,work,||{
             let value:String=e.get_string(&q)?.into();

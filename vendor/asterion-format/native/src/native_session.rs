@@ -591,7 +591,7 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
 // lease, or resolved the immutable K01 parent slot during construction.
 // No arbitrary locator, path, package or grant can enter this helper.
 fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:Option<&NativeBuffer>,
-                    q:&Value,b:&mut Budget<'_>)->Result<Value>{
+                    q:&Value,b:&mut Budget<'_>,_media_scratch:Option<&Path>)->Result<Value>{
     let size=record["payload"]["size"].as_u64().ok_or("E_TYPE: resource size")?;
     let plan=if transient_bytes.is_none(){ResourceReadPlan::for_projection(snapshot,&mut record,b)?}else{None};
     let extra=plan.as_ref().map(ResourceReadPlan::memory).transpose()?.unwrap_or(0);
@@ -613,7 +613,13 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
             else{read_resource(snapshot,info,start,end,b)}
         };
         if q["operation"]=="conditionAudio"{audio_resource::condition(q,info,b,read)}
-        else if q["operation"]=="conditionVideo"{video_resource::condition(q,info,b,read)}
+        else if q["operation"]=="conditionVideo"{
+            #[cfg(target_os="android")]
+            if q["platformVideoDecode"]==true&&matches!(info["mime"].as_str(),Some("video/mp4"|"video/quicktime"|"video/webm"|"video/x-matroska"|"video/matroska"|"application/mp4")){
+                return crate::android_video_decode::decode(q,info,_media_scratch.ok_or("E_PERMISSION: private decoder host directory")?,b,read);
+            }
+            video_resource::condition(q,info,b,read)
+        }
         else if q["operation"]=="measureImageRegions"{image_resource::measure_regions(q,info,b,read)}
         else{image_resource::condition(q,info,b,read)}
     })
@@ -2081,7 +2087,7 @@ impl NativeSession {
         let mut sources=self.pinned_sources.clone();sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
         let mut transients=BTreeMap::new();transients.insert((self.source.namespace().into(),self.source.revision().into()),TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()});
         for(pin,view)in &self.output_views{transients.insert(pin.clone(),TaskObjects{records:view.generated.clone(),buffers:view.artifacts.clone()});}
-        NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
+        NativeRouter{media_scratch:self.path.parent().unwrap_or(Path::new(".")).to_path_buf(),sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
             active_projection_source:None,
@@ -2737,6 +2743,7 @@ impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
 }
 
 struct NativeRouter {
+    media_scratch:PathBuf,
     sources:BTreeMap<(String,String),Arc<Reader>>,root:String,root_revision:String,path:Vec<String>,now:u64,caller:String,
     trust:Arc<TrustedKeys>,leases:Arc<Mutex<operative::leases::LeaseBook>>,
     acceleration_qualifications:Arc<Value>,
@@ -3321,7 +3328,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         // reader as readResource. No host paths or receiver
                         // model mutation enter this generic media projection.
                         let transient_bytes=transient.and_then(|objects|objects.buffers.get(id));
-                        project_original(&snapshot,record,transient_bytes,&q,&mut b)?
+                        project_original(&snapshot,record,transient_bytes,&q,&mut b,Some(&self.media_scratch))?
                     }else{
                         let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                         if start>end||end>size||end-start>1<<20{return Err("E_RANGE: native resource slice".into());}

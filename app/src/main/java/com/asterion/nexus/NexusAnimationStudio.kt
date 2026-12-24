@@ -18,12 +18,13 @@ import org.json.JSONObject
 /** Everyday E04: choose actual Knowledge, optional originals, an authored
  * plan when useful, and duration. No external Control brief or manual Director
  * is necessary to submit the exact local native take. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun NexusAnimationStudio(activity:Activity,project:String?,hostIdle:Boolean){
     val app=activity.applicationContext;val scope=rememberCoroutineScope()
     val labels=linkedMapOf("K01" to "Character","K02" to "Methodology","K03" to "Theme","K04" to "Art Style","K06" to "Motion")
     var mode by remember(project){mutableStateOf(NexusAnimationStudioPlan.Mode.PLANNED)}
     var format by remember(project){mutableStateOf(NexusAnimationStudioPlan.Format.VIDEO)}
-    var plan by remember(project){mutableStateOf("")};var seconds by remember(project){mutableStateOf("8")};var fps by remember(project){mutableStateOf("24")}
+    var plan by remember(project){mutableStateOf("")};var seconds by remember(project){mutableStateOf("8")};var fps by remember(project){mutableStateOf("24")};var steps by remember(project){mutableStateOf("")}
     var loop by remember(project){mutableStateOf(false)};var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
     var all by remember(project){mutableStateOf<List<JSONObject>?>(null)};var picker by remember{mutableStateOf<String?>(null)};var filter by remember{mutableStateOf("")}
     var references by remember(project){mutableStateOf<List<E04Original>>(emptyList())};var sounds by remember(project){mutableStateOf<List<E04Sound>>(emptyList())}
@@ -50,14 +51,15 @@ import org.json.JSONObject
     fun label(row:JSONObject)=row.optString("title").ifBlank{labels[row.optString("profile")].orEmpty()}
     var rigModel by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     fun create(){if(!idle)return;val n=seconds.toIntOrNull();val rate=fps.toIntOrNull();if(n==null||rate==null||n<=0||rate<=0){status="Enter a positive duration and frame rate";return}
-        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=plan;val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
-        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig)}
+        val chosenSteps=steps.takeIf{it.isNotBlank()}?.toIntOrNull();if(steps.isNotBlank()&&(chosenSteps==null||chosenSteps<=0)){status="Enter a positive integration step count or leave Automatic";return}
+        val signal=CancellationSignal();busy=signal;output=null;val exact=selected.values.toList();val refs=references;val audio=sounds;val text=if(mode==NexusAnimationStudioPlan.Mode.PLANNED)plan else "";val selectedMode=mode;val selectedFormat=format;val repeat=loop;val exactRig=rigModel
+        scope.launch{try{val id=withContext(Dispatchers.IO){NexusAnimationStudioJobs.enqueue(app,project,selectedMode,text,exact,refs,n,rate,repeat,selectedFormat,audio,signal,exactRig,chosenSteps)}
             job=id;state="queued";status="Animation queued";refresh++
         }catch(e:Exception){status=e.message?:"Animation unavailable"}catch(e:LinkageError){status="The matching native Animation runtime is unavailable"}finally{if(busy===signal)busy=null}}
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
         Text("Animation Studio",style=MaterialTheme.typography.headlineSmall)
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option},enabled=idle,label={Text(option.label)})}
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){for(option in NexusAnimationStudioPlan.Mode.entries)FilterChip(mode==option,{mode=option},enabled=idle,label={Text(option.label)})}
         if(mode==NexusAnimationStudioPlan.Mode.PLANNED)OutlinedTextField(plan,{plan=it},enabled=idle,label={Text("Authored plan (optional with Knowledge)")},minLines=3,modifier=Modifier.fillMaxWidth())
         else if(mode==NexusAnimationStudioPlan.Mode.REFERENCE)Text("Choose an illustration. E04 constructs its motion using the selected references and Knowledge.")
         else{
@@ -75,6 +77,7 @@ import org.json.JSONObject
                 Column(Modifier.fillMaxWidth()){Text(title,style=MaterialTheme.typography.labelLarge);Text(chosen.joinToString(", ",transform=::label).ifBlank{"Choose"})}}
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedTextField(seconds,{seconds=it},enabled=idle,singleLine=true,label={Text("Seconds")},modifier=Modifier.weight(1f));OutlinedTextField(fps,{fps=it},enabled=idle,singleLine=true,label={Text("FPS")},modifier=Modifier.weight(1f))}
+        OutlinedTextField(steps,{steps=it},enabled=idle,singleLine=true,label={Text("Integration steps (Automatic if empty)")},modifier=Modifier.fillMaxWidth())
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){for(option in NexusAnimationStudioPlan.Format.entries)FilterChip(format==option,{format=option},enabled=idle&&(option!=NexusAnimationStudioPlan.Format.APNG||sounds.isEmpty()),label={Text(option.label)})}
         Row{Checkbox(loop,{loop=it},enabled=idle);Text("Loop")}
         TextButton(enabled=idle,onClick={audioPicker=!audioPicker}){Text(if(audioPicker)"Hide retained sound" else "Sound and dialogue · ${sounds.size}")}

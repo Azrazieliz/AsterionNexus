@@ -302,6 +302,12 @@ pub(crate) fn visit_range_packet_raster_prefix(
 /// The generic projection decodes every packet. Phase capture instead
 /// authenticates the complete source and validates its timing/span headers,
 /// decoding only the selected real rasters and necessary codec dependencies.
+fn fit_canvas(w:usize,h:usize,ow:usize,oh:usize)->Result<(usize,usize)>{
+    if w==0||h==0||ow==0||oh==0{return Err("E_SHAPE: whole-canvas video projection".into());}
+    if w.checked_mul(oh).ok_or("E_LIMIT: canvas fit")?>=h.checked_mul(ow).ok_or("E_LIMIT: canvas fit")?{
+        Ok((ow,(h.checked_mul(ow).ok_or("E_LIMIT: canvas fit")?/w).max(1)))
+    }else{Ok(((w.checked_mul(oh).ok_or("E_LIMIT: canvas fit")?/h).max(1),oh))}
+}
 pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSource,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["mode"]=="motion-regions"{return observe_motion_original(program,source,sha,b,c);}
     let phase=program["mode"]=="phase-window";
@@ -373,10 +379,14 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original animation has one actual display track".into());
     }
-    let gif_view=window.map_or(super::animation_window::GifView::Describe,|(origin,extent)|
-        super::animation_window::GifView::Window(origin,extent));
-    let apng_view=window.map_or(super::animation_window::ApngView::Describe,|(origin,extent)|
-        super::animation_window::ApngView::Window(origin,extent));
+    let overview=program["spatialProjection"]=="whole-canvas";
+    if overview&&window.is_none_or(|(o,_)|o[0]!=0||o[2]!=0||o[3]!=0){return Err("E_SCOPE: whole-canvas source projection".into());}
+    let gif_view=window.map_or(super::animation_window::GifView::Describe,|(origin,extent)|if overview{
+        super::animation_window::GifView::Overview(origin,extent)
+    }else{super::animation_window::GifView::Window(origin,extent)});
+    let apng_view=window.map_or(super::animation_window::ApngView::Describe,|(origin,extent)|if overview{
+        super::animation_window::ApngView::Overview(origin,extent)
+    }else{super::animation_window::ApngView::Window(origin,extent)});
     let mut observe=|image:RgbaImage,frame:usize,b:&mut Budget,c:&AtomicBool|->Result<()>{
             let(w,h)=(image.width()as usize,image.height()as usize);
             if let Some((origin,extent))=window{
@@ -384,14 +394,18 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
                     let channels=extent[0].min(4-origin[0]);
                     // GIF/APNG windows are composed directly in their
                     // viewport. Other codecs still emit full-frame rasters.
-                    let (spatial_y,spatial_x)=if gif||apng{(0,0)}else{(origin[2],origin[3])};
-                    let rows=extent[2].min(h.saturating_sub(spatial_y));
-                    let columns=extent[3].min(w.saturating_sub(spatial_x));
+                    let (spatial_y,spatial_x)=if gif||apng||overview{(0,0)}else{(origin[2],origin[3])};
+                    let (columns,rows)=if overview{fit_canvas(w,h,extent[3],extent[2])?}else{(extent[3].min(w.saturating_sub(spatial_x)),extent[2].min(h.saturating_sub(spatial_y)))};
+                    // Actual aspect-preserving canvas projection using the
+                    // same explicit centered sample coordinates on all codecs.
+                    // It does not claim that padding or enlarged detail was observed.
                     for ch in 0..channels{for y in 0..rows{
                         b.charge(columns as u64+1,c)?;
                         for x in 0..columns{
                             let idx=((ch*extent[1]+frame-origin[1])*extent[2]+y)*extent[3]+x;
-                            let sample=image.get_pixel((spatial_x+x)as u32,(spatial_y+y)as u32)[origin[0]+ch];
+                            let sx=if overview{((2*x+1)*w/(2*columns)).min(w-1)}else{spatial_x+x};
+                            let sy=if overview{((2*y+1)*h/(2*rows)).min(h-1)}else{spatial_y+y};
+                            let sample=image.get_pixel(sx as u32,sy as u32)[origin[0]+ch];
                             values[idx]=f32::from(sample)/127.5-1.0;
                         }
                     }}
@@ -492,8 +506,9 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     let frames=if let Some((origin,extent))=window{
         if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}
         let mut valid=[0usize;4];for i in 0..4{valid[i]=extent[i].min(shape[i]-origin[i]);}
+        if overview{let(w,h)=fit_canvas(width as usize,height as usize,extent[3],extent[2])?;valid[2]=h;valid[3]=w;}
         native["conditioning"]=json!({"origin":origin,"validExtent":valid,"viewExtent":extent,"paddingIsObserved":false,
-            "coordinateSystem":"original-presented-frame-rgba-index"});
+            "coordinateSystem":if overview{"original-full-canvas-fit"}else{"original-presented-frame-rgba-index"}});
         json!({"shape":[1,extent[0],extent[1],extent[2],extent[3]],"dtype":"f32","values":values})
     }else{json!({"shape":source_shape,"dtype":"f32"})};
     Ok(json!({"frames":frames,"positions":positions,"durations":durations,"sourceSha256":sha,"native":native}))

@@ -29,8 +29,38 @@ internal object NexusAnimationStudioPlan {
         return minimum.indices.map{i->weight+=weights[i];val target=Math.multiplyExact(left,weight)/sum;val n=target-distributed;distributed=target;Math.toIntExact(minimum[i]+n)}
             .also{require(it.sumOf(Int::toLong)==total.toLong())}
     }
+    /** Split the exact authored UTF-8 plan at sentence/word boundaries
+     * only where the actual selected context cannot carry it whole. No
+     * truncation, lost sections or user-written technical shot JSON. */
+    internal fun sections(text:String,bytes:Int):List<String>{
+        require(bytes>0)
+        val result=ArrayList<String>()
+        for(paragraphText in text.split(paragraph).filter{it.isNotBlank()}){
+            var from=0
+            while(from<paragraphText.length){
+                var end=from;var used=0;var boundary=from;var sentence=from
+                while(end<paragraphText.length){
+                    val code=paragraphText.codePointAt(end);val n=Character.charCount(code)
+                    val cost=String(Character.toChars(code)).toByteArray(Charsets.UTF_8).size
+                    if(used+cost>bytes)break
+                    used+=cost;end+=n
+                    if(Character.isWhitespace(code))boundary=end
+                    if(code in listOf('.'.code,'!'.code,'?'.code,'。'.code,'！'.code,'？'.code))sentence=end
+                }
+                require(end>from){"The actual Animation context cannot represent this character"}
+                if(end<paragraphText.length){
+                    val half=from+(end-from)/2
+                    end=when{sentence>half->sentence;boundary>half->boundary;else->end}
+                }
+                val chunk=paragraphText.substring(from,end).trim()
+                if(chunk.isNotEmpty())result.add(chunk)
+                from=end
+            }
+        }
+        return result
+    }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
@@ -42,8 +72,13 @@ internal object NexusAnimationStudioPlan {
             mode==Mode.RIG->"Animate the selected 3D model from observed Motion Knowledge."
             else->"Create an animated scene from the selected Knowledge."
         }
-        val direction=if(labels.isBlank())"" else " Selected Knowledge: $labels."
-        val sections=if(mode!=Mode.PLANNED)listOf(brief) else brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()}
+        val fullDirection=if(labels.isBlank())"" else " Selected Knowledge: $labels."
+        val cap=contextCapacity?.let{it-2}
+        val direction=if(cap==null||fullDirection.toByteArray(Charsets.UTF_8).size<cap/3)fullDirection else ""
+        val budget=cap?.minus(direction.toByteArray(Charsets.UTF_8).size)
+        val sections=if(mode!=Mode.PLANNED)listOf(if(budget==null||brief.toByteArray(Charsets.UTF_8).size<=budget)brief
+            else if(mode==Mode.RIG)"Animate the selected 3D model from observed Motion Knowledge." else "Animate the selected original illustration.")
+        else if(budget==null)brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()} else sections(brief,budget)
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
         // actual reference moments over the shots, and retain every source.
@@ -70,7 +105,7 @@ internal object NexusAnimationStudioPlan {
             (i.toLong()*(starts.size-1)/(sounds.size-1)).toInt()])}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
             shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
-            studioBrief=brief,studioLoop=loop)
+            studioBrief=brief,studioLoop=loop,studioSteps=steps)
         require(take.check()==total);return take
     }
 }

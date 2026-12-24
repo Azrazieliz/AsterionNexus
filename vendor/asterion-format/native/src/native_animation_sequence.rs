@@ -201,19 +201,24 @@ impl NativeSession{
         let label=choices.next().ok_or("E_INCOMPLETE: acquired source-conditioned Animation field")?;
         if choices.next().is_some(){return Err("E_AMBIGUOUS: multiple Animation head families".into())}
         let op=|name:&str|format!("owned/{label}/{name}");
-        let shape=|key:&str,b:&mut Budget<'_>|->Result<Value>{
-            let mut graph=self.animation_head(&op(key),b)?;
-            Ok(graph["field"]["inputs"].take())
-        };
-        let inputs=shape("flow-source",b)?;
+        let source_program=self.animation_head(&op("flow-source"),b)?;
+        let flow_program=self.animation_head(&op("flow"),b)?;
+        let inputs=&source_program["field"]["inputs"];
         let latent=&inputs["state"]["shape"];
-        let ordinary=shape("flow",b)?;
+        let ordinary=&flow_program["field"]["inputs"];
+        let default_steps=positive(&flow_program["integration"]["steps"])?;
+        let maximum_steps=positive(&flow_program["integration"]["maximumSteps"])?;
+        if default_steps>maximum_steps||source_program["integration"]["steps"]!=default_steps||source_program["integration"]["maximumSteps"]!=maximum_steps{
+            return Err("E_MODEL: actual animation integration policies differ".into());
+        }
+        let steps=if q.get("steps").is_some(){positive(&q["steps"])?}else{default_steps};
+        if steps>maximum_steps{return Err("E_RESOURCE: actual acquired animation integration extent".into());}
         let axes=latent.as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_SHAPE: E04 temporal latent")?;
         let latents=product(&axes.iter().map(positive).collect::<Result<Vec<_>>>()?)?;
         let slots=positive(&inputs["native"]["shape"][1])?;
         let width=positive(&inputs["native"]["shape"][2])?;
         if frames<4||capacity<3||capacity>slots||ordinary["state"]["shape"]!=*latent||inputs["source"]["shape"]!=*latent||
-            [ &ordinary,&inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
+            [ ordinary,inputs ].iter().any(|entry|entry["native"]["shape"]!=json!([1,slots,width])||
                 entry["native_mask"]["shape"]!=json!([1,1,1,slots]))||
             self.animation_head(&op("source-encode"),b)?["inputs"]["media"]["shape"]!=json!([1,4,h,w])||
             self.animation_head(&op("decode"),b)?["inputs"]["latent"]["shape"]!=*latent||
@@ -247,7 +252,7 @@ impl NativeSession{
         if q["mode"]=="movie"{return self.animation_movie(q,w,h,result,b)}
         if reserve>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: Animation tensor scratch".into())}
         let _held=self.reserve_external(reserve)?;
-        if q["mode"]=="inspect"{b.output(&result)?;return Ok(result)}
+        if q["mode"]=="inspect"{if q["studioControls"]==true{result["flowSteps"]=json!(default_steps);result["maximumFlowSteps"]=json!(maximum_steps);}b.output(&result)?;return Ok(result)}
         let (_trajectory,reserve)=if (q["mode"]=="project"||q["mode"]=="surface")&&
             (q.get("cameraKeys").is_some()||q.get("focus").is_some()){
             let extra=camera::motion::reserve(q)?;
@@ -395,6 +400,7 @@ impl NativeSession{
             }
             args["source"]=projected;"flow-source"
         }else{"flow"};
+        if q.get("steps").is_some(){args["controls"]=json!({"steps":steps});result["integrationSteps"]=json!(steps);}
         let mut evolved=call(field,args,b)?;
         let mut decoded=call("decode",json!({"latent":evolved["outputs"]["state"].take()}),b)?;
         let clip=crate::knowledge_media::animation_plate(decoded["outputs"]["media"].take(),q,b)?;

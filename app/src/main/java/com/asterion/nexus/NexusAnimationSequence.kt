@@ -222,7 +222,7 @@ internal object NexusAnimationSequence {
                     require(response.getString("cameraMotion")=="keyed-staged/1"){"This runtime did not confirm the keyed E04 camera path"}
                 return response
             }
-            val layout=invoke(JSONObject().put("mode","inspect"))
+            val layout=invoke(JSONObject().put("mode","inspect").apply{if(take.studioBrief!=null)put("studioControls",true)})
             val width=layout.getInt("width");val height=layout.getInt("height")
             val window=layout.getInt("frames");require(window>=4)
             if(route!=null)require(take.shots.all{it.frames>window}){"Each reviewed camera shot must exceed $window frames."}
@@ -234,7 +234,7 @@ internal object NexusAnimationSequence {
             val pictureReserve=Math.addExact(stride.toLong(),publicationReserve)
             val windowBytes=Math.multiplyExact(stride,window)
             require(windowBytes.toLong()*40<Runtime.getRuntime().maxMemory()){"Animation window exceeds managed memory allowance"}
-            val grant=NexusNativeTaskOptions.positiveInteger(NexusIntegratedExecutables.retained(c,pin).admission.resources,"output_bytes")
+            val grant=NexusIntegratedResults.animationGrant(c,pin,take)
             val maximum=minOf(grant,codec.limit,NexusCreatorSpans.STORAGE_LIMIT)
             val record=JSONObject().put("schema",store.SCHEMA).put("revision",pin.revision).put("executable",pin.sha)
                 .put("project",take.project).put("sequence",take.sequence).put("plan",key).put("previous",take.parent)
@@ -268,7 +268,7 @@ internal object NexusAnimationSequence {
                 windowBytesAvailable-=extra;accounted=encoded
             }
             record.put("appearanceSource",take.reference?.json())
-            if(take.studioBrief!=null)record.put("studioBriefDigest",p.digest(take.studioBrief)).put("studioLoop",take.studioLoop)
+            if(take.studioBrief!=null)record.put("studioBriefDigest",p.digest(take.studioBrief)).put("studioLoop",take.studioLoop).put("studioSteps",take.studioSteps?:layout.optInt("flowSteps",0))
             val parent=take.reviseOnly?.let{
                 val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
                 take.checkTarget(saved.take)
@@ -290,6 +290,16 @@ internal object NexusAnimationSequence {
                 }
                 original.readBytes().also{data->require(sha(data)==digest)}
             }?:take.reference?.sample(c,width,height,signal)?:take.shots.firstOrNull()?.originalKeys?.firstOrNull()?.original?.sample(c,width,height,signal)
+            if(identity==null&&take.studioBrief!=null&&take.shots.none{it.surface!=null}){
+                selected.singleOrNull{it.optString("profile")=="K01"}?.let{character->
+                    val source=NexusVisualKnowledge.animationAnchor(c,character,width,height,signal)
+                    val data=unpack(source.getString("rgba"),stride)
+                    require(data.size==stride)
+                    identity=data
+                    record.put("knowledgeAppearanceAnchor",JSONObject().put("characterSha256",character.getString("sha256"))
+                        .put("canonicalResourceSha256",source.getString("canonicalResourceSha256")).put("projectionSha256",sha(data)))
+                }
+            }
             val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
             val pulses=E04PulseSession.Sources(c,take,total,signal)
             val shotEvidence=JSONArray()
@@ -364,6 +374,7 @@ internal object NexusAnimationSequence {
                         val source=JSONObject().put("schema","nexus.e04-plate/1").put("producer",pin.sha)
                             .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
                             .put("seed",seed).put("knowledge",knowledge)
+                        take.studioSteps?.let{source.put("steps",it)}
                         if(take.shotMotion)source.put("motionClock",JSONObject().put("offset",offset)
                             .put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}

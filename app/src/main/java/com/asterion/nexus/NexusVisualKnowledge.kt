@@ -426,7 +426,8 @@ internal object NexusVisualKnowledge {
 
     // The first observation always comes from the signed canonical slot.
     // User-selected alternates cannot replace it or the identity authority.
-    private fun canonical(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
+    private fun canonical(c:Context,row:JSONObject,signal:CancellationSignal,targetWidth:Int=32,targetHeight:Int=32,fitAspect:Boolean=false):JSONObject{
+        require(targetWidth>0&&targetHeight>0)
         val pin=files.binding(row)
         require(pin.profile=="K01")
         val envelope=NexusSurveyCapacity.canonicalPixels(files.admission(c,pin).resources.getLong("work"))
@@ -464,9 +465,11 @@ internal object NexusVisualKnowledge {
             // Use the original resource, not a thumbnail or an Android
             // decode. The signed, clipped reader owns colour and orientation.
             NexusPhoneBudget.ready(c,signal)
-            val projection=JSONObject(native.request(query("conditionImage").put("id",resource).put("codec",codec)
-                .put("conditioningChannels",4).put("conditioningExtent",JSONArray().put(32).put(32))
+            fun project(w:Int,h:Int)=JSONObject(native.request(query("conditionImage").put("id",resource).put("codec",codec)
+                .put("conditioningChannels",4).put("conditioningExtent",JSONArray().put(w).put(h))
                 .put("maximumSourceBytes",size).put("maximumPixels",envelope).toString()))
+            var actualWidth=targetWidth;var actualHeight=targetHeight
+            var projection=project(actualWidth,actualHeight)
             signal.throwIfCanceled()
             val evidence=projection.getJSONObject("native")
             val width=NexusNativeTaskOptions.positiveInteger(evidence,"width")
@@ -480,21 +483,39 @@ internal object NexusVisualKnowledge {
                 applied.getJSONArray("sourceWindow").toString()=="[0,0,$width,$height]"){
                 "The canonical projection must cover the complete signed illustration"
             }
-            val pixels=projection.getJSONObject("pixels")
-            require(pixels.getJSONArray("shape").toString()=="[1,4,32,32]")
-            val values=pixels.getJSONArray("values")
-            require(values.length()==4096)
-            val bytes=ByteArray(4096){k->
-                val x=values.getDouble((k%4)*1024+k/4)
-                require(x.isFinite()&&x in -1.0..1.0)
-                Math.round((x+1.0)*127.5).toByte()
+            if(fitAspect){
+                if(width*targetHeight>=height*targetWidth){actualHeight=maxOf(1,(height*targetWidth/width).toInt())}
+                else actualWidth=maxOf(1,(width*targetHeight/height).toInt())
+                if(actualWidth!=targetWidth||actualHeight!=targetHeight){
+                    projection=project(actualWidth,actualHeight)
+                    val exact=projection.getJSONObject("native");val condition=exact.getJSONObject("conditioning")
+                    require(projection.getString("sourceSha256")==digest&&exact.getLong("width")==width&&exact.getLong("height")==height&&
+                        condition.getJSONArray("sourceWindow").toString()=="[0,0,$width,$height]"&&condition.getString("filter")=="lanczos3")
+                }
             }
+            val pixels=projection.getJSONObject("pixels")
+            require(pixels.getJSONArray("shape").toString()=="[1,4,$actualHeight,$actualWidth]")
+            val values=pixels.getJSONArray("values");val area=Math.multiplyExact(actualWidth,actualHeight)
+            require(values.length()==Math.multiplyExact(area,4))
+            val bytes=ByteArray(Math.multiplyExact(Math.multiplyExact(targetWidth,targetHeight),4))
+            for(y in 0 until actualHeight){signal.throwIfCanceled();for(x in 0 until actualWidth)for(channel in 0..3){
+                val v=values.getDouble(channel*area+y*actualWidth+x)
+                require(v.isFinite()&&v in -1.0..1.0)
+                val to=((y+(targetHeight-actualHeight)/2)*targetWidth+x+(targetWidth-actualWidth)/2)*4+channel
+                bytes[to]=Math.round((v+1.0)*127.5).toByte()
+            }}
             JSONObject().put("sha256",digest).put("canonicalResourceSha256",digest)
                 .put("canonicalSource",JSONObject().put("width",width).put("height",height).put("bytes",size)
                     .put("mime",mime).put("sampler",applied.getString("implementation")))
                 .put("rgba",p.hex(bytes)).put("resource",resource)
         }
     }
+
+    /** An ordinary Character-led animation can bind the full signed
+     * canonical visual reference in feature space without an external
+     * illustration or a compulsory manual starting keyframe. */
+    internal fun animationAnchor(c:Context,row:JSONObject,width:Int,height:Int,signal:CancellationSignal)=
+        canonical(c,row,signal,width,height,true)
 
     /** Query syntax is not enrollment. The native K07 parser independently
      * resolves the literal ID under the selected signed definition; the

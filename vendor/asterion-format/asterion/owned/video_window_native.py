@@ -23,7 +23,7 @@ def video_window_functions(plan):
         return {"op":"native.query","request":scoped_request(handle, operation=const(operation), id=get(handle,"/object"), **fields)}
     def project(mode, track, schedule, **fields):
         return query("conditionVideo", mode=const(mode), track=track, schedule=schedule,
-            maximumSourceBytes=const(plan["maximum_source_bytes"]), **{name:const(limits[name]) for name in names}, **fields)
+            maximumSourceBytes=const(plan["maximum_source_bytes"]), **{name:const(limits[name]) for name in names}, **({"platformVideoDecode":const(True)} if plan.get("animation_corpus_windows") is True else {}), **fields)
     def product(values):
         result = const(1)
         for value in values: result = integer("mul",result,value)
@@ -39,6 +39,10 @@ def video_window_functions(plan):
         # presenting a synthetic still made of one real frame and padding.
         last = branch(compare("gt",axes[1],const(extent[1])),integer("sub",axes[1],const(extent[1])),const(0))
         origin_axes[1] = branch(compare("gt",origin_axes[1],last),last,origin_axes[1])
+    overview = var("overview")
+    if plan.get("animation_corpus_windows") is True:
+        origin_axes[2]=branch(overview,const(0),origin_axes[2])
+        origin_axes[3]=branch(overview,const(0),origin_axes[3])
     origin = array(*origin_axes)
     tile = var("tile")
     native = var("tileNative")
@@ -61,6 +65,15 @@ def video_window_functions(plan):
         "canonicalRepresentationReplaced","sourceShape","frameClockDigest","implementation")},
         source=record(**{name:get(evidence,"/source/"+name,None) for name in source_fields}),
         sourceMetadataDigest=var("metadataDigest"))
+    if plan.get("animation_corpus_windows") is True:
+        # Match the native aspect-preserving placement; the remaining
+        # lower/right cells are padding and can never become training truth.
+        h=axes[2];w=axes[3];oh=const(extent[2]);ow=const(extent[3])
+        wider=compare("ge",integer("mul",w,oh),integer("mul",h,ow))
+        fit_h=branch(wider,integer("div",integer("mul",h,ow),w),oh)
+        fit_w=branch(wider,ow,integer("div",integer("mul",w,oh),h))
+        expected[2]=branch(overview,branch(compare("gt",fit_h,const(0)),fit_h,const(1)),expected[2])
+        expected[3]=branch(overview,branch(compare("gt",fit_w,const(0)),fit_w,const(1)),expected[3])
     clip_count = at(valid,const(1))
     clip_index = integer("add",at(var("origin"),const(1)),var("clock_index"))
     return {
@@ -77,14 +90,16 @@ def video_window_functions(plan):
                 frames=get(probe,"/frames"),positions=get(probe,"/positions"),durations=get(probe,"/durations"),
                 metadataDigest={"op":"digest","domain":"asterion-original-video-source-metadata","value":get(probe,"/native/source")}),
             "authenticated-original-video-clock"))),
-        "video.window":function(["handle","description","ordinal"],bind([
+        "video.window":function(["handle","description","ordinal","wholeCanvas"] if plan.get("animation_corpus_windows") is True else ["handle","description","ordinal"],bind([
             ("ordinal",require(and_(compare("ge",ordinal,const(0)),compare("lt",ordinal,product(counts))),
                 ordinal,"actual-video-window-ordinal")),
+            ("overview",var("wholeCanvas") if plan.get("animation_corpus_windows") is True else const(False)),
             ("origin",origin),
             ("sourcePositions",get(desc,"/positions")),("sourceDurations",get(desc,"/durations")),
             ("sourceDeclared",get(desc,"/native/declaredDurations")),
             ("tile",project("window",get(desc,"/native/source/track",None),
                 get(desc,"/native/source/schedule",None),origin=var("origin"),conditioningExtent=const(list(extent)),clockWindowOnly=const(True),
+                **({"spatialProjection":branch(var("overview"),const("whole-canvas"),const("native-detail"))} if plan.get("animation_corpus_windows") is True else {}),
                 observedWindowSource=record(sourceSha256=get(desc,"/sourceSha256"),
                     frameCount=at(shape,const(2)),frameClockDigest=get(desc,"/native/frameClockDigest")))),
             ("tileNative",get(tile,"/native")),
@@ -104,7 +119,7 @@ def video_window_functions(plan):
             compare("eq",get(tile,"/frames/shape"),const([1,*extent]))),
             record(tensor=get(tile,"/frames"),selection=record(start=var("origin"),
                 validExtent=get(native,"/conditioning/validExtent"),viewExtent=const(list(extent)),sourceShape=shape,
-                paddingIsObserved=const(False),coordinateSystem=const("original-presented-frame-rgba-index")),
+                paddingIsObserved=const(False),coordinateSystem=branch(var("overview"),const("original-full-canvas-fit"),const("original-presented-frame-rgba-index"))),
                 sourceSha256=get(tile,"/sourceSha256"),
                 clock=record(positions=get(tile,"/positions"),durations=get(tile,"/durations"),
                     declaredDurations=get(native,"/declaredDurations"),firstFrame=at(var("origin"),const(1)),

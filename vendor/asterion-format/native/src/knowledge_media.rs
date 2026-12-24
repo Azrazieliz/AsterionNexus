@@ -46,6 +46,12 @@ impl Motion{
 #[path="knowledge_motion_events.rs"]mod events;
 #[path="knowledge_motion_match.rs"]mod motion_match;
 #[path="knowledge_motion_raster.rs"]mod motion_raster;
+/// Reuse the same reciprocal measured correspondence as independently
+/// authored Motion Knowledge. Callers must bind their actual source canvas.
+pub(crate) fn animation_correspondence(a:&[u8],z:&[u8],x:i32,y:i32,b:&mut Budget<'_>)->Result<Option<([f64;2],f64)>>{
+    if a.len()!=4096||z.len()!=4096{return Err("E_SHAPE: actual temporal correspondence raster".into());}
+    motion_match::reciprocal(a,z,x,y,b)
+}
 pub(crate) const MOTION_RASTER_TRANSPORT:&str=motion_raster::TRANSPORT;
 pub(crate) const MOTION_RASTER_WORKSPACE:u64=motion_raster::WORKSPACE;
 pub(crate) fn observe_original_rasters(input:&[Value],rasters:&[Value],creator:&std::path::Path,stage:&Value,

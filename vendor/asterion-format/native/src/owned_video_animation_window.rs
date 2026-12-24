@@ -214,7 +214,7 @@ pub(super) fn indexed_gif_clock(source:&mut impl ImageByteSource,b:&mut Budget,c
 }
 
 #[derive(Clone,Copy)]
-pub(super) enum GifView{Full,Describe,Window([usize;4],[usize;4]),Playback(usize)}
+pub(super) enum GifView{Full,Describe,Window([usize;4],[usize;4]),Overview([usize;4],[usize;4]),Playback(usize)}
 
 pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,view:GifView,b:&mut Budget,c:&AtomicBool,
     mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>)->Result<Visited>{
@@ -240,7 +240,7 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,view:GifView,b
     // rectangle through the complete timeline, or no pixels for a clock
     // description. Source canvas limits still apply to the real original.
     let(cx,cy,cw,ch)=match view{
-        GifView::Full|GifView::Playback(_)=>(0,0,width,height),
+        GifView::Full|GifView::Overview(_,_)|GifView::Playback(_)=>(0,0,width,height),
         GifView::Describe=>(0,0,0,0),
         GifView::Window(origin,extent)=>{
             let x=u32::try_from(origin[3])?;let y=u32::try_from(origin[2])?;
@@ -350,7 +350,7 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,view:GifView,b
                 b.reserve(1024)?;
                 let retain=match view{
                     GifView::Full=>true,GifView::Describe=>false,GifView::Playback(target)=>clocks.len()==target,
-                    GifView::Window(origin,extent)=>clocks.len().checked_sub(origin[1]).is_some_and(|offset|offset<extent[1]),
+                    GifView::Window(origin,extent)|GifView::Overview(origin,extent)=>clocks.len().checked_sub(origin[1]).is_some_and(|offset|offset<extent[1]),
                 };
                 if retain{let frame=copy_display_canvas(&canvas,b,c)?;observe(frame,clocks.len(),b,c)?;}
                 let delay=Time::new(i128::from(control.delay),100)?;
@@ -388,13 +388,13 @@ pub(super) fn gif(source:&mut impl ImageByteSource,program:&Value,view:GifView,b
 }
 
 #[derive(Clone,Copy)]
-pub(super) enum ApngView{Full,Describe,Window([usize;4],[usize;4])}
+pub(super) enum ApngView{Full,Describe,Window([usize;4],[usize;4]),Overview([usize;4],[usize;4])}
 struct ApngViewport{image:RgbaImage,origin:[u32;2],raw:[u32;2],display:[u32;2],orientation:u16}
 impl ApngViewport{
     fn new(raw:[u32;2],orientation:u16,view:ApngView,b:&mut Budget)->Result<Self>{
         let display=if orientation>=5{[raw[1],raw[0]]}else{raw};
         let(origin,extent)=match view{
-            ApngView::Full=>([0,0],display),
+            ApngView::Full|ApngView::Overview(_,_) =>([0,0],display),
             ApngView::Describe=>([0,0],[0,0]),
             ApngView::Window(origin,extent)=>{
                 let x=u32::try_from(origin[3])?;let y=u32::try_from(origin[2])?;
@@ -496,7 +496,7 @@ pub(super) fn apng(source:&mut impl ImageByteSource,program:&Value,view:ApngView
         reserve_items(controls,1,b)?;
         let retain=match view{
             ApngView::Full=>true,ApngView::Describe=>false,
-            ApngView::Window(origin,extent)=>controls.len().checked_sub(origin[1]).is_some_and(|offset|offset<extent[1]),
+            ApngView::Window(origin,extent)|ApngView::Overview(origin,extent)=>controls.len().checked_sub(origin[1]).is_some_and(|offset|offset<extent[1]),
         };
         if retain{let frame=copy_display_canvas(&canvas.image,b,c)?;observe(frame,controls.len(),b,c)?;}
         controls.push(control);

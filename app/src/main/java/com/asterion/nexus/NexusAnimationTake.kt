@@ -112,7 +112,8 @@ internal data class E04Take(
     val shotMotion:Boolean=false,
     val signedTask:String?=null,
     val studioBrief:String?=null,
-    val studioLoop:Boolean=false
+    val studioLoop:Boolean=false,
+    val studioSteps:Int?=null
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
@@ -121,7 +122,7 @@ internal data class E04Take(
         .put("repair",repair?.json())
         .apply{if(shotMotion)put("motionClock",MOTION_CLOCK)}
         .put("signedTask",signedTask)
-        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true)}
+        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true);studioSteps?.let{put("studioSteps",it)}}
     val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
@@ -133,6 +134,7 @@ internal data class E04Take(
         if(signedTask!=null)require(parent==null&&brief==null&&reviseOnly==null&&repair==null&&studioBrief==null&&!studioLoop&&shots.none{it.originalKeys.isNotEmpty()})
         if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
         if(repair!=null){require(reviseOnly!=null);repair.check(shots.single{it.id==reviseOnly}.frames)}
+        if(studioSteps!=null)require(studioBrief!=null&&studioSteps>0)
         if(studioLoop){require(studioBrief!=null);val opening=shots.first().originalKeys.firstOrNull()
             if(opening!=null)require(shots.last().originalKeys.lastOrNull()?.let{it.frame==shots.last().frames-1&&it.original==opening.original}==true){"A reference-derived loop must finish on its exact opening illustration"}}
         val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
@@ -166,7 +168,7 @@ internal data class E04Take(
         val target=requireNotNull(reviseOnly)
         require(shots.size==before.shots.size&&check()==before.check()&&seed==before.seed&&
             sequence==before.sequence&&fps==before.fps&&knowledge==before.knowledge&&project==before.project&&
-            reference==before.reference&&recall==before.recall&&cues==before.cues&&shotMotion==before.shotMotion&&studioBrief==before.studioBrief&&studioLoop==before.studioLoop){"Targeted edits must preserve the project clock and dependencies"}
+            reference==before.reference&&recall==before.recall&&cues==before.cues&&shotMotion==before.shotMotion&&studioBrief==before.studioBrief&&studioLoop==before.studioLoop&&studioSteps==before.studioSteps){"Targeted edits must preserve the project clock and dependencies"}
         for((i,shot) in shots.withIndex()){
             val prior=before.shots[i]
             require(if(shot.id==target)prior.id==target&&shot.frames==prior.frames else shot==prior){
@@ -185,7 +187,7 @@ internal data class E04Take(
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
                 List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
                 List(cues.length()){E04Cue.read(cues.getJSONObject(it))},doc.optJSONObject("repair")?.let{E04Repair.read(it)},
-                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false)).also{it.check()}
+                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false),if(doc.has("studioSteps"))doc.getInt("studioSteps")else null).also{it.check()}
         }
     }
 }

@@ -58,23 +58,67 @@ fn latent_mask(v:&Tensor,shape:&[usize],b:&mut Budget<'_>)->Result<Value>{
 // Actual frame-zero conditioning and observed changes. Unknown/padded future
 // samples never count as a stationary pixel, edit label or movement target.
 fn evidence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Value,Value,Value,Value)>{
-    let(f,h,w)=axes(media)?;let p=h*w;if times.len()<2||times.len()>f||times.windows(2).any(|x|!x[0].is_finite()||!x[1].is_finite()||x[1]<=x[0]){return Err("E_EVIDENCE: actual distinct video presentation instants".into());}let mut image=Vec::with_capacity(4*p);
+    let(f,h,w)=axes(media)?;let p=h*w;if times.len()<2||times.len()>f||times.windows(2).any(|x|!x[0].is_finite()||!x[1].is_finite()||x[1]<x[0]){return Err("E_EVIDENCE: actual distinct video presentation instants".into());}let mut image=Vec::with_capacity(4*p);
     for c in 0..4{image.extend_from_slice(&media.values[c*f*p..c*f*p+p]);}
     let mut activity=vec![0f32;p];let mut support=vec![0f32;p];let mut weight=0f64;let mut cx=0f64;let mut cy=0f64;
-    let mut observations=0u64;let mut delta_sum=0f64;let mut time_sum=0f64;
+    let mut observations=0u64;let mut delta_sum=0f64;let mut timed_delta=0f64;let mut time_sum=0f64;
     b.charge((f*p*40) as u64+1,0)?;
     for y in 0..h{b.check()?;for x in 0..w{let i=y*w+x;
         if v.values[i]==0.{continue;}
         for t in 1..times.len(){let a=(t-1)*p+i;let z=t*p+i;if v.values[a]==0.||v.values[z]==0.{continue;}
             support[i]=1.;let d=(0..4).map(|c|(media.values[c*f*p+z]-media.values[c*f*p+a]).abs()).sum::<f32>()/8.;
-            activity[i]=activity[i].max(d);delta_sum+=d as f64;time_sum+=times[t]-times[t-1];observations+=1;
+            activity[i]=activity[i].max(d);delta_sum+=d as f64;if times[t]>times[t-1]{timed_delta+=d as f64;time_sum+=times[t]-times[t-1];}observations+=1;
         }
         let d=activity[i]as f64;weight+=d;cx+=d*(x as f64+0.5)/w as f64;cy+=d*(y as f64+0.5)/h as f64;
     }}
     let mean=if observations>0{delta_sum/observations as f64}else{0.};
-    let observation=json!({"kind":"observed-pixel-change","mean":mean,"changePerSecond":(time_sum>0.).then(||delta_sum/time_sum),"support":observations,
+    let observation=json!({"kind":"observed-pixel-change","mean":mean,"changePerSecond":(time_sum>0.).then(||timed_delta/time_sum),"support":observations,
         "changeCenterX":(weight>0.).then(||cx/weight),"changeCenterY":(weight>0.).then(||cy/weight)});
     Ok((rec(&[1,4,h,w],image),rec(&[1,1,h,w],activity),rec(&[1,1,h,w],support),observation))
+}
+fn correspondence(media:&Tensor,v:&Tensor,times:&[f64],b:&mut Budget<'_>)->Result<(Value,Value,Value)>{
+    let(f,h,w)=axes(media)?;let p=h*w;
+    let mut scans=Vec::new();let mut support=Vec::new();
+    for t in 0..times.len(){
+        b.charge(32*32*16,0)?;let mut rgba=vec![0u8;4096];let mut actual=vec![false;1024];
+        for y in 0..32{for x in 0..32{
+            let sy=((2*y+1)*h/64).min(h-1);let sx=((2*x+1)*w/64).min(w-1);
+            let at=t*p+sy*w+sx;let k=y*32+x;
+            if v.values[at]>0.{
+                for c in 0..4{rgba[4*k+c]=((media.values[c*f*p+at]+1.)*127.5).round().clamp(0.,255.)as u8;}
+                actual[k]=rgba[4*k+3]>0;
+            }
+        }}
+        scans.push(rgba);support.push(actual);
+    }
+    let patch=|s:&[bool],x:i32,y:i32|->bool{
+        (2..=29).contains(&x)&&(2..=29).contains(&y)&&(-2..=2).all(|dy|(-2..=2).all(|dx|s[((y+dy)*32+x+dx)as usize]))
+    };
+    let mut sums=[[0f64;2];16];let mut counts=[0usize;16];let mut rows=Vec::new();
+    for t in 1..scans.len(){b.check()?;let mut regions=Vec::new();
+        for k in 0..16{
+            let (x,y)=(4+8*(k%4) as i32,4+8*(k/4) as i32);
+            let sample=if patch(&support[t-1],x,y){
+                crate::knowledge_media::animation_correspondence(&scans[t-1],&scans[t],x,y,b)?
+                    .filter(|(d,_)|patch(&support[t],x+d[0].round()as i32,y+d[1].round()as i32))
+            }else{None};
+            let observation=sample.map(|(d,margin)|{
+                let vector=[d[0]/32.,d[1]/32.];counts[k]+=1;sums[k][0]+=vector[0];sums[k][1]+=vector[1];
+                json!({"displacement":vector,"distinctMatchMargin":margin})
+            });
+            regions.push(observation);
+        }
+        rows.push(json!({"from":times[t-1],"to":times[t],"regions":regions}));
+    }
+    let direction=counts.iter().enumerate().map(|(i,n)|
+        if *n==0{Value::Null}else{json!([((sums[i][0]/ *n as f64)*1000.).round() as i32,((sums[i][1]/ *n as f64)*1000.).round() as i32,*n])}).collect::<Vec<_>>();
+    let mut appearance=Vec::new();
+    for k in 0..16{let mut rgba=[0u32;4];let mut n=0u32;
+        for y in 8*(k/4)..8*(k/4+1){for x in 8*(k%4)..8*(k%4+1){let at=y*32+x;if support[0][at]{n+=1;for c in 0..4{rgba[c]+=scans[0][at*4+c]as u32;}}}}
+        appearance.push(if n==0{Value::Null}else{json!([rgba[0]/n,rgba[1]/n,rgba[2]/n,n])});
+    }
+    Ok((json!({"kind":"reversible-screen-correspondence","grid":[4,4],"intervals":rows,"cameraMotionKnown":false}),
+        json!({"kind":"motion","displacementMilliAndSupport":direction}),json!({"kind":"opening-spatial-raster","rgbAndSupport":appearance})))
 }
 fn tokens(raw:&str,cap:usize,lex:&Value,b:&mut Budget<'_>)->Result<Vec<i64>>{
     let c=b.cancellation();let mut n=Numeric::new(b.limits.memory_bytes,b.limits.work.saturating_sub(b.work));
@@ -141,9 +185,10 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
                 Ok(n/d)
             }).collect::<Result<Vec<f64>>>()?;
             let (image,activity,support,observation)=evidence(&media,&valid,&times,b)?;
+            let (tracks,motion,scene)=if role=="edit-localization"{(Value::Null,Value::Null,Value::Null)}else{correspondence(&media,&valid,&times,b)?};
             let tokenizer=crate::native_session::artwork_corpus_tokenizer(a,b)?;
             let elapsed=times.last().copied().unwrap()-times[0];
-            let brief=format!("Animate {} observed frames over {:.6} seconds of presentation time; preserve spatial appearance.",times.len(),elapsed);
+            let brief=format!("Animate {} observed frames over {:.6} seconds; preserve spatial appearance.",times.len(),elapsed);
             let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: animation context capacity")?as usize;
             let mut ids=tokens(&brief,cap,&tokenizer,b)?;ids.resize(cap,0);
             put(fields,"brief_tokens",json!({"shape":[1,cap],"dtype":"int32","values":ids}))?;
@@ -177,13 +222,16 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
             if role=="edit-localization"{put(fields,"editable",activity)?;put(fields,"editable_valid",support)?;}
             if matches!(role,"spatial-motion"|"spatial-construction"|"artwork-correspondence"){
                 let cap=graph["inputs"]["tokens"]["shape"][1].as_u64().ok_or("E_MODEL: animation observation sequence")?as usize;
-                let seq=tokens(&serde_json::to_string(&observation)?,cap+1,&tokenizer,b)?;
+                let target=match role{"spatial-motion"=>motion.clone(),"spatial-construction"=>scene.clone(),
+                    _=>json!({"kind":"artwork-correspondence","regions":motion["displacementMilliAndSupport"]})};
+                let seq=tokens(&serde_json::to_string(&target)?,cap+1,&tokenizer,b)?;
                 if seq.len()<2{return Err("E_EVIDENCE: complete temporal observation".into());}
                 let mut x=seq[..seq.len()-1].to_vec();let mut y=seq[1..].to_vec();x.resize(cap,0);y.resize(cap,-100);
                 put(fields,"tokens",json!({"shape":[1,cap],"dtype":"int32","values":x}))?;
                 put(fields,"targets",json!({"shape":[1,cap],"dtype":"int32","values":y}))?;
             }
-            row["animationObservation"]=observation;
+            row["animationObservation"]=observation;row["animationCorrespondence"]=tracks;
+            row["animationOpeningStructure"]=scene;
         }
         let bytes=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
         if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: actual animation sample extent".into());}

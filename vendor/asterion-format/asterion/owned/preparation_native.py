@@ -471,6 +471,8 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         functions.update(window_functions(extent))
         field = {"image": "pixels", "audio": "audio", "video": "frames"}[modality]
         ordinary = call(modality + ".window", handle, var("decoded"), var("ordinal"))
+        if modality=="video" and plan.get("animation_corpus_windows") is True:
+            ordinary=call("video.window",handle,var("decoded"),var("ordinal"),compare("eq",integer("rem",get(selection,"/animationVisit",0),const(2)),const(0)))
         prefix.append(("source", get(var("decoded"), "/" + field)))
         count = call("observation.window-count", var("source"))
         reconstruction = get(selection, "/reconstructionPair", None)
@@ -505,7 +507,14 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
             for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("artworkVisit"),const(i)))
             ordinal=branch(mixed,integer("rem",index,var("count")),ordinal)
         if modality=="video" and plan.get("animation_corpus_windows") is True:
-            ordinal=integer("rem",get(selection,"/animationVisit",0),var("count"))
+            # Traverse real temporal windows across the entire original.
+            # Across repeats use a stable digest of the original and epoch,
+            # never just the first few top-left image tiles of a long video.
+            prefix.append(("animationVisit",{"op":"digest","domain":"asterion.e04-original-window-visit/1","bytes":True,
+                "value":record(source=get(var("decoded"),"/sourceSha256"),epoch=get(selection,"/animationVisit",0))}))
+            index=const(0)
+            for i in range(1,8):index=integer("add",integer("mul",index,const(256)),at(var("animationVisit"),const(i)))
+            ordinal=integer("rem",index,var("count"))
         prefix.extend([("count", count), ("ordinal", ordinal),
             ("window", require(and_(compare("ge", var("ordinal"), const(0)), compare("lt", var("ordinal"), var("count"))),
                 ordinary, "actual-acquisition-window"))])

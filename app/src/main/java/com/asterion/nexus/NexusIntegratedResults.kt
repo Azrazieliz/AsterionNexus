@@ -52,6 +52,13 @@ internal object NexusIntegratedResults {
         val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
         return minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(resources,"output_bytes"))
     }
+    /** A studio movie is assembled from individually metered native windows.
+     * Its durable byte budget is the exact owner's retained storage grant,
+     * not the smaller per-invocation numerical reply allowance. */
+    internal fun animationGrant(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take):Long=
+        if(take.studioBrief==null)grant(c,pin) else minOf(NexusCreatorSpans.STORAGE_LIMIT,
+            NexusIntegratedExecutables.retained(c,pin).admission.maximumStoreBytes)
+
     /** One native callback can retain several E09 files AND the raw
      * production observation. These outputs share one ceiling even if a
      * later object fails and the observer falls back to retaining the raw
@@ -768,7 +775,7 @@ internal object NexusIntegratedResults {
         val plan=record.getString("plan")
         val extent=seal.extent
         val sha=record.getString("encodedApngSha256")
-        val ceiling=grant(c,pin)
+        val ceiling=animationGrant(c,pin,take)
         val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
         val base=NexusAnimationTakes.base(c,pin)
         val work=File(base,"work/$plan.apng")
@@ -849,7 +856,9 @@ internal object NexusIntegratedResults {
         require(pin.kind=="integrated"&&pin.profile=="E04"&&record.getString("schema")==NexusAnimationTakes.SCHEMA)
         require(record.getString("revision")==pin.revision&&record.getString("executable")==pin.sha)
         val plan=record.getString("plan")
-        require(p.sha.matches(plan)&&record.getLong("maximumApngBytes")<=grant(c,pin))
+        require(p.sha.matches(plan))
+        val take=NexusAnimationTakes.read(NexusAnimationTakes.base(c,pin),plan)
+        require(record.getLong("maximumApngBytes")<=animationGrant(c,pin,take))
         return retainOrderedStream(c,pin,source,title,record,signal,"apng","image/apng",beforePublish)
     }
     fun retainWriting(c:Context,pin:NexusPrivateReviewSource.Binding,source:File,record:JSONObject,signal:CancellationSignal):String{

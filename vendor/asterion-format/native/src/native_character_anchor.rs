@@ -24,7 +24,7 @@ pub(crate) fn verify(parent:&Arc<Reader>,record:Value,first:&Value,b:&mut Budget
     let q=json!({"operation":"conditionImage","codec":codec,"conditioningChannels":4,"conditioningExtent":[32,32],
         "maximumSourceBytes":size,"maximumPixels":remaining-remaining/2});
     let snapshot=PackageSnapshot::new(Arc::clone(parent));
-    let projection=project_original(&snapshot,record,None,&q,b)?;
+    let projection=project_original(&snapshot,record,None,&q,b,None)?;
     check(&projection,size,first)?;
     b.check()
 }

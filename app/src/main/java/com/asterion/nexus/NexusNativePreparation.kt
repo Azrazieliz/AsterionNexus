@@ -195,7 +195,7 @@ internal object NexusNativePreparation {
      * catalogue, never every still photograph or a manually authored clip. */
     internal val animationMimes=listOf("image/apng","image/gif","video/*")
     @Synchronized fun startAnimation(c:Context,review:SourceReview):String?{
-        review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m=="video/*"||m=="image/*"}}?:return null
+        review.observation?.takeIf{it.capture!=null&&it.mediaTypes.any{m->m.startsWith("video/")||m in setOf("image/*","image/apng","image/gif")}}?:return null
         return start(c,review,animationMimes,automaticAnimation=true)
     }
     @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false,automaticGeometry:Boolean=false,automaticAnimation:Boolean=false):String{

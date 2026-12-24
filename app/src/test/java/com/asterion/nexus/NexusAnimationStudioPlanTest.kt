@@ -25,4 +25,13 @@ class NexusAnimationStudioPlanTest {
         assertEquals(listOf(4,6),NexusAnimationStudioPlan.allocate(10,listOf(2,2),listOf(1,2)))
         assertEquals(listOf(0,4,9),NexusAnimationStudioPlan.referenceKeys(listOf(original('a'),original('b'),original('c')),10,false).map{it.frame})
     }
+    @Test fun longUnicodePlanIsAutomaticallySectionedForTheActualNativeContext(){
+        val text=(1..30).joinToString(" "){i->"Scene $i: 空の光、夕方。"}
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,text,emptyList(),emptyList(),120,24,false,contextCapacity=80)
+        assertEquals(text,take.studioBrief);assertEquals(2880,take.check())
+        assertTrue(take.shots.size>1)
+        assertTrue(take.shots.all{it.instruction.toByteArray(Charsets.UTF_8).size<=78})
+        assertEquals(text.filterNot{it.isWhitespace()},take.shots.joinToString(""){it.instruction}.filterNot{it.isWhitespace()})
+    }
+
 }
