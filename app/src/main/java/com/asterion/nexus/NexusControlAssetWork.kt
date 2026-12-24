@@ -46,7 +46,7 @@ internal object NexusControlAssetWork {
         val parts=List(choices.length()){choices.get(it) as String}
         require(parts.all{it.isNotBlank()&&it.none(Char::isISOControl)})
         val brief=record.getString("brief")
-        require(brief.isNotBlank()&&p.utf8(brief).size<=94)
+        require(brief.isNotBlank())
         if(record.optString("clock")=="elapsed-sample/1"){
             val duration=record.getLong("durationUsPerSection")
             require(NexusSampleClock.elapsedEnds(record.getInt("sampleRate"),choices.length(),duration).last()==record.getLong("frames"))

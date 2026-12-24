@@ -125,6 +125,12 @@ internal object NexusSoundLibrary{
             row.optString("project")==saved.project.orEmpty())
         return file to native
     }
+    /** True only for a separately retained actual native master/stem
+     * artifact. The mixer can adapt that exact existing recording to its
+     * PCM clock instead of treating it as an Arrangement receipt. */
+    fun nativeArtifact(c:Context,saved:NexusIntegratedResults.Saved):Boolean=
+        original(c,saved).second.optString("schema")!="nexus.sound-arrangement/3"
+
     @Synchronized fun publish(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Delivered{
         val (file,native)=original(c,saved)
         signal.throwIfCanceled()

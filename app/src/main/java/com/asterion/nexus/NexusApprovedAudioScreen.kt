@@ -135,7 +135,7 @@ internal fun NexusApprovedAudioScreen(activity:NexusArrangementActivity,pin:Nexu
                 activity.startActivity(Intent(activity,NexusNativeAsterionActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(activity,pin)).putExtra("project",project)
                     .putExtra("title","Native Sound studio"))
-            }){Text("Native Sound studio · retained multitrack outputs")}
+            }){Text("Native Sound studio")}
             TextButton(enabled=active==null,onClick={
                 if(!owner.currentState.isAtLeast(Lifecycle.State.RESUMED))return@TextButton
                 activity.startActivity(Intent(activity,NexusArrangementActivity::class.java)

@@ -36,6 +36,7 @@ class NexusSoundMixActivity:ComponentActivity(){
         var tracks by remember{mutableStateOf(emptyList<Track>())}
         var active by remember{mutableStateOf<CancellationSignal?>(null)}
         var choosing by remember{mutableStateOf(false)}
+        var flac by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var saved by remember{mutableStateOf<NexusRetainedSoundMix.Saved?>(null)}
         val current by rememberUpdatedState(active)
@@ -68,8 +69,20 @@ class NexusSoundMixActivity:ComponentActivity(){
                     OutlinedButton(enabled=active==null,onClick={choosing=!choosing}){Text(if(choosing)"Close results" else "Add Sound / Voice")}
                     TextButton(enabled=active==null,onClick={pick.launch(arrayOf("audio/*"))}){Text("Add recording")}
                 }
-                if(choosing)CreativeResultPicker(listOf("E05","E06"),"audio/wav",active==null,project){item->
-                    add(item.name){E04Sound.approve(app,item,it,project)}
+                if(choosing){
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        FilterChip(!flac,{flac=false},label={Text("WAV")},enabled=active==null)
+                        FilterChip(flac,{flac=true},label={Text("FLAC")},enabled=active==null)
+                    }
+                    CreativeResultPicker(if(flac)listOf("E05")else listOf("E05","E06"),
+                        if(flac)"audio/flac" else "audio/wav",active==null,project){item->
+                        add(item.name){stop->
+                            require(project==null||item.project==project){"Use a recording from this project."}
+                            if(item.profile=="E05"&&NexusSoundLibrary.nativeArtifact(app,item))
+                                NexusAnimationOriginalAudio.capture(app,NexusIntegratedResults.uri(app,item),stop)
+                            else E04Sound.approve(app,item,stop,project)
+                        }
+                    }
                 }
                 for((index,track) in tracks.withIndex())key(track.id){
                     OutlinedCard(Modifier.fillMaxWidth()){

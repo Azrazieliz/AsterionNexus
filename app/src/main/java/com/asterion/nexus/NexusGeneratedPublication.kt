@@ -19,6 +19,6 @@ internal object NexusGeneratedPublication {
         val extension=saved.file.substringAfterLast('.')
         val expected=allowed[saved.profile]?.get(extension)?:return null
         if(saved.mime!=expected&&!(expected=="audio/wav"&&saved.mime=="audio/x-wav")&&!(expected=="audio/flac"&&saved.mime=="audio/x-flac"))return null
-        return saved.name+"."+extension
+        return if(saved.name.endsWith("."+extension,ignoreCase=true))saved.name else saved.name+"."+extension
     }
 }
