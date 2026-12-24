@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -134,17 +135,18 @@ internal object NexusIntegratedResults {
         val files=JSONArray()
         val created=System.currentTimeMillis()
         var left=maximum
-        fun save(name:String,mime:String,expected:String?,extent:Long?,write:((ByteArray)->Unit)->Unit):JSONObject{
+        fun save(name:String,mime:String,expected:String?,extent:Long?,privateFilename:String?=null,write:((ByteArray)->Unit)->Unit):JSONObject{
             signal.throwIfCanceled()
             require(files.length()<256){"Too many outputs in the native transaction"}
             if(extent!=null){
                 require(extent in 1..left){"The edition's output allowance cannot retain this result"}
                 room(directory,extent)
             }
-            val filename="output-"+files.length()+when(mime){
+            require(privateFilename==null||pin.profile=="E03"&&privateFilename=="geometry-state.json")
+            val filename=privateFilename?:("output-"+files.length()+when(mime){
                 "image/png"->".png";"image/apng"->".apng";"audio/wav","audio/x-wav"->".wav"
                 "model/gltf-binary"->".glb";"text/plain"->".txt";else->".json"
-            }
+            })
             val file=File(directory,filename)
             val hash=MessageDigest.getInstance("SHA-256")
             var written=0L
@@ -168,8 +170,9 @@ internal object NexusIntegratedResults {
                 "Generated result bytes differ from the native receipt"
             }
             return JSONObject().put("name",name).put("mime",mime).put("file",filename)
-                .put("bytes",written).put("sha256",digest).also{files.put(it)}
+                .put("bytes",written).put("sha256",digest).also{if(privateFilename==null)files.put(it)}
         }
+        var geometryState:JSONObject?=null
         try{
             val artifacts=output.optJSONArray("artifacts")
             require((artifacts?.length()?:0)<=256)
@@ -285,6 +288,37 @@ internal object NexusIntegratedResults {
                     model.getLong("bytes")==geometry.bytes&&model.get("sha256")==geometry.sha)
                 NexusGeometryRetained.checkGlb(File(directory,NexusGeometryRetained.FILE),geometry.bytes,signal::throwIfCanceled)
             }
+            if(pin.profile=="E03"&&output.has("geometryStudio")){
+                // A portable GLB is not the native editable construction.
+                // Keep every real generated record inside the same atomic
+                // result transaction; the private sidecar is never a user
+                // facing file or a substitute for the conventional model.
+                val handles=output.getJSONArray("objects")
+                require(handles.length()>0)
+                val seen=mutableSetOf<String>()
+                geometryState=save("Native Geometry state","application/json",null,null,"geometry-state.json"){emit->
+                    val head=JSONObject().put("schema","nexus.geometry-retained-native-state/1")
+                        .put("producer",pin.sha).put("namespace",pin.namespace).put("revision",pin.revision)
+                    emit(p.utf8(head.toString().dropLast(1)+",\"records\":["))
+                    for(i in 0 until handles.length()){
+                        signal.throwIfCanceled()
+                        val handle=handles.getJSONObject(i)
+                        require(handle.getString("namespace")==pin.namespace&&handle.getString("revision")==pin.revision)
+                        val objectId=handle.getString("object")
+                        require(seen.add(objectId))
+                        val query=JSONObject().put("method","nativeQuery").put("operation","get").put("kind","objects")
+                            .put("namespace",pin.namespace).put("revision",pin.revision).put("id",objectId).put("limit",1)
+                        for(flag in listOf("hostView","outputView"))if(handle.has(flag))query.put(flag,handle.get(flag))
+                        val response=native.request(query.toString())
+                        val rows=Json.parseToJsonElement(response).jsonObject.getValue("records").jsonArray
+                        val record=rows.single().jsonObject
+                        require(record.getValue("id")==JsonPrimitive(objectId))
+                        if(i>0)emit(p.utf8(","))
+                        emit(p.utf8(record.toString()))
+                    }
+                    emit(p.utf8("]}"))
+                }
+            }
             if(files.length()==0)return
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
                 .put("namespace",pin.namespace).put("revision",pin.revision).put("executableSha256",pin.sha)
@@ -292,6 +326,7 @@ internal object NexusIntegratedResults {
                 .put("retention",JSONObject().put("schema","nexus.edition-output/1")
                     .put("maximum",maximum).put("written",maximum-left).put("knowledgeBytes",delivery.knowledgeBytes))
                 .put("qualityAccepted",false).put("knowledgeFile",false)
+            if(geometryState!=null)receipt.put("geometryNativeState",geometryState)
             if(pin.profile=="E09")receipt.put("resultSha256",p.digest(raw))
             delivery.signedIdentification?.let{task->
                 require(pin.profile=="E08"&&primary!=null&&primary.sha==task.original.sha&&
@@ -1167,6 +1202,11 @@ internal object NexusIntegratedResults {
                     val original=File(directory,name);require(original.canonicalFile==original)
                     verify(original,item,signal)
                 }
+                row.optJSONObject("geometryNativeState")?.let{state->
+                    require(row.getString("profile")=="E03"&&native?.has("geometryStudio")==true)
+                    val exact=verifyGeometryState(directory,row,state,signal)
+                    require(exact.bytes in 1..left);left-=exact.bytes
+                }
                 signal?.throwIfCanceled()
                 if(retained!=null)require(p.integer(retained,"written",1,maximum)==maximum-left)
                 sync(directory)
@@ -1200,6 +1240,23 @@ internal object NexusIntegratedResults {
         val file=File(File(root(c),id),name)
         require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes)
         return saved to file
+    }
+    private fun verifyGeometryState(directory:File,receipt:JSONObject,state:JSONObject,signal:CancellationSignal?):Saved{
+        require(state.getString("file")=="geometry-state.json"&&state.getString("mime")=="application/json")
+        val item=Saved(receipt.getString("id"),"E03",state.getString("name"),state.getString("mime"),
+            state.getString("file"),state.getLong("bytes"),state.getString("sha256"),receipt.getLong("created"))
+        val file=File(directory,item.file)
+        require(file.canonicalFile==file&&file.isFile&&item.bytes>0&&p.sha.matches(item.sha))
+        verify(file,item,signal)
+        return item
+    }
+    internal fun geometryState(c:Context,saved:Saved,signal:CancellationSignal):File{
+        require(saved.profile=="E03")
+        val (exact,file)=resolve(c,uri(c,saved))
+        require(exact==saved)
+        val receipt=JSONObject(File(file.parentFile,"receipt.json").readText())
+        val state=verifyGeometryState(file.parentFile,receipt,receipt.getJSONObject("geometryNativeState"),signal)
+        return File(file.parentFile,state.file)
     }
     fun verify(file:File,saved:Saved,signal:CancellationSignal?=null){
         val hash=MessageDigest.getInstance("SHA-256")

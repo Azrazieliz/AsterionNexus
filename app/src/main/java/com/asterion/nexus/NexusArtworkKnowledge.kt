@@ -128,7 +128,7 @@ internal object NexusArtworkKnowledge {
         return Prepared(rules,context,JSONArray(sources.map{it.pin}))
     }
     fun prepare(c:Context,selected:List<JSONObject>,seed:String,plan:NexusArtworkPlan,signal:CancellationSignal,profile:String="E01"):Prepared{
-        require(profile in setOf("E01","E02"))
+        require(profile in setOf("E01","E02","E03"))
         require(selected.map{it.getString("namespace")}.distinct().size==selected.size)
         for(role in setOf("K02","K03","K04"))require(selected.count{it.getString("profile")==role}<=1)
         val sources=selected.map{source(c,it,signal)}
@@ -201,6 +201,13 @@ internal object NexusArtworkKnowledge {
             }
         }
         if(scene!=null)context.put("scene",scene)
+        if(profile=="E03"){
+            // Preserve a selected Methodology's actual typed procedures;
+            // it is not merely an instruction label supplied by the UI.
+            sources.singleOrNull{it.pin.getString("profile")=="K02"}?.let{method->
+                method.data.optJSONObject("methodology")?.let{context.put("methodology",it)}
+            }
+        }
         // An old single-frame appearance operator cannot bind two Characters
         // independently. Use the actual signed per-subject typed data above
         // for multiple subjects; never apply one subject's palette globally.
@@ -210,6 +217,7 @@ internal object NexusArtworkKnowledge {
             val rule=rules.getJSONObject(i)
             if(rule.getString("profile")=="K03"&&scene==null){rule.optJSONObject("relations")?.let{context.put("observedRelations",it)}}
         }
+        if(profile=="E03"&&rules.length()>0)context.put("observedConstructionRules",rules)
         return Prepared(rules,context,evidence)
     }
 }

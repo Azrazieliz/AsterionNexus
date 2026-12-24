@@ -86,6 +86,58 @@ def _texture_steps(namespace,plan,entries,functions,inputs,edited,direct_active)
     ]
 
 
+
+def proposal_selection_functions():
+    """Evaluate every real decoded alternative, then repair only the selected
+    new proposal. Never score open boundaries as defects or mutate a source."""
+    d=var("decoded");index=var("index")
+    candidates=map_(range_(length(get(d,"/values"))),"index",
+        record(index=index,diagnosis={"op":"geometry.diagnose-proposal",
+            "asset":get(at(get(d,"/values"),index),"/value"),"repair":const(False)}))
+    fields=("hardDefects","unusedVertices","orientationRepairs")
+    bindings=[
+        ("decoded",require(get(d,"/complete"),d,"decode-frontier-incomplete")),
+        ("candidates",require(compare("gt",length(get(d,"/values")),const(0)),
+            candidates,"no-valid-owned-construction")),
+        ("best",var("candidates")),
+    ]
+    for field in fields:
+        path="/diagnosis/"+field
+        bindings.extend([
+            ("best",{"op":"sort","order":"numeric","value":var("best"),
+                "key":get(var("item"),path)}),
+            ("best_score",get(at(var("best"),const(0)),path)),
+            ("best",filter_(var("best"),"entry",compare("eq",
+                get(var("entry"),path),var("best_score")))),
+        ])
+    # Preserve the decoder's existing deterministic/seeded choice among
+    # equally good candidates. Only the selected complete mesh is copied.
+    bindings.extend([
+        ("chosen",get(call("choose",record(complete=const(True),
+            values=map_(var("best"),"entry",record(value=get(var("entry"),"/index")))),
+            var("seed"),var("deterministic")),"/value")),
+        ("proposal",at(get(d,"/values"),var("chosen"))),
+        ("repair",{"op":"geometry.diagnose-proposal","asset":get(var("proposal"),"/value"),
+            "repair":const(True)}),
+        ("verified",{"op":"geometry.diagnose-proposal","asset":get(var("repair"),"/asset"),
+            "repair":const(False)}),
+        ("verified",require(and_(compare("eq",get(var("verified"),"/hardDefects"),get(var("repair"),"/hardDefects")),
+            compare("eq",get(var("verified"),"/orientationRepairs"),const(0))),var("verified"),
+            "automatic-winding-repair-must-preserve-topology-and-resolve-selected-orientation")),
+    ])
+    report=record(schema=const("asterion.e03-autonomous-proposal-review/1"),
+        candidates=map_(var("candidates"),"entry",record(index=get(var("entry"),"/index"),
+            hardDefects=get(var("entry"),"/diagnosis/hardDefects"),
+            unusedVertices=get(var("entry"),"/diagnosis/unusedVertices"),
+            orientationRepairs=get(var("entry"),"/diagnosis/orientationRepairs"))),
+        selected=var("chosen"),before=get(var("repair"),"/components"),
+        after=get(var("verified"),"/components"),
+        repairedTriangles=get(var("repair"),"/orientationRepairs"),
+        independentQualityVerified=const(False))
+    return {"geometry.select-proposal":function(["decoded","seed","deterministic"],
+        bind(bindings,merge(var("proposal"),record(value=get(var("repair"),"/asset"),proposalReview=report))))}
+
+
 def surface_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .geometry_reference_native import functions as reference_functions,reference_policy
@@ -97,7 +149,7 @@ def surface_program(namespace,plan,operations):
         raise OwnedFault("incomplete_plan","Spatial construction lacks independent acquired visual reconstruction and native structure mechanisms")
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
         **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"]),**surface_functions(),**poisson_functions(namespace,plan,entries),
-        **skin_functions(plan["rig_acquisition"],plan["surface_limits"])}
+        **skin_functions(plan["rig_acquisition"],plan["surface_limits"]),**proposal_selection_functions()}
     from .geometry_correction_native import edit_source_functions,inherited_character_rig_functions
     # The same immutable owned E03 file can also produce a staged measured
     # scene. Admit its exact signed sibling operation as an editable source.
@@ -250,7 +302,7 @@ def surface_program(namespace,plan,operations):
         ("selected",branch(edited,record(value=get(prior,"/asset"),tokens=const([])),
             branch(direct_active,record(value=call("solid.direct-depth-seed",direct,get(explicit_depth_request,"/components")),tokens=const([])),bind([
             ("decoded",get(native_invocation(namespace,entries["structure"],record(context_tensor=var("context"),context_mask=var("mask"))),"/result")),
-        ],call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")))))),
+        ],call("geometry.select-proposal",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")))))),
         ("proposed_asset",get(var("selected"),"/value")),
         ("solid_request",branch(edited,const(None),branch(compare("eq",explicit_depth_request,const(None)),
             get(var("proposed_asset"),"/solidReconstruction",None),explicit_depth_request))),
@@ -494,6 +546,7 @@ def surface_program(namespace,plan,operations):
         capturedAppearance=get(var("asset"),"/extras/asterionCapturedAppearance",None),
         automaticDepthSourcePlan=get(var("automatic_depth_plan"),"/sourcePlan",None),
         directOriginalDepthConstruction=direct_active,learnedProposalUsed=compare("eq",or_(edited,direct_active),const(False)),
+        autonomousProposalReview=get(var("selected"),"/proposalReview",None),
         openDepthEvidence=var("open_depth_evidence"),closedDepthEvidence=var("closed_depth_evidence"),
         themeBinding=var("theme_binding"),importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     final=bind(preparation_values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),

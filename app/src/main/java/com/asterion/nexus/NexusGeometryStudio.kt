@@ -1,0 +1,243 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Context
+import android.os.CancellationSignal
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Ordinary E03 drives the full signed editable-surface producer itself.
+ * The old measured strip remains an explicitly separate study; it is not
+ * an acceptable substitute for unrestricted spatial construction. */
+internal object NexusGeometryProduction {
+    private val p=NexusCorpusProtocol
+    val roles=listOf("K01","K02","K03","K04")
+    data class Edition(val operation:String,val defaults:JSONObject,val vertices:Long,val faces:Long)
+    internal fun productionCard(card:JSONObject,exported:Set<String>):Edition? {
+        val action=card.optJSONObject("actions")?.optJSONObject("produce")?:return null
+        val op=action.optString("operation")
+        val defaults=card.optJSONObject("inputDefaults")?:return null
+        val profile=card.optJSONObject("resourceProfile")?:return null
+        val limits=profile.optJSONObject("surface_limits")?:return null
+        if(!op.startsWith("produce/")||op.count{it=='/'}!=1||op !in exported||
+            action.optString("mode")!="creative"||!card.optBoolean("nativeStateRetained")||
+            !defaults.has("nativeConstruction")||!defaults.has("referenceCameras")||
+            profile.optJSONObject("surface_preparation")==null)return null
+        val vertices=limits.optLong("vertices",0)
+        val faces=limits.optLong("faces",0)
+        if(vertices<=0||faces<=0)return null
+        return Edition(op,p.copy(defaults),vertices,faces)
+    }
+    private fun edition(native:NativePackage,pin:NexusPrivateReviewSource.Binding):Edition{
+        fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
+            .put("namespace",pin.namespace).put("revision",pin.revision)
+        val closure=JSONObject(native.request("{\"method\":\"verifyClosure\",\"semanticTables\":true}"))
+        require(closure.getBoolean("complete"))
+        val manifest=JSONObject(native.request(query("manifestMetadata").put("manifestChunk",
+            closure.getJSONObject("report").getString("signedManifestChunk")).toString()))
+        require(manifest.getBoolean("complete")&&manifest.getString("profile")=="E03")
+        val exports=manifest.getJSONObject("exports")
+        val names=exports.keys().asSequence().toSet()
+        fun record(id:String):JSONObject{
+            val rows=JSONObject(native.request(query("get").put("kind","objects").put("id",id).put("limit",1).toString())).getJSONArray("records")
+            require(rows.length()==1&&rows.getJSONObject(0).getString("id")==id)
+            return rows.getJSONObject(0).getJSONObject("payload")
+        }
+        val root=record(exports.getJSONObject("asterion.profile").getString("object"))
+        val content=root.getJSONObject("content").get("executable.production")
+        val references=when(content){
+            is JSONArray->(0 until content.length()).map{content.get(it)}
+            else->listOf(content)
+        }
+        val available=references.mapNotNull{reference->
+            val id=when(reference){
+                is String->reference
+                is JSONObject->reference.optString("object").ifBlank{reference.getString("id")}
+                else->error("Invalid geometry production reference")
+            }
+            productionCard(record(id),names)
+        }
+        return available.maxWithOrNull(compareBy<Edition>{it.vertices}.thenBy{it.faces}.thenBy{it.operation})
+            ?:error("No full editable E03 edition is installed yet. The retained surface study is not a general model generator.")
+    }
+    private fun selected(c:Context,rows:List<JSONObject>,project:String?):List<JSONObject>{
+        require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+        val exact=rows.map{row->
+            require(row.getString("profile") in roles&&NexusArtworkKnowledge.compatible(row))
+            val pin=NexusKnowledgeFiles.requireStudySelection(c,row)
+            val actual=NexusKnowledgeFiles.metadata(c,pin)
+            require(actual.optString("project").let{it.isBlank()||it==project.orEmpty()})
+            actual
+        }
+        for(role in roles.drop(1))require(exact.count{it.getString("profile")==role}<=1)
+        return exact
+    }
+    fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
+            progress:(String)->Unit):NexusIntegratedResults.Saved{
+        val rows=selected(c,selectedRows,project)
+        val pin=NexusOrdinaryVisualEdition.open(c,"E03",signal)
+        return NexusIntegratedExecutables.learningLease(c,"E03"){
+            fun current(){
+                signal.throwIfCanceled()
+                require(NexusControlAssetWork.general(c,"E03")==pin){"The approved model edition changed"}
+                selected(c,rows,project)
+            }
+            current()
+            progress("Resolving selected Character, Methodology, Theme and Style")
+            val prepared=NexusArtworkKnowledge.prepare(c,rows,seed,NexusArtworkPlan(),signal,"E03")
+            // The direction is composed from the actual selected source names;
+            // structured construction and real acquired rules accompany it.
+            // No technical prompt or authored mesh is required from the user.
+            val direction=rows.joinToString(" · "){row->row.optString("title").ifBlank{row.getString("profile")}}
+            val delivery=NexusIntegratedResults.Delivery(pin,project)
+            val saved=NexusVisualKnowledge.read(c,pin,signal){native->
+                val role=edition(native,pin)
+                val inputs=p.copy(role.defaults).put("instruction",direction)
+                    .put("nativeConstruction",prepared.construction)
+                    .put("revision",pin.revision).put("seed",p.digest(seed)).put("deterministic",false)
+                    .put("surfaceTexture","auto")
+                // Preserve the actual defaults and signed operation contract.
+                // The native derivative invocation binds and validates every
+                // named input, runs the model and retains native output handles.
+                val wire=JSONObject().put("method","derivativeInvoke")
+                    .put("namespace",pin.namespace).put("revision",pin.revision)
+                    .put("operation",role.operation).put("creative",true).put("inputs",inputs)
+                current()
+                progress("Constructing and checking the model")
+                val response=JSONObject(native.request(wire.toString()))
+                current()
+                val binding=response.getJSONObject("inputBinding")
+                require(binding.getString("namespace")==pin.namespace&&binding.getString("revision")==pin.revision&&
+                    p.sha.matches(binding.getString("inputsDigest")))
+                val artifacts=response.getJSONArray("artifacts")
+                require(artifacts.length()==1){"The model has no completed portable surface"}
+                val artifact=artifacts.getJSONObject(0)
+                require(artifact.getString("mime")==NexusGeometryRetained.MIME&&
+                    artifact.getString("namespace")==pin.namespace&&artifact.getString("revision")==pin.revision&&
+                    p.sha.matches(artifact.getString("sha256")))
+                response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/1")
+                    .put("operation",role.operation).put("seed",seed).put("knowledge",prepared.evidence)
+                    .put("constructionDigest",p.digest(prepared.construction))
+                    .put("inputDigest",binding.getString("inputsDigest")).put("independentQualityVerified",false))
+                progress("Retaining the verified GLB")
+                NexusIntegratedResults.retain(c,pin,native,response.toString(),signal,delivery)
+                val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+                    .appendPath("E03").appendPath(delivery.outputId).appendPath(NexusGeometryRetained.FILE).build()
+                val (item,file)=NexusIntegratedResults.resolve(c,uri)
+                require(item.profile=="E03"&&item.producer==pin.sha&&item.revision==pin.revision&&
+                    item.project.orEmpty()==project.orEmpty()&&item.sha==artifact.getString("sha256")&&
+                    item.bytes==artifact.getLong("size"))
+                NexusIntegratedResults.verify(file,item,signal)
+                NexusGeometryRetained.checkGlb(file,item.bytes,signal::throwIfCanceled)
+                item
+            }
+            current()
+            progress("Saving the model to your Library")
+            NexusGeometryLibrary.publish(c,saved,signal)
+            saved
+        }
+    }
+}
+
+/** No manual sculpting controls. Creation uses the existing signed producer;
+ * all modeling decisions and repair occur inside E03. The viewer is for
+ * inspection and playback of articulated results. */
+@Composable
+internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Boolean){
+    val app=activity.applicationContext
+    val scope=rememberCoroutineScope()
+    val labels=linkedMapOf("K01" to "Character","K02" to "Methodology","K03" to "Theme","K04" to "Art Style")
+    var knowledge by remember(project){mutableStateOf<List<JSONObject>?>(null)}
+    var selected by remember(project){mutableStateOf<Map<String,JSONObject>>(emptyMap())}
+    var picker by remember{mutableStateOf<String?>(null)}
+    var filter by remember{mutableStateOf("")}
+    var busy by remember{mutableStateOf<CancellationSignal?>(null)}
+    var status by remember{mutableStateOf("")}
+    var result by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    val idle=busy==null&&hostIdle
+    val read=remember(project){CancellationSignal()}
+    DisposableEffect(read){onDispose{read.cancel();busy?.cancel()}}
+    LaunchedEffect(read){
+        knowledge=try{withContext(Dispatchers.IO){
+            NexusKnowledgeFiles.entries(app,read).filter{NexusArtworkKnowledge.compatible(it)&&
+                it.optString("profile") in labels&&it.optString("project").let{p->p.isBlank()||p==project.orEmpty()}}
+                .sortedBy{it.optString("title").lowercase(java.util.Locale.ROOT)}
+        }}catch(cancel:CancellationException){throw cancel}catch(_:Exception){emptyList()}
+    }
+    fun label(row:JSONObject)=row.optString("title").ifBlank{labels.getValue(row.getString("profile"))}
+    fun create(){
+        if(!idle||selected.isEmpty())return
+        val exact=selected.values.toList()
+        val signal=CancellationSignal();busy=signal;result=null;status="Preparing E03"
+        scope.launch{
+            try{
+                val done=withContext(Dispatchers.IO){NexusGeometryProduction.run(app,project,exact,UUID.randomUUID().toString(),signal){message->
+                    scope.launch{if(busy===signal&&!signal.isCanceled)status=message}
+                }}
+                signal.throwIfCanceled();result=done;status="Model saved to Library"
+            }catch(cancel:CancellationException){signal.cancel();throw cancel}
+            catch(e:Exception){status=if(signal.isCanceled)"Stopped. Previously completed models are retained." else e.message?:"Model unavailable"}
+            catch(_:LinkageError){status="The native Geometry runtime could not be opened."}
+            finally{if(busy===signal)busy=null}
+        }
+    }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Text("3D Studio",style=MaterialTheme.typography.headlineSmall)
+        Text("Choose the Knowledge. E03 constructs and corrects the model.",style=MaterialTheme.typography.bodyMedium)
+        for((role,title) in labels){
+            val chosen=selected.values.filter{it.getString("profile")==role}
+            OutlinedButton(onClick={picker=role;filter=""},enabled=idle,modifier=Modifier.fillMaxWidth()){
+                Column(Modifier.fillMaxWidth()){
+                    Text(title,style=MaterialTheme.typography.labelLarge)
+                    Text(chosen.joinToString(", ",transform=::label).ifBlank{"Choose"},style=MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if(busy==null)Button(onClick=::create,enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Create model")}
+        else OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
+        if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
+        result?.let{saved->
+            Button(enabled=idle,onClick={
+                try{
+                    check(NexusFileOpen.openNative(activity,NexusIntegratedResults.uri(app,saved),saved.mime,saved.name+".glb",-1L))
+                }catch(_:Exception){activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}
+            },modifier=Modifier.fillMaxWidth()){Text("Inspect model in 3D")}
+        }
+        TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,"E03",project))}){
+            Text("Saved models")
+        }
+        TextButton(enabled=idle,onClick={activity.startActivity(NexusExecutableLearningActivity.training(activity,"E03",project))}){Text("Train")}
+    }
+    picker?.let{role->
+        AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={
+            Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
+                OutlinedTextField(filter,{filter=it},singleLine=true,label={Text("Find Knowledge")})
+                val rows=knowledge.orEmpty().filter{it.getString("profile")==role&&label(it).contains(filter,ignoreCase=true)}
+                if(rows.isEmpty())Text(if(knowledge==null)"Loading Knowledge…" else "No matching saved Knowledge")
+                LazyColumn(Modifier.heightIn(max=360.dp)){
+                    items(rows,key={it.getString("namespace")}){row->
+                        val id=row.getString("namespace")
+                        TextButton(onClick={
+                            selected=if(id in selected)selected-id
+                                else if(role=="K01") selected+(id to row)
+                                else selected.filterValues{it.getString("profile")!=role}+(id to row)
+                            if(role!="K01")picker=null
+                        },modifier=Modifier.fillMaxWidth()){
+                            Text((if(id in selected)"✓ " else "")+label(row),modifier=Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        },confirmButton={TextButton(onClick={picker=null}){Text("Done")}})
+    }
+}
