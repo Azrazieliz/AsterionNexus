@@ -73,7 +73,73 @@ fn source_scene(decoded:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Resul
     Ok(actual)
 }
 
+/// Choose a repeatable, complete face window from a genuine decoded model.
+/// The original active nodes and primitive topology supply the selection.
+/// No manual mesh annotation, invented geometry or incomplete face is used.
+fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,u64,u64)>{
+    b.with_live_scope(|b|{
+        if decoded["sourceSha256"].as_str().is_none_or(|v|v.len()!=64){return Err("E_EVIDENCE: actual pinned original geometry".into());}
+        let (nv,nf,nn)=(cap(&policy["maximumVertices"])?,cap(&policy["maximumFaces"])?,cap(&policy["maximumNodes"])?);
+        if nv<3||nf==0||nn==0||nv>16_777_216{return Err("E_LIMIT: actual spatial patch shape".into());}
+        let requested=selection["window"].as_u64().ok_or("E_TYPE: automatic geometry source window")?;
+        let active=source_scene(decoded,nn,b,c)?;
+        let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: decoded active source nodes")?;
+        let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded actual mesh primitives")?;
+        b.reserve((nv as u64).checked_mul(96).and_then(|n|n.checked_add((parts.len() as u64).checked_mul(96)?))
+            .ok_or("E_LIMIT: automatic geometry window scratch")?)?;
+        let mut meshes=BTreeMap::<usize,Vec<&Value>>::new();
+        for part in parts{
+            b.charge(8,c)?;
+            if part["mode"]=="Triangles" {meshes.entry(cap(&part["mesh"])?).or_default().push(part);}
+        }
+        // A span of at most floor(maxVertices/3) faces fits the signed
+        // vertex capacity even when no vertices are shared. Counting spans
+        // from actual accessor lengths is O(active primitives), not an entire
+        // mesh traversal for each optimizer visit. The selected span is
+        // subsequently decoded and checked with exact face incidence.
+        let span=nf.min(nv/3);
+        let mut frontier=Vec::<(u64,u64,usize,usize,usize,&str)>::new();
+        let mut count=0u64;
+        for (node_id,matrix) in active.iter().enumerate(){
+            b.charge(4,c)?;
+            if matrix.is_none()||nodes[node_id]["mesh"].is_null(){continue;}
+            let mesh=cap(&nodes[node_id]["mesh"])?;
+            let Some(primitives)=meshes.get(&mesh) else{continue};
+            for part in primitives{
+                b.charge(16,c)?;
+                let positions=part["vertices"].as_array().ok_or("E_SHAPE: original geometry positions")?;
+                let extent=part["indices"].as_array().map_or(positions.len(),Vec::len);
+                if extent%3!=0{return Err("E_SHAPE: original triangle incidence".into());}
+                let faces=extent/3;
+                if faces==0{continue;}
+                let windows=u64::try_from(faces.div_ceil(span))?;
+                let past=count.checked_add(windows).ok_or("E_LIMIT: original spatial windows")?;
+                let static_geometry=nodes[node_id]["skin"].is_null()&&nodes[node_id]["weights"].is_null()
+                    &&part["morphWeights"].is_null()&&part["morphTargets"].as_array().is_some_and(Vec::is_empty);
+                let frame=if static_geometry{"original-active-world-metres"}else{"original-accessor"};
+                b.reserve(128)?;
+                frontier.push((count,past,node_id,cap(&part["primitive"])?,faces,frame));
+                count=past;
+            }
+        }
+        if count==0{return Err("E_EVIDENCE: original model has no active triangle geometry".into());}
+        let index=requested%count;
+        let found=frontier.iter().find(|r|r.0<=index&&index<r.1).ok_or("E_INTERNAL: original geometry window")?;
+        let first=usize::try_from(index-found.0)?.checked_mul(span).ok_or("E_LIMIT: original face window offset")?;
+        let amount=span.min(found.4-first);
+        Ok((json!({"schema":"asterion.original-spatial-patch/1","node":found.2,
+            "primitive":found.3,"firstFace":first,"faceCount":amount,"frame":found.5}),count,index))
+    })
+}
+
 pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if selection["schema"]=="asterion.original-spatial-patch-auto/1"{
+        let (selected,count,index)=automatic_patch(decoded,selection,policy,b,c)?;
+        let mut result=extract(decoded,&selected,policy,b,c)?;
+        result["source"]["automaticWindow"]=json!({"requested":selection["window"],"index":index,"count":count,
+            "allActiveTriangleFacesPartitioned":true,"selected":selected});
+        return Ok(result);
+    }
     b.with_live_scope(|b|{
         if selection["schema"]!="asterion.original-spatial-patch/1"||decoded["sourceSha256"].as_str().is_none_or(|v|v.len()!=64){
             return Err("E_EVIDENCE: actual pinned original geometry patch selection".into());
@@ -353,6 +419,14 @@ mod authored_fixture{
         assert_eq!(observed["fields"]["normalValid"]["values"],json!([1.,1.,1.,0.]));
         assert_eq!(observed["fields"]["normals"]["values"],json!([1.,0.,0.,1.,0.,0.,1.,0.,0.,0.,0.,0.]));
         assert_eq!(observed["fields"]["faceArea"]["values"],json!([2.,0.]));
+        let automatic=extract(&decoded,&json!({"schema":"asterion.original-spatial-patch-auto/1","window":0}),&policy,&mut b,&c).unwrap();
+        assert_eq!(automatic["source"]["automaticWindow"]["index"],0);
+        assert_eq!(automatic["source"]["automaticWindow"]["count"],2);
+        let next=extract(&decoded,&json!({"schema":"asterion.original-spatial-patch-auto/1","window":1}),&policy,&mut b,&c).unwrap();
+        assert_eq!(next["fields"],observed["fields"]);
+        assert_ne!(next["fields"]["positions"],automatic["fields"]["positions"]);
+        let repeat=extract(&decoded,&json!({"schema":"asterion.original-spatial-patch-auto/1","window":2}),&policy,&mut b,&c).unwrap();
+        assert_eq!(repeat["fields"],automatic["fields"]);
         selected["faceCount"]=json!(2);
         assert!(extract(&decoded,&selected,&policy,&mut b,&c).is_err());
     }

@@ -62,6 +62,19 @@ def spatial_patch_preparation(operation,source,*,node,primitive,first_face,face_
             "firstFace":first_face,"faceCount":face_count,"frame":frame}},
         "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
 
+def spatial_auto_patch_preparation(operation,source,*,first_window=0,field_prefix="geometry"):
+    """Automatic spatial curriculum over the original's actual active faces.
+    The native preparation partitions the decoded primitive topology and
+    advances across genuine windows on successive corpus visits."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or type(first_window) is not int or not 0<=first_window<2**64):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual signed original GLB and native patch operation")
+    return {"operation":operation,"source":source,
+            "selection":{"geometryPatch":{"schema":"asterion.original-spatial-patch-auto/1","window":first_window},
+                         "geometryVisitSchedule":"per-corpus-epoch"},
+            "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
+
 
 _MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
 _PHASE_FIELDS=("phaseSeconds","phaseClockValid","phaseValues","phaseValueValid","phaseIncomingRates","phaseIncomingValid",

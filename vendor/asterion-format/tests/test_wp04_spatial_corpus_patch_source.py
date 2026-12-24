@@ -2,7 +2,7 @@
 import pytest
 
 from asterion.owned.contracts import OwnedFault
-from asterion.owned.preparation_native import source_program, spatial_patch_policy, spatial_patch_preparation
+from asterion.owned.preparation_native import source_program, spatial_patch_policy, spatial_patch_preparation, spatial_auto_patch_preparation
 
 
 def test_native_spatial_preparation_enrolls_actual_source_and_named_mask_fields():
@@ -29,3 +29,11 @@ def test_spatial_preparation_rejects_nonoriginal_frame_and_missing_bounded_capac
     with pytest.raises(OwnedFault):
         spatial_patch_preparation("acquire/prepare/observe/geometry/full","source",node=0,primitive=0,
             first_face=0,face_count=1,frame="canonical-character-facts")
+
+
+def test_automatic_geometry_recipe_selects_real_windows_over_corpus_visits():
+    recipe=spatial_auto_patch_preparation("acquire/prepare/observe/geometry/full","source",first_window=2)
+    assert recipe["selection"]["geometryPatch"]=={"schema":"asterion.original-spatial-patch-auto/1","window":2}
+    assert recipe["selection"]["geometryVisitSchedule"]=="per-corpus-epoch"
+    assert recipe["fields"]["geometry.topology"]=="/topology"
+    assert "tensors" not in recipe

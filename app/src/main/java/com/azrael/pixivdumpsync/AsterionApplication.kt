@@ -74,6 +74,7 @@ class AsterionApplication:Application() {
             // launch or restoring an owner's paused/completed jobs.
             kotlin.concurrent.thread(name="nexus-native-continuation-recovery",isDaemon=true){
                 runCatching{com.asterion.nexus.NexusArtworkJobs.recover(applicationContext)}
+                runCatching{com.asterion.nexus.NexusGeometryJobs.recover(applicationContext)}
                     .onFailure{Log.w("NexusArtwork","Artwork job recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusArtworkLearning.recover(applicationContext)}
                 runCatching{com.asterion.nexus.NexusArtworkLearning.recover(applicationContext,"E02")}

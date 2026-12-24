@@ -183,9 +183,18 @@ internal object NexusNativePreparation {
         if(!row.optBoolean("automaticArtwork")||!row.optBoolean("automaticArtworkStopped")||row.optString("state")!="paused")return false
         row.remove("automaticArtworkStopped");write(c,row);resume(c,id,manual=false);return true
     }
-    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false):String{
+    /** Geometry uses the same retained incremental Library inventory, but
+     * admits a separate original-GLB population rather than reusing the
+     * Artwork selection or demanding a manually constructed source JSON. */
+    @Synchronized fun startGeometry(c:Context,review:SourceReview):String?{
+        val observation=review.observation?.takeIf{it.capture!=null&&"model/*" in it.mediaTypes}?:return null
+        return start(c,review,listOf("model/gltf-binary"),automaticGeometry=true)
+    }
+    @Synchronized fun start(c:Context,review:SourceReview,mimes:List<String>,automaticArtwork:Boolean=false,automaticGeometry:Boolean=false):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
         if(automaticArtwork)require(NexusArtworkLearning.anyEnabled(c)&&review.scope.kind=="terabox"&&review.scope.inherited&&review.scope.root=="/"&&review.observation?.capture!=null)
+        require(!automaticGeometry||!automaticArtwork&&review.scope.kind=="terabox"&&review.scope.inherited&&
+            review.scope.root=="/"&&review.observation?.capture!=null&&mimes==listOf("model/gltf-binary"))
         val collection=review.scope.id
         requireReviewActive()
         requireReviewMatches(review,NexusCorpusConsent.requireScope(c,owner,collection),
@@ -207,7 +216,8 @@ internal object NexusNativePreparation {
             return id
         }
         if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.key&&
-            (!automaticArtwork||it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION)}){
+            (!automaticArtwork||it.optInt("artworkRecipeRevision")==ARTWORK_RECIPE_REVISION)&&
+            (!automaticGeometry||it.getJSONArray("mimes").toString()==encoded)}){
             "The retained inventory already has a native selection; recover that exact selection instead of repeating discovery"
         }
         requireReviewActive()
@@ -217,6 +227,7 @@ internal object NexusNativePreparation {
             .put("inventoryKey",previous?.key?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("connectionEpoch",scope.connectionEpoch).put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis())
         if(automaticArtwork)job.put("automaticArtwork",true).put("artworkRecipeRevision",ARTWORK_RECIPE_REVISION)
+        if(automaticGeometry)job.put("geometryOriginalPreparation",true)
         if(previous!=null){
             job.put("reviewedInventoryId",previous.id)
             previous.capture?.let{job.put("reviewedCatalogue",it.json())}

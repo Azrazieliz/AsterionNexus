@@ -93,9 +93,11 @@ internal object NexusGeometryProduction {
         return exact
     }
     fun run(c:Context,project:String?,selectedRows:List<JSONObject>,seed:String,signal:CancellationSignal,
+            pin:NexusPrivateReviewSource.Binding,outputId:String,requestDigest:String,
             progress:(String)->Unit):NexusIntegratedResults.Saved{
+        require(pin.profile=="E03"&&pin.kind=="integrated"&&p.uuid.matches(outputId)&&p.sha.matches(requestDigest))
         val rows=selected(c,selectedRows,project)
-        val pin=NexusOrdinaryVisualEdition.open(c,"E03",signal)
+        require(NexusOrdinaryVisualEdition.open(c,"E03",signal)==pin){"The selected Geometry edition changed"}
         return NexusIntegratedExecutables.learningLease(c,"E03"){
             fun current(){
                 signal.throwIfCanceled()
@@ -109,7 +111,7 @@ internal object NexusGeometryProduction {
             // structured construction and real acquired rules accompany it.
             // No technical prompt or authored mesh is required from the user.
             val direction=rows.joinToString(" · "){row->row.optString("title").ifBlank{row.getString("profile")}}
-            val delivery=NexusIntegratedResults.Delivery(pin,project)
+            val delivery=NexusIntegratedResults.Delivery(pin,project,outputId=outputId)
             val saved=NexusVisualKnowledge.read(c,pin,signal){native->
                 val role=edition(native,pin,constructionNodes(prepared.construction))
                 val inputs=p.copy(role.defaults).put("instruction",direction)
@@ -137,6 +139,7 @@ internal object NexusGeometryProduction {
                     p.sha.matches(artifact.getString("sha256")))
                 response.put("geometryStudio",JSONObject().put("schema","nexus.geometry-studio/1")
                     .put("operation",role.operation).put("seed",seed).put("knowledge",prepared.evidence)
+                    .put("job",outputId).put("requestDigest",requestDigest)
                     .put("constructionDigest",p.digest(prepared.construction))
                     .put("inputDigest",binding.getString("inputsDigest")).put("independentQualityVerified",false))
                 progress("Retaining the verified GLB")
@@ -151,9 +154,8 @@ internal object NexusGeometryProduction {
                 NexusGeometryRetained.checkGlb(file,item.bytes,signal::throwIfCanceled)
                 item
             }
-            current()
-            progress("Saving the model to your Library")
-            NexusGeometryLibrary.publish(c,saved,signal)
+            // Publication is a separate durable frontier. The worker can
+            // recover this exact output after process death or pause.
             saved
         }
     }
@@ -175,9 +177,26 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
     var busy by remember{mutableStateOf<CancellationSignal?>(null)}
     var status by remember{mutableStateOf("")}
     var result by remember(project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-    val idle=busy==null&&hostIdle
+    var job by androidx.compose.runtime.saveable.rememberSaveable(project){mutableStateOf<String?>(null)}
+    var state by remember(project){mutableStateOf("")}
+    var refresh by remember{mutableIntStateOf(0)}
+    val running=state in setOf("queued","running")
+    val idle=busy==null&&!running&&hostIdle
     val read=remember(project){CancellationSignal()}
     DisposableEffect(read){onDispose{read.cancel();busy?.cancel()}}
+    LaunchedEffect(project,job,refresh){
+        if(job==null)job=withContext(Dispatchers.IO){NexusGeometryJobs.latest(app,project)?.getString("id")}
+        val id=job?:return@LaunchedEffect
+        while(true){
+            val row=withContext(Dispatchers.IO){NexusGeometryJobs.read(app,id)}?:break
+            state=row.getString("state");status=row.optString("message")
+            if(state in setOf("complete","paused","blocked")){
+                result=withContext(Dispatchers.IO){runCatching{NexusGeometryJobs.result(app,row,read,cleanup=false)}.getOrNull()}
+                break
+            }
+            delay(700)
+        }
+    }
     LaunchedEffect(read){
         knowledge=try{withContext(Dispatchers.IO){
             NexusKnowledgeFiles.entries(app,read).filter{NexusArtworkKnowledge.compatible(it)&&
@@ -192,10 +211,8 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         val signal=CancellationSignal();busy=signal;result=null;status="Preparing E03"
         scope.launch{
             try{
-                val done=withContext(Dispatchers.IO){NexusGeometryProduction.run(app,project,exact,UUID.randomUUID().toString(),signal){message->
-                    scope.launch{if(busy===signal&&!signal.isCanceled)status=message}
-                }}
-                signal.throwIfCanceled();result=done;status="Model saved to Library"
+                val id=withContext(Dispatchers.IO){NexusGeometryJobs.enqueue(app,project,exact,signal)}
+                signal.throwIfCanceled();job=id;state="queued";status="Model production queued";refresh++
             }catch(cancel:CancellationException){signal.cancel();throw cancel}
             catch(e:Exception){status=if(signal.isCanceled)"Stopped. Previously completed models are retained." else e.message?:"Model unavailable"}
             catch(_:LinkageError){status="The native Geometry runtime could not be opened."}
@@ -214,8 +231,16 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
                 }
             }
         }
-        if(busy==null)Button(onClick=::create,enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Create model")}
+        if(running)OutlinedButton(onClick={
+            val id=job?:return@OutlinedButton
+            scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.pause(app,id)};refresh++}
+        },modifier=Modifier.fillMaxWidth()){Text("Pause")}
+        else if(busy==null)Button(onClick=::create,enabled=idle&&selected.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Create model")}
         else OutlinedButton(onClick={busy?.cancel()},modifier=Modifier.fillMaxWidth()){Text("Stop")}
+        if(state in setOf("paused","blocked")&&job!=null)TextButton(enabled=idle,onClick={
+            val id=job?:return@TextButton
+            scope.launch{withContext(Dispatchers.IO){NexusGeometryJobs.resume(app,id)};state="queued";refresh++}
+        }){Text("Continue same model")}
         if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodyMedium)
         result?.let{saved->
             Button(enabled=idle,onClick={
@@ -229,7 +254,7 @@ internal fun NexusGeometryStudio(activity:Activity,project:String?,hostIdle:Bool
         }
         TextButton(enabled=idle,onClick={training=true}){Text("Train")}
     }
-    if(training)NexusLibraryNativeTrainingChoice(activity,"","E03"){training=false}
+    if(training)NexusGeometryTrainAction(activity,""){training=false}
     picker?.let{role->
         AlertDialog(onDismissRequest={picker=null},title={Text(labels.getValue(role))},text={
             Column(verticalArrangement=Arrangement.spacedBy(7.dp)){

@@ -1,0 +1,181 @@
+package com.asterion.nexus
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import androidx.work.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/** E03 owns a durable native production request and a separate delivery
+ * frontier. Viewer disposal does not cancel modeling. An already committed
+ * result is reopened and published once; never generate a replacement. */
+internal object NexusGeometryJobs {
+    private val p=NexusCorpusProtocol
+    private fun root(c:Context)=File(c.noBackupFilesDir.canonicalFile,"nexus-geometry-jobs").also{
+        check(it.canonicalFile==it&&(it.isDirectory||it.mkdirs()||it.isDirectory))
+    }
+    private fun file(c:Context,id:String):AtomicFile{
+        require(p.uuid.matches(id));return AtomicFile(File(root(c),"$id.json"))
+    }
+    @Synchronized fun read(c:Context,id:String):JSONObject?{
+        val f=file(c,id)
+        if(!f.baseFile.exists()&&!File(f.baseFile.path+".bak").exists())return null
+        val row=JSONObject(f.readFully().toString(Charsets.UTF_8))
+        val q=row.getJSONObject("request")
+        require(row.getString("schema")=="nexus.geometry-job/1"&&row.getString("id")==id&&q.getString("id")==id&&
+            row.getString("requestDigest")==p.digest(q)&&row.getLong("generation")>0)
+        return row
+    }
+    @Synchronized private fun write(c:Context,row:JSONObject){
+        val f=file(c,row.getString("id"));val out=f.startWrite()
+        try{out.write(p.utf8(row.toString()));f.finishWrite(out)}
+        catch(e:Throwable){f.failWrite(out);throw e}
+    }
+    private fun name(id:String,generation:Long)="nexus-e03-$id-$generation"
+    private fun schedule(c:Context,row:JSONObject){
+        val id=row.getString("id");val generation=row.getLong("generation")
+        val request=OneTimeWorkRequestBuilder<NexusGeometryWorker>()
+            .setInputData(workDataOf("id" to id,"generation" to generation))
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+            .build()
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
+            .result.get(30,TimeUnit.SECONDS)
+    }
+    @Synchronized fun enqueue(c:Context,project:String?,rows:List<JSONObject>,signal:CancellationSignal):String{
+        require(rows.isNotEmpty()&&rows.map{it.getString("namespace")}.distinct().size==rows.size)
+        val producer=NexusOrdinaryVisualEdition.open(c,"E03",signal)
+        val id=UUID.randomUUID().toString()
+        val knowledge=JSONArray(rows.map{row->
+            val source=NexusKnowledgeFiles.requireStudySelection(c,row)
+            JSONObject().put("uri",NexusPrivateReviewSource.uri(c,source).toString())
+                .put("manifest",row.getString("manifestChunk"))
+        })
+        val request=JSONObject().put("id",id).put("producer",NexusPrivateReviewSource.uri(c,producer).toString())
+            .put("knowledge",knowledge).put("project",project.orEmpty()).put("seed",UUID.randomUUID().toString())
+        val row=JSONObject().put("schema","nexus.geometry-job/1").put("id",id).put("request",request)
+            .put("requestDigest",p.digest(request)).put("generation",1L).put("state","queued")
+            .put("message","Queued").put("updated",System.currentTimeMillis())
+        signal.throwIfCanceled();write(c,row);schedule(c,row);return id
+    }
+    fun latest(c:Context,project:String?):JSONObject?=root(c).listFiles().orEmpty()
+        .filter{it.name.endsWith(".json")}.mapNotNull{runCatching{read(c,it.name.removeSuffix(".json"))}.getOrNull()}
+        .filter{it.getJSONObject("request").getString("project")==project.orEmpty()}.maxByOrNull{it.getLong("updated")}
+    @Synchronized fun current(c:Context,id:String,generation:Long)=read(c,id)?.takeIf{
+        it.getLong("generation")==generation&&it.getString("state") in setOf("queued","running")
+    }
+    @Synchronized fun update(c:Context,id:String,generation:Long,state:String,message:String):Boolean{
+        val row=current(c,id,generation)?:return false
+        row.put("state",state).put("message",message.take(300)).put("updated",System.currentTimeMillis())
+        write(c,row);return true
+    }
+    @Synchronized fun pause(c:Context,id:String){
+        val row=read(c,id)?:return
+        if(row.getString("state") !in setOf("queued","running"))return
+        val generation=row.getLong("generation")
+        row.put("generation",Math.addExact(generation,1L)).put("state","paused").put("message","Paused · completed models retained")
+            .put("updated",System.currentTimeMillis())
+        write(c,row);WorkManager.getInstance(c).cancelUniqueWork(name(id,generation))
+    }
+    @Synchronized fun resume(c:Context,id:String){
+        val row=read(c,id)?:return
+        require(row.getString("state") in setOf("paused","blocked"))
+        row.put("generation",Math.addExact(row.getLong("generation"),1L)).put("state","queued")
+            .put("message","Continuing the same model").put("updated",System.currentTimeMillis())
+        write(c,row);schedule(c,row)
+    }
+    fun recover(c:Context){
+        for(f in root(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}){
+            runCatching{val row=read(c,f.name.removeSuffix(".json"))?:return@runCatching
+                if(row.getString("state") in setOf("queued","running"))schedule(c,row)}
+        }
+    }
+    internal class Busy:java.io.IOException("Geometry production is already active")
+    internal fun <T> locked(c:Context,id:String,run:()->T):T{
+        require(p.uuid.matches(id))
+        return RandomAccessFile(File(root(c),"$id.lock"),"rw").use{handle->
+            val lock=try{handle.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+            (lock?:throw Busy()).use{run()}
+        }
+    }
+    fun result(c:Context,row:JSONObject,signal:CancellationSignal,cleanup:Boolean):NexusIntegratedResults.Saved?{
+        val q=row.getJSONObject("request");val id=q.getString("id")
+        val result=if(cleanup)NexusIntegratedResults.recoverGeometry(c,id,signal)else{
+            val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+                .appendPath("E03").appendPath(id).appendPath(NexusGeometryRetained.FILE).build()
+            try{NexusIntegratedResults.resolve(c,uri).first}catch(_:Exception){return null}
+        }?:return null
+        val producer=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))
+        require(result.profile=="E03"&&result.producer==producer.sha&&result.revision==producer.revision&&
+            result.namespace==producer.namespace&&result.project.orEmpty()==q.getString("project"))
+        val (_,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,result))
+        val receipt=JSONObject(File(file.parentFile,"receipt.json").readText()).getJSONObject("nativeResult").getJSONObject("geometryStudio")
+        require(receipt.getString("job")==id&&receipt.getString("requestDigest")==row.getString("requestDigest"))
+        NexusIntegratedResults.verify(file,result,signal);NexusIntegratedResults.geometryState(c,result,signal)
+        return result
+    }
+}
+class NexusGeometryWorker(c:Context,parameters:WorkerParameters):Worker(c,parameters){
+    private val signal=CancellationSignal()
+    override fun onStopped(){signal.cancel();super.onStopped()}
+    private fun foreground(id:String):ForegroundInfo{
+        val channel="nexus-geometry-production"
+        val manager=applicationContext.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(channel,"3D model creation",NotificationManager.IMPORTANCE_LOW))
+        val notification=Notification.Builder(applicationContext,channel).setSmallIcon(android.R.drawable.ic_menu_gallery)
+            .setContentTitle("Asterion 3D").setContentText("Constructing your model").setOngoing(true).build()
+        return ForegroundInfo(maxOf(1,id.replace("-","").take(7).toInt(16)),notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+    override fun doWork():Result{
+        val c=applicationContext;val id=inputData.getString("id")?:return Result.failure()
+        val generation=inputData.getLong("generation",-1)
+        if(NexusGeometryJobs.current(c,id,generation)==null)return Result.success()
+        return try{
+            setForegroundAsync(foreground(id)).get()
+            NexusGeometryJobs.locked(c,id){
+                val row=NexusGeometryJobs.current(c,id,generation)?:return@locked Result.success()
+                fun progress(message:String){
+                    signal.throwIfCanceled()
+                    if(!NexusGeometryJobs.update(c,id,generation,"running",message))throw android.os.OperationCanceledException()
+                }
+                progress("Checking retained model")
+                val q=row.getJSONObject("request")
+                val result=NexusGeometryJobs.result(c,row,signal,cleanup=true)?:run{
+                    val pin=NexusPrivateReviewSource.parse(c,Uri.parse(q.getString("producer")))
+                    val selected=q.getJSONArray("knowledge")
+                    val rows=(0 until selected.length()).map{i->
+                        signal.throwIfCanceled();val input=selected.getJSONObject(i)
+                        val source=NexusPrivateReviewSource.parse(c,Uri.parse(input.getString("uri")))
+                        val actual=NexusKnowledgeFiles.metadata(c,source)
+                        require(actual.getString("manifestChunk")==input.getString("manifest"))
+                        NexusKnowledgeFiles.requireStudySelection(c,actual);actual
+                    }
+                    val produced=NexusGeometryProduction.run(c,q.getString("project"),rows,q.getString("seed"),signal,
+                        pin,id,row.getString("requestDigest"),::progress)
+                    require(NexusGeometryJobs.result(c,row,signal,cleanup=false)==produced)
+                    produced
+                }
+                progress("Publishing the retained model to Library")
+                NexusGeometryLibrary.publish(c,result,signal)
+                NexusGeometryJobs.update(c,id,generation,"complete","Model saved to Library")
+                Result.success()
+            }
+        }catch(e:NexusGeometryJobs.Busy){
+            if(NexusGeometryJobs.current(c,id,generation)==null)Result.success() else Result.retry()
+        }catch(e:Exception){
+            if(isStopped||signal.isCanceled||NexusGeometryJobs.current(c,id,generation)==null)Result.success()
+            else{NexusGeometryJobs.update(c,id,generation,"blocked",e.message?:"Model production unavailable");Result.failure()}
+        }catch(failure:LinkageError){
+            NexusGeometryJobs.update(c,id,generation,"blocked","Native Geometry runtime unavailable");Result.failure()
+        }
+    }
+}

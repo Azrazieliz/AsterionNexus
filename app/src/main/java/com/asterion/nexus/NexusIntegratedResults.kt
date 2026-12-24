@@ -59,10 +59,10 @@ internal object NexusIntegratedResults {
     class Delivery(private val owner:NexusPrivateReviewSource.Binding,val project:String?=null,
                    val reviewedStudy:NexusMeasuredProduction.Route?=null,
                    val signedIdentification:NexusSignedIdentification.Task?=null,
-                   val checkSignedIdentification:()->Unit={},val commitSignedIdentification:((()->Unit)->Unit)?=null){
-        init{require((signedIdentification==null)==(commitSignedIdentification==null))}
+                   val checkSignedIdentification:()->Unit={},val commitSignedIdentification:((()->Unit)->Unit)?=null,
+                   val outputId:String=UUID.randomUUID().toString()){
+        init{require((signedIdentification==null)==(commitSignedIdentification==null)&&p.uuid.matches(outputId))}
         // Assigned before Knowledge publication; not a claim that either publication succeeded.
-        val outputId:String=UUID.randomUUID().toString()
         var knowledgeBytes=0L
             private set
         private var ceiling=Long.MAX_VALUE
@@ -1227,6 +1227,27 @@ internal object NexusIntegratedResults {
                 candidate(row.toFile())
             }
         }
+    }
+    /** Reopen this job's own committed model before attempting any new
+     * numerical work. A sealed pending receipt is never discarded. The
+     * caller holds the exact durable job lock before cleaning an unfinished
+     * private staging directory. */
+    internal fun recoverGeometry(c:Context,id:String,signal:CancellationSignal):Saved?{
+        require(p.uuid.matches(id));signal.throwIfCanceled()
+        val base=root(c);val destination=File(base,id);val pending=File(base,"pending-$id")
+        require(destination.canonicalFile==destination&&pending.canonicalFile==pending)
+        if(!destination.exists()&&pending.exists()){
+            if(File(pending,"receipt.json").exists()){
+                recover(c,id,signal)
+                require(destination.isDirectory){"The retained Geometry receipt needs recovery; no model was regenerated"}
+            }else{
+                require(pending.isDirectory&&pending.deleteRecursively()){"Incomplete Geometry staging could not be recovered"}
+            }
+        }
+        if(!destination.exists())return null
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
+            .appendPath("E03").appendPath(id).appendPath(NexusGeometryRetained.FILE).build()
+        return resolve(c,uri).let{(saved,file)->verify(file,saved,signal);geometryState(c,saved,signal);saved}
     }
     fun uri(c:Context,saved:Saved)=Uri.Builder().scheme("content").authority(c.packageName+".generated-content")
         .appendPath(saved.profile).appendPath(saved.id).appendPath(saved.file).build()

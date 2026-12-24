@@ -36,6 +36,10 @@ internal object NexusExecutableTraining {
 @Composable
 internal fun NexusExecutableTrainingChoice(host:Activity,profile:String,account:String="",project:String="",onClose:()->Unit){
     if(!NexusExecutableTraining.supports(profile))return
+    if(profile=="E03"){
+        NexusGeometryTrainAction(host,account,onClose)
+        return
+    }
     if(NexusExecutableTraining.useCloudIntake(profile,account)){
         // The small legacy Geometry lesson is not general-model training.
         // Reopen the actual native corpus-learning scope instead.

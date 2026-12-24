@@ -516,6 +516,12 @@ class OwnedNeutralMaterializer:
                 identity = mechanism(program, "native.program", contract_, descriptor["max_input_bytes"])
                 operations[name] = identity
                 prepared[name] = {"mechanism": identity, "modality": descriptor["modality"], "canonicalWrite": False}
+                if descriptor["modality"]=="geometry" and descriptor.get("geometry_patch") is not None:
+                    prepared[name].update(automaticSpatialWindows=True,
+                        geometryPatchPolicy=deepcopy(descriptor["geometry_patch"]),
+                        geometryVisitSchedule="per-corpus-epoch",
+                        fields=["positions","normals","texcoords","topology","faceArea",
+                                "positionValid","normalValid","texcoordValid","faceValid"])
                 operation_exports[name] = {"object": identity, "contract": contract_, "policy": descriptor["export_policy"],
                     "closureRoots": [{"table": "mechanisms", "id": identity}]}
                 if descriptor["modality"]=="image":

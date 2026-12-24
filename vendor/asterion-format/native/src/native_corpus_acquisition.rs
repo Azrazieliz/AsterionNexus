@@ -952,6 +952,12 @@ impl NativeSession{
                     let seed=preparation["selection"]["artworkVisitSeed"].as_u64().ok_or("E_TYPE: signed Artwork visit seed")?;
                     preparation["selection"]["artworkVisitSeed"]=json!(seed^epoch.rotate_left(17));
                 }
+                if preparation["selection"]["geometryVisitSchedule"]=="per-corpus-epoch"&&
+                    preparation["selection"]["geometryPatch"]["schema"]=="asterion.original-spatial-patch-auto/1"&&
+                    preparation["operation"].as_str().is_some_and(|s|s.starts_with("acquire/prepare/observe/geometry/")){
+                    let first=preparation["selection"]["geometryPatch"]["window"].as_u64().ok_or("E_TYPE: signed Geometry visit window")?;
+                    preparation["selection"]["geometryPatch"]["window"]=json!(first.checked_add(epoch).ok_or("E_LIMIT: Geometry visit window")?);
+                }
             }
             &visited
         }else{original_preparations};
@@ -1802,6 +1808,7 @@ impl NativeSession{
                 let mut prepared=BTreeMap::<(&str,u64,Option<u64>),Arc<Value>>::new();
                 let mut preparation_cache=prepared_cache::Cache::open(work,configuration,state,b)?;
                 let artwork=crate::owned_artwork_corpus::enabled(&proposal["architecture"])?;
+                let geometry=proposal["architecture"]["profile"]=="E03";
                 for(name,ordinal)in requested{
                     let corpus=stage_corpora.get(&name).ok_or("E_INTEGRITY: exact stage corpus authority")?.as_str();
                     let declaration=&configuration["corpora"][corpus];
@@ -1814,7 +1821,7 @@ impl NativeSession{
                     held=held.checked_add(alias_bytes).filter(|n|*n<=b.limits.memory_bytes/8)
                         .ok_or("E_RESOURCE_EXHAUSTED: the admitted acquisition prefix exceeds actual stage-alias residency")?;
                     sample_memory.push(self.reserve_external(alias_bytes)?);
-                    let visit=if artwork{
+                    let visit=if artwork||geometry{
                         let cursor=if checkpoint.is_null(){0}else{checkpoint["cursors"][&name].as_u64().ok_or("E_INTEGRITY: exact Artwork visit cursor")?};
                         Some(artwork_visit_epoch(cursor,ordinal,*counts.get(&name).ok_or("E_INVARIANT: exact Artwork visit count")?)?)
                     }else{None};
