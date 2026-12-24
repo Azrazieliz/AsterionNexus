@@ -43,6 +43,29 @@ internal object NexusRetainedSoundMix {
         val key=NexusCorpusProtocol.digest(spec)
         val identity="sound-mix/1/$key"
         val extent=44+6*clock.frames
+        val registry=NexusRegistry(c)
+        val folder=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-mixes")
+        require(folder.canonicalFile==folder&&(folder.isDirectory||folder.mkdirs()||folder.isDirectory))
+        val journal=AtomicFile(File(folder,"$key.json"))
+        val previous=registry.findSourceIdentity("nexus-sound","device",identity)
+        if(previous!=null&&(journal.baseFile.exists()||File(journal.baseFile.path+".bak").exists())){
+            val receipt=journal.openRead().use{
+                require(it.channel.size() in 1..8L*1024*1024)
+                JSONObject(it.readBytes().toString(Charsets.UTF_8))
+            }
+            val exact=JSONObject(receipt.toString())
+            for(field in listOf("outputSha256","outputBytes","libraryLocation"))exact.remove(field)
+            require(NexusCorpusProtocol.digest(exact)==key&&receipt.getString("outputSha256")==previous.sha256&&
+                receipt.getLong("outputBytes")==extent&&previous.length==extent&&previous.mime=="audio/wav"){
+                "The saved mix receipt differs from this exact layer plan."
+            }
+            if(registry.verifyOriginal(previous)){
+                signal.throwIfCanceled()
+                for(layer in layers)if(registry.find(layer.sound.sha)!=null)
+                    registry.linkDerivative(previous.sha256,layer.sound.sha,"derived_from",identity)
+                return Saved(previous,runCatching{NexusCloudPublication.enqueueIfConnected(c,previous)}.getOrDefault(false))
+            }
+        }
         require(extent<=NexusPhoneBudget.spendable(c.cacheDir)/2){"Free space for the mix and its Library copy."}
         val dest=File.createTempFile("nexus-sound-mix-",".wav",c.cacheDir)
         try{
@@ -71,7 +94,6 @@ internal object NexusRetainedSoundMix {
             }
             layers.forEach{it.sound.source(c,signal,project)}
             signal.throwIfCanceled()
-            val registry=NexusRegistry(c)
             val item=dest.inputStream().use{stream->
                 val checked=object:FilterInputStream(stream){
                     override fun read():Int{signal.throwIfCanceled();return super.read()}
@@ -80,9 +102,6 @@ internal object NexusRetainedSoundMix {
                 registry.ingest(checked,"Mix-${sha.take(12)}.wav","audio/wav","nexus-sound","device",identity,extent,sha)
             }
             require(item.sha256==sha&&item.length==extent&&registry.verifyOriginal(item))
-            val folder=File(c.noBackupFilesDir,"nexus-sound-mixes")
-            require(folder.isDirectory||folder.mkdirs()||folder.isDirectory)
-            val journal=AtomicFile(File(folder,"$key.json"))
             val receipt=spec.put("outputSha256",sha).put("outputBytes",extent).put("libraryLocation",item.locationId)
             val out=journal.startWrite()
             try{out.write(NexusCorpusProtocol.utf8(receipt.toString()));journal.finishWrite(out)}
