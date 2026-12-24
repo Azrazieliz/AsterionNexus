@@ -45,4 +45,19 @@ class NexusDevelopmentAudioTest{
         details.put("sampleRate",24000).put("exportedSamples",12000000)
         assertTrue(runCatching{NexusDevelopmentAudio.verify("E06",row,observation)}.isFailure)
     }
+    @Test fun projectedReceiptPreservesPhysicalClockAndRejectsChangedExtent(){
+        val row=recording()
+        val details=p.copy(row.getJSONObject(NexusDevelopmentAudio.FIELD)).put("case",row.getString("caseId"))
+            .put("exportedSamples",11999996).put("renderedRate",48000)
+            .put("renderedChannels",1).put("renderedFrames",23999991)
+            .put("comparisonProjection","voice-reference-clock-observation/1")
+        val observation=JSONObject().put("details",details).put("errors",JSONObject().put("durationSamples",4))
+        NexusDevelopmentAudio.verify("E06",row,observation)
+        details.put("renderedFrames",23999993)
+        assertTrue(runCatching{NexusDevelopmentAudio.verify("E06",row,observation)}.isFailure)
+        details.put("renderedFrames",23999991).put("renderedRate",44100)
+        assertTrue(runCatching{NexusDevelopmentAudio.verify("E06",row,observation)}.isFailure)
+        details.put("renderedRate",48000).put("renderedChannels",3)
+        assertTrue(runCatching{NexusDevelopmentAudio.verify("E06",row,observation)}.isFailure)
+    }
 }

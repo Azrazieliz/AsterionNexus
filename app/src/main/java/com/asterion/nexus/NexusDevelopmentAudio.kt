@@ -69,5 +69,15 @@ internal object NexusDevelopmentAudio{
             "The measured WAV does not match the frozen comparison."
         }
         if(profile=="E05")require(receipt.getLong("recurrencePairs")>=0)
+        if(receipt.has("comparisonProjection")){
+            require(profile=="E06"&&receipt.getString("comparisonProjection")=="voice-reference-clock-observation/1")
+            val native=p.integer(receipt,"renderedRate",8000,48000)
+            val actual=p.integer(receipt,"renderedFrames",128,0xffffffffL)
+            val channels=p.integer(receipt,"renderedChannels",1,2)
+            val reference=data.getLong("sampleRate")
+            require((native==reference||native==48000L)&&native%reference==0L&&(native!=reference||channels==1L))
+            val factor=native/reference
+            require(delivered==(actual+factor-1)/factor){"The projected observation does not match the delivered physical clock."}
+        }
     }
 }

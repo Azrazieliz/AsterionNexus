@@ -740,7 +740,9 @@ impl NativeSession{
             let errors=localization(&r["outputs"]["mask_logits"],target,b)?;
             (r,errors,if target.is_object(){"labelled foreground or absent object, no identity decision"}else{"mask support for an annotated rectangle, no identity decision"})
         }else{
-            let (op,mut input)=self.production_inputs(profile,case,&q["seed"])?;
+            let adapted=if profile==6{development.as_ref().map(|dev|dev.case_for(self,case,b)).transpose()?}else{None};
+            let production_case=adapted.as_ref().unwrap_or(case);
+            let (op,mut input)=self.production_inputs(profile,production_case,&q["seed"])?;
             if profile==6&&foil.is_some(){
                 // Same producer envelope as nativeVoicePhrase, including
                 // an explicitly empty Knowledge list on the absence arm.
@@ -796,7 +798,7 @@ impl NativeSession{
                     let rate=usize::try_from(r["objects"][0]["payload"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: actual produced audio clock")?)?;
                     let observed=if let Some(dev)=development{
                         if p["instruction"]!=case["brief"]||profile==5&&p["score"]!=case["argument"]||
-                            profile==6&&p["notes"]!=case["notes"]{
+                            profile==6&&p["notes"]!=production_case["notes"]{
                             return Err("E_INTEGRITY: changed development score or instruction".into())
                         }
                         if profile==6{
@@ -822,7 +824,7 @@ impl NativeSession{
                         phone_pcm::observe(&r,target,profile==6,rate,file,foil.map(|f|(&q["voiceContrast"],f)),b,&cancel)?
                     }else{acoustic(p,target,profile==6,rate,extended,b)?};
                     let scope=if q.get("developmentWave").is_some(){
-                        "delivered stereo WAV against a complete development signal; not independent, musical or linguistic acceptance"
+                        "delivered WAV against a complete development signal at its reference clock; no independent, musical or linguistic acceptance"
                     }else if observed.get("contrastMiss").is_some(){
                         "one independently labeled vocal contrast in delivered PCM, not general understanding or speaker identity"
                     }else{"acoustic reference only, excludes musical intent, language and speaker identity"};

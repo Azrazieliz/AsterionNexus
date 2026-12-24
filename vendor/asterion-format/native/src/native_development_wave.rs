@@ -138,14 +138,53 @@ pub(super) fn open(session:&NativeSession,q:&Value,b:&mut Budget<'_>)->Result<Re
     Ok(Recording{file,bytes,target,original:original.to_string(),case:case.to_string()})
 }
 
+fn adapt_note_clock(case:&Value,rate:u64,reference:u64)->Result<Value>{
+        if rate==reference{return Ok(case.clone())}
+        if rate!=48000||reference==0||rate%reference!=0{return Err("E_INCOMPATIBLE: no common Voice development clock".into())}
+        let mut adapted=case.clone();
+        let notes=adapted["notes"].as_array_mut().ok_or("E_SHAPE: frozen note duration")?;
+        for note in notes{
+            let frames=note["samples"].as_u64().filter(|v|*v>0).ok_or("E_SHAPE: note duration")?;
+            note["samples"]=json!(frames.checked_mul(rate/reference).ok_or("E_CLOCK: note duration extent")?);
+        }
+        Ok(adapted)
+}
+
 impl Recording{
+    // A frozen suite expresses note durations in its reference frame clock.
+    // The acquired producer gets the identical physical duration using
+    // its signed production clock, never a caller-selected target rate.
+    pub(super) fn case_for(&self,session:&NativeSession,case:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let manifest=&session.source.reader.manifest().manifest;
+        if manifest.profile!=Some(Profile::Executable(6)){return Ok(case.clone())}
+        let id=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: signed Voice profile")?.object.to_string();
+        let profile=session.source.record("objects",&id,b)?.ok_or("E_INCOMPLETE: Voice profile")?;
+        let id=profile["payload"]["content"]["executable.production"][0].as_str().ok_or("E_INCOMPLETE: Voice production")?;
+        let production=session.source.record("objects",id,b)?.ok_or("E_INCOMPLETE: Voice production record")?;
+        let rate=production["payload"]["sampleRate"].as_u64().ok_or("E_SHAPE: Voice clock")?;
+        let reference=self.target["sampleRate"].as_u64().ok_or("E_SHAPE: reference clock")?;
+        adapt_note_clock(case,rate,reference)
+    }
+
     pub(super) fn observe(self,result:&Value,voice:bool,rate:usize,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Value,Value)>{
-        if self.target["sampleRate"]!=rate{return Err("E_INCOMPATIBLE: development clock differs from producer".into())}
-        let mut errors=phone_pcm::recording(result,&self.target,voice,rate,self.file,self.bytes,b,cancel)?;
+        let reference=usize::try_from(self.target["sampleRate"].as_u64().ok_or("E_SHAPE: reference sample clock")?)?;
+        let (mut errors,rendered_frames,rendered_channels)=if voice{
+            if rate!=reference&&(rate!=48000||rate%reference!=0){return Err("E_INCOMPATIBLE: actual Voice clock differs from approved observation".into())}
+            phone_pcm::development_voice(result,&self.target,rate,reference,self.file,self.bytes,b,cancel)?
+        }else{
+            if rate!=reference{return Err("E_INCOMPATIBLE: development clock differs from producer".into())}
+            (phone_pcm::recording(result,&self.target,false,rate,self.file,self.bytes,b,cancel)?,0,2)
+        };
         let metadata=errors.as_object_mut().ok_or("E_TYPE: missing delivered acoustic axes")?;
         let frames=metadata.remove("exportedSamples").ok_or("E_INCOMPLETE: delivered audio required")?;
-        let mut details=json!({"schema":FORMAT,"sampleRate":rate,"frames":self.target["shape"][2],
+        let mut details=json!({"schema":FORMAT,"sampleRate":reference,"frames":self.target["shape"][2],
             "bytes":self.bytes,"source":self.original,"case":self.case,"exportedSamples":frames});
+        if voice&&(rate!=reference||rendered_channels!=2){
+            details["renderedRate"]=json!(rate);
+            details["renderedFrames"]=json!(rendered_frames);
+            details["renderedChannels"]=json!(rendered_channels);
+            details["comparisonProjection"]=json!("voice-reference-clock-observation/1");
+        }
         if let Some(n)=metadata.remove("recurrencePairs"){details["recurrencePairs"]=n;}
         Ok((errors,details))
     }
@@ -155,6 +194,17 @@ impl Recording{
 mod tests{
     use super::*;
     use std::path::Path;
+    #[test]fn frozen_note_clock_changes_only_the_native_sample_counts()->Result<()>{
+        let case=json!({"brief":"test","argument":[1,2],"notes":[{"frequency_hz":200.,"samples":123},{"frequency_hz":300.,"samples":77}]});
+        let projected=adapt_note_clock(&case,48000,8000)?;
+        assert_eq!(projected["notes"][0]["samples"],738);
+        assert_eq!(projected["notes"][1]["samples"],462);
+        assert_eq!(projected["notes"][1]["frequency_hz"],case["notes"][1]["frequency_hz"]);
+        assert_eq!(projected["argument"],case["argument"]);
+        assert_eq!(case["notes"][0]["samples"],123);
+        assert!(adapt_note_clock(&case,44100,8000).is_err());
+        Ok(())
+    }
     #[test]fn digest_must_belong_to_the_opened_integrated_producer(){
         let original="b".repeat(64);let sha="a".repeat(64);
         let path=format!("/private/nexus-integrated-executables/E05/{sha}.asterion");

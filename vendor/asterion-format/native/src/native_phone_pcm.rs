@@ -9,7 +9,7 @@ fn rms(samples:&[f64])->f64{libm::sqrt(samples.iter().map(|x|x*x).sum::<f64>()/s
 
 // The learned wave can precede conditioning, cropping, gain and quantization.
 // Observe the exact delivery, never normalize away any of those operations.
-fn delivered(result:&Value,rate:usize,phrase:bool,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Vec<usize>,Vec<f64>,f64)>{
+fn delivered(result:&Value,rate:usize,phrase:bool,allow_mono:bool,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Vec<usize>,Vec<f64>,f64,usize)>{
     let artifact=&array(&result["artifacts"],1)?[0];
     if artifact["mime"]!="audio/wav"{return Err("E_TYPE: delivered audio artifact".into())}
     let mut numeric=crate::owned_inference::Budget::new(b.limits.memory_bytes/4,b.limits.work.saturating_sub(b.work));
@@ -20,7 +20,8 @@ fn delivered(result:&Value,rate:usize,phrase:bool,b:&mut Budget<'_>,c:&AtomicBoo
     let mut input=hound::WavReader::new(std::io::Cursor::new(bytes))?;
     let spec=input.spec();
     let n=usize::try_from(input.duration())?;
-    if spec.sample_format!=hound::SampleFormat::Int||spec.channels!=2||spec.sample_rate as usize!=rate||
+    let channels=usize::from(spec.channels);
+    if spec.sample_format!=hound::SampleFormat::Int||!(channels==2||allow_mono&&channels==1)||spec.sample_rate as usize!=rate||
         !matches!(spec.bits_per_sample,16|24|32)||n<128||n>observation_capacity(b,96)?{
         return Err("E_SHAPE: delivered stereo sample extent or clock".into())
     }
@@ -28,17 +29,20 @@ fn delivered(result:&Value,rate:usize,phrase:bool,b:&mut Budget<'_>,c:&AtomicBoo
     let mut planar=vec![0.;n*2];let mut clipped=0usize;let mut total=0usize;
     for (i,s) in input.samples::<i32>().enumerate(){
         if i%1024==0{b.charge(1024*32,0)?;}
-        if i>=2*n{return Err("E_SHAPE: WAV extent".into())}
+        if i>=channels*n{return Err("E_SHAPE: WAV extent".into())}
         let sample=s?;
         let clipped_at_source=f64::from(sample).abs()>=scale-1.;
         let (code,scale)=if phrase{
             (f64::from(super::super::voice_phrase::pcm24(sample,spec.bits_per_sample)?),8388608.)
         }else{(f64::from(sample),scale)};
         if clipped_at_source||code.abs()>=scale-1.{clipped+=1;}
-        planar[(i%2)*n+i/2]=code/scale;total+=1;
+        planar[(i%channels)*n+i/channels]=code/scale;total+=1;
     }
-    if total!=2*n{return Err("E_INCOMPLETE: truncated waveform".into())}
-    Ok((vec![1,2,n],planar,clipped as f64/total as f64))
+    if total!=channels*n{return Err("E_INCOMPLETE: truncated waveform".into())}
+    // Duplicate the mono channel only in the comparison vector. The actual
+    // retained recording stays mono; no stereo output is claimed.
+    if channels==1{let (first,second)=planar.split_at_mut(n);second.copy_from_slice(first);}
+    Ok((vec![1,2,n],planar,clipped as f64/total as f64,channels))
 }
 
 // Compare pitch-class motion and accent recurrence across window boundaries.
@@ -107,7 +111,7 @@ fn observe_signal(result:&Value,target:&Value,voice:bool,rate:usize,mut file:std
                       pair:Option<(&Value,std::fs::File)>,b:&mut Budget<'_>,c:&AtomicBool)->Result<Value>{
     let payload=&result["objects"][1]["payload"];
     let actual=target["signal"]=="exported-pcm/1";
-    let (shape,out,clip)=if actual{delivered(result,rate,pair.is_some(),b,c)?}else{
+    let (shape,out,clip)=if actual{let (shape,out,clip,_)=delivered(result,rate,pair.is_some(),false,b,c)?;(shape,out,clip)}else{
         let (shape,out)=tensor(&payload["audio"],3,observation_capacity(b,160)?)?;
         (shape,out,0.)
     };
@@ -255,6 +259,17 @@ fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::
         observation["recurrencePairs"]=json!(m.comparisons);
     }
     if voice{
+        let (unknown,cents)=voice_timeline(payload,rate,&shape,out,duration,gap,b)?;
+        observation["unresolvedNotes"]=json!(unknown);
+        observation["noteCents"]=json!(cents);
+    }
+    Ok(observation)
+}
+
+// Repeat the native-clock evidence on the original samples before any
+// cross-clock comparison. A projection is never a new sound artifact.
+fn voice_timeline(payload:&Value,rate:usize,shape:&[usize],out:&[f64],duration:usize,
+                  gap:Option<(usize,usize,usize)>,b:&mut Budget<'_>)->Result<(usize,f64)>{
         let segments=payload["timeline"]["segments"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: scored vocal segments")?;
         let notes=payload["notes"].as_array().ok_or("E_SHAPE: produced note sequence")?;
         let mut cursor=0usize;let mut pitch_error=0.;let mut unknown=0;
@@ -286,8 +301,73 @@ fn measure(payload:&Value,target:&Value,voice:bool,rate:usize,mut file:std::fs::
             cursor=end;
         }
         if cursor!=duration{return Err("E_INCOMPLETE: incomplete voice clock".into())}
-        observation["unresolvedNotes"]=json!(unknown);
-        observation["noteCents"]=json!(pitch_error/notes.len().max(1)as f64);
+        Ok((unknown,pitch_error/notes.len().max(1)as f64))
+}
+
+fn project_clock(out:&[f64],frames:usize,factor:usize,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    if factor==0||out.len()!=frames.checked_mul(2).ok_or("E_LIMIT: acoustic projection")?{
+        return Err("E_SHAPE: acoustic projection clock".into())
+    }
+    let count=frames.div_ceil(factor);
+    b.charge(frames as u64*24,0)?;
+    let mut observation=Vec::with_capacity(count*2);
+    for channel in out.chunks_exact(frames){
+        for bin in channel.chunks(factor){
+            b.check()?;
+            observation.push(bin.iter().sum::<f64>()/bin.len()as f64)
+        }
     }
     Ok(observation)
+}
+
+pub(super) fn development_voice(result:&Value,target:&Value,rate:usize,reference:usize,file:std::fs::File,
+                            size:u64,b:&mut Budget<'_>,c:&AtomicBool)->Result<(Value,usize,usize)>{
+    // Preservation compares at the original reference clock. The current
+    // owned 48 kHz topology can be observed against its integer-ratio legacy
+    // clock without claiming the low-rate evidence covers new frequencies.
+    if reference==0||rate<reference||rate%reference!=0{return Err("E_INCOMPATIBLE: common development observation clock".into())}
+    let (shape,native,clip,channels)=delivered(result,rate,false,true,b,c)?;
+    let frames=shape[2];
+    let payload=&result["objects"][1]["payload"];
+    if payload["timeline"]["end"]!=frames{return Err("E_INTEGRITY: actual voice clock changed".into())}
+    if rate==reference&&channels==2{
+        let errors=measure(payload,target,true,rate,file,Some(size),b,true,shape,&native,clip,None,
+            |first,n,_,stride,b|{b.check()?;let mut data=Vec::with_capacity(n*2);
+                for channel in 0..2{data.extend_from_slice(&native[channel*stride+first..channel*stride+first+n]);}Ok(data)})?;
+        return Ok((errors,frames,channels))
+    }
+    let (unknown,cents)=voice_timeline(payload,rate,&shape,&native,frames,None,b)?;
+    let factor=rate/reference;
+    let projected=project_clock(&native,frames,factor,b)?;
+    let n=frames.div_ceil(factor);
+    let mut observed=json!({"timeline":payload["timeline"],"notes":payload["notes"]});
+    observed["timeline"]["end"]=json!(n);
+    let notes=observed["notes"].as_array().ok_or("E_SHAPE: actual note score")?.len();
+    let mut segments=observed["timeline"]["segments"].as_array().ok_or("E_SHAPE: actual voice segments")?.clone();
+    let total=segments.len();
+    let mut cursor=0;
+    for (i,s) in segments.iter_mut().enumerate(){
+        let end=if i+1==total{n}else{usize::try_from(s["end"].as_u64().ok_or("E_SHAPE: native voice clock")?)?/factor};
+        if end<=cursor{return Err("E_INCOMPLETE: voice boundary is unobservable at reference clock".into())}
+        s["start"]=json!(cursor);s["end"]=json!(end);
+        if notes>0{observed["notes"][i]["samples"]=json!(end-cursor);}
+        cursor=end;
+    }
+    observed["timeline"]["segments"]=json!(segments);
+    let mut errors=measure(&observed,target,true,reference,file,Some(size),b,true,vec![1,2,n],&projected,clip,None,
+        |first,n,_,stride,b|{b.check()?;let mut data=Vec::with_capacity(n*2);
+            for channel in 0..2{data.extend_from_slice(&projected[channel*stride+first..channel*stride+first+n]);}Ok(data)})?;
+    // Pitch and note alignment are from actual, unprojected delivery.
+    errors["unresolvedNotes"]=json!(unknown);errors["noteCents"]=json!(cents);
+    Ok((errors,frames,channels))
+}
+
+#[cfg(test)]
+mod voice_clock_tests{
+    use super::*;
+    #[test]fn projection_includes_terminal_partial_bin_without_inventing_frames()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let x=vec![1.,2.,3.,4.,5.,6.,7.,-1.,-2.,-3.,-4.,-5.,-6.,-7.];
+        assert_eq!(project_clock(&x,7,3,&mut b)?,vec![2.,5.,7.,-2.,-5.,-7.]);Ok(())
+    }
 }
