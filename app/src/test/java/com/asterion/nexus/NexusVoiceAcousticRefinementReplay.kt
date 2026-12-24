@@ -26,14 +26,15 @@ object NexusVoiceAcousticRefinementReplay {
             fun run(label:String,parent:Result?):Result{
                 val job=UUID.randomUUID().toString();val original=p.digest("numerical-test-observations:$label")
                 val course=NexusCreatorCurriculum(job,"E06",p.digest("test:$label"),1)
-                val projection=JSONObject().put("originalSha256",original).put("observedFrames",48000L).put("observedRate",48000)
-                    .put("sourceFrames",48000L).put("sourceRate",48000).put("decodedSha256",original)
+                val frames=if(parent==null)520L else 48000L
+                val projection=JSONObject().put("originalSha256",original).put("observedFrames",frames).put("observedRate",48000)
+                    .put("sourceFrames",frames).put("sourceRate",48000).put("decodedSha256",original)
                 // Nonconstant scalar observations make the regression check
                 // real gradient updates. No audio encoder or artifact is run.
-                course.add(original){count,emit->course.voiceObserved(original,48000L,projection,count,{},
+                course.add(original){count,emit->course.voiceObserved(original,frames,projection,count,{},
                     { i->((i%31).toFloat()-15f)/(if(label=="first")32f else 40f) },emit)}
                 val request=course.request();val topology=NexusCreatorTraining.acousticTopology(request)
-                if(parent!=null){require(topology==parent.topology)
+                if(parent!=null){require(topology!=parent.topology)
                     request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
                         .put("componentAcousticParent",JSONObject().put("job",parent.job).put("requestSha256",hash(parent.request))
                             .put("checkpointSha256",hash(parent.checkpoint)))}
@@ -58,9 +59,13 @@ object NexusVoiceAcousticRefinementReplay {
             val earlier=original.getJSONObject("checkpoint").getJSONObject("parameters").getJSONObject(name)
             val later=refined.getJSONObject("checkpoint").getJSONObject("parameters").getJSONObject(name)
             require(later.getInt("step")>earlier.getInt("step"))
-            require(refined.getJSONObject("refinementBase").getString("checkpointSha256")==hash(first.checkpoint))
+            val base=refined.getJSONObject("refinementBase")
+            require(base.getString("checkpointSha256")==hash(first.checkpoint))
+            val migration=base.getJSONObject("capacityMigration")
+            require(migration.getString("schema")=="asterion.e06-acoustic-window-migration/1"&&
+                migration.getInt("previous")==256&&migration.getInt("next")==4096&&migration.getInt("newLearnedParameters")==0)
             require(refined.getBoolean("complete")&&!refined.getBoolean("packageCreated")&&!refined.getBoolean("qualityVerified"))
-            println("Verified two native acoustic optimizer batches; exact parent retained and parameter update clock advanced from ${earlier.getInt("step")} to ${later.getInt("step")}.")
+            println("Verified two native acoustic optimizer batches across 256 → 4096 measured context frames; exact parent retained and parameter update clock advanced from ${earlier.getInt("step")} to ${later.getInt("step")}.")
         }finally{require(temp.deleteRecursively())}
     }
 }

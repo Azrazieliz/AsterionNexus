@@ -1737,8 +1737,9 @@ internal object NexusCreatorTraining {
         val parentId=wanted.getString("job");require(p.uuid.matches(parentId)&&parentId!=approved.getString("job"))
         return NexusCreatorDrafts(c,parentId).exclusive{
             val actual=acousticTerminal(c,parentId,signal)
-            require((fullVoice||actual.getString("topology")==acousticTopology(approved))&&actual.getString("requestSha256")==wanted.getString("requestSha256")&&
-                actual.getString("checkpointSha256")==wanted.getString("checkpointSha256")){"The completed acoustic component parent changed or has incompatible topology."}
+            if(!fullVoice)acousticTopology(approved) // Native verifies any exact local window migration.
+            require(actual.getString("requestSha256")==wanted.getString("requestSha256")&&
+                actual.getString("checkpointSha256")==wanted.getString("checkpointSha256")){"The completed acoustic component parent changed."}
             val parent=Journal(c,parentId,signal=signal);val sourceRequest=parent.read(0);val checkpoint=parent.read(STEPS)
             signal.throwIfCanceled()
             org.asterion.runtime.InitialAcquisition.advanceRefinedStored(request.raw,request.proof,previous?.raw,previous?.proof,

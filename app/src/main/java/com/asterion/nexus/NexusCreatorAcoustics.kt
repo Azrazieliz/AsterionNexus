@@ -54,20 +54,21 @@ internal class NexusCreatorAcoustics {
         require(projection.getString("originalSha256")==expected&&projection.getLong("observedFrames")==frames&&
             projection.getInt("observedRate")==hz)
         require(windows.isEmpty()||windows.first().hz==hz&&windows.first().projection!=null)
-        val n=minOf(256L,(frames-2)/(2*stride)*stride).toInt()
+        val n=minOf(4096L,(frames-2)/(2*stride)*stride).toInt()
         val first=maxOf(16,n).toLong()+2;val span=frames-n-first
         require(n>=12&&span>=0){"The actual recording is too short for an acoustic context pair."}
         fun sample(at:Long):Float{require(at in 0 until frames);return read(at).also{require(it.isFinite()&&it in -1f..1f)}}
         for(i in 0 until count){
             check();require(windows.size<NexusCreatorCurriculum.STEPS)
-            val shift=if(count==1)span/2 else (span/(count-1))*i+(span%(count-1))*i/(count-1)
-            val split=first+shift;val base=split-16
+            val selected=NexusVoiceWindowSelection.choose(first,span,n,count,i,check,::sample)
+            val split=selected.split;val base=split-16
             // The context/prediction tensors still use only their exact
             // adjacent windows. A separate observed interval retains honest
             // acoustic/prosody measurements for later alignment, not labels.
             val intervalFirst=maxOf(0L,split-2400L);val intervalEnd=minOf(frames,split+2400L)
             val measurement=NexusVoiceProsodyObservation.measure(FloatArray((intervalEnd-intervalFirst).toInt()){sample(intervalFirst+it)},hz)
             val observed=p.copy(projection).put("observedAcoustics",measurement.put("firstFrame",intervalFirst).put("endFrame",intervalEnd))
+                .put("windowSelection",selected.witness)
             windows.add(Window(expected,hz,1,frames,split,
                 FloatArray(n){sample(split-n+it)},FloatArray(n){sample(split+it)},observed))
             val x=ArrayList<Number>();val y=ArrayList<Number>()

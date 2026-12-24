@@ -58,11 +58,16 @@ impl NativeSession{
         }
         if q["mode"]=="inspect"{
             let mut result=json!({"revision":self.source.revision(),"sampleRate":rate,"maximumSamples":samples,
-                "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false});
+                "phoneCapacity":capacity,"textBytes":bytes,"inventory":entries,"independentAcceptance":false,
+                "nativePlanner":manifest.exports.contains_key("plan/voice")});
             if condition.is_some(){result["vocalConditionReadbackPolicy"]=json!(condition_proof::POLICY);}
             b.output(&result)?;return Ok(result)
         }
-        if q["mode"]!="produce"{return Err("E_TYPE: phrase mode".into())}
+        let planning=q["mode"]=="plan";
+        if q["mode"]!="produce"&&!planning{return Err("E_TYPE: phrase mode".into())}
+        if planning&&(condition.is_some()||!manifest.exports.contains_key("plan/voice")){
+            return Err("E_UNSUPPORTED: exact acquired Voice planner not retained".into())
+        }
         let text=operative::field(q,"text")?;
         let phones=q["phones"].as_array().filter(|v|v.len()<=capacity).ok_or("E_SHAPE: phrase corrections")?;
         let notes=q["notes"].as_array().filter(|v|v.len()<=capacity).ok_or("E_SHAPE: phrase notes")?;
@@ -81,6 +86,29 @@ impl NativeSession{
             let _hz=note["frequency_hz"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=rate as f64/2.).ok_or("E_RANGE: pitched note")?;
             let n=usize::try_from(note["samples"].as_u64().filter(|n|*n>0).ok_or("E_RANGE: pitched duration")?)?;
             duration=duration.checked_add(n).filter(|v|*v<=samples).ok_or("E_CAPACITY: phrase note timeline")?;
+        }
+        if planning{
+            let reply=self.invoke_metered(&json!({"operation":"plan/voice","seed":seed,"inputs":{
+                "instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes}}),b,cancel.clone())?;
+            if reply["revision"]!=self.source.revision()||reply["namespace"]!=self.source.namespace(){
+                return Err("E_STALE: Voice plan revision".into())
+            }
+            let plan=&reply["result"];
+            let clock=&plan["timeline"];
+            let end=clock["end"].as_u64().filter(|n|*n>0&&*n<=samples as u64).ok_or("E_CAPACITY: acquired Voice plan clock")?;
+            let units=clock["segments"].as_array().filter(|v|!v.is_empty()&&v.len()<=capacity).ok_or("E_CAPACITY: acquired Voice plan inventory")?;
+            let mut cursor=0;
+            for segment in units{
+                let next=segment["end"].as_u64().filter(|n|*n>cursor&&*n<=end).ok_or("E_INTEGRITY: acquired Voice plan timing")?;
+                if segment["start"]!=cursor||!segment["phone"].as_u64().is_some_and(|id|languages.contains_key(&id)){
+                    return Err("E_INTEGRITY: acquired Voice plan coverage".into())
+                }
+                cursor=next;
+            }
+            if cursor!=end{return Err("E_INCOMPLETE: acquired Voice plan coverage".into())}
+            let output=json!({"revision":self.source.revision(),"sampleRate":rate,"frames":end,
+                "phoneCount":units.len(),"planOnly":true,"speechQualityVerified":false});
+            b.output(&output)?;return Ok(output)
         }
         let input=json!({"instruction":text,"revision":self.source.revision(),"seed":seed,"phones":phones,"notes":notes,
             "visualKnowledge":q["knowledge"]});

@@ -39,6 +39,32 @@ internal object NexusVoicePhrases {
         }
     }
 
+    fun measuredPlan(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,signal:CancellationSignal,
+                     progress:(String)->Unit):String=NexusVisualKnowledge.read(c,pin,signal){native->
+        val checked=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect")
+            .put("expected",pin.revision).toString()))
+        val inventory=NexusVoiceInventory.read(checked,pin.revision)
+        if(!inventory.nativePlanner)return@read script
+        var attempted=0
+        NexusVoicePhrasePlan.measuredDraft(script,signal::throwIfCanceled){text->
+            progress("Planning exact vocal timing · ${++attempted} measured segments")
+            val request=JSONObject().put("method","nativeVoicePhrase").put("expected",pin.revision).put("mode","plan")
+                .put("text",text).put("language","").put("phones",JSONArray()).put("notes",JSONArray())
+                .put("seed",JSONArray(List(32){0}))
+            try{
+                val observed=JSONObject(native.request(request.toString()))
+                require(observed.getString("revision")==pin.revision&&observed.getBoolean("planOnly")&&
+                    observed.getInt("sampleRate")==inventory.rate&&observed.getInt("frames") in 1..inventory.samples&&
+                    observed.getInt("phoneCount") in 1..inventory.capacity)
+                true
+            }catch(e:Exception){
+                signal.throwIfCanceled()
+                if(listOf("complete-observed-performance-clock","literal-phonetic-coverage","incomplete-vocal-transcript",
+                    "E_CAPACITY: acquired Voice plan").any{e.message.orEmpty().contains(it)})false else throw e
+            }
+        }.text
+    }
+
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
                 signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,
                 literalText:Boolean=false,approvedTask:NexusApprovedAudioTask.RunAuthority?=null,
@@ -481,9 +507,15 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             val signal=CancellationSignal();active=signal;latestAttemptSaved=false
             scope.launch{
                 try{
-                    val exactScript=automatic?.text?:script
+                    val prepared=automatic?.text?:script
+                    val exactScript=if(simpleTask&&inventory?.nativePlanner==true)withContext(Dispatchers.IO){
+                        NexusVoicePhrases.measuredPlan(c,pin,prepared,signal){step->
+                            scope.launch(Dispatchers.Main){if(active===signal)status=step}
+                        }
+                    }else prepared
                     val direction=if(!measured)NexusVoiceDirections.Direction(pin.sha,pin.revision,project,exactScript,simpleTask,seed,
-                        checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening)else null
+                        checkNotNull(pause),checkNotNull(limit),chosen?.getString("sha256"),listening,
+                        script.takeIf{it!=exactScript})else null
                     val selected=chosen
                     if(direction!=null)savedDirection=direction
                     val saved=withContext(Dispatchers.IO){

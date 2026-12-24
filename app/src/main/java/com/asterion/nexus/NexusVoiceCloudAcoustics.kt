@@ -123,9 +123,12 @@ internal object NexusVoiceCloudAcoustics {
                     }}
                     course.request().also{q->
                         q.getJSONObject("authority").put("maximumStorageBytes",maximum)
-                        val topology=NexusCreatorTraining.acousticTopology(q)
-                        NexusArtworkPartitions.voiceAcousticHead(c,account,topology)?.let{parent->
-                            q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("componentAcousticParent",parent)
+                        NexusCreatorTraining.acousticTopology(q)
+                        // A single cumulative lineage may move between local
+                        // observation extents. Native reconstructs only that
+                        // exact parameter-preserving shape migration.
+                        NexusArtworkPartitions.latestVoiceAcousticParent(c,account)?.let{parent->
+                            q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").put("componentAcousticParent",parent.wire())
                         }
                     }
                 }else null

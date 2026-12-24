@@ -233,6 +233,13 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
                         return Err("E_INTEGRITY: acoustic initialization parent receipt changed".into())
                     }
                 },
+                Some(super::refinement::ACOUSTIC_WINDOW)=>{
+                    super::refinement::check_acoustic_window_record(growth,request)?;
+                    let pin=&request["proposal"]["architecture"]["source"]["componentAcousticParent"];
+                    if pin["requestSha256"]!=base["requestSha256"]||pin["checkpointSha256"]!=base["checkpointSha256"]{
+                        return Err("E_INTEGRITY: acoustic window parent changed".into())
+                    }
+                },
                 Some("asterion.writing-window-growth/1") if request["profile"]=="E07"=>{
                     exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
                     let from:[u64;2]=serde_json::from_value(growth["previous"].clone())?;

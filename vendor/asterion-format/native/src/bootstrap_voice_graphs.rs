@@ -438,3 +438,26 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     }
     Ok(h)
 }
+
+#[cfg(test)]
+mod exact_nexus_voice_topology_tests{
+    use super::*;
+    #[test]
+    #[ignore="requires the Nexus application checkout and exact authored Voice asset"]
+    fn recover_all_fifteen_heads_from_the_actual_installed_library_graph()->Result<()>{
+        use std::{path::Path,sync::atomic::AtomicBool};
+        let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../app/src/main/assets/asterion/voice-graphs-library48k-v2.json");
+        let raw=std::fs::read(path)?;
+        let graph:Value=serde_json::from_slice(&raw)?;
+        let stop=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&stop);
+        let architecture=&graph["architecture"];
+        assert_eq!(architecture["source"]["voiceProfile"]["id"],"nexus.voice.library48k.v2");
+        assert_eq!(architecture["source"]["ownedArchitecture"]["sample_rate"],48000);
+        let heads=recover(architecture,&mut b)?;
+        assert_eq!(heads.len(),15);
+        assert_eq!(heads["decode"]["inputs"]["latent"]["shape"],json!([1,4,24000]));
+        assert_eq!(heads["performance-context"]["inputs"]["phone_mask"]["shape"],json!([1,1,1,32]));
+        Ok(())
+    }
+}

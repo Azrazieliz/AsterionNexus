@@ -479,12 +479,12 @@ internal object NexusArtworkPartitions {
         db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? AND topology=?",arrayOf(account,topology)).use{r->
             if(r.moveToFirst())JSONObject().put("job",r.getString(0)).put("requestSha256",r.getString(1)).put("checkpointSha256",r.getString(2))else null
         }
-    @Synchronized fun latestVoiceAcousticParent(c:Context,account:String):NexusVoiceIntake.Parent?=
-        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db)
-            db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? ORDER BY rowid DESC LIMIT 1",arrayOf(account)).use{r->
-                if(r.moveToFirst())NexusVoiceIntake.Parent(r.getString(0),r.getString(1),r.getString(2))else null
-            }
+    private fun latestVoiceHead(db:SQLiteDatabase,account:String):NexusVoiceIntake.Parent?=
+        db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? ORDER BY rowid DESC LIMIT 1",arrayOf(account)).use{r->
+            if(r.moveToFirst())NexusVoiceIntake.Parent(r.getString(0),r.getString(1),r.getString(2))else null
         }
+    @Synchronized fun latestVoiceAcousticParent(c:Context,account:String):NexusVoiceIntake.Parent?=
+        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);latestVoiceHead(db,account)}
     @Synchronized fun voiceAcousticHead(c:Context,account:String,topology:String):JSONObject?{
         require(p.sha.matches(topology))
         return Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);voiceHead(db,account,topology)}
@@ -493,7 +493,7 @@ internal object NexusArtworkPartitions {
         val topology=terminal.getString("topology");val checkpoint=terminal.getString("checkpointSha256");val job=terminal.getString("job");val request=terminal.getString("requestSha256")
         require(listOf(topology,checkpoint,request).all(p.sha::matches)&&p.uuid.matches(job)&&entries.isNotEmpty())
         Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);transaction(db){
-            val previous=voiceHead(db,account,topology);val parent=terminal.optJSONObject("parent")
+            val previous=latestVoiceHead(db,account)?.wire();val parent=terminal.optJSONObject("parent")
             val next=JSONObject().put("job",job).put("requestSha256",request).put("checkpointSha256",checkpoint)
             if(previous==null||!p.same(previous,next)){
                 require((previous==null&&parent==null)||(previous!=null&&parent!=null&&p.same(previous,parent))){"The cumulative acoustic component head changed. Retained the previous learning state."}

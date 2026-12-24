@@ -223,6 +223,22 @@ fn window(
     refs["latent"] = arch["programs"]["waveform-flow"]["inputs"]["state"]["shape"].clone();
     let mut program = templates["window"].take();
     symbolically_bind(&mut program, &refs)?;
+    // The exact acquired production prefix also owns a deterministic
+    // planning operation. It stops before random latent initialization,
+    // the flow, decoder, PCM preparation and WAV encoding.
+    let mut plan=program.clone();
+    let bindings=plan["body"]["value"]["bindings"].as_array_mut().ok_or("E_MODEL: Voice planning bindings")?;
+    let end=bindings.iter().position(|row|row["name"]=="timeline").ok_or("E_MODEL: Voice planning clock")?;
+    bindings.truncate(end+1);
+    plan["body"]["value"]["body"]=json!({"op":"record","fields":{
+        "pronunciation":{"op":"var","name":"pronunciation"},
+        "timeline":{"op":"var","name":"timeline"}}});
+    let _plan=em.mechanism("plan/voice",plan,"native.program",
+        contract("e06","plan/voice",&["instruction","phones","notes","revision","seed"],&["pronunciation","timeline"]),true,b)?;
+    let planning_roots=em.exports["plan/voice"]["closureRoots"].as_array_mut().ok_or("E_MODEL: Voice planning dependencies")?;
+    for k in ["context","phonology","performance","singing-performance"]{
+        planning_roots.push(json!({"table":"mechanisms","id":refs[k]}));
+    }
     crate::knowledge_media::bind(&mut program,&mut templates["productionContract"],
         super::finish::contract("e06","produce/voice",&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone(),
         "audio","voice.envelope")?;

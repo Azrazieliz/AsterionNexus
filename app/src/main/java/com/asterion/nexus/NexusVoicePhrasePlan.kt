@@ -84,4 +84,29 @@ internal object NexusVoicePhrasePlan {
         require(utf8At(next).last()<=131072){"The proposed editable dialogue is larger than the retained script allowance."}
         return Draft(next,created)
     }
+
+    /** Plan actual learned pronunciation and timing before rendering any
+     * phrase. Split only where the exact native planner cannot cover the
+     * original; don't guess a phone count from the number of characters. */
+    fun measuredDraft(script:String,check:()->Unit={},fits:(String)->Boolean):Draft{
+        val rows=NexusVoiceScript.rows(script,true)
+        val output=ArrayList<String>()
+        val pending=java.util.ArrayDeque<String>()
+        for(line in rows.asReversed())pending.addFirst(line.getString("text"))
+        while(pending.isNotEmpty()){
+            check()
+            val text=pending.removeFirst()
+            if(fits(text)){output.add(text);continue}
+            val sentence=ends(BreakIterator.getSentenceInstance(Locale.ROOT),text)
+            val word=ends(BreakIterator.getLineInstance(Locale.ROOT),text)
+            val cut=(sentence.filter{it in 1 until text.length}.ifEmpty{word.filter{it in 1 until text.length}})
+                .minByOrNull{kotlin.math.abs(it-text.length/2)}
+                ?:error("The acquired Voice cannot yet plan this complete text segment: "+text.take(80))
+            val left=text.substring(0,cut).trimEnd();val right=text.substring(cut).trimStart()
+            require(left.isNotEmpty()&&right.isNotEmpty())
+            require(output.size+pending.size+2<=1024){"The actual native plan exceeds one retained performance; split it into separate takes."}
+            pending.addFirst(right);pending.addFirst(left)
+        }
+        return Draft(output.joinToString("\n"),output.size-rows.size)
+    }
 }

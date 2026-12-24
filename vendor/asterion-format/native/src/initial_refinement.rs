@@ -161,6 +161,7 @@ fn compatible_windows(old:&mut owned_graph::Checked,new:&owned_graph::Checked,so
         return Err("E_INCOMPATIBLE: an acquired token id cannot change its byte sequence".into())
     }
     if old.graphs==new.graphs{return Ok(Value::Null)}
+    if raw_voice_component(source)&&raw_voice_component(request){return acoustic_window_migration(old,new,source,request,b)}
     if request["profile"]=="E07"{return writing_windows(old,new,b)}
     if !visual{return Err("E_INCOMPATIBLE: unknown structural transition".into())}
     let mut changes=Vec::new();
@@ -253,6 +254,51 @@ fn raw_voice_component(request:&Value)->bool{
     request["profile"]=="E06" && source["purpose"]=="private-component-study"
         && source["task"]=="voice.waveform-continuation"
         && source["acousticSampling"]=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1"
+}
+pub(super) const ACOUSTIC_WINDOW:&str="asterion.e06-acoustic-window-migration/1";
+fn acoustic_window(request:&Value)->Result<u64>{
+    if !raw_voice_component(request){return Err("E_INCOMPATIBLE: exact observed Voice component required".into())}
+    let graph=&request["proposal"]["architecture"]["programs"]["voice.waveform-continuation"];
+    let n=graph["inputs"]["acousticMedia"]["shape"][2].as_u64().filter(|n|(12..=4096).contains(n)&&n%4==0)
+        .ok_or("E_SHAPE: measured acoustic context window")?;
+    if graph["inputs"]["acousticMedia"]["shape"]!=json!([1,1,n]){
+        return Err("E_SHAPE: exact mono acoustic observation window".into());
+    }
+    Ok(n)
+}
+fn acoustic_window_migration(old:&mut owned_graph::Checked,new:&owned_graph::Checked,source:&Value,request:&Value,
+                             b:&mut Budget<'_>)->Result<Value>{
+    let from=acoustic_window(source)?;let to=acoustic_window(request)?;
+    if from==to{return Err("E_INCOMPATIBLE: acoustic graph changed without a window transition".into())}
+    let graph=old.graphs.get_mut("voice.waveform-continuation").ok_or("E_MODEL: prior acoustic graph")?;
+    graph["inputs"]["acousticMedia"]["shape"]=json!([1,1,to]);
+    let mut count=0;
+    for node in graph["nodes"].as_array_mut().ok_or("E_MODEL: acquired acoustic nodes")?{
+        b.branch()?;
+        if !operative::field(node,"id")?.starts_with("acoustic/"){continue}
+        let (before,after)=match operative::field(node,"op")?{
+            "conv"|"silu"=>(json!([1,8,from/4]),json!([1,8,to/4])),
+            "transpose"|"linear"=>(json!([1,from/4,8]),json!([1,to/4,8])),
+            _=>return Err("E_INCOMPATIBLE: nonlocal acoustic extent dependency".into())
+        };
+        if node["shape"]!=before{return Err("E_INCOMPATIBLE: unexpected changed acoustic port".into())}
+        node["shape"]=after;count+=1;
+    }
+    // Every operator, parameter edge, unaffected node and graph output
+    // must match after only the four local context extent changes.
+    if count!=4||old.graphs!=new.graphs{return Err("E_INCOMPATIBLE: acoustic shape transition changed its learned computation".into())}
+    Ok(json!({"schema":ACOUSTIC_WINDOW,"previous":from,"next":to,"newLearnedParameters":0,"qualityEvaluated":false}))
+}
+pub(super) fn check_acoustic_window_record(record:&Value,request:&Value)->Result<()>{
+    exact(record,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;
+    let before=record["previous"].as_u64().filter(|n|(12..=4096).contains(n)&&n%4==0)
+        .ok_or("E_INTEGRITY: previous acoustic window")?;
+    let after=acoustic_window(request)?;
+    if record["schema"]!=ACOUSTIC_WINDOW||record["next"]!=after||before==after
+        ||record["newLearnedParameters"]!=0||record["qualityEvaluated"]!=false{
+        return Err("E_INTEGRITY: measured acoustic window migration".into())
+    }
+    Ok(())
 }
 fn acoustic_parent_pin(source:&Value,parent:&Parent<'_>)->Value{
     json!({"job":source["job"],"requestSha256":format!("{:x}",Sha256::digest(parent.request)),
@@ -399,7 +445,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     if transfer{check_voice_transfer_record(&migration,request)?;}
     else if raw_voice_component(&source)||raw_voice_component(request){
-        if !migration.is_null(){return Err("E_INCOMPATIBLE: raw acoustic component topology must remain exact".into())}
+        if !migration.is_null(){check_acoustic_window_record(&migration,request)?;}
         admit_voice_component_parent(&source,request,&proof,parent)?;
     }else{
         bootstrap_component_admission::admit(&source,&proof,b)?;
