@@ -11,12 +11,12 @@ internal object NexusDirectorReview {
         val shot=take.shots.singleOrNull()?:return false
         val first=shot.keyIn?:return false
         val last=shot.keyOut?:return false
-        if(pin.profile!="E04"||first.sha==last.sha||shot.from!=E04Shot.neutral||shot.to!=E04Shot.neutral||
+        if(pin.profile!="E04"||first.sha==last.sha||shot.from!=E04Shot.neutral||shot.to!=E04Shot.neutral||shot.originalKeys.isNotEmpty()||
             !shot.ease||take.shotMotion||take.seed!="0"||take.repair!=null||'/' in shot.instruction)return false
         return gate(pin,take.copy(shots=listOf(shot.copy(keyIn=null,keyOut=null))))==null
     }
     fun gate(pin:NexusPrivateReviewSource.Binding,take:E04Take):String?{
-        if(take.reference==null&&take.shots.all{it.keyIn==null&&it.keyOut==null&&it.drawings.isEmpty()&&
+        if(take.reference==null&&take.studioBrief==null&&!take.studioLoop&&take.shots.all{it.originalKeys.isEmpty()&&it.keyIn==null&&it.keyOut==null&&it.drawings.isEmpty()&&
             it.layers.isEmpty()&&it.surface==null&&it.writing==null&&it.cameraKeys.isEmpty()&&it.focus==null&&
             it.transport==null}&&take.cues.isEmpty()&&
             take.recall==0.25&&take.reviseOnly==null&&take.brief==null&&take.knowledge.isEmpty())return null

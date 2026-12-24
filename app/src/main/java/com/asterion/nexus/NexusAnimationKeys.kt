@@ -28,6 +28,7 @@ internal data class E04Drawing(val frame:Int,val art:E04Artwork){
 internal class NexusAnimationKeys(
     private val shot:E04Shot,private val stride:Int,
     private val independentlyBracketed:Boolean=false,
+    private val sampleOriginal:((E04Original)->ByteArray)?=null,
     private val sample:(E04Artwork)->ByteArray
 ){
     private var cursor=0
@@ -40,24 +41,32 @@ internal class NexusAnimationKeys(
     private val marks=JSONArray()
     private var first:String?=null
     private var last:String?=null
-    private fun read(art:E04Artwork)=sample(art).also{require(it.size==stride)}
+    private data class Input(val frame:Int,val sha:String,val raster:()->ByteArray)
+    private val direct=shot.originalKeys.isNotEmpty()
+    private val openingInput=if(direct)shot.originalKeys.first().let{key->Input(0,key.original.sha){checkNotNull(sampleOriginal)(key.original)}}
+        else shot.keyIn?.let{Input(0,it.sha){sample(it)}}
+    private val interior=if(direct)shot.originalKeys.drop(1).filter{it.frame<shot.frames-1}.map{key->Input(key.frame,key.original.sha){checkNotNull(sampleOriginal)(key.original)}}
+        else shot.drawings.map{key->Input(key.frame,key.art.sha){sample(key.art)}}
+    private val endingInput=if(direct)shot.originalKeys.drop(1).lastOrNull()?.takeIf{it.frame==shot.frames-1}?.let{key->Input(key.frame,key.original.sha){checkNotNull(sampleOriginal)(key.original)}}
+        else shot.keyOut?.let{Input(shot.frames-1,it.sha){sample(it)}}
+    private fun read(input:Input)=input.raster().also{require(it.size==stride)}
 
     fun attach(request:JSONObject,offset:Int){
         require(offset==cursor&&offset in 0 until shot.frames)
-        val initial=shot.keyIn?:return
+        val initial=openingInput?:return
         if(interval==null){
             if(offset==0){
                 opening=read(initial)
             }else{
-                start=shot.drawings[ordinal-1].frame
+                start=interior[ordinal-1].frame
                 require(start+1==offset)
                 opening=checkNotNull(closing)
                 closing=null
             }
-            val next=shot.drawings.getOrNull(ordinal)
+            val next=interior.getOrNull(ordinal)
             until=if(next==null)shot.frames else next.frame+1
             require(until>offset)
-            closing=(next?.art?:shot.keyOut)?.let(::read)
+            closing=(next?:endingInput)?.let(::read)
             if(independentlyBracketed){
                 require(offset==0&&next==null&&stride%4==0)
                 val a=checkNotNull(opening);val z=checkNotNull(closing)
@@ -86,9 +95,9 @@ internal class NexusAnimationKeys(
                 require(used.copyOfRange(used.size-stride,used.size).contentEquals(plate)){"E04 missed the drawing at frame "+(cursor-1)}
                 val digest=NexusAnimationSequence.sha(plate)
                 if(cursor==shot.frames)last=digest else{
-                    val key=shot.drawings[ordinal++]
+                    val key=interior[ordinal++]
                     require(key.frame==cursor-1)
-                    marks.put(JSONObject().put("frame",key.frame).put("source",key.art.sha).put("plate",digest))
+                    marks.put(JSONObject().put("frame",key.frame).put("source",key.sha).put("plate",digest))
                 }
             }
             opening=null
@@ -112,8 +121,16 @@ internal class NexusAnimationKeys(
     }
 
     fun finish(row:JSONObject):JSONObject{
-        require(cursor==shot.frames&&ordinal==shot.drawings.size)
-        require((first!=null)==(shot.keyIn!=null)&&(last!=null)==(shot.keyOut!=null))
+        require(cursor==shot.frames&&ordinal==interior.size)
+        require((first!=null)==(openingInput!=null)&&(last!=null)==(endingInput!=null))
+        if(direct){
+            val observed=JSONArray().put(JSONObject().put("frame",0).put("source",openingInput!!.sha).put("plate",first))
+            for(i in 0 until marks.length())observed.put(marks.getJSONObject(i))
+            endingInput?.let{observed.put(JSONObject().put("frame",it.frame).put("source",it.sha).put("plate",last))}
+            require(observed.length()==shot.originalKeys.size)
+            row.put("originalKeys",observed)
+            return row
+        }
         if(marks.length()>0)row.put("drawings",marks)
         return row.put("keyInPlate",first).put("keyOutPlate",last)
     }

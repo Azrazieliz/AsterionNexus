@@ -128,7 +128,7 @@ internal object NexusFirstUse {
         "E01" -> Guide("Choose a picture you can use and mark what to learn. Keep separate pictures for checking the result.", "Draw or revise an image")
         "E02" -> Guide("Try a synthetic lighting lesson, or import signed views with measured camera and exposure data.", "Make a realistic image")
         "E03" -> Guide("Choose Character, Methodology, Theme or Art Style. E03 constructs the model and checks it.", "Build a 3D model")
-        "E04" -> Guide("Choose the signed animation study with its eight-frame clip and timing notes.", "Direct an animated shot")
+        "E04" -> Guide("Choose Knowledge, an authored plan or original illustrations. E04 constructs the moving sequence.", "Create animation")
         "E05" -> Guide("Start with a signed Sound sheet and its six matching recordings.", "Compose sound")
         "E06" -> Guide("Start with a signed Voice sheet and its matching speech and singing recordings.", "Produce a voice performance")
         "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")

@@ -1,0 +1,28 @@
+package com.asterion.nexus
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusAnimationStudioPlanTest {
+    private fun original(id:Char)=E04Original(id.toString().repeat(64),100,512,512,"image/png")
+    private fun knowledge(id:Char,role:String,title:String)=JSONObject().put("namespace",java.util.UUID.randomUUID().toString()).put("sha256",id.toString().repeat(64)).put("profile",role).put("title",title)
+    @Test fun exactLongFormClockAndAuthoredPlanAreRetained(){
+        val plan="First scene: arrive in the city.\n\nSecond scene: meet a friend.\n\nFinal scene: depart."
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,plan,listOf(knowledge('a',"K01","Character")),listOf(original('b'),original('c')),1440,24,false)
+        assertEquals(34560,take.check());assertEquals(3,take.shots.size);assertEquals(plan,take.studioBrief)
+        assertEquals(2,take.shots.sumOf{it.originalKeys.size});assertEquals(take,E04Take.read(take.json()))
+        assertTrue(take.shots[0].instruction.contains("arrive in the city"));assertTrue(take.shots[2].instruction.contains("depart"))
+    }
+    @Test fun directIllustrationAndMultipleMotionsDoNotNeedAPlan(){
+        val images=listOf(original('b'),original('c'));val roles=listOf(knowledge('d',"K06","Walk"),knowledge('e',"K06","Wind"))
+        val take=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.REFERENCE,"",roles,images,4,24,true)
+        assertTrue(take.shotMotion&&take.studioLoop);assertEquals(96,take.check());assertEquals(images.first(),take.shots.single().originalKeys.first().original)
+        assertEquals(images.first(),take.shots.single().originalKeys.last().original);assertEquals(95,take.shots.single().originalKeys.last().frame)
+        assertEquals(2,take.knowledge.size);assertEquals(take,E04Take.read(take.json()))
+    }
+    @Test fun timingAllocationDoesNotDropReferencesOrFrames(){
+        assertEquals(listOf(4,6),NexusAnimationStudioPlan.allocate(10,listOf(2,2),listOf(1,2)))
+        assertEquals(listOf(0,4,9),NexusAnimationStudioPlan.referenceKeys(listOf(original('a'),original('b'),original('c')),10,false).map{it.frame})
+    }
+}

@@ -49,25 +49,8 @@ internal fun NexusOrdinaryVisualGenerator(activity:Activity,profile:String,proje
     require(profile in NexusOrdinaryVisualEdition.profiles)
     if(profile in setOf("E01","E02")){NexusArtworkStudio(activity,project,idle,profile);return}
     if(profile=="E03"){NexusGeometryStudio(activity,project,idle);return}
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        Text("Compatible Knowledge · "+NexusFirstUse.inputProfiles(profile).joinToString(", "){
-            NexusInitialBaselines.profiles.getValue(it)
-        },style=MaterialTheme.typography.bodyMedium)
-        if(profile=="E04"){
-            NexusSignedE04FileView(null,scope,{result->activity.startActivity(result.intent(activity))},
-                ordinaryInline=true,hostIdle=idle)
-        }else{
-            NexusSignedVisualTaskPanel(activity,null,project,{}, {},{result->
-                try{
-                    val extension=if(profile=="E03")".glb" else ".png"
-                    check(NexusFileOpen.openNative(activity,NexusIntegratedResults.uri(activity,result),
-                        result.mime,result.name+extension,-1L))
-                }catch(_:Exception){
-                    activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(result)))
-                }
-            },profile=profile,ordinaryInline=true,hostIdle=idle)
-        }
-    }
+    if(profile=="E04"){NexusAnimationStudio(activity,project,idle);return}
+
 }
 
 /** Show actual compatible retained references in the generator. Like the

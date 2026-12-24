@@ -106,8 +106,10 @@ internal object NexusAnimationSequence {
             onSaved:(String)->Unit={},
             approvedTask:NexusSignedE04File.Authority?=null,
             controlTask:NexusControlAnimation.OrdinaryRun?=null,
+            ordinaryCurrent:(()->Unit)?=null,
             report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
+        if(ordinaryCurrent!=null){require(take.studioBrief!=null&&approvedTask==null&&controlTask==null&&permit==null&&draft==null);ordinaryCurrent()}
         draft?.check(take)
         val route=NexusMeasuredProduction.current(c,pin,permit)
         val bracket=route?.drawnInterval==true&&NexusDirectorReview.bracket(pin,take)
@@ -157,6 +159,7 @@ internal object NexusAnimationSequence {
         }
         fun current(){
             NexusPhoneBudget.ready(c,signal)
+            ordinaryCurrent?.invoke()
             controlTask?.current(c,pin,take,signal)
             NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
             if(route!=null)route.check(c) else NexusMeasuredProduction.current(c,pin,null)
@@ -166,7 +169,7 @@ internal object NexusAnimationSequence {
                 approvedTask.checkAssets(c,signal)
             }
         }
-        val beforePublish:()->Unit=if(approvedTask==null&&controlTask==null)({}) else ::current
+        val beforePublish:()->Unit=if(approvedTask==null&&controlTask==null&&ordinaryCurrent==null)({}) else ::current
         if(draft==null){
             fun authorize(recovered:NexusAnimationResult){
                 val record=recovered.record
@@ -265,6 +268,7 @@ internal object NexusAnimationSequence {
                 windowBytesAvailable-=extra;accounted=encoded
             }
             record.put("appearanceSource",take.reference?.json())
+            if(take.studioBrief!=null)record.put("studioBriefDigest",p.digest(take.studioBrief)).put("studioLoop",take.studioLoop)
             val parent=take.reviseOnly?.let{
                 val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
                 take.checkTarget(saved.take)
@@ -285,7 +289,7 @@ internal object NexusAnimationSequence {
                     "The opening identity is unavailable. Reopen or regenerate the parent before targeting a cut."
                 }
                 original.readBytes().also{data->require(sha(data)==digest)}
-            }?:take.reference?.sample(c,width,height,signal)
+            }?:take.reference?.sample(c,width,height,signal)?:take.shots.firstOrNull()?.originalKeys?.firstOrNull()?.original?.sample(c,width,height,signal)
             val scripts=NexusAnimationWriting.Selection(c,take.project,signal)
             val pulses=E04PulseSession.Sources(c,take,total,signal)
             val shotEvidence=JSONArray()
@@ -343,7 +347,9 @@ internal object NexusAnimationSequence {
                         take.fps,pulses.open(shot,first))
                     val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
-                    val keys=NexusAnimationKeys(shot,stride,bracket){art->
+                    val keys=NexusAnimationKeys(shot,stride,bracket,sampleOriginal={art->
+                        NexusPhoneBudget.ready(c,signal);art.sample(c,width,height,signal)
+                    }){art->
                         NexusPhoneBudget.ready(c,signal)
                         art.sample(c,width,height,signal,project=take.project.takeIf{it.isNotBlank()&&shot.drawings.isNotEmpty()})
                     }
@@ -351,6 +357,7 @@ internal object NexusAnimationSequence {
                     var offset=0
                     while(offset<limit){
                         NexusPhoneBudget.ready(c,signal)
+                        ordinaryCurrent?.invoke()
                         report(if(openingOnly)"Establishing the opening appearance" else "Shot ${i+1} of ${take.shots.size}  ·  $done of $pictureCount frames")
                         val shotAddress=if(route==null)shot.id else NexusAnimationReview.identifier(i)
                         val seed=p.digest("${take.seed}/$shotAddress/$offset")

@@ -29,7 +29,8 @@ internal data class E04Shot(
     val cameraKeys:List<E04CameraKey> = emptyList(),
     val focus:String?=null,
     val drawings:List<E04Drawing> = emptyList(),
-    val transport:E04Transport?=null
+    val transport:E04Transport?=null,
+    val originalKeys:List<E04OriginalKey> = emptyList()
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -51,7 +52,8 @@ internal data class E04Shot(
                 List(motion.length()){E04CameraKey.read(motion.getJSONObject(it))},
                 if(row.has("focus"))row.getString("focus")else null,
                 List(drawings.length()){E04Drawing.read(drawings.getJSONObject(it))},
-                if(row.has("transport"))E04Transport.read(row.getJSONObject("transport"))else null)
+                if(row.has("transport"))E04Transport.read(row.getJSONObject("transport"))else null,
+                row.optJSONArray("originalKeys")?.let{a->List(a.length()){E04OriginalKey.read(a.getJSONObject(it))}}?:emptyList())
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
@@ -63,6 +65,7 @@ internal data class E04Shot(
         .put("focus",focus)
         .put("transport",transport?.json())
         .apply{if(drawings.isNotEmpty())put("drawings",JSONArray(drawings.map{it.json()}))}
+        .apply{if(originalKeys.isNotEmpty())put("originalKeys",JSONArray(originalKeys.map{it.json()}))}
     val nearest:Double get()=cameraKeys.fold(minOf(from[2],to[2])){d,k->minOf(d,k.pose[2])}
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
@@ -85,6 +88,9 @@ internal data class E04Shot(
             drawings.zipWithNext().all{it.first.frame<it.second.frame}){
             "Interior drawings need an opening and unique ordered frames strictly inside the shot"
         }
+        if(originalKeys.isNotEmpty())require(keyIn==null&&keyOut==null&&drawings.isEmpty()&&transport==null&&
+            originalKeys.first().frame==0&&originalKeys.all{it.frame in 0 until frames}&&
+            originalKeys.zipWithNext().all{it.first.frame<it.second.frame}){"Original illustration keys must occupy distinct ordered positions on this shot clock"}
         require(frames!=1||from==to){"A one-frame shot needs one camera position"}
     }
 }
@@ -104,7 +110,9 @@ internal data class E04Take(
     val cues:List<E04Cue> = emptyList(),
     val repair:E04Repair?=null,
     val shotMotion:Boolean=false,
-    val signedTask:String?=null
+    val signedTask:String?=null,
+    val studioBrief:String?=null,
+    val studioLoop:Boolean=false
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
@@ -113,6 +121,7 @@ internal data class E04Take(
         .put("repair",repair?.json())
         .apply{if(shotMotion)put("motionClock",MOTION_CLOCK)}
         .put("signedTask",signedTask)
+        .apply{if(studioBrief!=null)put("studioBrief",studioBrief);if(studioLoop)put("studioLoop",true)}
     val mixRate:Int get()=maxOf(48000,cues.maxOfOrNull{it.sound.rate}?:0)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
@@ -121,9 +130,11 @@ internal data class E04Take(
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
         if(shotMotion)require(knowledge.isNotEmpty()){"Select Motion before enabling the continuous shot clock"}
         require(listOfNotNull(parent,brief,signedTask).all{NexusCorpusProtocol.sha.matches(it)})
-        if(signedTask!=null)require(parent==null&&brief==null&&reviseOnly==null&&repair==null)
+        if(signedTask!=null)require(parent==null&&brief==null&&reviseOnly==null&&repair==null&&studioBrief==null&&!studioLoop&&shots.none{it.originalKeys.isNotEmpty()})
         if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
         if(repair!=null){require(reviseOnly!=null);repair.check(shots.single{it.id==reviseOnly}.frames)}
+        if(studioLoop){require(studioBrief!=null);val opening=shots.first().originalKeys.firstOrNull()
+            if(opening!=null)require(shots.last().originalKeys.lastOrNull()?.let{it.frame==shots.last().frames-1&&it.original==opening.original}==true){"A reference-derived loop must finish on its exact opening illustration"}}
         val total=shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
         val identities=mutableMapOf<String,E04Artwork>()
         for(shot in shots)for(layer in shot.layers){
@@ -155,7 +166,7 @@ internal data class E04Take(
         val target=requireNotNull(reviseOnly)
         require(shots.size==before.shots.size&&check()==before.check()&&seed==before.seed&&
             sequence==before.sequence&&fps==before.fps&&knowledge==before.knowledge&&project==before.project&&
-            reference==before.reference&&recall==before.recall&&cues==before.cues&&shotMotion==before.shotMotion){"Targeted edits must preserve the project clock and dependencies"}
+            reference==before.reference&&recall==before.recall&&cues==before.cues&&shotMotion==before.shotMotion&&studioBrief==before.studioBrief&&studioLoop==before.studioLoop){"Targeted edits must preserve the project clock and dependencies"}
         for((i,shot) in shots.withIndex()){
             val prior=before.shots[i]
             require(if(shot.id==target)prior.id==target&&shot.frames==prior.frames else shot==prior){
@@ -174,7 +185,7 @@ internal data class E04Take(
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
                 List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief"),
                 List(cues.length()){E04Cue.read(cues.getJSONObject(it))},doc.optJSONObject("repair")?.let{E04Repair.read(it)},
-                doc.has("motionClock"),value("signedTask")).also{it.check()}
+                doc.has("motionClock"),value("signedTask"),value("studioBrief"),doc.optBoolean("studioLoop",false)).also{it.check()}
         }
     }
 }
