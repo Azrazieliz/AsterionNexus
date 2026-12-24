@@ -73,6 +73,10 @@ class AsterionApplication:Application() {
             // together. Recover exact outstanding activations without blocking
             // launch or restoring an owner's paused/completed jobs.
             kotlin.concurrent.thread(name="nexus-native-continuation-recovery",isDaemon=true){
+                runCatching{com.asterion.nexus.NexusArtworkLibrary.recover(applicationContext)}
+                    .onFailure{Log.w("NexusArtwork","Library delivery recovery deferred",it)}
+                runCatching{com.asterion.nexus.NexusArtworkLearning.recover(applicationContext)}
+                    .onFailure{Log.w("NexusArtwork","Library learning recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusIntegratedExecutables.recover(applicationContext)}
                     .onFailure{Log.w("NexusExecutables","Integrated state recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusCreatorJobs.recover(applicationContext)}

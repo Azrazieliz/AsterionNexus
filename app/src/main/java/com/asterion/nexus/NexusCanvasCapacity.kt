@@ -35,7 +35,7 @@ internal object NexusCanvasCapacity {
         val stride=tile*3/4
         return if(n<=tile)0 else (n-tile+stride-1)/stride
     }
-    data class Plan(val grid:Grid,val width:Int,val height:Int,val edit:Boolean){
+    data class Plan(val grid:Grid,val width:Int,val height:Int,val edit:Boolean,val artwork:NexusArtworkPlan?=null){
         val area=pixels(width,height)
         val output=encoded(width,height)
         val original=if(edit)maxOf(output,16L shl 20)else 0L
@@ -44,17 +44,22 @@ internal object NexusCanvasCapacity {
         val band=width.toLong()*(24*grid.h+32)+grid.w.toLong()*grid.h*32
         init {
             var w=width;var h=height
-            var count=if(edit)0L else 3L
+            require(artwork==null||!edit)
+            var count=if(edit)0L else artwork?.candidates?.toLong()?:3L
             while(true){
                 count+=(intervals(w,grid.w)+1L)*(intervals(h,grid.h)+1L)
                 if(edit||(w<=grid.w*2&&h<=grid.h*2))break
                 w=(w+1)/2;h=(h+1)/2
             }
+            if(artwork!=null){
+                val full=(intervals(width,grid.w)+1L)*(intervals(height,grid.h)+1L)
+                count=Math.addExact(count,Math.multiplyExact(full,4L*artwork.candidates+1L))
+            }
             windows=count
-            val journal=count*(grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
+            val journal=Math.multiplyExact(count,grid.w*grid.h*4L+NexusCanvasWindowJournal.OVERHEAD)
             // Two alternating rasters, possible repair, base, temporary PNG
             // and retained copy, plus metadata and the initial layout tiles.
-            peak=journal+16*area+2*output+(12L shl 20)
+            peak=Math.addExact(journal,(if(artwork==null)16L else 24L)*area+(if(artwork==null)2L else 3L)*output+(12L shl 20))
         }
         fun peakFor(singleCopy:Boolean):Long=if(singleCopy)peak-output else peak
         fun admit(dir:File,additional:Long,singleCopy:Boolean=false){

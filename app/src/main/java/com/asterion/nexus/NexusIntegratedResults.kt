@@ -480,7 +480,9 @@ internal object NexusIntegratedResults {
         signal.throwIfCanceled()
         val extent=source.length()
         retainCanvas(c,pin,source,record,signal,project)
-        return canvasCapture(c,pin,record,extent,project).first
+        val saved=canvasCapture(c,pin,record,extent,project).first
+        if(record.has("artworkPlan"))runCatching{NexusArtworkLibrary.enqueue(c,saved)}
+        return saved
     }
 
     fun recoverCanvasCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,

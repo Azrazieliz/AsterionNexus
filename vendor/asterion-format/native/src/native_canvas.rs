@@ -6,6 +6,36 @@ use sha2::{Digest as _,Sha256};
 
 const REFINEMENT:&str="asterion.canvas-refinement/2";
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum ArtworkPhase { Foundation, IdentityGeometry, MaterialLight, FineConstruction, FinalCoherence, Enhancement }
+impl ArtworkPhase {
+    fn parse(value:&Value)->Result<Option<Self>> {
+        let Some(value)=value.get("artworkPhase") else{return Ok(None)};
+        Ok(Some(match value.as_str(){
+            Some("foundation")=>Self::Foundation,Some("identity-geometry")=>Self::IdentityGeometry,
+            Some("material-light")=>Self::MaterialLight,Some("fine-construction")=>Self::FineConstruction,
+            Some("final-coherence")=>Self::FinalCoherence,Some("enhancement")=>Self::Enhancement,
+            _=>return Err("E_TYPE: Artwork phase".into()),
+        }))
+    }
+    /// A source-conditioned proposal can modify middle-scale forms/illumination
+    /// in the first two continuation passes. Pixel-scale detail is kept distinct.
+    /// All later passes retain the low-frequency geometry and coverage of the
+    /// established parent. These are operator gains, not artistic ratings.
+    fn residual(self,high:f64,full:f64,edge:f64)->f64 {
+        let middle=(full-high).clamp(-32.,32.);
+        match self {
+            Self::Foundation=>high,
+            Self::IdentityGeometry=>0.62*high+0.38*middle*(0.25+0.75*edge),
+            Self::MaterialLight=>0.48*high+0.52*middle*(1.-0.65*edge),
+            Self::FineConstruction=>high*(0.65+0.35*edge),
+            Self::FinalCoherence=>0.36*high*(1.-0.5*edge),
+            Self::Enhancement=>high*(0.45+0.55*edge),
+        }
+    }
+}
+
+
 fn axis(v:&Value,max:usize)->Result<usize>{
     v.as_u64().filter(|x|*x>0&&*x<=max as u64).map(|x|x as usize).ok_or_else(||"E_SHAPE: canvas axis".into())
 }
@@ -97,12 +127,25 @@ impl NativeSession{
         let [lc,lh,lw]=extent(&inputs["state"]["shape"])?;
         let slots=axis(&inputs["native"]["shape"][1],65536)?;
         let dim=axis(&inputs["native"]["shape"][2],65536)?;
+        let regional_steps=flow["integration"]["steps"].as_u64().ok_or("E_TYPE: image integration steps")?;
+        let regional_max=flow["integration"]["maximumSteps"].as_u64().ok_or("E_TYPE: image integration allowance")?;
         drop(flow);
+        let artwork=ArtworkPhase::parse(q)?;
+        if artwork.is_some() && (!matches!(manifest.profile,Some(Profile::Executable(1))) ||
+            !matches!(q["mode"].as_str(),Some("layout"|"refine"))) {
+            return Err("E_SCOPE: Artwork passes belong to E01 production".into());
+        }
+        if artwork.is_some() && ((artwork==Some(ArtworkPhase::Foundation)) != (q["mode"]=="layout")){
+            return Err("E_SCOPE: Artwork pass parent".into());
+        }
+        let steps=q.get("artworkSteps").map(|v|v.as_u64().filter(|n|*n>0&&*n<=regional_max)
+            .ok_or("E_RESOURCE_EXHAUSTED: signed image integration allowance")).transpose()?;
+        if steps.is_some()&&artwork.is_none(){return Err("E_SCOPE: Artwork steps need a production phase".into())}
         if !matches!(channels,3|4)||w.min(h)<8||w*h>65536||lc*lh*lw>1048576||dim*slots>1048576{
             return Err("E_CAPACITY: regional flow needs a usable 8+ pixel learned grid and bounded working set".into())
         }
         let config=json!({"width":w,"height":h,"channels":channels,"latent":[lw,lh],"revision":self.source.revision(),
-            "nativeRefinement":REFINEMENT,"reviewResources":{"schema":"asterion.canvas-review-resources/1",
+            "nativeRefinement":REFINEMENT,"artworkDefaultSteps":regional_steps,"artworkMaximumSteps":regional_max,"reviewResources":{"schema":"asterion.canvas-review-resources/1",
                 "maximumWorkingBytes":self.available_memory()?.min(b.limits.memory_bytes)/2,
                 "maximumWork":b.limits.work.saturating_sub(b.work)/2,
                 "fixedBytes":scene_review::FIXED_BYTES,"sceneBytesPerPixel":scene_review::SCENE_PIXEL_BYTES,
@@ -219,6 +262,9 @@ impl NativeSession{
             if args["source"]["shape"]!=json!([1,lc,lh,lw]){return Err("E_SHAPE: encoded parent".into())}
             source=Some(rgba);
         }
+        // Use the runtime's signed flow integration control, not a
+        // caller-supplied graph. The kernel bounds steps by its own program.
+        if let Some(steps)=steps{args=json!({"tensors":args,"controls":{"steps":steps}});}
         let mut evolved=call(if overview{"flow"}else{"flow-source"},args,b)?;
         let state=evolved["outputs"]["state"].take();
         if stage=="flowProbe"{return emit("state",state,b)}
@@ -297,8 +343,16 @@ impl NativeSession{
                         // The parent's straight-alpha coverage gates both
                         // detail signals; arbitrary colors behind the matte
                         // must not bleed onto visible contour pixels.
-                        let delta=refined_detail(parent,w,h,i,c,
+                        let high=refined_detail(parent,w,h,i,c,
                             |j|sample(&v[c*n+j]),value,prediction.unwrap_or(0.))?;
+                        let delta=if let Some(phase)=artwork{
+                            let (u,z)=(i%w,i/w);
+                            let center=luminance(&parent[4*i..4*i+4]);
+                            let edge=[(u.saturating_sub(1),z),((u+1).min(w-1),z),(u,z.saturating_sub(1)),(u,(z+1).min(h-1))]
+                                .into_iter().map(|(x,y)|(observed_luminance(&parent[4*(y*w+x)..4*(y*w+x)+4],center)-center).abs())
+                                .fold(0.,f64::max).mul_add(4.,0.).min(1.);
+                            phase.residual(high,value-original,edge)
+                        }else{high};
                         value=original+delta*gain;
                         innovation+=delta*delta;
                     }
@@ -310,6 +364,7 @@ impl NativeSession{
         let mut answer=json!({"revision":self.source.revision(),"rgba":out,"width":w,"height":h,
             "detailChangeRms":libm::sqrt(innovation/(3*n)as f64),"qualityAccepted":false});
         if source.is_some(){answer["nativeRefinement"]=json!(REFINEMENT);}
+        if artwork.is_some(){answer["artworkPhase"]=q["artworkPhase"].clone();answer["artworkSteps"]=json!(steps.unwrap_or(regional_steps));}
         b.output(&answer)?;Ok(answer)
     }
 }
