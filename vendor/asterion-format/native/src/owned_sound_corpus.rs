@@ -68,7 +68,7 @@ fn spectral_observation(media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>
     }}
     Ok(json!({"bandsPermille":if sum>0.{bands.map(|v|(1000.*v/sum).round()as u32)}else{[0;8]},"centroidHz":if sum>0.{(centroid/sum).round()as u32}else{0},"measuredWindows":windows,"sourceOnly":true}))
 }
-fn observed_terms(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
+fn observed_terms(row:&Value,source:&Value,projection:&Value,media:&Tensor,valid:&Tensor,rate:usize,b:&mut Budget<'_>)->Result<(String,String,Value)>{
     let n=dimensions(media)?.1;let mut bins=Vec::new();let mut overall=0.;let mut total=0usize;
     for i in 0..8{let a=i*n/8;let z=(i+1)*n/8;let mut energy=0.;let mut peak=0f32;let mut crossings=0;let mut count=0;
         for ch in 0..2{for t in a..z{b.charge(8,0)?;if valid.values[ch*n+t]==0.{continue;}let v=media.values[ch*n+t];energy+=(v as f64).powi(2);peak=peak.max(v.abs());count+=1;if t>a&&valid.values[ch*n+t-1]>0.&&v.signum()!=media.values[ch*n+t-1].signum(){crossings+=1;}}}
@@ -81,7 +81,8 @@ fn observed_terms(row:&Value,source:&Value,media:&Tensor,valid:&Tensor,rate:usiz
     }
     let original_frames=source["window"]["sourceShape"][2].as_u64().ok_or("E_CLOCK: original Sound extent")?;
     let source_rate=source["clock"]["sampleRate"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: original Sound rate")?;
-    let first=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: original Sound window start")?;
+    let window_start=source["window"]["start"][1].as_u64().ok_or("E_CLOCK: original Sound window start")?;
+    let first=window_start.checked_add(projection["sourceStart"].as_u64().ok_or("E_CLOCK: original Sound subwindow start")?).filter(|v|*v<original_frames).ok_or("E_CLOCK: exact observed Sound subwindow")?;
     let channel=source["window"]["start"][0].as_u64().ok_or("E_CLOCK: original Sound channel start")?;
     let spectrum=spectral_observation(media,valid,rate,b)?;
     let observation=json!({"kind":"observed-audio-envelope","rate":rate,"samples":n,"originalFrames":original_frames,"originalRate":source_rate,"sourceWindowStart":first,"sourceChannelOffset":channel,"sourceMetadata":known,"bins":bins,"spectrum":spectrum,"observedSamples":total,"rmsMilli":if total>0{(overall/total as f64).sqrt()*1000.}else{0.},"semanticScoreObserved":false,"metadataIsObservedNotInferred":true});
@@ -102,7 +103,7 @@ pub(crate) fn derive(a:&Value,checked:&Checked,cp:&Value,store:&dyn CheckpointSt
     let lex=crate::native_session::artwork_corpus_tokenizer(a,b)?;
     for ((name,ordinal),shared) in rows.iter_mut(){b.check()?;let stage=checked.recipe["stages"].as_array().and_then(|r|r.iter().find(|s|s["name"]==*name)).ok_or("E_MODEL: Sound stage")?;let role=operative::field(stage,"graph")?;let graph=&checked.graphs[role];let row=Arc::get_mut(shared).ok_or("E_INVARIANT: Sound sample alias")?;let source=actual(row)?.clone();
         let raw=tensor_for(&row["fields"]["media"],&Value::Null)?;let valid=tensor_for(&row["fields"]["valid"],&Value::Null)?;let (media,valid,projection)=normalize(&raw,&valid,&source,rate,n,b)?;
-        let (brief,structure,observation)=observed_terms(row,&source,&media,&valid,rate,b)?;let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
+        let (brief,structure,observation)=observed_terms(row,&source,&projection,&media,&valid,rate,b)?;let fields=row["fields"].as_object_mut().ok_or("E_MODEL: actual Sound fields")?;fields.clear();
         if role=="audio-codec" {put(fields,"media",rec(&media.shape,media.values.clone()))?;put(fields,"media_valid",rec(&valid.shape,valid.values.clone()))?;}
         else{
             let cap=graph["inputs"]["brief_tokens"]["shape"][1].as_u64().ok_or("E_MODEL: Sound brief extent")? as usize;let mut ids=encoded(&brief,cap,&lex,b)?;ids.resize(cap,0);put(fields,"brief_tokens",json!({"shape":[1,cap],"dtype":"int32","values":ids}))?;
@@ -150,6 +151,15 @@ mod tests {
             assert_eq!(receipt["sourceStart"],expected);
         }
         Ok(())
+    }
+    #[test]
+    fn observed_descriptor_retains_exact_original_subwindow_clock()->Result<()>{
+        let stop=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&stop);
+        let source=json!({"clock":{"sampleRate":48000},"window":{"sourceShape":[1,2,100],"start":[0,32]}});
+        let raw=Tensor::new(vec![1,2,8],vec![0.;16])?;
+        let mask=Tensor::new(vec![1,2,8],vec![1.;16])?;
+        let (_,_,obs)=observed_terms(&json!({"fields":{}}),&source,&json!({"sourceStart":3}),&raw,&mask,48000,&mut b)?;
+        assert_eq!(obs["sourceWindowStart"],35);assert_eq!(obs["originalFrames"],100);Ok(())
     }
     #[test]
     fn original_mono_projection_masks_missing_samples_and_rejects_false_observation()->Result<()>{
