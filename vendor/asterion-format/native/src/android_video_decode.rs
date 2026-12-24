@@ -100,6 +100,9 @@ fn parse(raw:&[u8],q:&Value,sha:&str,mime:&str,b:&mut Budget<'_>)->Result<Value>
     };
     Ok(json!({"frames":raster,"positions":positions,"durations":durations,"sourceSha256":sha,"native":native}))
 }
+pub(crate) fn platform_candidate(mime:&str)->bool{
+    (mime.starts_with("video/")||mime=="application/mp4")&&!matches!(mime,"video/gif"|"video/apng"|"video/ugoira"|"video/ivf"|"video/x-ivf")
+}
 pub(crate) fn decode(q:&Value,info:&Value,scratch:&Path,scratch_limit:u64,b:&mut Budget<'_>,mut read:impl FnMut(u64,u64,&mut Budget<'_>)->Result<Vec<u8>>)->Result<Value>{
     let size=info["size"].as_u64().filter(|n|*n>0&&*n<=q["maximumSourceBytes"].as_u64().unwrap_or(0)).ok_or("E_RESOURCE: actual original video extent")?;
     let sha=info["sha256"].as_str().ok_or("E_INTEGRITY: original video SHA")?;
@@ -188,14 +191,17 @@ pub(crate) fn observe_original(id:u64,path:&Path,sha:&str,mime:&str,q:&Value,lim
         b.charge(n.div_ceil(16)+1,n)?;let mut data=vec![0u8;usize::try_from(n)?];file.seek(SeekFrom::Start(a))?;file.read_exact(&mut data)?;Ok(data)
     };
     let info=json!({"sha256":sha,"mime":mime,"size":size});
-    let value=if matches!(mime,"video/mp4"|"video/quicktime"|"video/webm"|"video/x-matroska"|"video/matroska"|"application/mp4"){
+    let value=if platform_candidate(mime){
         // The review already owns a verified private original; authenticate
         // its exact bytes again and let the platform decode that same file,
         // avoiding a second source-sized disk copy.
         let mut hash=Sha256::new();let mut at=0;
         while at<size{b.check()?;let z=(at+(1<<20)).min(size);hash.update(read(at,z,&mut b)?);at=z;}
         if format!("{:x}",hash.finalize())!=sha{return Err("E_INTEGRITY: held-out platform original hash".into());}
-        decode_authenticated_file(q,&info,&actual,&mut b)?
+        match decode_authenticated_file(q,&info,&actual,&mut b){
+            Ok(v)=>v,Err(e) if e.to_string().contains("E_CAPABILITY:")=>crate::native_session::observe_original_video(q,&info,&mut b,read)
+                .map_err(|other|{let message=other.to_string();if message.contains("E_CAPABILITY:")||message.contains("E_CLOCK:"){format!("{} | native decoder: {}",e,other).into()}else{other}})?,Err(e)=>return Err(e)
+        }
     }else{crate::native_session::observe_original_video(q,&info,&mut b,read)?};
     b.output(&value)?;Ok(value)
 }

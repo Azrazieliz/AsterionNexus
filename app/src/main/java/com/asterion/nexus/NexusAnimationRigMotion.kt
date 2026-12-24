@@ -6,9 +6,10 @@ import org.json.JSONObject
 import kotlin.math.*
 
 /** Project an independently acquired Motion law onto the actual E03 rest
- * tree. This is measured screen-space constrained rig animation, not an
- * inferred metric 3D capture. Only the observed plane is solved: no invented
- * depth, anatomical labels, arbitrary key poses or manually paired pivots. */
+ * tree. This is a geometric reconstruction from planar motion and actual
+ * metric rig lengths, not an independently measured 3D capture. Flat rigs
+ * preserve the planar solution; spatial rigs resolve continuous feasible
+ * local poses without pretending the source observed depth or anatomy. */
 internal object NexusAnimationRigMotion {
     private data class Point(val x:Double,val y:Double){
         operator fun plus(other:Point)=Point(x+other.x,y+other.y)
@@ -59,6 +60,81 @@ internal object NexusAnimationRigMotion {
         var v=angle;while(v-previous>PI)v-=2*PI;while(v-previous< -PI)v+=2*PI;return v
     }
 
+    private data class Vec(val x:Double,val y:Double,val z:Double){
+        operator fun plus(v:Vec)=Vec(x+v.x,y+v.y,z+v.z)
+        operator fun minus(v:Vec)=Vec(x-v.x,y-v.y,z-v.z)
+        operator fun times(t:Double)=Vec(x*t,y*t,z*t)
+        fun dot(v:Vec)=x*v.x+y*v.y+z*v.z
+        fun cross(v:Vec)=Vec(y*v.z-z*v.y,z*v.x-x*v.z,x*v.y-y*v.x)
+        fun norm()=sqrt(dot(this))
+        fun unit()=times(1.0/norm())
+    }
+    private data class Quat(val w:Double,val x:Double,val y:Double,val z:Double){
+        fun inverse()=Quat(w,-x,-y,-z)
+        operator fun times(q:Quat)=Quat(w*q.w-x*q.x-y*q.y-z*q.z,w*q.x+x*q.w+y*q.z-z*q.y,w*q.y-x*q.z+y*q.w+z*q.x,w*q.z+x*q.y-y*q.x+z*q.w)
+        fun normalized():Quat{val n=sqrt(w*w+x*x+y*y+z*z);return Quat(w/n,x/n,y/n,z/n)}
+        fun rotate(v:Vec):Vec{val q=Vec(x,y,z);return v+q.cross(v)*(2*w)+q.cross(q.cross(v))*2.0}
+        fun euler(previous:List<Double>):List<Double>{
+            // Exactly the native Rz * Ry * Rx convention and GLB projection.
+            val roll=atan2(2*(w*x+y*z),1-2*(x*x+y*y));val pitch=asin((2*(w*y-z*x)).coerceIn(-1.0,1.0));val yaw=atan2(2*(w*z+x*y),1-2*(y*y+z*z))
+            return listOf(roll,pitch,yaw).mapIndexed{i,a->unwrap(a,previous[i]*PI/180)*180/PI}
+        }
+        companion object{
+            val identity=Quat(1.0,0.0,0.0,0.0)
+            fun axis(axis:Vec,angle:Double):Quat{val v=axis.unit()*sin(angle/2);return Quat(cos(angle/2),v.x,v.y,v.z)}
+            fun shortest(from:Vec,to:Vec):Quat{
+                val a=from.unit();val b=to.unit();val dot=a.dot(b).coerceIn(-1.0,1.0);val cross=a.cross(b)
+                if(dot>1-1e-12)return identity
+                if(dot< -1+1e-12){val guide=if(abs(a.x)<abs(a.y)&&abs(a.x)<abs(a.z))Vec(1.0,0.0,0.0)else if(abs(a.y)<abs(a.z))Vec(0.0,1.0,0.0)else Vec(0.0,0.0,1.0);return axis(a.cross(guide),PI)}
+                return Quat(1+dot,cross.x,cross.y,cross.z).normalized()
+            }
+        }
+    }
+    private data class Ray(val rest:Vec,val observed:Vec,val weight:Double)
+    /** Fit the supported child rays in metric rig coordinates. Known bone
+     * lengths and prior depth choose a continuous foreshortening solution;
+     * an unobserved out-of-plane branch is never invented for a flat rig. */
+    private fun spatial(tree:E04PivotTree,base:E04Rig,children:List<List<Int>>,frames:Int,span:Double,loop:Boolean,check:()->Unit,
+                        targets:(Int)->List<Point?>):E04Rig{
+        val rest=List(tree.count){i->Vec(tree.point(i,0),tree.point(i,1),tree.point(i,2))}
+        val local=MutableList(tree.count){Quat.identity};val world=MutableList(tree.count){Quat.identity}
+        val angles=MutableList(tree.count){listOf(0.0,0.0,0.0)};val keys=ArrayList<E04PivotKey>();var observed=0L
+        for(frame in 0 until frames){check();val points=targets(frame)
+            for(j in 0 until tree.count){if(j%64==0)check();val parent=if(j==0)Quat.identity else world[tree.parents[j]]
+                val before=(parent*local[j]).normalized();val rays=children[j].mapNotNull{child->
+                    val a=points[j]?:return@mapNotNull null;val v=points[child]?:return@mapNotNull null;val delta=v-a;val bone=rest[child]-rest[j];val length=bone.norm()
+                    if(length<1e-10||delta.norm()<1e-10)return@mapNotNull null
+                    var x=delta.x*span/0.8;var y=-delta.y*span/0.8;val projected=hypot(x,y)
+                    val previousDepth=before.rotate(bone).z
+                    val depth=if(projected>=length||abs(previousDepth)<1e-9&&abs(bone.z)<1e-9){x*=length/projected;y*=length/projected;0.0}
+                        else sqrt((length*length-projected*projected).coerceAtLeast(0.0))*(if(if(abs(previousDepth)>1e-9)previousDepth<0 else bone.z<0)-1 else 1)
+                    Ray(bone.unit(),Vec(x,y,depth).unit(),length)
+                }
+                var fit=before
+                if(rays.size==1){val ray=rays.single();fit=(Quat.shortest(before.rotate(ray.rest),ray.observed)*before).normalized()}
+                else if(rays.size>1){
+                    fun loss(q:Quat)=rays.sumOf{it.weight*(1-q.rotate(it.rest).dot(it.observed)).coerceAtLeast(0.0)}
+                    // A shared Wahba-style rotational descent, including a
+                    // line search, so conflicting observations are reconciled
+                    // rather than applying a separate rotation to every child.
+                    val mass=rays.sumOf{it.weight}
+                    repeat(24){check();var axis=Vec(0.0,0.0,0.0);for(ray in rays)axis+=fit.rotate(ray.rest).cross(ray.observed)*ray.weight
+                        val n=axis.norm();if(n/mass<1e-9)return@repeat
+                        var step=minOf(PI/2,n/mass);val old=loss(fit)
+                        repeat(12){val candidate=(Quat.axis(axis,step)*fit).normalized();if(loss(candidate)<old-1e-12){fit=candidate;step=0.0};if(step>0)step*=0.5}
+                    }
+                }
+                if(frame==0||loop&&frame==frames-1)fit=parent
+                val chosen=(parent.inverse()*fit).normalized();val next=chosen.euler(angles[j]).map{if(abs(it)<1e-8)0.0 else it}
+                if(frame==0||frame==frames-1||next.zip(angles[j]).any{abs(it.first-it.second)>1e-8})keys.add(E04PivotKey(j,frame,next))
+                if(rays.isNotEmpty()&&frame>0)observed++
+                angles[j]=next;local[j]=chosen;world[j]=fit
+            }
+        }
+        require(observed>0&&keys.any{it.angles.any{a->abs(a)>1e-6}}){"The actual motion did not establish changing spatial rig poses"}
+        return base.copy(smooth=false,keys=keys.sortedWith(compareBy({it.joint},{it.frame})))
+    }
+
     /** Solve parent-local rotation from observed child directions. A single
      * planar orthographic correspondence constrains only the Z rotation;
      * other axes retain rest. Multiple child rays are reconciled by one
@@ -75,13 +151,9 @@ internal object NexusAnimationRigMotion {
         val rest=List(tree.count){i->Point(0.5+(tree.point(i,0)-centerX)/span*0.8,0.5-(tree.point(i,1)-centerY)/span*0.8)}
         val trajectories=laws.map{m->rest.map{point->m.trajectory(point,check)}}
         val children=List(tree.count){ArrayList<Int>()};for(i in 1 until tree.count)children[tree.parents[i]].add(i)
-        val keys=ArrayList<E04PivotKey>();val prior=DoubleArray(tree.count);val world=DoubleArray(tree.count)
-        var evidence=0L
         // Every selected law contributes measured displacement at the rest
-        // location. Work is bounded by the actual source and shot clock,
-        // never by a fixed demonstration frame count.
-        for(frame in 0 until frames){
-            check();val targets=List(tree.count){i->
+        // location. Work is bounded by the actual source and shot clock.
+        fun targetsAt(frame:Int)=List(tree.count){i->
                 var sum=Point(0.0,0.0);var mass=0.0
                 for((mi,m) in laws.withIndex()){
                     val phase=if(loop) m.tracks.size*frame.toDouble()/(frames-1) else if(m.cyclic)
@@ -92,6 +164,12 @@ internal object NexusAnimationRigMotion {
                 }
                 if(mass>0.0)rest[i]+sum*(1.0/mass) else null
             }
+        val depth=(0 until tree.count).maxOf{tree.point(it,2)}-(0 until tree.count).minOf{tree.point(it,2)}
+        if(depth>1e-8)return spatial(tree,base,children,frames,span,loop,check,::targetsAt)
+        val keys=ArrayList<E04PivotKey>();val prior=DoubleArray(tree.count);val world=DoubleArray(tree.count)
+        var evidence=0L
+        for(frame in 0 until frames){
+            check();val targets=targetsAt(frame)
             for(j in 0 until tree.count){
                 val inherited=if(j==0)0.0 else world[tree.parents[j]]
                 var cosine=0.0;var sine=0.0
@@ -114,7 +192,7 @@ internal object NexusAnimationRigMotion {
         require(evidence>0&&keys.any{abs(it.angles[2])>1e-6}){"The selected Motion did not establish changing local joint rotations on this model"}
         return base.copy(smooth=false,keys=keys.sortedWith(compareBy({it.joint},{it.frame})))
     }
-    fun construct(c:Context,item:NexusIntegratedResults.Saved,project:String,knowledge:List<JSONObject>,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal):E04Surface{
+    fun construct(c:Context,item:NexusIntegratedResults.Saved,project:String,knowledge:List<JSONObject>,frames:Int,fps:Int,loop:Boolean,signal:CancellationSignal,generated:JSONObject?=null):E04Surface{
         val mesh=E04Rig.open(c,item,project,E04Shot.neutral[2],signal)
         val rig=mesh.skin?:error("Choose an E03 model with its native rig")
         val (_,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,item))
@@ -123,9 +201,22 @@ internal object NexusAnimationRigMotion {
         val palette=NexusAnimationSequence.unpack(proof.palette,rig.joints*38)
         val tree=E04PivotTree.read(palette,rig.joints){signal.throwIfCanceled()}
         val selected=knowledge.filter{it.optString("profile")=="K06"}
-        require(selected.isNotEmpty()){"Choose Motion Knowledge for automatic rig animation"}
-        val rules=NexusVisualKnowledge.resolve(c,selected,signal,motionStack=true)
-        val motion=List(rules.length()){rules.getJSONObject(it)}
-        return mesh.copy(skin=solve(tree,rig,motion,frames,fps,loop){signal.throwIfCanceled()})
+        val motion=if(selected.isNotEmpty()){
+            require(generated==null);val rules=NexusVisualKnowledge.resolve(c,selected,signal,motionStack=true);List(rules.length()){rules.getJSONObject(it)}
+        }else{
+            val guide=checkNotNull(generated){"A learned motion guide or Motion Knowledge is needed for this rig"}
+            require(guide.getString("schema")=="asterion.e04-generated-motion-guide/1"&&!guide.getBoolean("independentMotionCapture"))
+            listOf(JSONObject().put("strength",1.0).put("model",guide.getJSONObject("law")))
+        }
+        val animated=if(generated!=null&&loop){
+            // Mirror the actual solved local poses. An even-length sequence
+            // may hold its turnaround for one sample, and the final pose is
+            // exactly the opening rest pose, including true spatial axes.
+            require(frames>=3)
+            val forward=solve(tree,rig,motion,frames/2+frames%2,fps,false){signal.throwIfCanceled()}
+            val keys=(forward.keys+forward.keys.map{key->key.copy(frame=frames-1-key.frame)}).distinctBy{it.joint to it.frame}.sortedWith(compareBy({it.joint},{it.frame}))
+            forward.copy(keys=keys)
+        }else solve(tree,rig,motion,frames,fps,loop){signal.throwIfCanceled()}
+        return mesh.copy(skin=animated)
     }
 }

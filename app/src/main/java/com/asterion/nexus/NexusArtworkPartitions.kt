@@ -247,7 +247,11 @@ internal object NexusArtworkPartitions {
                     signal.throwIfCanceled();current(c,plan)
                     val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id AND g.role=? WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 4",arrayOf(curriculum,plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
                     if(pending.isNotEmpty()){
-                        org.asterion.runtime.NativePackage.openEmbedded(seed.file,seed.admission.trust.toString(),client).use{native->
+                        val options=p.copy(seed.admission.trust).put("compute",true).put("edit",false).put("revision",seed.revision)
+                        .put("preservedBaselineSha256",seed.sha)
+                    NexusNativeTaskOptions.applyOpeningGrant(options,seed.admission)
+                    NexusResidentBudget.requireOpening(c,options)
+                    org.asterion.runtime.NativePackage.openEmbedded(seed.file,options.toString(),client).use{native->
                             signal.setOnCancelListener(native::cancel)
                             try{for((ordinal,id) in pending){
                                 signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
@@ -352,7 +356,11 @@ internal object NexusArtworkPartitions {
                 val pin=p.digest(JSONObject().put("source",seed.sha).put("policy",seed.profile.getJSONObject("animationSourcePolicy")))
                 val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN animation_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 8",arrayOf(plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
                 if(pending.isNotEmpty()){
-                    org.asterion.runtime.NativePackage.openEmbedded(seed.file,seed.admission.trust.toString(),client).use{native->
+                    val options=p.copy(seed.admission.trust).put("compute",true).put("edit",false).put("revision",seed.revision)
+                        .put("preservedBaselineSha256",seed.sha).put("mediaScratchBytes",minOf(seed.admission.maximumScratchStorageBytes,NexusPhoneBudget.spendable(c.filesDir)))
+                    NexusNativeTaskOptions.applyOpeningGrant(options,seed.admission)
+                    NexusResidentBudget.requireOpening(c,options)
+                    org.asterion.runtime.NativePackage.openEmbedded(seed.file,options.toString(),client).use{native->
                         signal.setOnCancelListener(native::cancel)
                         try{for((ordinal,id)in pending){
                             signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
@@ -362,11 +370,13 @@ internal object NexusArtworkPartitions {
                                 var eligible=0
                                 val proof=try{
                                     val exact=store.prepare(client,native,snapshot,id,"library_read",seed.profile.getString("preparation"),seed.revision,
-                                        JSONObject().put("animationEligibilityOnly",true),seed.profile.getJSONObject("animationSourcePolicy").getLong("maximumOriginalBytes"),signal)
+                                        JSONObject().put("animationEligibilityOnly",true),minOf(seed.profile.getJSONObject("animationSourcePolicy").getLong("maximumOriginalBytes"),
+                                            seed.admission.maximumScratchStorageBytes,NexusPhoneBudget.spendable(c.filesDir)/3),signal)
                                     val observed=exact.getJSONObject("observation");require(observed.getJSONObject("fields").length()==0)
                                     val src=observed.getJSONObject("source");val evidence=src.getJSONObject("videoEligibility")
                                     require(src.getString("sha256")==sha&&src.getString("decodedSourceSha256")==sha&&p.sha.matches(evidence.getString("frameClockDigest")))
                                     eligible=if(evidence.getBoolean("eligible"))1 else 0
+                                    if(eligible==1&&seed.profile.getJSONObject("animationSourcePolicy").optString("scope")=="actual-original-presentation-clock-and-raster")require(p.sha.matches(evidence.getString("sampleDigest")))
                                     p.digest(JSONObject().put("original",sha).put("actualPresentation",evidence))
                                 }catch(e:IOException){
                                     val error=generateSequence<Throwable>(e){it.cause}.mapNotNull{it.message}.joinToString(" | ")

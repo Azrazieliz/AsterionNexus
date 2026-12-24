@@ -5,6 +5,7 @@ import android.graphics.Rect;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import org.json.JSONArray;
@@ -99,9 +100,12 @@ public final class NativeVideoDecode {
                     track=i;format=f;break;
                 }
             }
-            require(track>=0&&format!=null,"E_MEDIA: actual requested video track unavailable");
+            require(track>=0&&format!=null,"E_CAPABILITY: platform original video track unavailable");
             require(format.containsKey(MediaFormat.KEY_DURATION),"E_CLOCK: original video track lacks a measured duration");
             final String mime=format.getString(MediaFormat.KEY_MIME);
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+            String decoderName=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format);
+            require(decoderName!=null,"E_CAPABILITY: no installed decoder supports this actual original video format");
             long durationUs=format.getLong(MediaFormat.KEY_DURATION);require(durationUs>0,"E_CLOCK: actual source duration");
             int rotation=(get(format,MediaFormat.KEY_ROTATION,0)%360+360)%360;
             require(rotation%90==0,"E_CAPABILITY: actual video orientation is not a quarter turn");
@@ -143,8 +147,7 @@ public final class NativeVideoDecode {
             byte[] rgba=new byte[(int)pixels];
             if(window){
                 extractor.seekTo(times[first],MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-                format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
-                codec=MediaCodec.createDecoderByType(mime);codec.configure(format,null,null,0);codec.start();
+                codec=MediaCodec.createByCodecName(decoderName);codec.configure(format,null,null,0);codec.start();
                 boolean inputDone=false;boolean[] found=new boolean[take];int retained=0;MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
                 long lastProgress=android.os.SystemClock.elapsedRealtime();
                 while(retained<take){

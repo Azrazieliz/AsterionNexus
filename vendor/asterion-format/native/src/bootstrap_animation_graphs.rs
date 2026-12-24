@@ -329,3 +329,29 @@ pub(super) fn recover(arch: &Value, b: &mut Budget<'_>) -> Result<Heads> {
     }
     Ok(heads)
 }
+
+#[cfg(test)]
+mod temporal_detail_tests {
+    use super::*;
+    use std::{io::Read,sync::atomic::AtomicBool};
+    #[test]
+    fn full_animation_source_recovers_the_actual_trained_clip_encoder()->Result<()> {
+        // Use the real reproducible signed-source topology, not a toy
+        // unrelated graph or a separately invented inference network.
+        let mut bytes=Vec::new();flate2::read::GzDecoder::new(include_bytes!("animation_training_seed.json.gz").as_slice()).read_to_end(&mut bytes)?;
+        let seed:Value=serde_json::from_slice(&bytes)?;
+        let program=&seed["programs"].as_array().unwrap().iter().find(|row|row["operation"]==seed["architecture"]).unwrap()["program"];
+        let bindings=program["body"]["bindings"].as_array().unwrap();
+        let constant=|name:&str|bindings.iter().find(|row|row["name"]==name).unwrap()["value"]["args"][0]["value"].clone();
+        let mut architecture=constant("architecture");architecture["source"]=constant("source");
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(crate::operative::Limits{work:10_000_000_000,read_bytes:64<<20,output_bytes:64<<20,memory_bytes:512<<20,..Default::default()},&cancel);
+        let heads=recover(&architecture,&mut b)?;
+        assert_eq!(heads.len(),12);let encoder=&heads["clip-encoder"];
+        assert_eq!(encoder["inputs"]["media"]["shape"],json!([1,4,8,128,128]));
+        let slots=|graph:&Value|graph["parameters"].as_object().unwrap().values().map(|row|row["owned_name"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+        let temporal=slots(encoder);let still=slots(&heads["source-encode"]);
+        assert!(!temporal.is_empty());assert_eq!(temporal,still);
+        assert!(temporal.is_subset(&slots(&architecture["programs"]["temporal-codec"])));
+        Ok(())
+    }
+}

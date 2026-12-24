@@ -60,7 +60,7 @@ internal object NexusAnimationStudioPlan {
         return result
     }
     fun build(project:String?,mode:Mode,plan:String,knowledge:List<JSONObject>,references:List<E04Original>,seconds:Int,fps:Int,loop:Boolean,
-              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null):E04Take{
+              sounds:List<E04Sound> = emptyList(),surface:E04Surface?=null,contextCapacity:Int?=null,steps:Int?=null,resolution:Pair<Int,Int>?=null,rigGuidance:String?=null):E04Take{
         require(seconds>0&&fps in 1..65535);val total=Math.multiplyExact(seconds,fps)
         val exact=knowledge.map{it.getString("sha256")};require(exact.all(p.sha::matches)&&exact.distinct().size==exact.size)
         require(knowledge.map{it.getString("namespace")}.distinct().size==knowledge.size)
@@ -69,7 +69,7 @@ internal object NexusAnimationStudioPlan {
         val authored=plan.trim();val brief=when{
             authored.isNotEmpty()->authored
             mode==Mode.REFERENCE->"Animate the action and character shown in the selected original illustration${if(references.size>1)"s" else ""}."
-            mode==Mode.RIG->"Animate the selected 3D model from observed Motion Knowledge."
+            mode==Mode.RIG->"Animate the selected 3D model using the selected references and Knowledge."
             else->"Create an animated scene from the selected Knowledge."
         }
         val fullDirection=if(labels.isBlank())"" else " Selected Knowledge: $labels."
@@ -77,7 +77,7 @@ internal object NexusAnimationStudioPlan {
         val direction=if(cap==null||fullDirection.toByteArray(Charsets.UTF_8).size<cap/3)fullDirection else ""
         val budget=cap?.minus(direction.toByteArray(Charsets.UTF_8).size)
         val sections=if(mode!=Mode.PLANNED)listOf(if(budget==null||brief.toByteArray(Charsets.UTF_8).size<=budget)brief
-            else if(mode==Mode.RIG)"Animate the selected 3D model from observed Motion Knowledge." else "Animate the selected original illustration.")
+            else if(mode==Mode.RIG)"Animate the selected 3D model using the selected references and Knowledge." else "Animate the selected original illustration.")
         else if(budget==null)brief.split(paragraph).map{it.trim()}.filter{it.isNotBlank()} else sections(brief,budget)
         require(sections.isNotEmpty()&&sections.size<=total){"The authored sequence has more shots than available frames"}
         // Preserve the supplied order. For an explicit multi-shot plan, distribute
@@ -101,11 +101,18 @@ internal object NexusAnimationStudioPlan {
         // cut, preserving its samples; an overlong input is a visible timing
         // error rather than silent trimming or fake synchronized audio.
         var start=0;val starts=shots.map{val n=start;start=Math.addExact(start,it.frames);n}
-        val cues=sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
+        val rawCues=sounds.mapIndexed{i,sound->E04Cue(sound,starts[if(sounds.size<=1)0 else
             (i.toLong()*(starts.size-1)/(sounds.size-1)).toInt()])}
+        val mixRate=maxOf(48000,sounds.maxOfOrNull{it.rate}?:0)
+        // A normal single cue keeps its real level; overlapping selected
+        // sources share headroom instead of clipping the final PCM. The
+        // owner can still adjust exact gains in the advanced Director.
+        val events=rawCues.flatMap{cue->val start=E04Cue.tick(cue.frame,fps,mixRate);listOf(start to 1,(start+E04Cue.tick(cue.end-cue.start,cue.sound.rate,mixRate)) to -1)}.sortedWith(compareBy({it.first},{it.second}))
+        var active=0;var overlap=1;for((_,change)in events){active+=change;overlap=maxOf(overlap,active)}
+        val cues=rawCues.map{it.copy(gain=1.0/overlap)}
         val take=E04Take(project.orEmpty(),name=when(mode){Mode.PLANNED->"Animated sequence";Mode.REFERENCE->"Animated illustration";Mode.RIG->"Animated 3D model"},
             fps=fps,shots=shots,knowledge=exact,cues=cues,shotMotion=mode!=Mode.RIG&&knowledge.any{it.optString("profile")=="K06"},
-            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution)
+            studioBrief=brief,studioLoop=loop,studioSteps=steps,studioResolution=resolution,studioRigGuidance=rigGuidance)
         require(take.check()==total);return take
     }
 }

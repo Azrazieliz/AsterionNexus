@@ -609,7 +609,7 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
         // Multi-phase region measurements share the span
         // plan only, never a decoded record across phases.
         let mut memo=(q["operation"]!="measureImageRegions").then(MediaRecord::default);
-        let read=|start,end,b:&mut Budget<'_>|{
+        let mut read=|start,end,b:&mut Budget<'_>|{
             if let Some(bytes)=transient_bytes{
                 if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
                 bytes.read(start,end,b)
@@ -619,9 +619,20 @@ fn project_original(snapshot:&PackageSnapshot,mut record:Value,transient_bytes:O
         if q["operation"]=="conditionAudio"{audio_resource::condition(q,info,b,read)}
         else if q["operation"]=="conditionVideo"{
             #[cfg(target_os="android")]
-            if q["platformVideoDecode"]==true&&matches!(info["mime"].as_str(),Some("video/mp4"|"video/quicktime"|"video/webm"|"video/x-matroska"|"video/matroska"|"application/mp4")){
+            if q["platformVideoDecode"]==true&&crate::android_video_decode::platform_candidate(info["mime"].as_str().unwrap_or("")){
                 let(path,limit)=_media_scratch.ok_or("E_PERMISSION: private decoder host directory")?;
-                return crate::android_video_decode::decode(q,info,path,limit,b,read);
+                match crate::android_video_decode::decode(q,info,path,limit,b,&mut read){
+                    Ok(observed)=>return Ok(observed),
+                    Err(e) if e.to_string().contains("E_CAPABILITY:")=>{
+                        // Some authored PNG MOV / raw codecs have native
+                        // exact support even when MediaCodec cannot read them.
+                        // Both preserve the immutable original and clock pin.
+                        return video_resource::condition(q,info,b,read).map_err(|other|{
+                            let message=other.to_string();if message.contains("E_CAPABILITY:")||message.contains("E_CLOCK:"){format!("{} | native decoder: {}",e,other).into()}else{other}
+                        });
+                    },
+                    Err(e)=>return Err(e),
+                }
             }
             video_resource::condition(q,info,b,read)
         }
@@ -750,6 +761,7 @@ pub struct NativeSession {
     publication:Option<PublicationSnapshot>,dependency_paths:BTreeMap<String,PathBuf>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
     task_runtime:Option<Value>,
+    media_scratch_bytes:Option<u64>,
     embedded_library:Option<library_port::EmbeddedLibrary>,
     acceleration_qualifications:Arc<Value>,
     inference_scratch:Option<Arc<acquisition_storage::InferenceScratchGrant>>,
@@ -985,6 +997,12 @@ impl NativeSession {
                 dependencies.entry(namespace).or_insert(r);
             }
         }
+        // A private codec spool is an explicit host storage allowance, not
+        // part of numerical output. It does not confer any source authority.
+        let media_scratch_bytes=options.get("mediaScratchBytes").map(|v|->Result<u64>{
+            if inspect||options["compute"]!=true{return Err("E_AUTHORITY: private codec scratch requires a trusted compute opening".into());}
+            v.as_u64().filter(|n|*n>0).ok_or_else(||"E_RESOURCE: private codec scratch grant".into())
+        }).transpose()?;
         let source=PackageSnapshot::new(Arc::new(reader));
         let session=Self{source,host_limits,path:path.to_owned(),trust,edit:options["edit"]==true,
             compute:options["compute"]==true&&!inspect,caller:options["caller"].as_str().unwrap_or("local-owner").into(),
@@ -995,7 +1013,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),candidate_preview:None,
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
+            publication,dependency_paths,task_runtime,media_scratch_bytes,acceleration_qualifications,inference_scratch,projection_cache,learning_recovery,artist_originals,development_audio,competence_authorities,embedded_library:None,
             cut_frame:None,continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default(),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -2092,7 +2110,7 @@ impl NativeSession {
         let mut sources=self.pinned_sources.clone();sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
         let mut transients=BTreeMap::new();transients.insert((self.source.namespace().into(),self.source.revision().into()),TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()});
         for(pin,view)in &self.output_views{transients.insert(pin.clone(),TaskObjects{records:view.generated.clone(),buffers:view.artifacts.clone()});}
-        NativeRouter{media_scratch:self.path.parent().unwrap_or(Path::new(".")).to_path_buf(),media_scratch_limit:self.task_runtime.as_ref().and_then(|v|v["acquisition"]["maximumJournalBytes"].as_u64()).unwrap_or(self.host_limits.output_bytes),sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
+        NativeRouter{media_scratch:self.path.parent().unwrap_or(Path::new(".")).to_path_buf(),media_scratch_limit:self.task_runtime.as_ref().and_then(|v|v["acquisition"]["maximumJournalBytes"].as_u64()).or(self.media_scratch_bytes).unwrap_or(self.host_limits.output_bytes),sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:self.inference_scratch.clone(),projection_cache:self.projection_cache.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
             active_projection_source:None,
@@ -2318,7 +2336,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),candidate_preview:None,output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            cut_frame:None,task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default()}
+            cut_frame:None,task_runtime:None,media_scratch_bytes:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),inference_scratch:None,projection_cache:None,learning_recovery:None,artist_originals:None,development_audio:None,competence_authorities:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),artwork_context_cache:Default::default()}
     }
     fn result_consumption(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){

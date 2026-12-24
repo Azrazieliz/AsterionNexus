@@ -124,6 +124,7 @@ internal object NexusAnimationSequence {
             ordinaryCurrent:(()->Unit)?=null,
             report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
+        val generatedRigGuide=NexusAnimationRigGuide.verify(c,pin,take)
         if(ordinaryCurrent!=null){require(take.studioBrief!=null&&approvedTask==null&&controlTask==null&&permit==null&&draft==null);ordinaryCurrent()}
         draft?.check(take)
         val route=NexusMeasuredProduction.current(c,pin,permit)
@@ -261,6 +262,7 @@ internal object NexusAnimationSequence {
                 .put("layout",if(detail==null)layout else JSONObject(layout.toString()).put("width",detail.w).put("height",detail.h)).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
             if(detail!=null)record.put("nativeLayout",layout).put("temporalDetailSchema",NexusAnimationDetail.SCHEMA)
+            generatedRigGuide?.let{record.put("rigGuidance",it)}
             route?.mark(record)
             approvedTask?.let{record.put("signedTask",it.receipt())}
             if(route!=null)record.getJSONObject("measuredProduction").put("operation",

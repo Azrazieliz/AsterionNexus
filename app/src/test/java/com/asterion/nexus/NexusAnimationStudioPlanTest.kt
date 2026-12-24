@@ -38,4 +38,12 @@ class NexusAnimationStudioPlanTest {
         assertEquals(text.filterNot{it.isWhitespace()},take.shots.joinToString(""){it.instruction}.filterNot{it.isWhitespace()})
     }
 
+    @Test fun ordinaryAudioPreservesSingleCueLevelAndAccountsForOverlap(){
+        fun sound(id:Char)=E04Sound("E05",java.util.UUID.randomUUID().toString(),"output-0.wav",id.toString().repeat(64),44+3L*48000,java.util.UUID.randomUUID().toString(),"a".repeat(64),"b".repeat(64),48000,1,48000)
+        val first=sound('c');val other=sound('d')
+        val brief="One scene";val single=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,brief,emptyList(),emptyList(),2,24,false,listOf(first))
+        assertEquals(1.0,single.cues.single().gain,0.0)
+        val mix=NexusAnimationStudioPlan.build(null,NexusAnimationStudioPlan.Mode.PLANNED,brief,emptyList(),emptyList(),2,24,false,listOf(first,other))
+        assertTrue(mix.cues.all{it.gain==0.5});assertEquals(48,mix.check())
+    }
 }

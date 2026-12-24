@@ -469,11 +469,20 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
     eligibility_body=None
     if modality=="video" and plan.get("animation_corpus_windows") is True:
         actual=get(var("decoded"),"/native")
+        moving=compare("gt",get(actual,"/frameCount"),const(1))
+        # A readable packet clock alone does not establish that the phone
+        # actually decodes the video (e.g. unavailable codec or HDR planes).
+        # Run the same signed whole-canvas window used in learning, with no
+        # fabricated pixels; retain only its compact original-derived proof.
+        sample=var("animationEligibilitySample")
+        sampled=branch(moving,call("video.window",handle,var("decoded"),const(0),const(True)),const(None))
+        sample_digest=branch(moving,{"op":"digest","domain":"asterion.e04-original-decode-eligibility/1","value":record(
+            tensor=get(sample,"/tensor"),clock=get(sample,"/clock"),selection=get(sample,"/selection"))},const(None))
         eligibility=merge(source,record(decodedSourceSha256=get(var("decoded"),"/sourceSha256"),
             videoEligibility=record(frameCount=get(actual,"/frameCount"),width=get(actual,"/width"),height=get(actual,"/height"),
-                frameClockDigest=get(actual,"/frameClockDigest"),
-                eligible=compare("gt",get(actual,"/frameCount"),const(1)),scope=const("actual-original-presentation-clock"))))
-        eligibility_body=bind(prefix.copy(),record(fields=const({}),source=eligibility,sourceRevision=get(inputs,"/revision"),
+                frameClockDigest=get(actual,"/frameClockDigest"),sampleDigest=sample_digest,
+                eligible=moving,scope=const("actual-original-presentation-clock-and-raster"))))
+        eligibility_body=bind(prefix.copy()+[("animationEligibilitySample",sampled)],record(fields=const({}),source=eligibility,sourceRevision=get(inputs,"/revision"),
             canonicalWrite=const(False),empiricalTruthNotInvented=const(True)))
     if modality in ("image", "audio", "video"):
         extent = plan["source_extent"]

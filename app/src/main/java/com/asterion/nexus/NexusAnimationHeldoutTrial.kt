@@ -122,6 +122,18 @@ internal object NexusAnimationHeldoutTrial {
             .put("generatedMeanTemporalChange",actualChange/(n*(length-1))).put("temporalDifferenceMismatch",temporalMismatch/(n*(length-1)))
             .put("comparedPresentationSamples",length).put("actualGeneratedMotionObserved",actualChange>0).put("artisticAcceptance",false)
     }
+    private fun seconds(row:JSONObject):Double{
+        val numerator=row.getLong("numerator");val denominator=row.getLong("denominator")
+        require(numerator>=0&&denominator>0);return numerator.toDouble()/denominator
+    }
+    internal fun referenceFrame(clock:JSONArray,elapsed:Double):Int{
+        require(clock.length()>0&&elapsed>=0&&elapsed.isFinite());val origin=seconds(clock.getJSONObject(0));var last=0
+        for(i in 1 until clock.length()){if(seconds(clock.getJSONObject(i))-origin>elapsed)break;last=i};return last
+    }
+    private fun referenceDuration(proof:JSONObject):Double{
+        val positions=proof.getJSONArray("positions");val durations=proof.getJSONArray("durations")
+        return seconds(positions.getJSONObject(positions.length()-1))-seconds(positions.getJSONObject(0))+seconds(durations.getJSONObject(durations.length()-1))
+    }
     fun run(c:Context,id:String,signal:CancellationSignal){
         if(status(c,id)?.optString("state")=="complete")return
         try{
@@ -145,18 +157,43 @@ internal object NexusAnimationHeldoutTrial {
             val stride=Math.multiplyExact(Math.multiplyExact(w,h),4);val actual=NexusAnimationSequence.unpack(native.getString("orderedRgba"),stride*frames)
             require(NexusAnimationSequence.sha(actual)==native.getString("sha256"))
             val generated=List(frames){i->actual.copyOfRange(i*stride,(i+1)*stride)}
-            val metrics=compare(reference.rgba,generated,w,h,reference.support)
-            val output=File(dir(c,id),"trial.apng");val codec=NexusAnimationFrames(w,h,frames,24)
+            // The producer clock is fixed independently of future reference
+            // frames. Never retime the generated movie to hide onset/end or
+            // cadence error. Compare real holds only on common elapsed time.
+            val fps=24;val actualDuration=referenceDuration(reference.proof);val generatedDuration=frames.toDouble()/fps
+            val common=(0 until frames).takeWhile{i->i.toDouble()/fps<actualDuration}
+            val clockMetrics=if(common.size>=2)compare(common.map{i->reference.rgba[referenceFrame(reference.clocks,i.toDouble()/fps)]},generated.take(common.size),w,h,reference.support)else JSONObject().put("inconclusive",true)
+            clockMetrics.put("referenceDurationSeconds",actualDuration).put("generatedDurationSeconds",generatedDuration)
+                .put("durationDifferenceSeconds",generatedDuration-actualDuration).put("commonPresentationSamples",common.size).put("retimed",false)
+            val metrics=compare(reference.rgba,generated,w,h,reference.support).put("clockAligned",clockMetrics)
+            // Retain the actual sampled original separately from the result.
+            // Playback can compare the same source clock without inventing
+            // an ideal future frame or repeatedly downloading the original.
+            val referenceFile=File(dir(c,id),"reference.rgba")
+            val referenceBytes=ByteArray(Math.multiplyExact(stride,reference.rgba.size));reference.rgba.forEachIndexed{i,frame->frame.copyInto(referenceBytes,i*stride)}
+            if(referenceFile.exists())require(referenceFile.canonicalFile==referenceFile&&referenceFile.isFile&&NexusAnimationSequence.sha(referenceFile.readBytes())==NexusAnimationSequence.sha(referenceBytes))
+            else NexusAnimationTakes.write(referenceFile,referenceBytes)
+            val output=File(dir(c,id),"trial.apng");val codec=NexusAnimationFrames(w,h,frames,fps)
             if(output.exists())output.delete()
             val ordered=codec.write(output){writer->generated.forEach{signal.throwIfCanceled();writer.frame(it)}}
             codec.readback(output,ordered){signal.throwIfCanceled()}
             val encoded=MessageDigest.getInstance("SHA-256");output.inputStream().use{input->val bytes=ByteArray(131072);while(true){signal.throwIfCanceled();val n=input.read(bytes);if(n<0)break;encoded.update(bytes,0,n)}}
             val proof=JSONObject().put("candidate",opening.pin.sha).put("revision",opening.pin.revision).put("source",reference.proof)
-                .put("metrics",metrics).put("width",w).put("height",h).put("frames",frames).put("orderedRgbaSha256",p.hex(ordered)).put("outputSha256",p.hex(encoded.digest())).put("outputBytes",output.length()).put("generatedFps",24).put("referenceClockRetained",true)
+                .put("metrics",metrics).put("width",w).put("height",h).put("frames",frames).put("orderedRgbaSha256",p.hex(ordered)).put("outputSha256",p.hex(encoded.digest())).put("outputBytes",output.length()).put("generatedFps",fps).put("referenceClockRetained",true)
+                .put("referenceRgbaSha256",NexusAnimationSequence.sha(referenceBytes)).put("referenceRgbaBytes",referenceBytes.size)
                 .put("qualityAccepted",false).put("published",false)
             save(c,id,"complete","Private independently sourced Animation trial retained",proof)
         }catch(e:android.os.OperationCanceledException){throw e}
         catch(e:Exception){save(c,id,if(NexusGeometryHeldoutTrial.retryable(e))"waiting"else"blocked",e.message?:"Animation observation unavailable");throw e}
+    }
+    fun verifiedReference(c:Context,id:String,signal:CancellationSignal):List<ByteArray>?{
+        val row=checkNotNull(status(c,id));require(row.getString("state")=="complete");val proof=row.getJSONObject("observation")
+        if(!proof.has("referenceRgbaSha256"))return null
+        val source=proof.getJSONObject("source");val count=source.getInt("observedFrames");val stride=Math.multiplyExact(Math.multiplyExact(proof.getInt("width"),proof.getInt("height")),4)
+        val size=Math.multiplyExact(stride,count);val file=File(dir(c,id),"reference.rgba")
+        require(file.canonicalFile==file&&file.isFile&&file.length()==size.toLong()&&proof.getInt("referenceRgbaBytes")==size)
+        signal.throwIfCanceled();val bytes=file.readBytes();require(NexusAnimationSequence.sha(bytes)==proof.getString("referenceRgbaSha256"));signal.throwIfCanceled()
+        return List(count){i->bytes.copyOfRange(i*stride,(i+1)*stride)}
     }
     fun verifiedOutput(c:Context,id:String,signal:CancellationSignal):File{
         val row=checkNotNull(status(c,id));require(row.getString("state")=="complete")
@@ -188,13 +225,13 @@ class NexusAnimationHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(c,p)
 @Composable internal fun NexusAnimationHeldoutPanel(enabled:Boolean){
     val app=LocalContext.current.applicationContext;val scope=rememberCoroutineScope()
     var job by remember{mutableStateOf<String?>(null)};var row by remember{mutableStateOf<JSONObject?>(null)}
-    var picture by remember{mutableStateOf<Bitmap?>(null)};var playing by remember{mutableStateOf(false)}
+    var picture by remember{mutableStateOf<Bitmap?>(null)};var actualPicture by remember{mutableStateOf<Bitmap?>(null)};var playing by remember{mutableStateOf(false)}
     var tick by remember{mutableIntStateOf(0)};var message by remember{mutableStateOf("")}
     LaunchedEffect(Unit){
         while(true){
             val current=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(app).firstOrNull{r->r.optString("targetDerivative")=="E04"&&
                 r.optString("state")=="boundary"&&r.optJSONObject("receipt")?.optJSONObject("privateCandidate")?.optBoolean("signedCandidateReopened")==true}?.getString("id")}
-            if(current!=job){job=current;picture=null;playing=false;tick++}
+            if(current!=job){job=current;picture=null;actualPicture=null;playing=false;tick++}
             row=withContext(Dispatchers.IO){current?.let{runCatching{NexusAnimationHeldoutTrial.status(app,it)}.getOrNull()}}
             delay(1800)
         }
@@ -208,13 +245,17 @@ class NexusAnimationHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(c,p)
             val file=withContext(Dispatchers.IO){NexusAnimationHeldoutTrial.verifiedOutput(app,id,signal)}
             val codec=NexusAnimationFrames(proof.getInt("width"),proof.getInt("height"),proof.getInt("frames"),proof.getInt("generatedFps"))
             val expected=NexusAnimationSequence.unpack(proof.getString("orderedRgbaSha256"),32)
+            val reference=withContext(Dispatchers.IO){NexusAnimationHeldoutTrial.verifiedReference(app,id,signal)}
+            val clock=proof.getJSONObject("source").getJSONArray("positions")
+            fun bitmap(data:ByteArray):Bitmap{
+                val pixels=IntArray(data.size/4){i->val at=i*4;((data[at+3].toInt() and 255) shl 24) or ((data[at].toInt() and 255) shl 16) or ((data[at+1].toInt() and 255) shl 8) or (data[at+2].toInt() and 255)}
+                return Bitmap.createBitmap(pixels,codec.w,codec.h,Bitmap.Config.ARGB_8888)
+            }
             withContext(Dispatchers.Default){codec.open(file,expected).use{reader->
-                repeat(codec.count){ensureActive();signal.throwIfCanceled()
-                    val data=reader.next()
-                    val pixels=IntArray(data.size/4){i->val at=i*4;((data[at+3].toInt() and 255) shl 24) or ((data[at].toInt() and 255) shl 16) or ((data[at+1].toInt() and 255) shl 8) or (data[at+2].toInt() and 255)}
-                    val frame=Bitmap.createBitmap(pixels,codec.w,codec.h,Bitmap.Config.ARGB_8888)
-                    withContext(Dispatchers.Main){picture=frame}
-                    delay(1000L/codec.fps)
+                repeat(codec.count){i->ensureActive();signal.throwIfCanceled()
+                    val frame=bitmap(reader.next());val source=reference?.let{bitmap(it[NexusAnimationHeldoutTrial.referenceFrame(clock,i.toDouble()/codec.fps)])}
+                    withContext(Dispatchers.Main){picture=frame;actualPicture=source}
+                    delay((1000.0/codec.fps).toLong().coerceAtLeast(1))
                 };reader.finish()
             }}
         }catch(e:CancellationException){throw e}catch(e:Exception){message=e.message?:"The private trial could not be played"}finally{playing=false}
@@ -227,7 +268,10 @@ class NexusAnimationHeldoutTrialWorker(c:Context,p:WorkerParameters):Worker(c,p)
                 val metrics=result.getJSONObject("observation").getJSONObject("metrics")
                 Text("Observed animation motion: "+if(metrics.optBoolean("actualGeneratedMotionObserved"))"Yes" else "Not demonstrated")
                 Text("Artistic quality and release approval remain separate.",style=MaterialTheme.typography.bodySmall)
-                picture?.let{Image(it.asImageBitmap(),"Private trial frame",modifier=Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height))}
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    actualPicture?.let{frame->Column(Modifier.weight(1f)){Text("Original");Image(frame.asImageBitmap(),"Actual held-out original frame",modifier=Modifier.fillMaxWidth().aspectRatio(frame.width.toFloat()/frame.height))}}
+                    picture?.let{frame->Column(Modifier.weight(1f)){Text("Generated");Image(frame.asImageBitmap(),"Private generated trial frame",modifier=Modifier.fillMaxWidth().aspectRatio(frame.width.toFloat()/frame.height))}}
+                }
                 TextButton(enabled=enabled,onClick={playing=!playing;tick++}){Text(if(playing)"Stop" else "Play private trial")}
             }else if(result?.optString("state")=="blocked")TextButton(enabled=enabled,onClick={scope.launch{withContext(Dispatchers.IO){NexusAnimationHeldoutTrial.enqueue(app,id,true)}}}){Text("Continue same trial")}
             if(message.isNotEmpty())Text(message)

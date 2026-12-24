@@ -32,4 +32,15 @@ class NexusAnimationRigMotionTest {
         assertTrue(abs(solved.at(0,11)[2])>abs(solved.at(0,1)[2]))
         assertEquals(rig.palette,solved.palette)
     }
+    @Test fun nonPlanarRestLengthsResolveObservedForeshorteningIntoSpatialRotation(){
+        val b=ByteBuffer.allocate(2*38).order(ByteOrder.LITTLE_ENDIAN)
+        fun node(parent:Int,x:Double,y:Double,z:Double){b.putShort((parent+1).toShort());b.putDouble(x);b.putDouble(y);b.putDouble(z);b.putFloat(-x.toFloat());b.putFloat(-y.toFloat());b.putFloat(-z.toFloat())}
+        node(-1,0.0,0.0,0.0);node(0,1.0,0.0,1.0)
+        val tree=E04PivotTree.read(b.array(),2);val observations=JSONArray()
+        repeat(4){val row=JSONArray();repeat(16){k->row.put(JSONArray(listOf(if(k%4>=2)-0.045 else 0.045,0.0)))};observations.put(row)}
+        val law=JSONObject().put("strength",1.0).put("model",JSONObject().put("kind","Motion").put("fps",12).put("tracks",observations))
+        val solved=NexusAnimationRigMotion.solve(tree,E04Rig(2,"b".repeat(64)),listOf(law),12,12,false)
+        assertTrue(solved.keys.any{it.joint==0&&abs(it.angles[1])>1.0})
+        assertEquals(0.0,solved.at(0,0)[1],1e-8)
+    }
 }

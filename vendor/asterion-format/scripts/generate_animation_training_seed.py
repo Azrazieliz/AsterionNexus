@@ -56,7 +56,7 @@ def build():
     plan={"kind":"native-architecture-synthesis","derivative":"E04","operation":name,
           "architecture_limits":limits}
     enrollment=compile_architecture_acquisition([plan])
-    original={"modality":"video","maximum_source_bytes":2<<30,"entries":{"decode":decoder},"source_extent":[4,*profile["extent"]],
+    original={"modality":"video","maximum_source_bytes":(1<<53)-1,"entries":{"decode":decoder},"source_extent":[4,*profile["extent"]],
         "animation_corpus_windows":True,"video_source_limits":{"maximumFrames":200000,"maximumPixels":1<<40,"maximumFramePixels":1<<26,
             "maximumMetadataBytes":64<<20,"maximumEncodedFrameBytes":64<<20}}
     card={"title":"Animation","actions":{"produce":{"operation":"produce/animation","mode":"creative"}},
@@ -75,7 +75,7 @@ def build():
     profile_contract["outputs"]={"native":native_role("asterion:e04/native","E04:native")}
     dispatch=native_dispatch_relocation(max_input_bytes=512<<20,kernel="media.decode")
     return {"profile":"E04","architecture":name,"construction":construct,"preparation":prep,"metadata":metadata,"decoder":decoder,
-        "animationProfile":profile,"animationSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-presentation-clock"},"programs":programs,"profileContract":profile_contract,
+        "animationProfile":profile,"animationSourcePolicy":{"maximumOriginalBytes":original["maximum_source_bytes"],"scope":"actual-original-presentation-clock-and-raster"},"programs":programs,"profileContract":profile_contract,
         "decoderDispatch":[dispatch["prefix"].hex(),dispatch["suffix"].hex()]}
 if __name__=="__main__":
     out=Path(__file__).resolve().parents[1]/"native/src/animation_training_seed.json.gz"

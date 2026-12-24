@@ -11,30 +11,30 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.roundToInt
 
-/** The only accepted soundtrack sources are exact retained Nexus editions.
- * No recording picker, implicit voice cloning, or transcript disclosure. */
+/** Exact retained Nexus editions and explicit existing audio originals.
+ * This is sample custody and synchronization, not new audio generation. */
 internal data class E04Sound(
     val profile:String,val result:String,val file:String,val sha:String,val bytes:Long,
     val namespace:String,val revision:String,val producer:String,
-    val rate:Int,val channels:Int,val samples:Int
+    val rate:Int,val channels:Int,val samples:Int,val label:String?=null
 ){
     init{
         val p=NexusCorpusProtocol
-        require(profile in setOf("E05","E06")&&p.uuid.matches(result)&&file.matches(Regex("output-[0-9]+\\.wav")))
-        require(p.uuid.matches(namespace)&&listOf(sha,revision,producer).all{p.sha.matches(it)})
+        require(profile in setOf("E05","E06",NexusAnimationOriginalAudio.PROFILE)&&p.uuid.matches(result)&&file.matches(Regex("output-[0-9]+\\.wav")))
+        require(p.uuid.matches(namespace)&&listOf(sha,revision,producer).all{p.sha.matches(it)});if(profile==NexusAnimationOriginalAudio.PROFILE)require(namespace==result&&producer==NexusAnimationOriginalAudio.producer&&label!=null)
         require(rate in 8000..65535&&channels in 1..2&&samples>0&&
             (bytes==44+3L*channels*samples||
                 bytes==44+3L*channels*samples+NexusSoundWaveContainer.pad(samples.toLong(),channels))){
-            "Use a retained mono or stereo 24-bit Nexus arrangement or phrase at 8–65 kHz"
+            "Use a retained mono or stereo 24-bit audio track at 8–65 kHz"
         }
     }
     fun json()=JSONObject().put("profile",profile).put("result",result).put("file",file).put("sha256",sha)
         .put("bytes",bytes).put("namespace",namespace).put("revision",revision).put("producer",producer)
-        .put("rate",rate).put("channels",channels).put("samples",samples)
+        .put("rate",rate).put("channels",channels).put("samples",samples).apply{label?.let{put("label",it)}}
     companion object{
         fun read(row:JSONObject)=E04Sound(row.getString("profile"),row.getString("result"),row.getString("file"),
             row.getString("sha256"),row.getLong("bytes"),row.getString("namespace"),row.getString("revision"),
-            row.getString("producer"),row.getInt("rate"),row.getInt("channels"),row.getInt("samples"))
+            row.getString("producer"),row.getInt("rate"),row.getInt("channels"),row.getInt("samples"),row.optString("label").takeIf{row.has("label")})
         private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null,
                             approving:Boolean=false):Pair<E04Sound,File>{
             require(selection.mime=="audio/wav"&&selection.profile in setOf("E05","E06"))
@@ -65,6 +65,7 @@ internal data class E04Sound(
             resolve(c,selection,signal,project,approving=true).first
     }
     fun source(c:Context,signal:CancellationSignal,project:String?=null):File{
+        if(profile==NexusAnimationOriginalAudio.PROFILE)return NexusAnimationOriginalAudio.reopen(c,this,signal)
         val (pin,source)=resolve(c,NexusIntegratedResults.Saved(result,profile,"","audio/wav",file,bytes,sha,0L),signal,project)
         require(pin==this){"The approved sound edition changed"}
         return source
@@ -73,7 +74,7 @@ internal data class E04Sound(
 
 internal data class E04Cue(
     val sound:E04Sound,val frame:Int,val start:Int=0,val end:Int=sound.samples,val gain:Double=0.5,
-    val role:String=if(sound.profile=="E06")"dialogue" else "score",
+    val role:String=when(sound.profile){"E06"->"dialogue";NexusAnimationOriginalAudio.PROFILE->"effect";else->"score"},
     val id:String=UUID.randomUUID().toString(),val fadeIn:Int=0,val fadeOut:Int=0
 ){
     /** Invert the same ceiling clock as place(), including the phase of

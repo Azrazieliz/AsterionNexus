@@ -182,7 +182,7 @@ internal object NexusVisualKnowledge {
         // A production E01 edition can have much larger signed operands
         // than one resident phone step. Use the existing owner-bounded,
         // host-private inference scratch; never alter its memory/rights grant.
-        if(!knowledge&&pin.profile in setOf("E01","E02","E03"))NexusNativeHost.configureTrustedCompute(c,options,admission)
+        if(!knowledge&&pin.profile in setOf("E01","E02","E03","E04"))NexusNativeHost.configureTrustedCompute(c,options,admission)
         else NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         if(artist!=null)options.put("artistOriginals",artist.opening(pin))
         if(comparison!=null){
