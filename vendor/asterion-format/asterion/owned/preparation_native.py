@@ -192,7 +192,7 @@ def geometry_texture_preparation(operation,source,*,first_window=0,flow=False):
 
 def geometry_role_preparations(operation,source="original"):
     """Automatic exact native source recipes for all eight E03 graphs."""
-    return {"geometry":[geometry_event_preparation(operation,source)],
+    recipes={"geometry":[geometry_event_preparation(operation,source)],
         "reference-reconstruction":[geometry_event_preparation(operation,source),geometry_view_preparation(operation,source)],
         "native-surface":[geometry_surface_preparation(operation,source)],
         "solid-depth-construction":[geometry_view_preparation(operation,source,kind="solid")],
@@ -200,6 +200,12 @@ def geometry_role_preparations(operation,source="original"):
         "native-conditioning":[geometry_surface_preparation(operation,source,conditioning=True)],
         "surface-codec":[geometry_texture_preparation(operation,source)],
         "surface-flow":[geometry_texture_preparation(operation,source,flow=True)]}
+    for role,rows in recipes.items():
+        profile="rigged" if role in ("geometry","reference-reconstruction") else "static-uv" if role in ("native-surface","solid-depth-construction","native-conditioning") else "all"
+        for row in rows:
+            for name in ("geometryEvents","geometryViewStudy","geometrySurfaceStudy"):
+                if name in row["selection"]:row["selection"][name]["role"]=profile
+    return recipes
 
 
 _MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
@@ -625,6 +631,11 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         prefix.append(("compactSpatial",chosen))
         compact=compare("ne",var("compactSpatial"),const(None))
         fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))
+        # A first-use role census performs the exact same original preparation,
+        # but retains only its genuine compact source observation. Never feed
+        # this projection as a numerical sample or invent missing supervision.
+        if plan.get("geometry_events") is not None:
+            fields=branch(compare("eq",get(selection,"/geometryEligibilityOnly",False),const(True)),const({}),fields)
         source=merge(source,record(spatialObservation=branch(compact,get(var("compactSpatial"),"/source"),const(None))))
     else:
         raise OwnedFault("unavailable_preparation", "Actual native source modality has no preparation mechanism")

@@ -113,7 +113,11 @@ internal object NexusIndependentGeometrySeed {
                     val sources=data.getJSONObject("geometryCorpusTrainingProfiles")
                     require(sources.length()==1)
                     val operation=sources.keys().next()
-                    val profile=sources.getJSONObject(operation)
+                    val profile=JSONObject(sources.getJSONObject(operation).toString())
+                    val acquisition=data.getJSONObject("nativeAcquisitionOperations").getJSONObject("asterion.acquire.architecture").getJSONObject("program")
+                    profile.put("architecture",operation).put("architectureLimits",acquisition.getJSONObject("architectureLimits"))
+                        .put("optimizer",acquisition.getJSONObject("policy").getJSONObject("optimizer"))
+                        .put("exportPolicy",exports.getJSONObject("asterion.profile").getJSONObject("policy"))
                     require(exports.has(operation)&&exports.has(profile.getString("preparation"))&&
                         exports.has("asterion.acquire.architecture")&&!profile.getBoolean("acquisitionPerformed"))
                     val hash=java.security.MessageDigest.getInstance("SHA-256")

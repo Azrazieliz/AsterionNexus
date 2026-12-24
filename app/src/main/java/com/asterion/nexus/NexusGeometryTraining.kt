@@ -46,8 +46,16 @@ internal object NexusGeometryTraining {
         if(prior!=null){
             val state=prior.optString("state")
             if(state=="prepared"){
-                NexusIndependentGeometrySeed.open(c,signal)
-                return Status(source.account,"Original model population and independent Geometry training topology retained. Full role supervision and acquired production are not yet qualified.")
+                val seed=NexusIndependentGeometrySeed.open(c,signal)
+                val result=NexusArtworkPartitions.advanceGeometry(c,prior,seed,signal)
+                val bindings=result.bindings?:return Status(source.account,result.message,pending=true)
+                val catalogue=checkNotNull(review.observation)
+                return when(NexusArtworkTrainingSetup.prepareGeometry(c,source,catalogue,seed,bindings,signal)){
+                    NexusArtworkTrainingSetup.State.PREPARED->Status(source.account,"Geometry learning setup retained. Starting the native optimizer…",pending=true)
+                    NexusArtworkTrainingSetup.State.ALREADY_STARTED->Status(source.account,"Geometry training already retained.",needsChoice=true)
+                    NexusArtworkTrainingSetup.State.NO_CONSENT->Status(source.account,"Open Train to approve Geometry learning.",needsChoice=true)
+                    else->Status(source.account,"Retaining the Geometry curriculum",pending=true)
+                }
             }
             return Status(source.account,when(state){
                 "blocked"->"Model preparation waiting: "+prior.optString("error")
@@ -73,6 +81,7 @@ internal object NexusGeometryTrainingContinuation {
         val source=NexusLibraryNativeTraining.exactSource(requested,NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
         val account=source.account;val state=status(c,account)
         val epoch=source.connectionEpoch.toString()
+        NexusArtworkTrainingSetup.request(c,account,"E03")
         if(state?.pending!=true||prefs(c).getString(key(account,"connection"),null)!=epoch){
             check(prefs(c).edit().putString(key(account,"connection"),source.connectionEpoch.toString())
                 .putString(key(account,"message"),"Checking your Library for genuine 3D model originals…")

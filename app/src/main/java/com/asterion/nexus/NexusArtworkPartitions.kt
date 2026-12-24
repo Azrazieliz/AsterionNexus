@@ -219,6 +219,95 @@ internal object NexusArtworkPartitions {
         }}?:return null
         return JSONObject().also{frontiers->for(row in rows){NexusNativePreparation.requireLiveConnection(c,row,true);frontiers.put(row.getString("artworkPartitionRole"),row.getJSONObject("frontier"))}}
     }
+    data class GeometryProgress(val message:String,val bindings:Map<String,Map<String,JSONObject>>?=null)
+    private val geometryRoles=listOf("geometry","reference-reconstruction","native-surface","solid-depth-construction",
+        "reference-correspondence","native-conditioning","surface-codec","surface-flow")
+    private val absentGeometryEvidence=listOf("original model has no active geometry window for", "original active model has no supported embedded base-color texture",
+        "original UV observation missing", "original static world-surface label not established", "selected geometry span has no visible source-derived study support",
+        "original renderer exposed no complete supported reference correspondence target", "original surface boundary topology unresolved",
+        "original skin weights do not establish normalized support", "selected geometry normal unresolved")
+    /** Work grouping is shared across curriculum-specific original admissions. */
+    @Synchronized fun advanceGeometry(c:Context,parentJob:JSONObject,seed:NexusIndependentGeometrySeed.Edition,signal:CancellationSignal):GeometryProgress{
+        require(parentJob.optBoolean("geometryOriginalPreparation")&&parentJob.getString("state")=="prepared"&&!parentJob.has("artworkPartitionRole"))
+        NexusNativePreparation.requireLiveConnection(c,parentJob,true)
+        val full=parentJob.getJSONObject("frontier");val inventory=full.getJSONObject("inventory").getString("inventoryId");val snapshot=full.getString("snapshotId")
+        val selection=JSONObject().put("kind","geometry-curriculum").put("sourceRevision",seed.revision)
+        val recipes=seed.profile.getJSONObject("rolePreparations");require(recipes.keys().asSequence().toSet()==geometryRoles.toSet())
+        NexusNativeHost.initialize(c)
+        NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
+            val parent=store.requireObservedAdmission(client,inventory,snapshot)
+            val plan=build(c,store,inventory,snapshot,parent,null,selection,signal)
+            if(plan.phase<5)return GeometryProgress("Grouping original models for independent learning and evaluation")
+            current(c,plan)
+            Database(c).use{helper->val db=helper.writableDatabase
+                db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_receipts(pin TEXT NOT NULL,role TEXT NOT NULL,sha TEXT NOT NULL,eligible INTEGER NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(pin,role,sha))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS geometry_role_census(plan TEXT NOT NULL,role TEXT NOT NULL,asset TEXT NOT NULL,eligible INTEGER NOT NULL,proof TEXT NOT NULL,PRIMARY KEY(plan,role,asset))")
+                val bound=linkedMapOf<String,Map<String,JSONObject>>()
+                for(curriculum in geometryRoles){
+                    signal.throwIfCanceled();current(c,plan)
+                    val retainedRows=NexusNativePreparation.records(c).filter{row->row.optString("artworkPartitionParent")==parentJob.getString("id")&&row.optString("state")=="prepared"&&
+                        row.optJSONObject("frontier")?.optJSONObject("admission")?.optJSONObject("artworkPartition")?.optJSONObject("sourceSelection")?.let{it.optString("kind")=="geometry-role"&&it.optString("curriculum")==curriculum&&it.optString("groupPlan")==plan.id&&it.optString("sourceRevision")==seed.revision}==true}
+                    if(retainedRows.size==3&&retainedRows.map{it.getString("artworkPartitionRole")}.toSet()==roles.toSet()){
+                        bound[curriculum]=retainedRows.associate{it.getString("artworkPartitionRole") to NexusArtworkTrainingSetup.binding(it)};continue
+                    }
+                    val pending=db.rawQuery("SELECT a.ordinal,a.id FROM assets a LEFT JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id AND g.role=? WHERE a.plan=? AND a.grouped=1 AND g.asset IS NULL ORDER BY a.ordinal LIMIT 4",arrayOf(curriculum,plan.id)).use{r->buildList{while(r.moveToNext())add(r.getLong(0) to r.getString(1))}}
+                    if(pending.isNotEmpty()){
+                        org.asterion.runtime.NativePackage.openEmbedded(seed.file,seed.admission.trust.toString(),client).use{native->
+                            signal.setOnCancelListener(native::cancel)
+                            try{for((ordinal,id) in pending){
+                                signal.throwIfCanceled();val asset=store.selectedAssets(inventory,snapshot,ordinal,1).getJSONObject(0)
+                                require(asset.getString("assetId")==id);val sha=asset.getString("originalSha256");require(p.sha.matches(sha))
+                                val pin=p.digest(JSONObject().put("source",seed.sha).put("role",recipes.getJSONArray(curriculum)))
+                                val previous=db.rawQuery("SELECT eligible,proof FROM geometry_role_receipts WHERE pin=? AND role=? AND sha=?",arrayOf(pin,curriculum,sha)).use{r->if(r.moveToFirst())r.getInt(0) to r.getString(1) else null}
+                                val result=previous?:run{
+                                    val receipts=JSONArray();var eligible=1
+                                    try{val rows=recipes.getJSONArray(curriculum);for(i in 0 until rows.length()){
+                                        val r=rows.getJSONObject(i);val s=JSONObject(r.getJSONObject("selection").toString()).put("geometryEligibilityOnly",true)
+                                        val observed=store.prepare(client,native,snapshot,id,"library_read",r.getString("operation"),seed.revision,s,seed.profile.getJSONObject("geometryTexturePolicy").getLong("maximumOriginalBytes"),signal)
+                                        val obs=observed.getJSONObject("observation");require(obs.getJSONObject("fields").length()==0)
+                                        require(obs.getJSONObject("source").optJSONObject("spatialObservation")!=null)
+                                        receipts.put(p.digest(JSONObject().put("source",obs.getJSONObject("source").getJSONObject("spatialObservation")).put("original",sha).put("recipe",r)))
+                                    }}catch(e:IOException){
+                                        val message=generateSequence<Throwable>(e){it.cause}.mapNotNull{it.message}.joinToString(" | ")
+                                        if(absentGeometryEvidence.none{message.contains("E_EVIDENCE: "+it)})throw e
+                                        eligible=0;receipts.put(p.digest(JSONObject().put("original",sha).put("role",curriculum).put("actualAbsence",message.take(2048))))
+                                    }
+                                    signal.throwIfCanceled();val proof=p.digest(receipts.toString())
+                                    db.execSQL("INSERT OR IGNORE INTO geometry_role_receipts(pin,role,sha,eligible,proof) VALUES(?,?,?,?,?)",arrayOf(pin,curriculum,sha,eligible,proof));eligible to proof
+                                }
+                                db.execSQL("INSERT OR IGNORE INTO geometry_role_census(plan,role,asset,eligible,proof) VALUES(?,?,?,?,?)",arrayOf(plan.id,curriculum,id,result.first,result.second))
+                            }}finally{signal.setOnCancelListener(null)}
+                        }
+                        return GeometryProgress("Learning-source inspection: $curriculum")
+                    }
+                    val hash=java.security.MessageDigest.getInstance("SHA-256");var count=0L
+                    db.rawQuery("SELECT a.id,g.eligible,g.proof FROM assets a JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND g.role=? ORDER BY a.ordinal",arrayOf(plan.id,curriculum)).use{r->while(r.moveToNext()){
+                        signal.throwIfCanceled();hash.update(p.utf8(JSONObject().put("id",r.getString(0)).put("eligible",r.getInt(1)).put("proof",r.getString(2)).toString()+"\n"));if(r.getInt(1)==1)count++
+                    }}
+                    val census=p.hex(hash.digest())
+                    val roleSelection=JSONObject().put("kind","geometry-role").put("curriculum",curriculum).put("census",census).put("groupPlan",plan.id).put("sourceRevision",seed.revision)
+                    for(role in roles){val n=db.rawQuery("SELECT COUNT(*) FROM assets a JOIN components c ON c.plan=a.plan AND c.root=a.root JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id WHERE a.plan=? AND c.role=? AND g.role=? AND g.eligible=1",arrayOf(plan.id,role,curriculum)).use{r->r.moveToFirst();r.getLong(0)}
+                        require(n>0){"Geometry $curriculum has $count suitable originals, but no independently grouped $role original. Retained originals and learned state are unchanged."}}
+                    val rolePlan=p.digest(roleSelection);val targets=JSONObject();val requests=JSONObject()
+                    try{for(role in roles){val id=UUID.nameUUIDFromBytes(p.utf8("E03/$rolePlan/$role")).toString();requests.put(role,id)
+                        targets.put(role,NexusAcquisition.retainEmbeddedVerifiedSnapshot(client,store,inventory,id,null).getString("id"))}}
+                    catch(e:IOException){if(e.message?.startsWith("E_PARTNER_PENDING:")==true)return GeometryProgress("Retaining original Geometry $curriculum populations");throw e}
+                    val admission=store.admitArtworkPartitions(client,inventory,snapshot,rolePlan,targets,null,roleSelection,{asset->
+                        db.rawQuery("SELECT a.grouped,c.role,g.eligible FROM assets a LEFT JOIN components c ON c.plan=a.plan AND c.root=a.root LEFT JOIN geometry_role_census g ON g.plan=a.plan AND g.asset=a.id AND g.role=? WHERE a.plan=? AND a.id=?",arrayOf(curriculum,plan.id,asset.getString("assetId"))).use{r->
+                            require(r.moveToFirst());if(r.getInt(0)==0)"deferred" else{require(!r.isNull(2));if(r.getInt(2)==0)"excluded-role" else r.getString(1)}}
+                    },64,8,signal)
+                    if(!admission.getBoolean("complete"))return GeometryProgress("Admitting original Geometry $curriculum populations")
+                    current(c,plan);val frontiers=JSONObject();for(role in roles)frontiers.put(role,JSONObject(full.toString()).put("snapshotRequestId",requests.getString(role)).put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
+                    audit(c,client,store,frontiers,signal);NexusNativePreparation.retainArtworkPartitions(c,parentJob,rolePlan,frontiers,geometry=true)
+                    return GeometryProgress("Prepared separate Geometry $curriculum originals")
+                }
+                require(bound.keys==geometryRoles.toSet());current(c,plan)
+                transaction(db){db.execSQL("INSERT OR IGNORE INTO history(node,role) SELECT n.id,c.role FROM nodes n JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=?",arrayOf(plan.id))}
+                return GeometryProgress("Eight Geometry curriculum populations retained",bound)
+            }
+        }}
+    }
+
     /** A bounded activation advances actual metadata, no image pixels are
      * read again and no learning starts. Evaluation remains independently
      * audited by the already existing native acquisition gate. */

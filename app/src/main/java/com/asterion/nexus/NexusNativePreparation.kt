@@ -142,15 +142,15 @@ internal object NexusNativePreparation {
     /** E01's standing Library learning switch also authorizes preparing the
      * actual verified image population. This never creates, expands or
      * replaces an acquisition/teaching grant. Do not resume a manual stop. */
-    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject){
-        require(NexusArtworkLearning.anyEnabled(c)&&NexusCorpusProtocol.sha.matches(plan))
+    @Synchronized fun retainArtworkPartitions(c:Context,parent:JSONObject,plan:String,frontiers:JSONObject,geometry:Boolean=false){
+        require((if(geometry)parent.optBoolean("geometryOriginalPreparation") else NexusArtworkLearning.anyEnabled(c))&&NexusCorpusProtocol.sha.matches(plan))
         val current=read(c,parent.getString("id"))?:error("Artwork preparation no longer retained")
         require(current.getString("state")=="prepared"&&NexusCorpusProtocol.same(current.getJSONObject("frontier"),parent.getJSONObject("frontier")))
         requireLiveConnection(c,current,true)
         for(role in listOf("construction","development","sealed")){
             val f=frontiers.getJSONObject(role);val proof=f.getJSONObject("admission").getJSONObject("artworkPartition")
             require(proof.getString("role")==role&&proof.getString("plan")==plan&&proof.getBoolean("complete")&&f.getBoolean("complete"))
-            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("E01-native-partition/$plan/$role")).toString()
+            val id=UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8("${if(geometry)"E03" else "E01"}-native-partition/$plan/$role")).toString()
             val saved=read(c,id)
             if(saved!=null){require(NexusCorpusProtocol.same(saved.getJSONObject("frontier"),f));continue}
             val row=JSONObject(current.toString()).put("id",id).put("generation",1L).put("state","prepared")

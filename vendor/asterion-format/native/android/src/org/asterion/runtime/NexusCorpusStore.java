@@ -162,6 +162,9 @@ public final class NexusCorpusStore implements Closeable {
     public static boolean artworkFolderMatches(JSONObject asset,JSONObject selection)throws Exception{
         if(selection==null)return true;
         String kind=selection.getString("kind");
+        // Geometry starts from its exact original-model admission, not an
+        // Artwork/Cosplay folder. Role eligibility is separately witnessed.
+        if("geometry-curriculum".equals(kind)||"geometry-role".equals(kind))return true;
         JSONObject metadata=asset.optJSONObject("metadata");
         if(metadata==null||!"terabox".equals(metadata.optString("sourceKind")))return false;
         String path=metadata.optString("relativePath");
@@ -768,6 +771,11 @@ public final class NexusCorpusStore implements Closeable {
                         if(cancelled!=null)cancelled.throwIfCanceled();JSONObject asset=rows.getJSONObject(i);
                         if(!artworkFolderMatches(asset,sourceSelection)){if(!replay)excludedInPage++;continue;}
                         String role=selector.role(asset);String id=asset.getString("assetId");
+                        if("excluded-role".equals(role)){
+                            NexusCorpusClient.require(incremental==null&&sourceSelection!=null&&"geometry-role".equals(sourceSelection.optString("kind"))&&artworkGroupingComplete(asset),"E_EVIDENCE: geometry-role exclusion requires independently grouped original and a frozen role census");
+                            NexusCorpusClient.digest(sourceSelection.getString("census"));
+                            excludedInPage++;continue;
+                        }
                         if(incremental!=null){
                             if(replay){if(!"construction-replay".equals(role))continue;role="construction";}
                             else if("construction-replay".equals(role))continue;

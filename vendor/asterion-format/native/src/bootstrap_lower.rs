@@ -1386,7 +1386,7 @@ pub(crate) fn standalone_geometry_seed_plan(q:&Value,b:&mut Budget<'_>)->Result<
         "operations":em.ops,"data":{"domain":"E03","ownedModelState":"untrained-source","standaloneGeometrySeed":marker,
             "architectureProviderOperations":{"E03":[architecture]},"portableProviderOperations":{"E03":[construction]},
             "geometryCorpusTrainingProfiles":{(architecture):{"preparation":prep,"metadataPreparation":metadata,"construction":construction,
-                "geometryProfile":definition["geometryProfile"],"rolePreparations":definition["geometryRolePreparations"],"geometryEventPolicy":policies["events"],
+                "geometryProfile":definition["geometryProfile"],"profileContract":definition["profileContract"],"rolePreparations":definition["geometryRolePreparations"],"geometryEventPolicy":policies["events"],
                 "geometryViewPolicy":policies["views"],"geometrySurfacePolicy":policies["surface"],"geometryTexturePolicy":policies["texture"],"acquisitionPerformed":false}},
             "nativePreparationOperations":{(prep):{"mechanism":em.ops[prep],"modality":"geometry","canonicalWrite":false,
                 "geometryEventPolicy":policies["events"],"geometryViewPolicy":policies["views"],"geometrySurfacePolicy":policies["surface"],"geometryTexturePolicy":policies["texture"],

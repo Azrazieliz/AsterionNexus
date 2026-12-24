@@ -82,6 +82,8 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
         let (nv,nf,nn)=(cap(&policy["maximumVertices"])?,cap(&policy["maximumFaces"])?,cap(&policy["maximumNodes"])?);
         if nv<3||nf==0||nn==0||nv>16_777_216{return Err("E_LIMIT: actual spatial patch shape".into());}
         let requested=selection["window"].as_u64().ok_or("E_TYPE: automatic geometry source window")?;
+        let role=selection["role"].as_str().unwrap_or("all");
+        if !matches!(role,"all"|"rigged"|"static-uv"){return Err("E_TYPE: signed geometry curriculum role".into());}
         let active=source_scene(decoded,nn,b,c)?;
         let nodes=decoded["nodes"].as_array().ok_or("E_SHAPE: decoded active source nodes")?;
         let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded actual mesh primitives")?;
@@ -112,17 +114,30 @@ fn automatic_patch(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c
                 if extent%3!=0{return Err("E_SHAPE: original triangle incidence".into());}
                 let faces=extent/3;
                 if faces==0{continue;}
-                let windows=u64::try_from(faces.div_ceil(span))?;
-                let past=count.checked_add(windows).ok_or("E_LIMIT: original spatial windows")?;
                 let static_geometry=nodes[node_id]["skin"].is_null()&&nodes[node_id]["weights"].is_null()
                     &&part["morphWeights"].is_null()&&part["morphTargets"].as_array().is_some_and(Vec::is_empty);
+                let uv=part["uv"].as_array().is_some_and(|v|v.len()==positions.len());
+                if role=="static-uv"&&(!static_geometry||!uv){continue;}
+                if role=="rigged"{
+                    let Some(skin)=nodes[node_id]["skin"].as_u64().and_then(|i|decoded["skins"].get(i as usize)) else{continue};
+                    let maximum=cap(&policy["maximumJoints"])?;
+                    let Some(joints)=skin["joints"].as_array().filter(|v|v.len()>=2&&v.len()<=maximum) else{continue};
+                    let ids=joints.iter().map(cap).collect::<Result<std::collections::BTreeSet<_>>>()?;
+                    if ids.len()!=joints.len()||ids.iter().any(|id|*id>=nodes.len()){return Err("E_INTEGRITY: original rig roster".into());}
+                    if !uv||!part["normals"].as_array().is_some_and(|v|v.len()==positions.len())||
+                        !ids.iter().any(|id|nodes[*id]["children"].as_array().is_some_and(|children|children.iter().any(|v|v.as_u64().is_some_and(|n|ids.contains(&(n as usize)))))){continue;}
+                    let (Some(joint_sets),Some(weight_sets))=(part["jointSets"].as_object(),part["weightSets"].as_object()) else{continue};
+                    if joint_sets.is_empty()||!joint_sets.keys().eq(weight_sets.keys())||joint_sets.values().chain(weight_sets.values()).any(|v|v.as_array().is_none_or(|a|a.len()!=positions.len())){continue;}
+                }
+                let windows=u64::try_from(faces.div_ceil(span))?;
+                let past=count.checked_add(windows).ok_or("E_LIMIT: original spatial windows")?;
                 let frame=if static_geometry{"original-active-world-metres"}else{"original-accessor"};
                 b.reserve(128)?;
                 frontier.push((count,past,node_id,cap(&part["primitive"])?,faces,frame));
                 count=past;
             }
         }
-        if count==0{return Err("E_EVIDENCE: original model has no active triangle geometry".into());}
+        if count==0{return Err(format!("E_EVIDENCE: original model has no active geometry window for {role}").into());}
         let index=requested%count;
         let found=frontier.iter().find(|r|r.0<=index&&index<r.1).ok_or("E_INTERNAL: original geometry window")?;
         let first=usize::try_from(index-found.0)?.checked_mul(span).ok_or("E_LIMIT: original face window offset")?;
@@ -137,7 +152,7 @@ pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let (selected,count,index)=automatic_patch(decoded,selection,policy,b,c)?;
         let mut result=extract(decoded,&selected,policy,b,c)?;
         result["source"]["automaticWindow"]=json!({"requested":selection["window"],"index":index,"count":count,
-            "allActiveTriangleFacesPartitioned":true,"selected":selected});
+            "allActiveTriangleFacesPartitioned":selection["role"].as_str().unwrap_or("all")=="all","curriculumRole":selection["role"].as_str().unwrap_or("all"),"selected":selected});
         return Ok(result);
     }
     b.with_live_scope(|b|{

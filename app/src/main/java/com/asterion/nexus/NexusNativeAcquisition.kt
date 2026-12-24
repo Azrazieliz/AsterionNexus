@@ -137,7 +137,9 @@ internal object NexusNativeAcquisition {
             }
             NexusNativePreparation.requireLiveConnection(c,record,true,catalogue.id,catalogue.capture)
         }
-        val count=NexusLibraryNativeTraining.populationCount(construction,catalogue.id)
+        val count=if(g.sourceProfile=="E03")construction.keys().asSequence().map{construction.getJSONObject(it).getJSONObject("admission")}
+            .distinctBy{listOf(it.getString("snapshotId"),it.getString("digest"))}.fold(0L){total,a->Math.addExact(total,a.getLong("count"))}
+        else NexusLibraryNativeTraining.populationCount(construction,catalogue.id)
         requireLibraryEvaluation(c,g,catalogue.id,signal,construction)
         signal.throwIfCanceled()
         return count
@@ -150,7 +152,20 @@ internal object NexusNativeAcquisition {
             "Independent development and sealed sources are required"
         }
         fun evaluator(role:String)=frontiers(c,g.evaluationBindings.getJSONObject(role)){_,_,_->signal.throwIfCanceled()}
-        NexusLibraryNativeTraining.requireIndependentInventories(construction,evaluator("development"),evaluator("sealed"),
+        val development=evaluator("development");val sealed=evaluator("sealed")
+        if(g.sourceProfile=="E03"){
+            val train=constructionFrontiers?:frontiers(c,g.bindings)
+            val roles=setOf("geometry","reference-reconstruction","native-surface","solid-depth-construction","reference-correspondence","native-conditioning","surface-codec","surface-flow")
+            require(listOf(train,development,sealed).all{it.keys().asSequence().toSet()==roles})
+            var group:String?=null
+            for(role in roles){
+                val witness=train.getJSONObject(role).getJSONObject("admission").getJSONObject("artworkPartition").getJSONObject("sourceSelection")
+                require(witness.getString("kind")=="geometry-role"&&witness.getString("curriculum")==role&&witness.getString("sourceRevision")==g.revision)
+                val plan=witness.getString("groupPlan");require(group==null||group==plan);group=plan
+                fun only(x:JSONObject)=JSONObject().put(role,x.getJSONObject(role))
+                NexusLibraryNativeTraining.requireIndependentInventories(construction,only(development),only(sealed),only(train))
+            }
+        }else NexusLibraryNativeTraining.requireIndependentInventories(construction,development,sealed,
             if(g.request.optString("derivative") in setOf("E01","E02"))constructionFrontiers?:frontiers(c,g.bindings) else null)
     }
 

@@ -57,7 +57,7 @@ pub(crate) fn patch_policy(policy:&Value)->Result<Value>{
     let per_window=t.checked_sub(j.checked_add(4).ok_or("E_LIMIT: geometry event grammar")?)
         .ok_or("E_LIMIT: joint and event capacity")?/7;
     if per_window==0{return Err("E_LIMIT: one complete geometry face cannot fit signed event capacity".into());}
-    Ok(json!({"maximumVertices":v,"maximumFaces":f.min(per_window),"maximumNodes":nodes}))
+    Ok(json!({"maximumVertices":v,"maximumFaces":f.min(per_window),"maximumNodes":nodes,"maximumJoints":j}))
 }
 
 /// Partition capacity includes geometry events themselves, not just vertices
@@ -237,6 +237,18 @@ mod tests{
     fn select(i:u64)->Value{json!({"schema":"asterion.original-spatial-patch-auto/1","window":i})}
     fn policy()->Value{json!({"maximumVertices":3,"maximumFaces":2,"maximumNodes":16,"tokenCapacity":32,"jointCapacity":4,"briefCapacity":16})}
     fn get<'a>(v:&'a Value,k:&str)->&'a Value{&v["fields"][k]["values"]}
+    #[test]fn role_windows_do_not_rotate_into_another_training_role(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let rig=scene(true);let flat=scene(false);
+        let mut selection=select(0);selection["role"]=json!("rigged");
+        assert!(prepare(&flat,&selection,&policy(),&mut b,&c).is_err());
+        let first=prepare(&rig,&selection,&policy(),&mut b,&c).unwrap();
+        assert_eq!(first["source"]["patch"]["automaticWindow"]["curriculumRole"],"rigged");
+        selection["window"]=json!(19);let again=prepare(&rig,&selection,&policy(),&mut b,&c).unwrap();
+        assert_eq!(again["source"]["patch"]["automaticWindow"]["count"],2);
+        selection["role"]=json!("static-uv");assert!(prepare(&rig,&selection,&policy(),&mut b,&c).is_err());
+        assert!(prepare(&flat,&selection,&policy(),&mut b,&c).is_ok());
+    }
     #[test]fn exact_teacher_events_and_original_faces(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
         let source=scene(false);
