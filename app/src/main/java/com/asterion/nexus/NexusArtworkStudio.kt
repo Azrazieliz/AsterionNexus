@@ -136,6 +136,8 @@ internal fun NexusArtworkStudio(activity:Activity,project:String?,hostIdle:Boole
                                 while(automatic){value=withContext(Dispatchers.IO){NexusArtworkLearning.status(app)};delay(1500)}
                             }
                             Text(currentTraining,style=MaterialTheme.typography.bodySmall)
+                            val population by produceState<String?>(null,currentTraining){value=withContext(Dispatchers.IO){NexusArtworkLearning.populationSummary(app)}}
+                            population?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                         }
                         Switch(checked=automatic,onCheckedChange={on->automatic=on;scope.launch(Dispatchers.IO){NexusArtworkLearning.set(app,on)}})
                     }

@@ -156,6 +156,13 @@ internal object NexusArtworkLearning {
     private fun prefs(c:Context)=c.getSharedPreferences(KEY,Context.MODE_PRIVATE)
     fun enabled(c:Context)=prefs(c).getBoolean("enabled",false)
     fun status(c:Context)=prefs(c).getString("status","Ready when a training source is approved").orEmpty()
+    fun populationSummary(c:Context):String?{
+        val retained=NexusNativePreparation.records(c).filter{it.has("artworkPartitionRole")&&it.optString("state")=="prepared"}
+            .groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
+            .values.firstOrNull{rows->rows.size==3&&rows.map{it.getString("artworkPartitionRole")}.toSet()==setOf("construction","development","sealed")}?:return null
+        val counts=retained.associate{it.getString("artworkPartitionRole") to it.getJSONObject("frontier").getJSONObject("admission").getLong("count")}
+        return "Last prepared: ${counts.getValue("construction")} training · ${counts.getValue("development")} development · ${counts.getValue("sealed")} independent review"
+    }
     fun update(c:Context,message:String){prefs(c).edit().putString("status",message).apply()}
     @Synchronized fun trackDispatched(c:Context,id:String){
         val row=NexusNativeAcquisitionJobs.read(c,id)?:return

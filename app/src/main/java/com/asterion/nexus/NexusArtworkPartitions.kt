@@ -160,6 +160,17 @@ internal object NexusArtworkPartitions {
             }}finally{registry.endTransaction()}
         }
     }
+    private fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,signal:CancellationSignal){
+        NexusCorpusPartition.audit(c,client,store,JSONObject().put("artwork",frontiers.getJSONObject("construction")),JSONArray(),signal,
+            JSONObject().put("development",JSONObject().put("artwork",frontiers.getJSONObject("development")))
+                .put("sealed",JSONObject().put("artwork",frontiers.getJSONObject("sealed"))))
+    }
+    private fun retained(c:Context,parent:JSONObject):JSONObject?{
+        val sets=NexusNativePreparation.records(c).filter{it.optString("artworkPartitionParent")==parent.getString("id")&&it.optString("state")=="prepared"}
+            .groupBy{it.getJSONObject("frontier").getJSONObject("admission").getJSONObject("artworkPartition").getString("plan")}
+        val rows=sets.values.firstOrNull{it.size==3&&it.map{row->row.getString("artworkPartitionRole")}.toSet()==roles.toSet()}?:return null
+        return JSONObject().also{frontiers->for(row in rows){NexusNativePreparation.requireLiveConnection(c,row,true);frontiers.put(row.getString("artworkPartitionRole"),row.getJSONObject("frontier"))}}
+    }
     /** A bounded activation advances actual metadata, no image pixels are
      * read again and no learning starts. Evaluation remains independently
      * audited by the already existing native acquisition gate. */
@@ -173,6 +184,14 @@ internal object NexusArtworkPartitions {
         NexusNativeHost.initialize(c)
         NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
             val parent=store.requireObservedAdmission(client,inventory,snapshot)
+            // A new unrelated Library relation revision is not a reason to
+            // create three more snapshot indexes. Re-audit the immutable
+            // retained populations against current actual relationships.
+            // A real overlap or stale source still fails the existing audit.
+            retained(c,parentJob)?.let{frontiers->
+                audit(c,client,store,frontiers,signal)
+                return Progress("Independent Artwork populations ready · waiting for the approved E09 teaching setup",true)
+            }
             val plan=build(c,store,inventory,snapshot,parent,signal)
             if(plan.phase<5)return Progress("Grouping verified Artwork originals for independent learning and evaluation")
             current(c,plan);val targets=JSONObject()
@@ -190,9 +209,7 @@ internal object NexusArtworkPartitions {
                 .put("snapshotId",targets.getString(role)).put("admission",admission.getJSONObject("roles").getJSONObject(role)).put("complete",true).put("stage","selection-admitted"))
             // Use the existing complete independent work/derivative audit,
             // not the splitter's assignment alone, as the final evidence gate.
-            NexusCorpusPartition.audit(c,client,store,JSONObject().put("artwork",frontiers.getJSONObject("construction")),JSONArray(),signal,
-                JSONObject().put("development",JSONObject().put("artwork",frontiers.getJSONObject("development")))
-                    .put("sealed",JSONObject().put("artwork",frontiers.getJSONObject("sealed"))))
+            audit(c,client,store,frontiers,signal)
             current(c,plan);signal.throwIfCanceled();require(NexusArtworkLearning.enabled(c))
             Database(c).use{helper->val db=helper.writableDatabase;transaction(db){
                 val conflict=db.rawQuery("SELECT 1 FROM history h JOIN nodes n ON n.id=h.node JOIN components c ON c.plan=n.plan AND c.root=n.component_root WHERE n.plan=? AND h.role<>c.role LIMIT 1",arrayOf(plan.id)).use{it.moveToFirst()}
