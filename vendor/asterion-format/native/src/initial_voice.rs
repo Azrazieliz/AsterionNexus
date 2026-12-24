@@ -7,6 +7,29 @@ use crate::native_session::audio_resource;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+#[path = "initial_voice_flow.rs"]
+pub(super) mod flow;
+pub(super) const FLOW_SOURCE: &str = "asterion.voice-flow-source/1";
+pub(super) const PERFORMANCE_SOURCE: &str = "asterion.voice-performance-source/1";
+#[path = "initial_voice_performance.rs"]
+pub(super) mod performance;
+
+// The compact source is an exact signed observation, not an unrestricted
+// numerical tensor input. Old signed numeric-control studies remain intact.
+pub(super) fn compact_source_wave(request:&Value,role:&str,sample:&Value,b:&mut Budget<'_>)->Result<Option<String>> {
+    if !recording(request) || !retained(request) {return Ok(None)}
+    let digest=sample["evidence"][0].as_str().ok_or("E_EVIDENCE: selected Voice flow observation")?;
+    let raw=operative::field(&request["proposal"]["architecture"]["source"]["ownedAssets"]["initialVoice"]["observations"],digest)?;
+    b.with_memory_cap(b.limits.memory_bytes,|b|{
+        let doc=parse(raw.as_bytes(),b)?;
+        let schema=match role{"waveform-flow"=>FLOW_SOURCE,"performance"=>PERFORMANCE_SOURCE,_=>return Ok(None)};
+        if doc["schema"]!=schema{return Ok(None)}
+        if doc["component"]!=role{return Err("E_EVIDENCE: compact Voice source role".into())}
+        Ok(Some(operative::field(&doc,"waveSha256")?.to_owned()))
+    })
+}
+
+
 fn recording(request: &Value) -> bool {
     request["profile"] == "E06"
         && request["proposal"]["architecture"]["source"]["purpose"] == "initial-owned-acquisition"

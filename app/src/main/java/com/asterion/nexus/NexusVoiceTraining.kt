@@ -28,8 +28,15 @@ internal object NexusVoiceTraining {
     @Synchronized fun begin(c:Context,requested:String):String?{
         val actual=source(c,requested)?:return null;val account=actual.account;val epoch=actual.connectionEpoch.toString()
         NexusArtworkTrainingSetup.request(c,account,"E06")
-        if(!current(c,account,epoch))check(prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for retained Voice training…")
-            .putBoolean(key(account,"pending"),true).putBoolean(key(account,"review"),false).commit())
+        if(!current(c,account,epoch)){
+            val editor=prefs(c).edit().putString(key(account,"epoch"),epoch).putString(key(account,"message"),"Checking your Library for retained Voice training…")
+                .putBoolean(key(account,"pending"),true).putBoolean(key(account,"review"),false)
+            // Every new explicit Train command rechecks the full retained
+            // journal once. The marker only avoids redundant readback after
+            // each raw acoustic batch in this same continuation.
+            prefs(c).all.keys.filter{it.startsWith("reviewed-full:")}.forEach(editor::remove)
+            check(editor.commit())
+        }
         val work=OneTimeWorkRequestBuilder<NexusVoiceTrainingWorker>().setInputData(workDataOf("account" to account,"epoch" to epoch))
             .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,30,TimeUnit.SECONDS).build()
@@ -77,6 +84,43 @@ internal object NexusVoiceTraining {
         WorkManager.getInstance(c).enqueueUniqueWork("nexus-e06-acoustic-"+id,ExistingWorkPolicy.KEEP,work).result.get(30,TimeUnit.SECONDS)
         return ACOUSTIC
     }
+    /** The ordinary Train command reuses the already owner-reviewed full
+     * course without asking for the same three documents again. Keep its
+     * signed identity and optimizer cursor; never replace it with a raw
+     * acoustic journal or silently extend the previous source authority. */
+    private fun reviewedCompleteKey(saved:NexusAudioStudySelection.Saved)="reviewed-full:${saved.job}:${saved.binding}"
+    private fun reviewedComplete(c:Context,saved:NexusAudioStudySelection.Saved)=prefs(c).getBoolean(reviewedCompleteKey(saved),false)
+    private fun retainReviewedComplete(c:Context,saved:NexusAudioStudySelection.Saved){
+        require(prefs(c).edit().putBoolean(reviewedCompleteKey(saved),true).commit())
+    }
+    internal fun runReviewed(c:Context,saved:NexusAudioStudySelection.Saved,signal:CancellationSignal,
+                             current:()->Unit,progress:(String)->Unit):Status{
+        current();val review=NexusVoiceForeground.reopenReview(c,saved,signal)
+        require(review.pin.job==saved.job&&review.pin.binding==saved.binding)
+        val intake=review.start(signal)
+        val result=NexusCreatorTraining.runFull(c,intake,signal){message->current();progress(message)}
+        require(result.getString("profile")=="E06"&&result.getString("job")==saved.job&&result.getString("approvalBinding")==saved.binding)
+        current()
+        if(!result.getBoolean("complete"))return Status("Retained full Voice learning step ${result.getInt("step")}; continuing the same originals…",pending=true)
+        NexusCreatorDrafts(c,saved.job).exclusive{
+            val checkpoint=checkNotNull(NexusCreatorTraining.fullTerminal(c,saved.job,"E06",signal))
+            require(checkpoint.profile=="E06"&&checkpoint.job==saved.job&&checkpoint.approval==saved.binding&&
+                checkpoint.requestSha==result.getString("requestSha256")&&checkpoint.checkpointSha==result.getString("checkpointSha256"))
+        }
+        intake.recheck(c,signal);current();retainReviewedComplete(c,saved)
+        return Status("Full native Voice learning checkpoint retained; production quality still requires evaluation.")
+    }
+    private fun automaticReviewed(c:Context,account:String,epoch:String,signal:CancellationSignal):Status?{
+        val saved=try{retainedLocal(c,signal)}catch(e:OperationCanceledException){throw e}catch(_:Exception){return null}?:return null
+        if(reviewedComplete(c,saved))return null
+        fun live(){signal.throwIfCanceled();require(current(c,account,epoch));require(retainedLocal(c,signal)?.let{it.job==saved.job&&it.binding==saved.binding}==true){"The reviewed vocal selection changed."}}
+        // Invalid/expired prior selection must not prevent the independently
+        // authorized raw Library learning path. Never train from it on hope.
+        try{live();NexusVoiceForeground.reopenReview(c,saved,signal)}
+        catch(e:OperationCanceledException){throw e}catch(_:Exception){signal.throwIfCanceled();return null}
+        val full=runReviewed(c,saved,signal,::live){message->record(c,account,epoch,Status(message,pending=true))}
+        return if(full.pending)full else Status(full.message+" Checking the Library for new acoustic originals…",pending=true)
+    }
     internal enum class Action{DISPATCH,REVIEW,PREPARE,NEED_SUPERVISION}
     internal fun decision(prepared:Int,choices:Int,started:Int,saved:Int,needsReview:Boolean,canPrepare:Boolean):Action=when{
         prepared==1&&choices==0&&started==0&&saved==0&&!needsReview->Action.DISPATCH
@@ -105,7 +149,7 @@ internal object NexusVoiceTraining {
             }
             Action.REVIEW->Status("Reopen the retained Voice training or review its exact supervision.",review=true)
             Action.PREPARE->{NexusLibraryNativeTraining.prepare(c,checkNotNull(available.preparation));Status("Preparing the retained Library catalogue…",pending=true)}
-            Action.NEED_SUPERVISION->NexusVoiceCloudAcoustics.advance(c,actual,signal)
+            Action.NEED_SUPERVISION->automaticReviewed(c,account,epoch,signal)?:NexusVoiceCloudAcoustics.advance(c,actual,signal)
         }
     }
 }
@@ -133,25 +177,12 @@ class NexusVoiceLocalTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p){
         return try{
             val exact=checkNotNull(NexusVoiceTraining.retainedLocal(c,signal))
             require(exact.job==job&&exact.binding==binding){"The reviewed vocal originals changed."}
-            val review=NexusVoiceForeground.reopenReview(c,exact,signal);val intake=review.start(signal)
-            val result=NexusCreatorTraining.runFull(c,intake,signal){message->
-                signal.throwIfCanceled()
-                if(NexusVoiceTraining.localCurrent(c,binding))NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status(message,pending=true))
+            fun live(){signal.throwIfCanceled();require(NexusVoiceTraining.localCurrent(c,binding))}
+            val status=NexusVoiceTraining.runReviewed(c,exact,signal,::live){message->
+                NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status(message,pending=true))
             }
-            require(result.getString("profile")=="E06"&&result.getString("job")==job&&result.getString("approvalBinding")==binding)
-            if(result.getBoolean("complete")){
-                NexusCreatorDrafts(c,job).exclusive{
-                    val checkpoint=checkNotNull(NexusCreatorTraining.fullTerminal(c,job,"E06",signal))
-                    require(checkpoint.profile=="E06"&&checkpoint.job==job&&checkpoint.approval==binding&&
-                        checkpoint.requestSha==result.getString("requestSha256")&&checkpoint.checkpointSha==result.getString("checkpointSha256"))
-                }
-                intake.recheck(c,signal)
-                NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status("Native Voice learning checkpoint retained; quality still requires evaluation."))
-                Result.success()
-            }else{
-                NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,NexusVoiceTraining.Status("Retained learning step ${result.getInt("step")}; continuing the same originals…",pending=true))
-                Result.retry()
-            }
+            NexusVoiceTraining.record(c,NexusVoiceTraining.LOCAL,binding,status)
+            if(status.pending)Result.retry()else Result.success()
         }catch(e:OperationCanceledException){Result.retry()}
         catch(e:Exception){
             val message=e.message?:"Reviewed Voice training unavailable."
@@ -187,7 +218,11 @@ class NexusVoiceAcousticTrainingWorker(c:Context,p:WorkerParameters):Worker(c,p)
     var local by remember{mutableStateOf(false)};val scope=rememberCoroutineScope()
     LaunchedEffect(requested){try{
         val initial=withContext(Dispatchers.IO){
-            (NexusVoiceTraining.begin(app,requested)?:NexusVoiceTraining.beginAcoustic(app,CancellationSignal())) to (NexusVoiceTraining.retainedLocal(app,CancellationSignal())!=null)
+            val saved=NexusVoiceTraining.retainedLocal(app,CancellationSignal())
+            val cloud=NexusVoiceTraining.begin(app,requested)
+            val local=if(cloud==null&&saved!=null)try{NexusVoiceTraining.beginLocal(app,CancellationSignal())}
+                catch(e:OperationCanceledException){throw e}catch(_:Exception){null}else null
+            (cloud?:local?:NexusVoiceTraining.beginAcoustic(app,CancellationSignal())) to (saved!=null)
         }
         account=initial.first;local=initial.second
         if(account==null)error=if(local)"A previously reviewed vocal training set is available." else "Connect the original Library account, or select actual on-device Library audio for acoustic learning."

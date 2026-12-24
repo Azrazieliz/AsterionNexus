@@ -256,6 +256,7 @@ fn observed_fields(profile: &str, component: &str, stage: &Value) -> Result<()> 
                 ("waveform-codec", "reconstruction") => ("/media", None),
                 ("waveform-flow", "velocity") => ("/target_velocity", None),
                 ("performance", "duration") => ("/log_duration", Some("/phone_valid")),
+                ("performance", "hz") if loss["validity"]=="/pitch_valid" => ("/log_hz", Some("/pitch_valid")),
                 ("performance", "hz") => ("/log_hz", Some("/voiced")),
                 ("performance", "voiced_logits") => ("/voiced", Some("/phone_valid")),
                 ("performance", "effort_logits") => ("/effort", Some("/phone_valid")),

@@ -43,7 +43,7 @@ pub(super) fn recover(source:&Value,b:&mut Budget<'_>)->Result<Value>{
         let recording=nonempty(event,"recordingSha256")?;
         if start>=end||end>max||recording!=flow["waveSha256"]||recording!=performance["waveSha256"]||
             !units.iter().any(|u|u["phone"]==id)||!performance_ids.iter().enumerate().any(|(i,p)|
-                *p==id&&performance["observations"]["phone_valid"][i].as_f64()==Some(1.0)){
+                *p==id&&(performance["schema"]=="asterion.voice-performance-source/1"||performance["observations"]["phone_valid"][i].as_f64()==Some(1.0))){
             return Err("E_EVIDENCE: vocal event is not bound to actual acquired articulation and performance".into())
         }
         let matches=named.iter().enumerate().any(|(i,p)|{

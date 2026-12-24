@@ -99,6 +99,21 @@ impl ParameterSource for SoundAcquired<'_>{
 }
 pub(crate) fn sound_encoder(graph:&Value,shape:&Value)->Result<Value>{encoder_root(graph,shape,"parameter/audio.codec.")}
 
+/// The E06 encoder is independently acquired; no Sound or Artwork slots
+/// may be used for the observed vocal target.
+pub(crate) struct VoiceAcquired<'a>{pub(crate) saved:&'a Value,pub(crate) store:&'a dyn CheckpointStorage}
+impl ParameterSource for VoiceAcquired<'_>{
+    fn inference_storage(&self)->Option<&dyn CheckpointStorage>{Some(self.store)}
+    fn load(&self,name:&str,descriptor:&Value,b:&mut Numeric,c:&AtomicBool)->Result<Tensor>{
+        let row=&self.saved["parameters"][name];let tensor=&row["tensor"];
+        if !name.starts_with("parameter/waveform.codec.encoder.")||descriptor["acquisitionKey"]!=name||descriptor["dtype"]!="f32le"||tensor["dtype"]!="f32le"||tensor["shape"]!=descriptor["shape"]||
+            row["step"].as_u64().is_none_or(|n|n==0)||tensor["nativeSpans"].as_array().is_none_or(Vec::is_empty){return Err("E_INTEGRITY: no learned Voice encoder slot at this signed step".into());}
+        self.store.load_f32(tensor,b,c)
+    }
+}
+pub(crate) fn voice_encoder(graph:&Value,shape:&Value)->Result<Value>{encoder_root(graph,shape,"parameter/waveform.codec.")}
+
+
 // Stop at the actual first shared decoder edge; do not infer a latent
 // shape from pixels, perform a second optimization or build another model.
 pub(crate) fn encoder(graph: &Value, shape: &Value) -> Result<Value> {

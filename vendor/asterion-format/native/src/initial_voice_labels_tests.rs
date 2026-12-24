@@ -176,7 +176,7 @@ fn detached_controls_keep_masks_and_recording_binding() -> Result<()> {
         "acoustic_hop_samples":1,"initialVoice":{"observations":{}}}},
         "programs":{"performance":{"inputs":{"phones":{"shape":[1,2]},"brief_tokens":{"shape":[1,3]}}}}},
         "acquisition":{"maximum_sample_bytes":4096,"stages":[
-            {"entry":role,"corpus":role},{"entry":"waveform-codec","corpus":"waveform-codec"}]}},
+            {"entry":role,"corpus":role,"objectives":[{"output":"hz","validity":"voiced"}]},{"entry":"waveform-codec","corpus":"waveform-codec"}]}},
         "samples":[{"stage":"stage-1","evidence":[wave]}]});
     let measured = json!({"phones":[1,0],"brief_tokens":[1,105,2],"acoustic":[0.2,0.1,0,0],
         "acoustic_valid":[1,1,0,0],"log_duration":[0.7,0],"phone_valid":[1,0],"log_hz":[5,0],
@@ -221,6 +221,33 @@ fn detached_controls_keep_masks_and_recording_binding() -> Result<()> {
             row["fields"]["log_hz"]["values"][0] = json!(6);
             check(&req, &row, false)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_voice_supervision_cannot_supply_latent_or_pitch_targets() -> Result<()> {
+    let wave="a".repeat(64);let ids=json!([1,0]);let brief=json!([1,105,2]);
+    for (role,schema,obs,objective) in [
+        ("performance","asterion.voice-performance-source/1",json!({"phones":ids,"brief_tokens":brief,"start":[0,0],"end":[24,0],"voiced":[1,0],"effort":[0.5,0],"register":[2,-100],"note_hz":[200,0]}),json!([{"output":"hz","validity":"pitch_valid"}])),
+        ("waveform-flow","asterion.voice-flow-source/1",json!({"phones":ids,"brief_tokens":brief,"start":[0,0],"end":[24,0],"identity":[0.2,0.1,0,0]}),json!([]))]{
+        let mut req=json!({"profile":"E06","proposal":{"architecture":{"source":{"purpose":"initial-owned-acquisition",
+            "voiceProfile":{"id":"nexus.voice.library48k.v2","extent":[24],"phone_capacity":2},"ownedArchitecture":{"context_width":2,"region_classes":3,"sample_rate":48000},
+            "ownedAssets":{"tokenizer":{"merges":[]},"phone_inventory":[{"id":1}],"acoustic_hop_samples":1,"initialVoice":{"observations":{}}}},
+            "programs":{}},"acquisition":{"maximum_sample_bytes":4096,"stages":[{"entry":role,"corpus":role,"objectives":objective},{"entry":"waveform-codec","corpus":"waveform-codec"}]}},
+            "samples":[{"stage":"stage-1","evidence":[wave]}]});
+        let mut graph=json!({"inputs":{"phones":{"shape":[1,2]},"brief_tokens":{"shape":[1,3]}}});
+        if role=="waveform-flow"{for (k,shape) in [("start",json!([1,2])),("end",json!([1,2])),("identity",json!([1,2,2])),("source",json!([1,1,12])),("state",json!([1,1,12])),("time",json!([1]))]{graph["inputs"][k]=json!({"shape":shape});}}
+        req["proposal"]["architecture"]["programs"][role]=graph;
+        let raw=serde_json::to_string(&json!({"schema":schema,"component":role,"waveSha256":wave,"observations":obs}))?;
+        let digest=format!("{:x}",Sha256::digest(raw.as_bytes()));
+        req["proposal"]["architecture"]["source"]["ownedAssets"]["initialVoice"]["observations"][&digest]=json!(raw);
+        let mut page=json!({"stage":"stage-0","evidence":[digest],"fields":{}});
+        for (k,v) in obs.as_object().unwrap(){let shape=match k.as_str(){"brief_tokens"=>json!([1,3]),"identity"=>json!([1,2,2]),_=>json!([1,2])};
+            page["fields"][k]=json!({"shape":shape,"dtype":if matches!(k.as_str(),"brief_tokens"|"phones"|"register"){"int32"}else{"f32le"},"values":v});}
+        check(&req,&page,true)?;
+        page["fields"]["target_velocity"]=json!({"shape":[1,1,12],"dtype":"f32le","values":vec![0.0;12]});
+        check(&req,&page,false)?;
     }
     Ok(())
 }

@@ -136,8 +136,15 @@ fn controls(
     let profile = &source["voiceProfile"];
     let width = &source["ownedArchitecture"]["context_width"];
     let performance = role == "performance";
+    let derived = role == "waveform-flow" && original["schema"] == super::voice::FLOW_SOURCE;
+    let measured_performance=performance&&original["schema"]==super::voice::PERFORMANCE_SOURCE;
+    if (derived||measured_performance) && profile["id"] != "nexus.voice.library48k.v2" {
+        return Err("E_MODEL: compact source requires the matching 48 kHz codec".into());
+    }
     let inputs = object(graph, "inputs")?;
-    let extra = if performance {
+    let extra = if measured_performance {
+        &["start","end","voiced","effort","register","note_hz"][..]
+    } else if performance {
         &[
             "log_duration",
             "phone_valid",
@@ -150,16 +157,19 @@ fn controls(
             "observed_log_note_ratio",
             "note_valid",
         ][..]
+    } else if derived {
+        &[][..]
     } else {
         &["target_velocity"][..]
     };
     let keys = inputs
         .keys()
         .map(String::as_str)
+        .filter(|k| !derived || !matches!(*k,"source"|"state"|"time"))
         .chain(extra.iter().copied())
         .collect::<Vec<_>>();
     exact(fields, &keys)?;
-    if original["schema"] != "asterion.voice-controls/1"
+    if (!derived && !measured_performance && original["schema"] != "asterion.voice-controls/1")
         || original["component"] != role
         || names.len() != keys.len()
     {
@@ -205,7 +215,7 @@ fn controls(
         Some(1.) => Ok(true),
         _ => Err("E_EVIDENCE: binary Voice support required"),
     };
-    if !performance && !unit_interval(&v["time"][0]) {
+    if !performance && !derived && !unit_interval(&v["time"][0]) {
         return Err("E_EVIDENCE: out-of-range Voice flow time".into());
     }
     let width = dimension(width)? as usize;
@@ -217,7 +227,23 @@ fn controls(
             return Err("E_EVIDENCE: control not in acquired phonetic inventory".into());
         }
         pad |= id == 0;
-        if performance {
+        if measured_performance {
+            let voiced=valid_bit(&v["voiced"][i])?;
+            let effort=&v["effort"][i];let register=&v["register"][i];
+            let note=v["note_hz"][i].as_f64().filter(|x|*x>=0.0&&*x<source["ownedArchitecture"]["sample_rate"].as_f64().unwrap_or(0.0)/2.0)
+                .ok_or("E_EVIDENCE: measured Voice score clock")?;
+            let a=v["start"][i].as_f64().ok_or("E_EVIDENCE: observed start")?;
+            let z=v["end"][i].as_f64().ok_or("E_EVIDENCE: observed end")?;
+            if !unit_interval(effort)||(note>0.0&&!voiced)||(register!= -100&&uint(register)?>=dimension(&source["ownedArchitecture"]["region_classes"])?){
+                return Err("E_EVIDENCE: invalid compact performance observation".into())
+            }
+            if pad{
+                if voiced||note!=0.0||register!= -100||effort.as_f64()!=Some(0.0)||a!=0.0||z!=0.0{return Err("E_EVIDENCE: padding is not vocal supervision".into())}
+            }else{
+                if a<last||z<=a||z*hop>frames||((a*hop).round()-a*hop).abs()>1e-5||((z*hop).round()-z*hop).abs()>1e-5{return Err("E_EVIDENCE: compact performance outside exact recording clock".into())}
+                last=z;
+            }
+        } else if performance {
             let supervised = valid_bit(&v["phone_valid"][i])?;
             let note = valid_bit(&v["note_valid"][i])?;
             let voiced = &v["voiced"][i];
@@ -543,6 +569,13 @@ pub(in super::super) fn verify<'a>(
         let original = parse(raw, b)?;
         if matches!(role, "performance" | "waveform-flow") {
             controls(fields, role, &original, source, &arch["programs"][role])?;
+            if role=="performance"{
+                let selected=stages.iter().find(|row|row["entry"]==role).ok_or("E_MODEL: performance stage")?;
+                let pitch=selected["objectives"].as_array().and_then(|rows|rows.iter().find(|r|r["output"]=="hz"))
+                    .ok_or("E_MODEL: Voice pitch objective")?;
+                let validity=if original["schema"]==super::voice::PERFORMANCE_SOURCE{"pitch_valid"}else{"voiced"};
+                if pitch["validity"]!=validity{return Err("E_EVIDENCE: selected Voice pitch support differs from its observation mode".into())}
+            }
             let recording = nonempty(&original, "waveSha256")?;
             let rows = request["samples"]
                 .as_array()

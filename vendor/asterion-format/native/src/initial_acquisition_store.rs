@@ -479,6 +479,21 @@ impl Window {
             let mut sample = read_parsed(&work,item,b)?;
             geometry::project(request, corpus, &mut sample, b)?;
             voice::project(request, corpus, &mut sample, b)?;
+            if matches!(*corpus,"waveform-flow"|"performance"){
+                if let Some(wave)=voice::compact_source_wave(request,corpus,&sample,b)?{
+                    // Read the same independently enrolled original used by
+                    // codec acquisition. Do not copy a supplied target tensor.
+                    let codec=stage_map.values().find(|(role,_)|*role=="waveform-codec")
+                        .ok_or("E_EVIDENCE: missing selected Voice codec bank")?;
+                    let candidates=codec.1.iter().filter(|row|row["evidence"]==json!([wave])).collect::<Vec<_>>();
+                    if candidates.len()!=1{return Err("E_EVIDENCE: exact compact Voice source is ambiguous".into())}
+                    let mut original=read_parsed(&work,candidates[0],b)?;
+                    voice::project(request,"waveform-codec",&mut original,b)?;
+                    if *corpus=="performance"{
+                        voice::performance::derive(request,&mut sample,&original["fields"]["media"],b)?;
+                    }else{sample["fields"]["media"]=original["fields"]["media"].take();}
+                }
+            }
             recognition::project(request, &mut sample, b)?;
             creator_text::project(request, corpus, &mut sample, b)?;
             image::project(request, corpus, &mut sample, maximum, b)?;
@@ -522,6 +537,9 @@ impl Window {
         // The acquired codec is read through the same metered storage
         // capability as the optimizer. Never use an embedded teacher tensor.
         image::flow::derive(request, checked, parameter_state, &store, &mut samples, b)?;
+        // Use the previous committed codec epoch for all detached Voice
+        // targets in this slice. No unsigned weights or reference playback.
+        voice::flow::derive(request, checked, saved, &store, &mut samples, b)?;
         Ok(Self {
             work,
             reads,

@@ -91,10 +91,14 @@ internal object NexusVoiceIntake {
             .put("targets", literal(answer + 2, top.tokens, -100))
     }
 
-    private fun controls(raw: String, component: String, wave: String, phones: Set<Int>, hop: Int,top:Topology): JSONObject {
+    internal fun controls(raw: String, component: String, wave: String, phones: Set<Int>, hop: Int,top:Topology): JSONObject {
         val doc = JSONObject(raw)
         exact(doc, "schema", "component", "waveSha256", "observations")
-        require(doc.get("schema") == "asterion.voice-controls/1" &&
+        val derived = doc.get("schema") == "asterion.voice-flow-source/1"
+        val measuredPerformance = doc.get("schema") == "asterion.voice-performance-source/1"
+        require((doc.get("schema") == "asterion.voice-controls/1" ||
+            (derived && component == "waveform-flow" && top == library) ||
+            (measuredPerformance && component == "performance" && top == library)) &&
             doc.get("component") == component && doc.get("waveSha256") == wave)
         val measured = doc.getJSONObject("observations")
         val spelling = Json.parseToJsonElement(raw).jsonObject.getValue("observations").jsonObject
@@ -109,7 +113,12 @@ internal object NexusVoiceIntake {
         bind("phones", 1, top.phones)
         bind("brief_tokens", 1, top.context)
         val performance = component == "performance"
-        if (performance) {
+        if (measuredPerformance) {
+            // Human/source annotations describe articulation and score. Native
+            // measures actual pitch, duration and acoustic features from the
+            // enrolled recording. No hand-prepared feature or target matrix.
+            for(name in listOf("start","end","voiced","effort","register","note_hz"))bind(name,1,top.phones)
+        } else if (performance) {
             for (name in listOf("log_duration", "phone_valid", "log_hz", "voiced", "effort", "register",
                 "observed_log_note_ratio", "note_valid")) bind(name, 1, top.phones)
             bind("acoustic", 1, top.phones, top.width)
@@ -118,8 +127,13 @@ internal object NexusVoiceIntake {
             bind("start", 1, top.phones)
             bind("end", 1, top.phones)
             bind("identity", 1, top.phones, top.width)
-            bind("time", 1)
-            for (name in listOf("source", "state", "target_velocity")) bind(name, 1, top.latent, top.latentFrames)
+            // The compact form retains only genuinely observed conditions.
+            // Native obtains the velocity from the enrolled waveform and its
+            // currently acquired codec, not externally prepared latent arrays.
+            if (!derived) {
+                bind("time", 1)
+                for (name in listOf("source", "state", "target_velocity")) bind(name, 1, top.latent, top.latentFrames)
+            }
         }
         require(measured.length() == result.length())
         val ids = measured.getJSONArray("phones")
@@ -129,7 +143,7 @@ internal object NexusVoiceIntake {
             val id = ids.getInt(i)
             require(if (id == 0) i != 0 else !padded && id in phones)
             padded = padded || id == 0
-            if (performance) {
+            if (performance && !measuredPerformance) {
                 require(measured.getJSONArray("phone_valid").getDouble(i) == if (padded) 0.0 else 1.0)
             } else if (!padded) {
                 val start = measured.getJSONArray("start").getDouble(i)
@@ -224,10 +238,17 @@ internal object NexusVoiceIntake {
         val architecture = template.getJSONObject("architecture")
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
             .apply{approved.parent?.let{put("acousticInitialization",it.wire())}}
+        val stages=template.getJSONArray("stages")
+        if(JSONObject(permit.observations.getValue("performance")).getString("schema")=="asterion.voice-performance-source/1"){
+            val losses=stages.getJSONObject(roles.indexOf("performance")).getJSONArray("objectives")
+            val pitch=(0 until losses.length()).map(losses::getJSONObject).single{it.getString("output")=="hz"}
+            require(pitch.getString("validity")=="voiced")
+            pitch.put("validity","pitch_valid")
+        }
         val plan = JSONObject().put("steps", STEPS).put("checkpoint_every", SLICE)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
             .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", top.maximumSampleBytes)
-            .put("device", "cpu").put("stages", template.getJSONArray("stages"))
+            .put("device", "cpu").put("stages", stages)
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("profile", "E06")
             .put("job", approved.job).put("samples", bank.pages)
             .put("authority", JSONObject().put("partition", "construction").put("learningAllowed", true)
