@@ -61,10 +61,14 @@ pub(super) fn needs_spill(program:&Value,b:&mut Budget,c:&AtomicBool)->Result<bo
         Ok(peak.checked_add(4<<20).is_none_or(|n|n>b.max_bytes.saturating_sub(b.live_bytes)))
     })
 }
-fn ensure(store:&dyn CheckpointStorage,name:&str,records:&mut Records,parameters:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn ensure(store:&dyn CheckpointStorage,name:&str,records:&mut Records,parameters:&Rows,source:&dyn ParameterSource,cached:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if records.contains_key(name){return Ok(());}
     let descriptor=parameters.get(name).ok_or("E_MODEL: unavailable paged edge")?;
-    let record=b.with_live_scope(|b|store.import_parameter(source,name,descriptor,b,c))?;
+    let record=if let Some(row)=cached.get(name){
+        if row["sha256"]!=descriptor["sha256"]||row["bytes"]!=descriptor["bytes"]{return Err("E_INTEGRITY: retained Artwork parameter descriptor".into());}
+        b.acceleration.record_paged("immutable-parameter","artwork-cache-hit");
+        row.clone()
+    }else{b.with_live_scope(|b|store.import_parameter(source,name,descriptor,b,c))?};
     if integers(&record["shape"])?!=integers(&descriptor["shape"])?{return Err("E_INTEGRITY: paged parameter shape".into());}
     put(records,name.to_owned(),record,b)
 }
@@ -78,7 +82,7 @@ fn load(store:&dyn CheckpointStorage,r:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let shape=integers(&r["shape"])?;b.reserve(bytes(&shape,4)?.checked_add(512).ok_or("E_LIMIT: resident paged edge")?)?;
     let t=store.load_f32(r,b,c)?;if t.shape!=shape{return Err("E_INTEGRITY: paged input shape".into());}Ok(t)
 }
-fn ready_wave(store:&dyn CheckpointStorage,indices:&[usize],nodes:&[Value],records:&mut Records,parameters:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Value)>>>{
+fn ready_wave(store:&dyn CheckpointStorage,indices:&[usize],nodes:&[Value],records:&mut Records,parameters:&Rows,source:&dyn ParameterSource,cached:&Records,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<(String,Value)>>>{
     if !cfg!(target_os="android")||indices.len()<2||!indices.iter().any(|i|nodes[*i]["op"].as_str().is_some_and(|op|b.acceleration.has_device_route(op,"forward"))){return Ok(None);}
     let mut names=Vec::new();let mut unique=BTreeSet::new();let mut need=0u64;
     for idx in indices{
@@ -87,7 +91,7 @@ fn ready_wave(store:&dyn CheckpointStorage,indices:&[usize],nodes:&[Value],recor
         unique.extend(ns.iter().copied());names.push(ns);
     }
     if need.checked_add(12<<20).is_none_or(|n|n>b.max_bytes.saturating_sub(b.live_bytes)/2){return Ok(None);}
-    for name in &unique{ensure(store,name,records,parameters,source,b,c)?;}
+    for name in &unique{ensure(store,name,records,parameters,source,cached,b,c)?;}
     b.with_live_scope(|b|{
         let mut tensors=BTreeMap::new();for name in unique{tensors.insert(name,load(store,&records[name],b,c)?);}
         let mut jobs=Vec::new();for(idx,ns)in indices.iter().zip(&names){
@@ -116,7 +120,7 @@ fn retire(nodes:&[Value],indices:&[usize],records:&mut Records,refs:&mut BTreeMa
 }
 /// Record-to-record execution is also available to native composition inside
 /// the same capability. All input spans stay private and are reauthenticated.
-pub(crate) fn execute_records(store:&dyn CheckpointStorage,program:&Value,inputs:&Records,source:&dyn ParameterSource,pinned:&[&Value],b:&mut Budget,c:&AtomicBool)->Result<Records>{
+pub(crate) fn execute_records(store:&dyn CheckpointStorage,program:&Value,inputs:&Records,source:&dyn ParameterSource,pinned:&[&Value],cached:&Records,b:&mut Budget,c:&AtomicBool)->Result<Records>{
     let(nodes,signatures,parameters,outputs)=topology(program)?;
     if signatures.len()!=inputs.len(){return Err("E_MODEL: paged input set".into());}
     b.with_live_scope(|b|{
@@ -128,12 +132,12 @@ pub(crate) fn execute_records(store:&dyn CheckpointStorage,program:&Value,inputs
         loop{
             let indices=ready.candidates();if indices.is_empty(){break;}
             b.charge(1,c)?;let mut wave=None;
-            for width in (2..=indices.len()).rev(){if let Some(r)=ready_wave(store,&indices[..width],nodes,&mut records,parameters,source,b,c)?{wave=Some((width,r));break;}}
+            for width in (2..=indices.len()).rev(){if let Some(r)=ready_wave(store,&indices[..width],nodes,&mut records,parameters,source,cached,b,c)?{wave=Some((width,r));break;}}
             let width=if let Some((width,results))=wave{
                 for(id,record)in results{put(&mut records,id,record,b)?;}width
             }else{
                 let node=&nodes[indices[0]];let id=field(node,"id")?;let op=field(node,"op")?;let ns=graph_inputs(node)?;let shape=integers(&node["shape"])?;
-                for name in &ns{ensure(store,name,&mut records,parameters,source,b,c)?;}
+                for name in &ns{ensure(store,name,&mut records,parameters,source,cached,b,c)?;}
                 let record=b.with_live_scope(|b|{
                     if node_need(node,&ns,&records,parameters)?<=b.max_bytes.saturating_sub(b.live_bytes)/2{
                         let tensors=ns.iter().map(|name|load(store,&records[*name],b,c)).collect::<Result<Vec<_>>>()?;
@@ -153,13 +157,13 @@ pub(crate) fn execute_records(store:&dyn CheckpointStorage,program:&Value,inputs
                 let mut live=records.values().chain(pinned.iter().copied()).collect::<Vec<_>>();
                 // Inputs are borrowed from the caller; never reclaim them
                 // merely because this graph consumed its last local edge.
-                live.extend(inputs.values());store.retain_live(&live,b,c)
+                live.extend(inputs.values());live.extend(cached.values());store.retain_live(&live,b,c)
             })?;
         }
         ready.finish()?;
         let mut results=Records::new();
         for(name,edge)in outputs{
-            let edge=edge.as_str().ok_or("E_MODEL: output identity")?;ensure(store,edge,&mut records,parameters,source,b,c)?;
+            let edge=edge.as_str().ok_or("E_MODEL: output identity")?;ensure(store,edge,&mut records,parameters,source,cached,b,c)?;
             put(&mut results,name.clone(),records[edge].clone(),b)?;
         }
         b.charge(1,c)?;Ok(results)
@@ -169,7 +173,7 @@ pub(super) fn execute(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeM
     b.with_live_scope(|b|{
         let mut records=Records::new();
         for(name,t)in inputs{let r=b.with_live_scope(|b|store.save_f32(t,b,c))?;put(&mut records,name.clone(),r,b)?;}
-        let outputs=execute_records(store,program,&records,source,&[],b,c)?;
+        let outputs=execute_records(store,program,&records,source,&[],&Records::new(),b,c)?;
         let mut result=BTreeMap::new();
         for(name,r)in outputs{b.reserve(metadata(&r,b)?)?;let t=load(store,&r,b,c)?;result.insert(name,t);}
         b.charge(1,c)?;store.retain_live(&[],b,c)?;
@@ -180,7 +184,7 @@ pub(super) fn execute(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeM
 /// Heun state, both velocity fields and the predictor live in authenticated
 /// private records. Keep exactly the f32 operations and rounding of integrate().
 pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,
-    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    state_name:&str,time_name:&str,velocity_name:&str,time_shape:&[usize],steps:usize,contexts:&[(Tensor,Tensor)],cache_parameters:bool,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
     if steps==0||steps.checked_mul(2).is_none()||state_name==time_name{return Err("E_MODEL: invalid paged flow integration".into());}
     let original=inputs.get(state_name).ok_or("E_MODEL: initial flow state")?;
     let shape=&original.shape;let count=extent(shape)?;
@@ -189,6 +193,54 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
             if name==state_name||name==time_name{continue;}
             let r=b.with_live_scope(|b|store.save_f32(t,b,c))?;put(&mut fixed,name.clone(),r,b)?;
         }
+        // Every additional page represents parts of the SAME construction.
+        // Persist its context/mask once for the complete Heun solve so all
+        // pages see exactly the same state and integration time.
+        let mut context_records=Vec::<(Value,Value)>::new();
+        if !contexts.is_empty(){
+            let native=inputs.get("native").ok_or("E_MODEL: Artwork native context")?;
+            let mask=inputs.get("native_mask").ok_or("E_MODEL: Artwork context mask")?;
+            for (page,page_mask) in contexts{
+                b.charge(1,c)?;
+                if page.shape!=native.shape||page_mask.shape!=mask.shape||page_mask.values.iter().any(|v|*v!=0.&&*v!=1.){
+                    return Err("E_SHAPE: paged Artwork construction context".into());
+                }
+                let a=b.with_live_scope(|b|store.save_f32(page,b,c))?;
+                let z=b.with_live_scope(|b|store.save_f32(page_mask,b,c))?;
+                b.reserve(metadata(&a,b)?.checked_add(metadata(&z,b)?).ok_or("E_LIMIT: paged Artwork context metadata")?)?;
+                context_records.push((a,z));
+            }
+        }
+        // The acquired field weights are immutable across Heun steps and
+        // context pages. If the real remaining private disk/index allowance
+        // can hold them, import each exact hashed descriptor once. A large
+        // model that cannot fit still follows the prior streaming path.
+        let mut cached=Records::new();
+        if cache_parameters{
+            let (_,_,parameters,_)=topology(program)?;
+            let (disk,index,entries)=store.inference_cache_budget();
+            let(mut total,mut spans,mut metadata_bytes)=(0u64,0u64,0u64);
+            for (name,row) in parameters{
+                b.charge(1,c)?;let n=bytes(&integers(&row["shape"])?,4)?;
+                if row["bytes"].as_u64()!=Some(n){return Err("E_INTEGRITY: Artwork disk parameter extent".into());}
+                let pages=n.div_ceil(1<<20);
+                total=total.checked_add(n).ok_or("E_LIMIT: Artwork private parameter cache")?;
+                spans=spans.checked_add(pages).ok_or("E_LIMIT: Artwork private parameter cache index")?;
+                metadata_bytes=metadata_bytes.checked_add(pages.checked_mul(4096).ok_or("E_LIMIT: Artwork cache metadata")?)
+                    .and_then(|v|v.checked_add(name.len()as u64+2048)).ok_or("E_LIMIT: Artwork cache metadata")?;
+            }
+            if total>0&&total<=disk&&spans<=entries&&metadata_bytes<=index&&metadata_bytes<=b.max_bytes.saturating_sub(b.live_bytes)/8{
+                for(name,row)in parameters{
+                    let record=b.with_live_scope(|b|store.import_parameter(source,name,row,b,c))?;
+                    if record["sha256"]!=row["sha256"]||record["bytes"]!=row["bytes"]||record["shape"]!=row["shape"]{
+                        return Err("E_INTEGRITY: Artwork private cache source descriptor".into());
+                    }
+                    put(&mut cached,name.clone(),record,b)?;
+                    b.acceleration.record_paged("immutable-parameter","artwork-cache-import");
+                }
+            }
+        }
+        let fixed_live=||fixed.values().chain(context_records.iter().flat_map(|(a,z)|[a,z])).chain(cached.values()).collect::<Vec<_>>();
         let mut state=b.with_live_scope(|b|store.save_f32(original,b,c))?;
         let mut state_bytes=metadata(&state,b)?;b.reserve(state_bytes)?;
         let eval=|current:&Value,time:f32,pinned:&[&Value],b:&mut Budget|->Result<Value>{
@@ -198,9 +250,40 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                 put(&mut args,state_name.to_owned(),current.clone(),b)?;
                 let t=b.with_live_scope(|b|store.generate_f32(time_shape,1,&mut |_|Ok(time),b,c))?;
                 put(&mut args,time_name.to_owned(),t,b)?;
-                let mut output=execute_records(store,program,&args,source,pinned,b,c)?;
-                let result=output.remove(velocity_name).ok_or("E_MODEL: missing field velocity")?;
+                let mut held=fixed_live();held.extend_from_slice(pinned);
+                let mut result=execute_records(store,program,&args,source,&held,&cached,b,c)?.remove(velocity_name)
+                    .ok_or("E_MODEL: missing field velocity")?;
                 if integers(&result["shape"])?!=*shape{return Err("E_MODEL: paged velocity shape".into());}
+                if !context_records.is_empty(){
+                    let mut retained=metadata(&result,b)?;b.reserve(retained)?;
+                    for (i,(native,mask)) in context_records.iter().enumerate(){
+                        put(&mut args,"native".into(),native.clone(),b)?;
+                        put(&mut args,"native_mask".into(),mask.clone(),b)?;
+                        let mut live=held.clone();live.push(&result);
+                        let next=execute_records(store,program,&args,source,&live,&cached,b,c)?.remove(velocity_name)
+                            .ok_or("E_MODEL: Artwork page velocity")?;
+                        if integers(&next["shape"])?!=*shape{return Err("E_MODEL: paged Artwork velocity shape".into());}
+                        let next_bytes=metadata(&next,b)?;b.reserve(next_bytes)?;
+                        b.charge((count as u64).checked_mul(4).ok_or("E_LIMIT: Artwork velocity merge")?,c)?;
+                        let merged=b.with_live_scope(|b|{
+                            let mut a=Stream::open(store,&result,shape,"f32le",b,c)?;
+                            let mut z=Stream::open(store,&next,shape,"f32le",b,c)?;
+                            let n=(i+2) as f32;
+                            let merged=store.write_f32_blocks(shape,&mut |start,length,b,c|{
+                                b.reserve((length as u64).checked_mul(12).ok_or("E_LIMIT: Artwork velocity block")?)?;
+                                let left=a.take32(start,length,b,c)?;let right=z.take32(start,length,b,c)?;
+                                // Exactly the same recurrent f32 mean as the
+                                // resident field path; never merge rendered pixels.
+                                Ok(left.into_iter().zip(right).map(|(a,z)|a+(z-a)/n).collect())
+                            },b,c)?;
+                            a.finish()?;z.finish()?;Ok(merged)
+                        })?;
+                        let merged_bytes=metadata(&merged,b)?;b.reserve(merged_bytes)?;
+                        b.release(retained);b.release(next_bytes);result=merged;retained=merged_bytes;
+                        let mut live=held.clone();live.extend(args.values());live.push(&result);
+                        store.retain_live(&live,b,c)?;
+                    }
+                }
                 Ok(result)
             })
         };
@@ -220,7 +303,7 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                     xs.finish()?;vs.finish()?;Ok(proposal)
                 })?;
                 b.reserve(metadata(&proposal,b)?)?;
-                let mut live=fixed.values().collect::<Vec<_>>();live.extend([&state,&first,&proposal]);
+                let mut live=fixed_live();live.extend([&state,&first,&proposal]);
                 store.retain_live(&live,b,c)?;
                 let second=eval(&proposal,(step+1)as f32/steps as f32,&[&state,&first],b)?;
                 b.reserve(metadata(&second,b)?)?;
@@ -238,7 +321,7 @@ pub(super) fn integrate(store:&dyn CheckpointStorage,program:&Value,inputs:&BTre
                     xs.finish()?;aa.finish()?;zz.finish()?;Ok(result)
                 })?;
                 b.reserve(metadata(&result,b)?)?;
-                let mut live=fixed.values().collect::<Vec<_>>();live.push(&result);store.retain_live(&live,b,c)?;Ok(result)
+                let mut live=fixed_live();live.push(&result);store.retain_live(&live,b,c)?;Ok(result)
             })?;
             let next=metadata(&replacement,b)?;b.reserve(next)?;b.release(state_bytes);state=replacement;state_bytes=next;
         }

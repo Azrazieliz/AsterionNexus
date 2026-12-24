@@ -867,6 +867,17 @@ impl AdjointWorkspace for PrivateAdjoints<'_>{
     }
 }
 impl CheckpointStorage for Storage{
+    fn inference_cache_budget(&self)->(u64,u64,u64){
+        // Cache admission is an optimization, not a larger resource grant.
+        // Leave most remaining scratch space, write budget and metadata for
+        // live activation/adjoint windows and retain_live traversal.
+        let disk=self.maximum.saturating_sub(self.used.load(Ordering::Acquire))/4;
+        let writes=self.grants.lock().ok().and_then(|v|v.as_ref().map(|g|g.output)).unwrap_or(0)
+            .saturating_sub(self.written.load(Ordering::Acquire))/4;
+        let index=self.metadata_limit.load(Ordering::Acquire).saturating_sub(self.metadata.load(Ordering::Acquire))/4;
+        let entries=self.entry_limit.saturating_sub(self.entries.load(Ordering::Acquire))/4;
+        (disk.min(writes),index,entries)
+    }
     fn ordered_input<'a>(&'a self,record:&'a Value,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool)
         ->Result<Option<Box<dyn OrderedInput+'a>>>{
         let width=match dtype{"f32le"=>4,"f64le"=>8,_=>return Err("E_TYPE: ordered acquisition input".into())};
@@ -1562,11 +1573,12 @@ pub(crate) fn inference_spill_fixture(root:&Path,b:&mut NumericBudget,c:&AtomicB
     let mut host=Budget::new(Limits{memory_bytes:128<<20,read_bytes:1<<30,work:4_000_000_000,output_bytes:1<<30,..Limits::default()},c);
     let store=Storage::open(outer.path(),128<<20,None,&mut host)?;
     store.admit_metadata(4<<20)?;store.grant(Arc::new(operative::ReadMeter::new(1<<30)),512<<20)?;
-    struct Source<'a>{store:&'a Storage}
+    struct Source<'a>{store:&'a Storage,visits:std::cell::Cell<u64>}
     impl ParameterSource for Source<'_>{
         fn inference_storage(&self)->Option<&dyn CheckpointStorage>{Some(self.store)}
         fn load(&self,_:&str,_:&Value,_:&mut NumericBudget,_:&AtomicBool)->Result<Tensor>{Err("E_FIXTURE: resident materialization of oversized parameter".into())}
         fn visit_f32(&self,_:&str,d:&Value,consume:&mut dyn FnMut(&[f32],&mut NumericBudget,&AtomicBool)->Result<()>,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+            self.visits.set(self.visits.get()+1);
             let n=extent(&integers(&d["shape"])?)?;b.with_live_scope(|b|{
                 b.reserve(64<<10)?;
                 for start in (0..n).step_by(16384){let count=(n-start).min(16384);b.charge(count as u64,c)?;
@@ -1575,7 +1587,7 @@ pub(crate) fn inference_spill_fixture(root:&Path,b:&mut NumericBudget,c:&AtomicB
             })
         }
     }
-    let source=Source{store:&store};let rows=2_097_153usize;let n=rows*4;
+    let source=Source{store:&store,visits:std::cell::Cell::new(0)};let rows=2_097_153usize;let n=rows*4;
     let original_limit=b.max_bytes;b.max_bytes=original_limit.min(16<<20);
     let result=b.with_live_scope(|b|{
         b.reserve(4<<20)?;
@@ -1596,7 +1608,35 @@ pub(crate) fn inference_spill_fixture(root:&Path,b:&mut NumericBudget,c:&AtomicB
         let reference=inference::integrate(state,5,b,c,|s,t,_|Tensor::new(s.shape.clone(),s.values.iter().map(|x|*x+t).collect()))?;
         if observed.values.iter().map(|x|x.to_bits()).ne(reference.values.iter().map(|x|x.to_bits())){return Err("E_FIXTURE: paged Heun differs from resident reference".into());}
         if peak>16<<20||store.written()==0{return Err("E_FIXTURE: actual bounded private spill not observed".into());}
-        Ok(json!({"parameterBytes":n*4,"peakNumericalBytes":peak,"scratchWrittenBytes":store.written(),"exactEmbeddingCompared":true,"exactHeunCompared":true,"canonicalWrite":false,"actual":b.acceleration.receipt()}))
+        // Same-state/time aggregation must match the resident path even when
+        // additional typed scene pages have to be spilled. This numerical
+        // fixture checks the operative integrator, not aesthetic competence.
+        let bias=[0f32,1./128.,2./128.,3./128.];let mut bias_hash=Sha256::new();
+        for value in bias{bias_hash.update(value.to_le_bytes());}
+        let field=json!({"version":1,"origin":"asterion-developed","inputs":{"state":{"shape":[1,4]},"time":{"shape":[1]},"native":{"shape":[1,4]},"native_mask":{"shape":[1,4]}},"parameters":{"bias":{"shape":[1,4],"dtype":"f32le","sha256":format!("{:x}",bias_hash.finalize()),"bytes":16}},"nodes":[
+            {"id":"masked","op":"mul","inputs":["native","native_mask"],"shape":[1,4],"attrs":{}},
+            {"id":"state_time","op":"add","inputs":["state","time"],"shape":[1,4],"attrs":{}},
+            {"id":"conditioned","op":"add","inputs":["state_time","masked"],"shape":[1,4],"attrs":{}},
+            {"id":"v","op":"add","inputs":["conditioned","bias"],"shape":[1,4],"attrs":{}}],"outputs":{"velocity":"v"}});
+        let state=Tensor::new(vec![1,4],vec![0.0,0.25,-0.5,1.0])?;
+        let native=Tensor::new(vec![1,4],vec![0.25,-0.125,0.75,0.25])?;
+        let mask=Tensor::new(vec![1,4],vec![1.,0.,1.,1.])?;
+        let pages=vec![
+            (Tensor::new(vec![1,4],vec![-0.5,0.25,1.0,-0.75])?,Tensor::new(vec![1,4],vec![1.,1.,0.,1.])?),
+            (Tensor::new(vec![1,4],vec![0.75,-1.0,0.5,0.125])?,Tensor::new(vec![1,4],vec![1.,0.,1.,0.])?)];
+        let inputs=BTreeMap::from([("state".to_owned(),state.clone()),("native".to_owned(),native.clone()),("native_mask".to_owned(),mask.clone())]);
+        let before=source.visits.get();
+        let observed=inference::integrate_paged_artwork(&store,&field,&inputs,&source,"state","time","velocity",&[1],5,&pages,b,c)?;
+        if source.visits.get()!=before+1{return Err("E_FIXTURE: immutable Artwork field parameter was not reused".into());}
+        let reference=inference::integrate(state,5,b,c,|s,t,_|{
+            let mut merged=(0..4).map(|i|((s.values[i]+t)+native.values[i]*mask.values[i])+bias[i]).collect::<Vec<_>>();
+            for (p,(values,mask)) in pages.iter().enumerate(){for i in 0..4{
+                let next=((s.values[i]+t)+values.values[i]*mask.values[i])+bias[i];merged[i]+=(next-merged[i])/(p+2) as f32;
+            }}
+            Tensor::new(s.shape.clone(),merged)
+        })?;
+        if observed.values.iter().map(|x|x.to_bits()).ne(reference.values.iter().map(|x|x.to_bits())){return Err("E_FIXTURE: paged multi-context Heun differs from resident reference".into());}
+        Ok(json!({"parameterBytes":n*4,"peakNumericalBytes":peak,"scratchWrittenBytes":store.written(),"exactEmbeddingCompared":true,"exactHeunCompared":true,"exactArtworkContextHeunCompared":true,"artworkParameterSourceVisits":source.visits.get()-before,"canonicalWrite":false,"actual":b.acceleration.receipt()}))
     });b.max_bytes=original_limit;result
 }
 #[cfg(test)]

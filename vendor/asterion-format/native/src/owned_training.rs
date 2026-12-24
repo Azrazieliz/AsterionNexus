@@ -30,6 +30,10 @@ pub trait AdjointWorkspace {
     fn finish(self:Box<Self>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>;
 }
 pub trait CheckpointStorage{
+    /// Optional private inference cache budget, derived from actual remaining
+    /// host disk/write/index grants. Other storage implementations retain
+    /// their exact existing streaming path.
+    fn inference_cache_budget(&self)->(u64,u64,u64){(0,0,0)}
     /// Optional complete forward scan. A None preserves the authenticated
     /// range path of existing storage implementations and tight grants.
     fn ordered_input<'a>(&'a self,_record:&'a Value,_shape:&[usize],_dtype:&str,_b:&mut Budget,_c:&AtomicBool)

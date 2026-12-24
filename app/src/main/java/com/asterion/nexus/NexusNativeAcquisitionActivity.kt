@@ -39,6 +39,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         internal const val EXTRA_PRIVATE_STYLE="nexus.native.private-style"
         internal const val EXTRA_PRIVATE_ARTIST="nexus.native.private-artist"
         internal const val EXTRA_PRIVATE_MOTION="nexus.native.private-motion"
+        internal const val EXTRA_PRIVATE_ARTWORK="nexus.native.private-artwork"
         const val EXTRA_FOCUS_JOB="nexus.native.focus-job"
         internal const val EXTRA_LIBRARY_TRAINING_PROGRESS="nexus.native.library-training-progress"
     }
@@ -58,7 +59,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val privateStyle=intent.getBooleanExtra(EXTRA_PRIVATE_STYLE,false)&&!researchOnly
         val privateArtist=intent.getBooleanExtra(EXTRA_PRIVATE_ARTIST,false)&&!researchOnly
         val privateMotion=intent.getBooleanExtra(EXTRA_PRIVATE_MOTION,false)&&!researchOnly
-        val privateProfile=when{privateCharacter->"K01";privateMethodology->"K02";privateTheme->"K03";privateStyle->"K04";privateArtist->"K05";privateMotion->"K06";else->null}
+        val privateArtwork=intent.getBooleanExtra(EXTRA_PRIVATE_ARTWORK,false)&&!researchOnly
+        val privateProfile=when{privateArtwork->"E01";privateCharacter->"K01";privateMethodology->"K02";privateTheme->"K03";privateStyle->"K04";privateArtist->"K05";privateMotion->"K06";else->null}
         var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
         var sourceGrantUri by remember{mutableStateOf<Uri?>(null)}
         var sourcePackageUri by remember{mutableStateOf<Uri?>(null)}
@@ -233,7 +235,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             val (fresh,opening)=withContext(Dispatchers.IO){
                 val record=checkNotNull(NexusNativeAcquisitionJobs.read(applicationContext,id)){"Retained job unavailable"}
                 val opening=NexusNativeAcquisitionJobs.opening(applicationContext,record,signal,requireLive=false)
-                if(privateProfile!=null)require(opening.grant.request.getString("derivative")==privateProfile){"Select the matching independent Knowledge acquisition"}
+                if(privateProfile!=null)require(opening.grant.request.getString("derivative")==privateProfile){"Select the matching independent acquisition"}
                 writtenSource?.let{NexusWrittenMethodologySource.requireExact(opening.grant,it)}
                 record to opening
             }
@@ -295,7 +297,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
-                if(privateProfile!=null)require(g.request.getString("derivative")==privateProfile){"Select the matching independent Knowledge creation configuration"}
+                if(privateProfile!=null)require(g.request.getString("derivative")==privateProfile){"Select the matching independent creation configuration"}
                 writtenSource?.let{NexusWrittenMethodologySource.requireExact(g,it)}
                 val restored=withContext(Dispatchers.IO){
                     NexusNativeAcquisitionJobs.retainedOpening(applicationContext,g,signal)
@@ -618,7 +620,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                Text(if(showingTraining)"Training progress" else "Native work",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                Text(if(showingTraining)"Training progress" else if(privateArtwork)"Artwork acquisition" else "Native work",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
                 TextButton(onClick={finish()}){Text("Done")}
             }
             if(!showingTraining)FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -865,6 +867,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 TextButton(enabled=!foregroundBusy&&!batchBusy,onClick={resetConfiguration()}){Text("Configure a different operation")}
             }
             Text(when(privateProfile){
+                "E01"->"Prepare the complete Artwork generator from the actual verified Library, with independent development and review. A component study is not a production Artwork generator."
                 "K01"->"Create a Character directly with E09. Save the independently reviewed file first; Identification registration follows separately."
                 "K02"->"Create a Methodology directly with E09. Written documents and comparative originals are different acquisition paths; written Methodology does not need image pairs."
                 "K03"->"Create a complete Theme directly with E09, from its approved original references and construction objective. No earlier Theme is required."
@@ -887,7 +890,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             Button(enabled=!foregroundBusy&&!batchBusy&&(if(writtenSource!=null)writtenMatches.isNotEmpty() else
                 NexusNativeAcquisitionSetups.distinct(backgroundJobs).any{
                     privateProfile==null||it.optString("targetDerivative")==privateProfile
-                }),onClick={chooseSetup=true}){Text(when(privateProfile){"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";"K03"->"Use existing Theme setup";"K04"->"Use existing Art Style setup";"K05"->"Use existing Artist setup";"K06"->"Use existing Motion setup";else->"Choose retained operation"})}
+                }),onClick={chooseSetup=true}){Text(when(privateProfile){"E01"->"Use existing Artwork setup";"K01"->"Use existing Character setup";"K02"->"Use existing Methodology setup";"K03"->"Use existing Theme setup";"K04"->"Use existing Art Style setup";"K05"->"Use existing Artist setup";"K06"->"Use existing Motion setup";else->"Choose retained operation"})}
             if(grant==null||showSetup){
                 Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
             }else TextButton(enabled=!busy,onClick={showSetup=true;refresh()}){Text("Change advanced configuration")}

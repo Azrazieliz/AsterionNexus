@@ -572,8 +572,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             }
             let spill=if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None};
             let output=if let Some(storage)=spill{
-                if !artwork_contexts.is_empty(){return Err("E_RESOURCE_EXHAUSTED: paged artwork needs a resident vector-field window".into());}
-                owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?
+                if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
+                    owned_inference::integrate_paged_artwork(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&artwork_contexts,&mut numeric,cancelled)?
+                }else{owned_inference::integrate_paged(storage,field,&inputs,&parameters,state_name,time_name,velocity_name,&time_shape,steps,&mut numeric,cancelled)?}
             }else{
                 if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
                 let state=original.clone();

@@ -172,7 +172,11 @@ internal object NexusVisualKnowledge {
         val target=if(knowledge)files.file(c,pin)else NexusIntegratedExecutables.file(c,pin)
         val options=p.copy(admission.trust).put("compute",true).put("edit",false)
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
-        NexusNativeTaskOptions.applyOpeningGrant(options,admission)
+        // A production E01 edition can have much larger signed operands
+        // than one resident phone step. Use the existing owner-bounded,
+        // host-private inference scratch; never alter its memory/rights grant.
+        if(!knowledge&&pin.profile=="E01")NexusNativeHost.configureTrustedCompute(c,options,admission)
+        else NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         if(artist!=null)options.put("artistOriginals",artist.opening(pin))
         if(comparison!=null){
             require(artist==null&&!knowledge)
