@@ -59,7 +59,35 @@ pub(crate) fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
     };
     Tensor::new(dimensions,values)
 }
-struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:Cell<u64>,reads:Option<std::sync::Arc<operative::ReadMeter>>,scratch:Option<&'a crate::native_session::acquisition_storage::InferenceScratch>}
+struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:Cell<u64>,reads:Option<std::sync::Arc<operative::ReadMeter>>,scratch:Option<&'a crate::native_session::acquisition_storage::InferenceScratch>,
+    // Invocation-local authenticated weights. The exact immutable descriptor
+    // (not a filename or weight name alone) owns every cached tensor. The
+    // entire capacity is reserved outside per-step live-memory rollback.
+    flow_cache:RefCell<BTreeMap<String,Tensor>>,cache_capacity:Cell<u64>,cache_used:Cell<u64>,cache_hits:Cell<u64>}
+impl NativeParameters<'_>{
+    fn clear_flow_cache(&self,b:&mut owned_inference::Budget){
+        self.flow_cache.borrow_mut().clear();self.cache_used.set(0);b.release(self.cache_capacity.replace(0));
+    }
+    fn enable_artwork_flow_cache(&self,field:&Value,state:&Tensor,argument_bytes:u64,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<()> {
+        let descriptors=field["parameters"].as_object().ok_or("E_MODEL: Artwork flow parameter inventory")?;
+        let mut capacity=0u64;
+        for (name,row) in descriptors{b.charge(1,c)?;
+            let shape=shape(&row["shape"])?;let bytes=u64::try_from(owned_inference::extent(&shape)?)?.checked_mul(4).ok_or("E_LIMIT: cached Artwork parameter extent")?;
+            if row["bytes"].as_u64()!=Some(bytes){return Err("E_INTEGRITY: Artwork parameter descriptor bytes".into());}
+            capacity=capacity.checked_add(bytes).and_then(|n|n.checked_add(name.len()as u64+512)).ok_or("E_LIMIT: Artwork parameter residency")?;
+        }
+        if capacity==0||capacity>b.max_bytes.saturating_sub(b.live_bytes){return Ok(());}
+        // Prefer normal paged execution when the complete acquired model will
+        // not fit together with the actual step's operands. The trial leaves
+        // decoder workspace and never changes the signed topology or weights.
+        let trial=b.with_live_scope(|b|{b.reserve(capacity.checked_add(argument_bytes).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: Artwork cache workspace")?)?;
+            owned_inference::flow_needs_spill(field,state,b,c)});
+        match trial{Ok(false)=>{b.reserve(capacity)?;self.cache_capacity.set(capacity);},Ok(true)=>{},
+            Err(e) if e.to_string().contains("E_BUDGET")||e.to_string().contains("E_RESOURCE_EXHAUSTED")=>{},Err(e)=>return Err(e)}
+        Ok(())
+    }
+}
+
 impl ParameterSource for NativeParameters<'_>{
     fn inference_storage(&self)->Option<&dyn crate::owned_training::CheckpointStorage>{
         self.scratch.map(|v|&v.store as &dyn crate::owned_training::CheckpointStorage)
@@ -67,10 +95,22 @@ impl ParameterSource for NativeParameters<'_>{
     fn load(&self,name:&str,descriptor:&Value,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<Tensor>{
         let dimensions=shape(&descriptor["shape"])?;let extent=owned_inference::extent(&dimensions)?;
         let bytes=extent.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
+        let cache_key=if self.cache_capacity.get()>0{Some(format!("{name}:{}",operative::digest("artwork-flow-exact-parameter/1",descriptor)?))}else{None};
+        if let Some(key)=&cache_key{if let Some(value)=self.flow_cache.borrow().get(key){
+            if value.shape!=dimensions{return Err("E_INTEGRITY: cached Artwork parameter topology".into());}
+            budget.charge(bytes as u64,cancelled)?;self.cache_hits.set(self.cache_hits.get().saturating_add(1));return Ok(value.clone());
+        }}
         if bytes as u64>budget.max_bytes{return Err("E_RESOURCE_EXHAUSTED: parameter allocation".into());}
         let mut values=Vec::new();values.try_reserve_exact(extent)?;
         self.visit_f32(name,descriptor,&mut |part,_,_|{values.extend_from_slice(part);Ok(())},budget,cancelled)?;
-        Tensor::new(dimensions,values)
+        let actual=Tensor::new(dimensions,values)?;
+        if let Some(key)=cache_key{
+            let charge=(bytes as u64).checked_add(name.len()as u64+512).ok_or("E_LIMIT: Artwork parameter cache accounting")?;
+            if let Some(total)=self.cache_used.get().checked_add(charge).filter(|n|*n<=self.cache_capacity.get()){
+                budget.charge(bytes as u64,cancelled)?;self.flow_cache.borrow_mut().insert(key,actual.clone());self.cache_used.set(total);
+            }
+        }
+        Ok(actual)
     }
     fn visit_f32(&self,_name:&str,descriptor:&Value,consume:&mut dyn FnMut(&[f32],&mut owned_inference::Budget,&AtomicBool)->Result<()>,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<()>{
         if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter materialization".into());}
@@ -159,7 +199,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     }else{None};
     numeric.max_work=numeric.max_work.min(budget.limits.work.saturating_sub(budget.work));
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:Cell::new(budget.limits.read_bytes.saturating_sub(budget.read_bytes)),
-        reads:scratch.as_ref().map(|s|s.reads()).or_else(||budget.read_meter()),scratch:scratch.as_ref()};
+        reads:scratch.as_ref().map(|s|s.reads()).or_else(||budget.read_meter()),scratch:scratch.as_ref(),flow_cache:RefCell::new(BTreeMap::new()),cache_capacity:Cell::new(0),cache_used:Cell::new(0),cache_hits:Cell::new(0)};
     let cancelled=budget.cancellation();
     let outcome=(||->Result<Value>{
     numeric.acceleration.configure(program)?;
@@ -527,6 +567,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     artwork_contexts.push((native,mask));
                 }
             }
+            if source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){
+                parameters.enable_artwork_flow_cache(field,original,input_bytes,&mut numeric,cancelled)?;
+            }
             let spill=if let Some(storage)=parameters.inference_storage(){if owned_inference::flow_needs_spill(field,original,&mut numeric,cancelled)?{Some(storage)}else{None}}else{None};
             let output=if let Some(storage)=spill{
                 if !artwork_contexts.is_empty(){return Err("E_RESOURCE_EXHAUSTED: paged artwork needs a resident vector-field window".into());}
@@ -559,6 +602,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                     Ok(combined)
                 })();b.release(scratch);result
             })?};
+            parameters.clear_flow_cache(&mut numeric);
             BTreeMap::from([(operative::field(plan,"output")?.to_owned(),output)])
         }
         _=>return Err("E_UNSUPPORTED: generic native kernel".into()),
@@ -568,8 +612,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     let projected=result_bytes.checked_mul(16).and_then(|bytes|bytes.checked_add((result.len()as u64).checked_mul(8192)?)).ok_or("E_LIMIT: typed tensor output projection")?;
     numeric.reserve(projected)?;
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
-    let value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
+    let mut value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
         "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"inferenceScratch":scratch.as_ref().map(|s|json!({"writtenBytes":s.written(),"private":true,"canonicalWrite":false})),"dispatch":numeric.acceleration.receipt()});
+    if q["kernel"]=="tensor.flow"&&source.reader.manifest().manifest.profile==Some(crate::neutral::identity::Profile::Executable(1)){value["artworkParameterCacheHits"]=json!(parameters.cache_hits.get());}
     Ok(value)
     })();
     // Revocation prevents publication, not accounting for a child that already executed.
