@@ -372,7 +372,8 @@ def full_file_program(namespace, plan, operations):
         acquired_graphs=get(inputs,"/acquiredGraphs",{})
         actual_entries={"op":"entries","value":acquired_graphs}
         actual_pair=var("actual_graph_pair");graph=at(actual_pair,const(1))
-        is_production=lambda g:compare("eq",get(g,"/publication/schema",None),const("asterion.acquired-artwork-production-head/1"))
+        is_production=lambda g:compare("in",get(g,"/publication/schema",None),const([
+            "asterion.acquired-artwork-production-head/1","asterion.acquired-artwork-production-operation/1"]))
         artwork_publication=compare("gt",length(filter_(actual_entries,"actual_graph_pair",is_production(graph))),const(0))
         # The acquired graph algebra and real parameter binding already
         # belong to the native host. The learned Creator supplies the
@@ -399,28 +400,49 @@ def full_file_program(namespace, plan, operations):
             kernel=branch(is_production(var("graph")),get(var("publication"),"/kernel"),const("tensor.program")),
             program=branch(is_production(var("graph")),get(var("publication"),"/program"),get(var("graph"),"/program")),
             contract=branch(is_production(var("graph")),get(var("publication"),"/contract"),get(var("graph"),"/contract")),
-            production=is_production(var("graph")),mode=const("deterministic"))))
+            production=is_production(var("graph")),mode=get(var("publication"),"/mode","deterministic"),
+            dependencies=get(var("publication"),"/dependencies",[]),publicationSchema=get(var("publication"),"/schema",None))))
         mechanisms=map_(var("artwork_head_rows"),"artwork_head",record(key=get(declaration,"/key"),kernel=get(declaration,"/kernel"),
             mode=get(declaration,"/mode"),program=get(declaration,"/program"),contract=get(declaration,"/contract")))
         refs=object_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"),record(nativeRef=get(declaration,"/key")))
         exports=object_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"),record(
             object=record(nativeRef=get(declaration,"/key")),contract=get(declaration,"/contract"),
-            policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=record(nativeRef=get(declaration,"/key"))))))
+            policy=get(inputs,"/objective/export_policy"),closureRoots=concat(array(record(table=const("mechanisms"),id=record(nativeRef=get(declaration,"/key")))),
+                map_(get(declaration,"/dependencies"),"dependency",record(table=const("mechanisms"),id=record(nativeRef=var("dependency")))))))
         study_key=concat(const("artwork-study:"),get(declaration,"/entry"))
         training=filter_(var("artwork_head_rows"),"artwork_head",compare("eq",get(declaration,"/production"),const(False)))
         studies=map_(training,"artwork_head",record(key=study_key,type=const("owned:mechanism-study"),payload=record(
             title=get(declaration,"/entry"),competencies=array(get(declaration,"/entry")),
             mechanism=array(record(nativeRef=get(declaration,"/key"))),evidence=map_(get(inputs,"/evidence"),"observed",get(var("observed"),"/root")),
             status=const("construction-evidence"),demonstrations=const([]),artisticAcceptance=const("unreviewed"))))
-        enriched=merge(proposal,record(mechanisms=concat(get(proposal,"/mechanisms"),mechanisms),
-            objects=concat(get(proposal,"/objects"),studies),operations=merge(get(proposal,"/operations"),refs),
+        production_interface=record(key=const("artwork-corpus-ordinary-interface"),type=const("owned:production-interface"),
+            payload=const({"title":"Artwork","actions":{"produce":{"operation":"produce/image","mode":"creative"}},
+                "actionLabels":{"produce":"Create artwork"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":True,
+                "visualKnowledge":"asterion.visual-transfer/1","gridCorrection":{"operation":"produce/image-edit","source":"signed-unit-NCHW",
+                    "authorizedMask":"editable","preserveAlpha":True,"fields":["labels","fields","adjacency","valid"],"localization":"proposal-only"}}))
+        has_controller=all_(const(["produce/image","produce/image-edit"]),"op",compare("in",var("op"),
+            map_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"))))
+        # These are unaccepted proposal records, not an installed edition.
+        # The exact acquired heads are authoritative for *their own* names;
+        # learned resolver and unrelated specialist records remain intact.
+        native_keys=map_(var("artwork_head_rows"),"artwork_head",get(declaration,"/key"))
+        object_keys=concat(map_(training,"artwork_head",study_key),branch(has_controller,array(const("artwork-corpus-ordinary-interface")),const([])))
+        preserved_mechanisms=filter_(get(proposal,"/mechanisms"),"proposed",{"op":"not","value":compare("in",get(var("proposed"),"/key"),native_keys)})
+        preserved_objects=filter_(get(proposal,"/objects"),"proposed",{"op":"not","value":compare("in",get(var("proposed"),"/key"),object_keys)})
+        enriched=merge(proposal,record(mechanisms=concat(preserved_mechanisms,mechanisms),
+            objects=concat(preserved_objects,studies,branch(has_controller,array(production_interface),const([]))),
+            operations=merge(get(proposal,"/operations"),refs),
             exports=merge(get(proposal,"/exports"),exports),content=merge(get(proposal,"/content"),record(**{
                 "executable.intelligence":concat(get(proposal,"/content/executable.intelligence",[]),
-                    map_(training,"artwork_head",record(nativeRef=study_key)))}))))
-        unique=all_(var("artwork_head_rows"),"artwork_head",and_(
-            compare("eq",get(declaration,"/state"),const("trained_candidate")),
-            {"op":"not","value":compare("in",get(declaration,"/operation"),keys(get(proposal,"/operations")))},
-            {"op":"not","value":compare("in",get(declaration,"/operation"),keys(get(proposal,"/exports")))}))
+                    map_(training,"artwork_head",record(nativeRef=study_key))),
+                "executable.production":concat(get(proposal,"/content/executable.production",[]),
+                    branch(has_controller,array(record(nativeRef=const("artwork-corpus-ordinary-interface"))),const([])))}))))
+        exact_operations=map_(var("artwork_head_rows"),"artwork_head",get(declaration,"/operation"))
+        unique=and_(compare("eq",length(exact_operations),length({"op":"unique","value":exact_operations})),
+            compare("eq",length(native_keys),length({"op":"unique","value":native_keys})),
+            all_(var("artwork_head_rows"),"artwork_head",branch(
+                compare("eq",get(declaration,"/publicationSchema"),const("asterion.acquired-artwork-production-operation/1")),
+                compare("eq",get(declaration,"/state"),const("source-constructed")),compare("eq",get(declaration,"/state"),const("trained_candidate")))))
         artwork_publication_setup=[("artwork_head_rows",branch(artwork_publication,model_rows,const([]))),
             ("proposal",branch(artwork_publication,require(unique,enriched,"actual-acquired-artwork-operations-retain-exact-production-wiring"),proposal))]
     finite_motion_setup=[]

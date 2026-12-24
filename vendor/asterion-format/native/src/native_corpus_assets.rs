@@ -110,10 +110,48 @@ fn callable_graph(program:&Value,kernel:&str,expected:&Value,b:&mut Budget<'_>)-
         _=>Ok(false),
     }
 }
+fn relocate_artwork_auxiliary(value:&mut Value,identities:&Value,owner:&Value,b:&mut Budget<'_>)->Result<()>{
+    b.charge(1,0)?;
+    if let Some(row)=value.as_object(){
+        if row.len()==1{
+            if let Some(key)=row.get("nativeRef"){
+                let id=key.as_str().and_then(|key|identities.get(key)).ok_or("E_INTEGRITY: exact Artwork controller semantic relocation")?;
+                *value=id.clone();return Ok(());
+            }
+            if row.get("nativeOwner")==Some(&Value::Bool(true)){
+                *value=owner.clone();return Ok(());
+            }
+        }
+    }
+    match value{
+        Value::Array(values)=>for row in values{relocate_artwork_auxiliary(row,identities,owner,b)?;},
+        Value::Object(values)=>for row in values.values_mut(){relocate_artwork_auxiliary(row,identities,owner,b)?;},
+        _=>{}
+    }
+    Ok(())
+}
 fn reconcile_graphs(native:&Value,graphs:&Value,assets:&Value,b:&mut Budget<'_>)->Result<()> {
     let mechanisms=native["records"]["mechanisms"].as_object().ok_or("E_TYPE: actual constructed mechanisms")?;
     let operations=native["operations"].as_object().ok_or("E_TYPE: actual constructed operation bindings")?;
     for acquired in graphs.as_object().ok_or("E_TYPE: actual acquired graph catalog")?.values(){
+        if acquired["publication"]["schema"]=="asterion.acquired-artwork-production-operation/1"{
+            let publication=&acquired["publication"];let op=operative::field(publication,"operation")?;
+            let id=operations[op].as_str().ok_or("E_INCOMPLETE: actual Artwork controller operation")?;
+            let mechanism=mechanisms.get(id).ok_or("E_INCOMPLETE: actual Artwork controller mechanism")?;
+            let program=operative::field(&mechanism["payload"],"program")?;
+            let actual=&native["records"]["objects"][program]["payload"];
+            let mut expected=publication["program"].clone();
+            relocate_artwork_auxiliary(&mut expected,&native["identities"],&native["namespace"],b)?;
+            let roots=native["exports"][op]["closureRoots"].as_array().ok_or("E_INCOMPLETE: Artwork controller closure roots")?;
+            let has_root=|id:&Value|roots.iter().any(|root|root["table"]=="mechanisms"&&root["id"]==*id);
+            if native["exports"][op]["object"]!=id||mechanism["payload"]["nativeKernel"]!=publication["kernel"]||
+                mechanism["payload"]["mode"]!=publication["mode"]||mechanism["payload"]["contract"]!=publication["contract"]||actual!=&expected||
+                !has_root(&json!(id))||publication["dependencies"].as_array().is_none_or(|rows|rows.iter().any(|key|
+                    key.as_str().and_then(|v|native["identities"].get(v)).is_none_or(|id|!has_root(id)))){
+                return Err("E_INTEGRITY: actual Artwork ordinary image/edit operation or its signed dependencies changed".into());
+            }
+            continue;
+        }
         let mut expected=acquired["program"].clone();
         for value in expected["parameters"].as_object_mut().ok_or("E_TYPE: actual acquired graph parameters")?.values_mut(){
             let asset=operative::field(value,"ownedAsset")?;*value=assets.get(asset).ok_or("E_INCOMPLETE: actual graph parameter asset")?["descriptor"].clone();
@@ -457,6 +495,13 @@ impl NativeSession{
                         "operation":architecture["source"]["operation"],"imageProfile":architecture["source"]["imageProfile"]},
                     "publication":{"schema":"asterion.acquired-artwork-production-head/1","operation":head["operation"],"kernel":kernel,
                         "program":program,"contract":head["contract"]}}));
+            }
+            let auxiliaries=crate::native_session::initial_acquisition::artwork_corpus_auxiliary_operations(architecture,b)?;
+            for(name,publication)in auxiliaries.as_object().ok_or("E_MODEL: actual Artwork ordinary production operations")?{
+                let entry=format!("artwork-production/{name}");
+                graphs.insert(format!("{model}/{entry}"),json!({"program":publication["program"],"contract":publication["contract"],"model":model,
+                    "architecture":operative::digest("native-owned-architecture",architecture)?,
+                    "entry":entry,"state":"source-constructed","publication":publication}));
             }
         }
         Ok((Value::Object(assets),Value::Object(graphs)))

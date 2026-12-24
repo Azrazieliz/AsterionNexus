@@ -207,15 +207,10 @@ fn heads(
     Ok(refs)
 }
 
-fn production(
-    em: &mut Emitter<'_>,
-    arch: &Value,
-    namespace: &str,
-    domain: &str,
-    mut refs: Value,
-    templates: &mut Value,
-    b: &mut Budget<'_>,
-) -> Result<String> {
+/// Reuse the exact original native image controllers, with either actual
+/// first-edition mechanism handles or E09's explicit semantic relocation
+/// markers. Output pixels always come from the same acquired heads.
+fn image_refs(arch:&Value,owner:Value,domain:&str,mut refs:Value)->Result<Value>{
     let profile = &arch["source"]["imageProfile"];
     let spec = &arch["source"]["ownedArchitecture"];
     let count = profile["context_capacity"]
@@ -233,12 +228,8 @@ fn production(
     let channels = spec["input_channels"]
         .as_u64()
         .ok_or("E_MODEL: RGB(A) channels")?;
-    let (title, flow) = if domain == "e01" {
-        ("Anime Image Generation", "image-flow")
-    } else {
-        ("Realistic Image Generation", "realistic-image-flow")
-    };
-    refs["owner"] = json!(namespace);
+    let flow=if domain=="e01"{"image-flow"}else{"realistic-image-flow"};
+    refs["owner"] = owner;
     refs["constructionType"] = json!(format!(
         "owned:{}-construction",
         spec["profile"].as_str().ok_or("E_MODEL: image profile")?
@@ -254,9 +245,10 @@ fn production(
     refs["channels"] = json!(channels);
     refs["pixels"] = json!(w * h);
     refs["samples"] = json!(w * h * channels);
-    for (operation, source) in [("produce/image", "render"), ("produce/image-edit", "edit")] {
-        let mut p = templates[source].take();
-        symbolically_bind(&mut p, &refs)?;
+    Ok(refs)
+}
+fn image_controller(mut p:Value,refs:&Value,domain:&str,operation:&str,source:&str)->Result<(Value,Value,Vec<&'static str>)>{
+        symbolically_bind(&mut p, refs)?;
         let mut inputs = vec!["instruction", "seed", "revision"];
         let mut dependencies = vec!["context", "decode", "export"];
         if source == "edit" {
@@ -293,6 +285,47 @@ fn production(
             &["artifacts", "objects", "outputs", "construction", "state"],
         );
         c["inputs"]["visualKnowledge"]=contract(domain,operation,&["visualKnowledge"],&[])["inputs"]["visualKnowledge"].clone();
+    Ok((p,c,dependencies))
+}
+pub(super) fn corpus_auxiliary_operations(arch:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let profile=&arch["source"]["imageProfile"];
+    let mut refs=json!({});
+    for role in ["context","source-encode","decode","flow","flow-source","native-construction","edit-localization","analytic-drawing","export"]{
+        refs[role]=json!({"nativeRef":format!("artwork-acquired:artwork-production/{role}")});
+    }
+    let refs=image_refs(arch,json!({"nativeOwner":true}),"e01",refs)?;
+    let mut templates=parse(include_bytes!("bootstrap_image.json"),b)?;
+    let mut result=serde_json::Map::new();
+    let export=format!("owned/{}/export",nonempty(profile,"id")?);
+    result.insert("export".to_owned(),json!({"schema":"asterion.acquired-artwork-production-operation/1","operation":export,
+        "mode":"deterministic","kernel":"media.encode","program":{"schema":"asterion.codec/1","format":"png","input":"media",
+        "layout":"NCHW","sampleDomain":"signed-unit","nativeRasterObservation":true},
+        "contract":contract("e01",&export,&["media"],&["bytes","mime","sha256","format","metadata"]),"dependencies":[]}));
+    for (role,operation,source) in [("image","produce/image","render"),("image-edit","produce/image-edit","edit")]{
+        let (program,c,dependencies)=image_controller(templates[source].take(),&refs,"e01",operation,source)?;
+        let dependencies=dependencies.into_iter().map(|name|format!("artwork-acquired:artwork-production/{name}")).collect::<Vec<_>>();
+        result.insert(role.to_owned(),json!({"schema":"asterion.acquired-artwork-production-operation/1","operation":operation,
+            "mode":"creative","kernel":"native.program","program":program,"contract":c,"dependencies":dependencies}));
+    }
+    Ok(Value::Object(result))
+}
+fn production(
+    em: &mut Emitter<'_>,
+    arch: &Value,
+    namespace: &str,
+    domain: &str,
+    refs: Value,
+    templates: &mut Value,
+    b: &mut Budget<'_>,
+) -> Result<String> {
+    let profile=&arch["source"]["imageProfile"];
+    let count=profile["context_capacity"].as_u64().ok_or("E_MODEL: brief capacity")?;
+    let h=profile["extent"][0].as_u64().ok_or("E_MODEL: height")?;
+    let w=profile["extent"][1].as_u64().ok_or("E_MODEL: width")?;
+    let title=if domain=="e01"{"Anime Image Generation"}else{"Realistic Image Generation"};
+    let refs=image_refs(arch,json!(namespace),domain,refs)?;
+    for (operation, source) in [("produce/image", "render"), ("produce/image-edit", "edit")] {
+        let (p,c,dependencies)=image_controller(templates[source].take(),&refs,domain,operation,source)?;
         let id = em.mechanism(operation, p, "native.program", c, true, b)?;
         em.records["mechanisms"][&id]["payload"]["mode"] = json!("creative");
         let roots = em.exports[operation]["closureRoots"]

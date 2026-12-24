@@ -31,6 +31,9 @@ mod image_genesis;
 pub(crate) fn artwork_corpus_publication_heads(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
     image_genesis::corpus_publication_heads(architecture,b)
 }
+pub(crate) fn artwork_corpus_auxiliary_operations(architecture:&Value,b:&mut Budget<'_>)->Result<Value>{
+    image_genesis::corpus_auxiliary_operations(architecture,b)
+}
 pub(crate) fn verify_artwork_corpus_heads(architecture:&Value,b:&mut Budget<'_>)->Result<()>{
     image_genesis::recover(architecture,b)?;
     Ok(())
