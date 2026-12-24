@@ -57,8 +57,10 @@ def _shapes(spec):
     return table
 
 
-def _validate_profile(spec, profile):
-    cap = _LIMITS['maximum_tensor_elements']
+def _validate_profile(spec, profile, limits=None):
+    limits = _LIMITS if limits is None else limits
+    _require(set(limits) == set(_LIMITS) and all(type(n) is int and n > 0 for n in limits.values()), 'Exact owned Voice graph resource profile required')
+    cap = limits['maximum_tensor_elements']
     _require(type(spec) is Architecture and spec.profile == 'E06' and spec.context_width % 2 == 0
              and spec.depth <= 64 and len(spec.codec_widths) <= 16 and spec.vocabulary >= 264
              and max(spec.width, spec.context_width, spec.codec_widths[-1]) * spec.vocabulary <= cap
@@ -183,9 +185,11 @@ def _curriculum(spec, profile, manifest):
     return programs, components, stages
 
 
-def voice_template(spec, resource_profile):
+def voice_template(spec, resource_profile, *, limits=None):
     """No original bytes, annotations, approval binding, schedule, or weights."""
-    _validate_profile(spec, resource_profile)
+    limits = resource_profile.get('graph_limits', _LIMITS) if limits is None else limits
+    _require(resource_profile.get('graph_limits', _LIMITS) == limits, 'The signed resource topology must retain its graph limits')
+    _validate_profile(spec, resource_profile, limits)
     manifest = dict(architecture=spec.record(), parameters=_shapes(spec))
     programs, components, stages = _curriculum(spec, resource_profile, manifest)
     params = parameters(manifest['parameters'])
@@ -193,7 +197,7 @@ def voice_template(spec, resource_profile):
                   ownedArchitecture=spec.record(), acquisitionComponents=components,
                   voiceProfile=deepcopy(resource_profile), parameterNames={k: k.removeprefix('parameter/') for k in params})
     topology = GraphArchitecture('E06', programs, params, {k: boundary('E06', k, g) for k, g in programs.items()},
-                                 source, _LIMITS)
+                                 source, limits)
     return dict(architecture=topology.record(), stages=stages)
 
 
@@ -205,7 +209,7 @@ def voice_proposal(spec, resource_profile, owned_assets, *, approval_binding, st
              and approval_binding != '0' * 64, 'An independent enrollment binding is required')
     _require(type(steps) is int and 9 <= steps <= 10_000_000 and type(seed) is int and 0 <= seed < 2**64
              and type(checkpoint_every) is int and 1 <= checkpoint_every <= 64
-             and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= 1 << 20,
+             and type(maximum_sample_bytes) is int and 1 <= maximum_sample_bytes <= (4 << 20 if resource_profile.get('id') == 'nexus.voice.library48k.v2' else 1 << 20),
              'All nine Voice roles must be visited within signed V2 grants')
     _require(all(type(v) in (float, int) and math.isfinite(v) for v in (learning_rate, gradient_clip, weight_decay))
              and 1e-10 <= learning_rate <= 1 and 0 <= weight_decay <= 1 and learning_rate * weight_decay < 1

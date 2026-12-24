@@ -254,15 +254,15 @@ fn raw_voice_component(request:&Value)->bool{
         && source["task"]=="voice.waveform-continuation"
         && source["acousticSampling"]=="verified-original-observed-mono-48khz-next-block-samples-and-deltas/1"
 }
-fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
-    let expected=json!({"job":source["job"],"requestSha256":format!("{:x}",Sha256::digest(parent.request)),
-        "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress))});
+fn acoustic_parent_pin(source:&Value,parent:&Parent<'_>)->Value{
+    json!({"job":source["job"],"requestSha256":format!("{:x}",Sha256::digest(parent.request)),
+        "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress))})
+}
+fn admit_raw_voice_proof(source:&Value,proof:&Value)->Result<()>{
     let from=&source["proposal"]["architecture"]["source"];
-    let to=&request["proposal"]["architecture"]["source"];
-    if !raw_voice_component(source)||!raw_voice_component(request)||to["componentAcousticParent"]!=expected
-        || proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true
+    if !raw_voice_component(source)||proof["phase"]!="private-component-acquisition"||proof["gradientMovement"]!=true
         || from["ownedArchitecture"]["profile"]!="E06"||from["ownedArchitecture"]["sample_rate"]!=48000
-        || from["acousticEntry"]!="voice.transcription.context"||to["acousticEntry"]!=from["acousticEntry"]{
+        || from["acousticEntry"]!="voice.transcription.context"{
         return Err("E_INCOMPATIBLE: exact completed raw Voice acoustic component required".into());
     }
     let roots=source["authority"]["originals"].as_array().ok_or("E_EVIDENCE: acoustic component originals")?;
@@ -285,6 +285,62 @@ fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent
     // update count and completion; the unchanged optimizer and graph
     // catalogs and all copied tensor/moment digests are checked separately.
     Ok(())
+}
+
+fn admit_voice_component_parent(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>)->Result<()>{
+    let to=&request["proposal"]["architecture"]["source"];
+    if !raw_voice_component(request)||to["componentAcousticParent"]!=acoustic_parent_pin(source,parent)
+        ||to["acousticEntry"]!="voice.transcription.context"{
+        return Err("E_INCOMPATIBLE: exact acoustic component successor required".into());
+    }
+    admit_raw_voice_proof(source,proof)
+}
+pub(super) const VOICE_TRANSFER:&str="asterion.e06-acoustic-bootstrap-transfer/1";
+fn transfer_name(name:&str)->bool{
+    name.starts_with("parameter/waveform.codec.")||matches!(name,"parameter/alignment_features.0.weight"|"parameter/alignment_features.0.bias"|"parameter/transcription_context.weight"|"parameter/transcription_context.bias")
+}
+fn full_voice_target(request:&Value)->bool{
+    let source=&request["proposal"]["architecture"]["source"];
+    request["profile"]=="E06"&&source["purpose"]=="initial-owned-acquisition"&&source["voiceProfile"]["id"]=="nexus.voice.library48k.v2"
+        &&source["ownedArchitecture"]["sample_rate"]==48000&&source["ownedArchitecture"]["input_channels"]==1
+        &&source["ownedArchitecture"]["codec_widths"]==json!([8])&&source["ownedArchitecture"]["context_width"]==8
+        &&source["ownedArchitecture"]["latent_channels"]==4
+}
+fn voice_transfer_plan(source:&Value,request:&Value,proof:&Value,parent:&Parent<'_>,old:&owned_graph::Checked,new:&owned_graph::Checked)->Result<(Value,BTreeSet<String>,BTreeSet<String>)>{
+    admit_raw_voice_proof(source,proof)?;
+    let pin=acoustic_parent_pin(source,parent);
+    if !full_voice_target(request)||request["proposal"]["architecture"]["source"]["acousticInitialization"]!=pin{
+        return Err("E_INCOMPATIBLE: explicit acoustic initialization of the compatible full Voice topology required".into())
+    }
+    let old_catalog=old.parameters.as_object().ok_or("E_MODEL: acoustic source parameters")?;
+    let new_catalog=new.parameters.as_object().ok_or("E_MODEL: Voice target parameters")?;
+    let transferred:BTreeSet<String>=new_catalog.keys().filter(|n|transfer_name(n)).cloned().collect();
+    if transferred.len()<5||transferred.iter().filter(|n|n.starts_with("parameter/waveform.codec.")).count()==0
+        ||transferred.iter().any(|name|old_catalog.get(name).is_none_or(|old|{
+            let new=&new_catalog[name];old["shape"]!=new["shape"]||old["dtype"]!=new["dtype"]||old["trainable"]!=new["trainable"]
+        })) {
+        return Err("E_INCOMPATIBLE: exact acoustic and waveform codec parameter ports differ".into())
+    }
+    let fresh:BTreeSet<String>=new_catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
+    let discarded:BTreeSet<String>=old_catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
+    if fresh.is_empty(){return Err("E_MODEL: full Voice must independently acquire its remaining mechanisms".into())}
+    let record=json!({"schema":VOICE_TRANSFER,"source":pin,"transferred":transferred,"fresh":fresh,
+        "newLearnedParameters":fresh.len(),"qualityEvaluated":false});
+    Ok((record,fresh,discarded))
+}
+pub(super) fn check_voice_transfer_record(record:&Value,request:&Value)->Result<BTreeSet<String>>{
+    exact(record,&["schema","source","transferred","fresh","newLearnedParameters","qualityEvaluated"])?;
+    if record["schema"]!=VOICE_TRANSFER||!full_voice_target(request)||record["qualityEvaluated"]!=false||
+        record["source"]!=request["proposal"]["architecture"]["source"]["acousticInitialization"]{
+        return Err("E_INTEGRITY: Voice acoustic initialization record".into())
+    }
+    let catalog=request["proposal"]["architecture"]["parameters"].as_object().ok_or("E_MODEL: full Voice parameter declaration")?;
+    let transferred:BTreeSet<String>=catalog.keys().filter(|n|transfer_name(n)).cloned().collect();
+    let fresh:BTreeSet<String>=catalog.keys().filter(|n|!transferred.contains(*n)).cloned().collect();
+    if transferred.len()<5||fresh.is_empty()||record["transferred"]!=json!(transferred)||record["fresh"]!=json!(fresh)||record["newLearnedParameters"]!=json!(fresh.len()){
+        return Err("E_INTEGRITY: complete transferred and independently initialized Voice parameter roster".into())
+    }
+    Ok(fresh)
 }
 
 pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Checked,
@@ -315,11 +371,14 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
 
     // Reconstruct a neutral expansion independently from the authenticated
     // predecessor. A declaration of preservation alone grants nothing.
-    let migration=if let Some(growth)=architecture_growth::transition(&source,request,b)?{growth}
-        else{compatible_windows(&mut prior,checked,&source,request,b)?};
-    let fresh=if migration["schema"]==architecture_growth::RECORD{
-        architecture_growth::check_record(&migration,request)?
-    }else{BTreeSet::new()};
+    let transfer=raw_voice_component(&source)&&full_voice_target(request);
+    let (migration,fresh,mut discarded)=if transfer{voice_transfer_plan(&source,request,&proof,parent,&prior,checked)?}
+    else{
+        let migration=if let Some(growth)=architecture_growth::transition(&source,request,b)?{growth}
+            else{compatible_windows(&mut prior,checked,&source,request,b)?};
+        let fresh=if migration["schema"]==architecture_growth::RECORD{architecture_growth::check_record(&migration,request)?}else{BTreeSet::new()};
+        (migration,fresh,BTreeSet::new())
+    };
     let old_catalog=prior.parameters.as_object().ok_or("E_MODEL: inherited parameter catalog")?;
     let new_catalog=checked.parameters.as_object().ok_or("E_MODEL: successor parameter catalog")?;
     // Only the independently reconstructed factorization may remove a
@@ -331,13 +390,15 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
         }
         Some(key.to_owned())
     }else{None};
-    if old_catalog.len().checked_sub(usize::from(retired.is_some())).and_then(|n|n.checked_add(fresh.len()))!=Some(new_catalog.len())||
-        old_catalog.iter().any(|(name,desc)|retired.as_ref()!=Some(name)&&(new_catalog.get(name)!=Some(desc)||fresh.contains(name)))||
+    if let Some(name)=&retired{discarded.insert(name.clone());}
+    if old_catalog.len().checked_sub(discarded.len()).and_then(|n|n.checked_add(fresh.len()))!=Some(new_catalog.len())||
+        (!transfer&&old_catalog.iter().any(|(name,desc)|!discarded.contains(name)&&(new_catalog.get(name)!=Some(desc)||fresh.contains(name))))||
         fresh.iter().any(|name|!new_catalog.contains_key(name))||
         !same_moment_dynamics(&prior.program["policy"]["optimizer"],&checked.program["policy"]["optimizer"]){
         return Err("E_INCOMPATIBLE: native graph or optimizer changed; explicit parameter migration is required".into());
     }
-    if raw_voice_component(&source)||raw_voice_component(request){
+    if transfer{check_voice_transfer_record(&migration,request)?;}
+    else if raw_voice_component(&source)||raw_voice_component(request){
         if !migration.is_null(){return Err("E_INCOMPATIBLE: raw acoustic component topology must remain exact".into())}
         admit_voice_component_parent(&source,request,&proof,parent)?;
     }else{
@@ -368,7 +429,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     let mut lineage=serde_json::Map::new();
     for(name,row)in rows{
-        if retired.as_ref()==Some(name){continue}
+        if discarded.contains(name){continue}
         b.branch()?;
         let mut old=json!({"step":row["step"],"acquisition":row["acquisition"],"tensorSha256":row["tensor"]["sha256"]});
         if restart.contains(name){
@@ -392,8 +453,8 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     }
     let mut base=json!({"schema":"asterion.native-refinement-base/1","requestSha256":format!("{:x}",Sha256::digest(parent.request)),
         "checkpointSha256":format!("{:x}",Sha256::digest(parent.progress)),"signerSha256":key.to_string(),"parameters":lineage});
-    let mut prior_evidence=if retired.is_some()||proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
-    if let Some(name)=&retired{
+    let mut prior_evidence=if !discarded.is_empty()||proof.get("recoveryBase").is_some()||proof["refinementBase"].get("priorEvidence").is_some(){inherited_roots(&proof)?}else{BTreeSet::new()};
+    for name in &discarded{
         prior_evidence.extend(lineage_roots(&proof["checkpoint"]["parameters"][name]["acquisition"]["evidence"])?);
     }
     if !prior_evidence.is_empty(){base["priorEvidence"]=json!(prior_evidence.into_iter().map(|d|d.to_string()).collect::<Vec<_>>());}
@@ -408,7 +469,7 @@ pub(super) fn prepare(parent:&Parent<'_>,request:&Value,checked:&owned_graph::Ch
     if absent{
         crate::native_session::acquisition_storage::verify_component_slots(&work.root,&proof["checkpoint"],false,&restart,false,b)?;
     }else{storage::verify(&work,&source,&proof["checkpoint"],b)?;}
-    if let Some(name)=&retired{
+    for name in &discarded{
         proof["checkpoint"]["parameters"].as_object_mut().and_then(|p|p.remove(name))
             .ok_or("E_INTEGRITY: retired projection missing from checkpoint")?;
     }

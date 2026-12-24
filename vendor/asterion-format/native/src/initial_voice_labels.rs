@@ -518,7 +518,10 @@ pub(in super::super) fn verify<'a>(
         .filter(|a| a.len() == 1)
         .and_then(|a| a[0].as_str())
         .ok_or("E_EVIDENCE: one observed Voice pair")?;
-    let raw = nonempty(&assets["initialVoice"]["observations"], digest)?.as_bytes();
+    let raw_text=operative::field(&assets["initialVoice"]["observations"],digest)?;
+    let max=if source["voiceProfile"]["id"]=="nexus.voice.library48k.v2" {3<<20}else{65536};
+    if raw_text.trim().is_empty()||raw_text.len()>max{return Err("E_EVIDENCE: selected Voice observation wire extent".into())}
+    let raw=raw_text.as_bytes();
     if assets["tokenizer"] != json!({"merges":[]}) || format!("{:x}", Sha256::digest(raw)) != digest
     {
         return Err("E_INTEGRITY: different Voice original or tokenizer".into());

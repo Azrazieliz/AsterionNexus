@@ -56,6 +56,8 @@ internal object NexusVoiceAcousticInput {
                 emit:(List<Number>,List<Number>)->Unit){
         val original=verify(c,item,signal)
         captureFile(c,original,item.sha256,item.length,course,count,signal,{verify(c,item,signal);Unit},emit)
+        val observer=NexusVoiceObservations.retained(c,signal)
+        if(observer!=null)NexusVoiceObservations.observe(c,observer,original,item.sha256,item.length,item.mime,signal,{verify(c,item,signal);Unit})
     }
     /** Caller holds the exact original lease and rechecks the verified source
      * at enrollment. The staged file is always the original, not generated audio. */

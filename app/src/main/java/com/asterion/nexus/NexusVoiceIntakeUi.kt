@@ -144,7 +144,8 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                     review=checked
                     step=progress
                     message=if(!kept)"Review available now, but the reopen shortcut could not be saved."
-                        else if(progress>0)"Saved Voice step $progress of 16 verified. No learning started." else ""
+                        else if(progress>0)"Saved Voice step $progress of 16 verified. No learning started."
+                        else if(checked.pin.parent!=null)"The exact retained 48 kHz acoustic foundation will initialize compatible Voice parameters." else ""
                 } else {
                     val result = withContext(Dispatchers.IO) {
                         require(approved.owner == fingerprint && approved.sheet == sheet &&
@@ -262,10 +263,12 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                 TextButton(enabled = free, onClick = { formats = !formats }) {
                     Text(if (formats) "Hide recording requirements" else "Which recordings work?")
                 }
-                if (formats) Text("Local stereo PCM16 WAV at 8 kHz, with a 44-byte header. Speech: up to 1,536 frames. Singing: exactly 1,536 frames (192 ms). Use the exact files and performer consent named in the signed sheet.",
-                    style = MaterialTheme.typography.bodySmall)
+                if(formats){
+                    val topology=preview?.voiceTopology?:NexusVoiceIntake.library
+                    Text("Selected study topology: ${topology.rate} Hz, ${topology.channels} channel PCM16 WAV. Speech: up to ${topology.frames} actual frames; singing: exactly ${topology.frames}. Use the exact files and performer consent named in the signed sheet. Legacy signed 8 kHz studies remain supported.",style=MaterialTheme.typography.bodySmall)
+                }
                 if (editor != null) OutlinedButton(enabled = free, onClick = {
-                    editor.begin(NexusAudioExcerpt.Kind.SPEECH, selected.filterNotNull())
+                    editor.begin(if(preview?.voiceTopology==NexusVoiceIntake.legacy)NexusAudioExcerpt.Kind.SPEECH else NexusAudioExcerpt.Kind.SPEECH_48K, selected.filterNotNull())
                 }) { Text("Make a speech or singing excerpt") }
             } else {
                 Text("Speech and singing matched", style = MaterialTheme.typography.titleSmall)

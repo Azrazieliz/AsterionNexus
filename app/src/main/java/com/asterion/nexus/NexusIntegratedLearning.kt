@@ -307,12 +307,13 @@ internal object NexusIntegratedLearning {
                         if(profile !in setOf("E01","E02")){
                             val known=linkedSetOf<String>()
                             val prior=baseline?.let{NexusIntegratedExecutables.learningEvidence(NexusIntegratedExecutables.evidence(c,it.binding))}
-                            prior?.optJSONArray("acquiredRoots")?.let{for(i in 0 until it.length())known.add(it.getString(i))}
+                            val transition=baseline?.let{NexusVoiceTopologyTransition.matchesJournal(learned,it.binding,prior)}==true
+                            if(!transition)prior?.optJSONArray("acquiredRoots")?.let{for(i in 0 until it.length())known.add(it.getString(i))}
                             val recovery=learned.optJSONObject("recoveryBase")
                             recovery?.let(NexusLearningRecovery::requireBase)
                             val restored=recovery!=null&&baseline!=null&&recovery.getString("sourceRevision")==baseline.binding.revision&&
                                 recovery.getString("sourceNamespace")==baseline.binding.namespace
-                            history.put("lineageComplete",baseline==null||restored||prior!=null&&
+                            history.put("lineageComplete",baseline==null||restored||transition||prior!=null&&
                                 prior.optBoolean("lineageComplete",!prior.has("parentCheckpoint")&&!prior.has("recoveredEdition"))&&
                                 prior.has("acquiredRoots")&&prior.getString("checkpointSha256")==learned.optString("parentCheckpoint"))
                             recovery?.getJSONArray("sourceEvidence")?.let{for(i in 0 until it.length())known.add(it.getString(i))}

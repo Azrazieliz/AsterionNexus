@@ -96,7 +96,7 @@ impl Grant {
 
 // Existing V2 signed wire maximum. The sample's tensor envelope, source
 // checks and the process's live parser workspace remain separate grants.
-const SAMPLE_WIRE:u64=4<<20;
+pub(super) const SAMPLE_WIRE:u64=4<<20;
 
 pub(super) fn check_reference(row: &Value) -> Result<()> {
     exact(row, &["stage", "evidence", "sampleSha256", "sampleBytes"])?;
@@ -222,10 +222,16 @@ pub(super) fn check_catalog(receipt: &Value, request: &Value) -> Result<()> {
             super::lineage_roots(evidence)?;fields.push("priorEvidence");
         }
         if let Some(growth)=base.get("capacityMigration"){
-            if growth["schema"]!=super::architecture_growth::RECORD&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
+            if growth["schema"]!=super::architecture_growth::RECORD&&growth["schema"]!=super::refinement::VOICE_TRANSFER&&growth["newLearnedParameters"]!=0{return Err("E_INTEGRITY: incompatible parameter growth".into())}
             match growth["schema"].as_str(){
                 Some(super::architecture_growth::RECORD)=>{
                     fresh=super::architecture_growth::check_record(growth,request)?;
+                },
+                Some(super::refinement::VOICE_TRANSFER)=>{
+                    fresh=super::refinement::check_voice_transfer_record(growth,request)?;
+                    if growth["source"]["requestSha256"]!=base["requestSha256"]||growth["source"]["checkpointSha256"]!=base["checkpointSha256"]{
+                        return Err("E_INTEGRITY: acoustic initialization parent receipt changed".into())
+                    }
                 },
                 Some("asterion.writing-window-growth/1") if request["profile"]=="E07"=>{
                     exact(growth,&["schema","previous","next","newLearnedParameters","qualityEvaluated"])?;

@@ -479,6 +479,12 @@ internal object NexusArtworkPartitions {
         db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? AND topology=?",arrayOf(account,topology)).use{r->
             if(r.moveToFirst())JSONObject().put("job",r.getString(0)).put("requestSha256",r.getString(1)).put("checkpointSha256",r.getString(2))else null
         }
+    @Synchronized fun latestVoiceAcousticParent(c:Context,account:String):NexusVoiceIntake.Parent?=
+        Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db)
+            db.rawQuery("SELECT job,request,checkpoint FROM voice_acoustic_heads WHERE account=? ORDER BY rowid DESC LIMIT 1",arrayOf(account)).use{r->
+                if(r.moveToFirst())NexusVoiceIntake.Parent(r.getString(0),r.getString(1),r.getString(2))else null
+            }
+        }
     @Synchronized fun voiceAcousticHead(c:Context,account:String,topology:String):JSONObject?{
         require(p.sha.matches(topology))
         return Database(c).use{helper->val db=helper.writableDatabase;voiceHistory(db);voiceHead(db,account,topology)}

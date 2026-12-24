@@ -171,11 +171,11 @@ private suspend fun listen(app:android.content.Context,clip:NexusAudioExcerpt.Cl
             Text("Make a study excerpt",style=MaterialTheme.typography.titleLarge)
             Text("Use only recordings you may copy and study. Never select held-out material. The original stays untouched. A new WAV is not permission to learn.")
             if(draft.kind!=Kind.SOUND)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                for(kind in listOf(Kind.SPEECH,Kind.SINGING))FilterChip(draft.kind==kind,onClick={
+                for(kind in if(draft.kind.rate==48000)listOf(Kind.SPEECH_48K,Kind.SINGING_48K)else listOf(Kind.SPEECH,Kind.SINGING))FilterChip(draft.kind==kind,onClick={
                     draft.kind=kind;draft.frames=kind.size.toString();draft.clearReview()
                 },label={Text(kind.title)},enabled=idle)
             }
-            Text("Choose a longer stereo PCM16 WAV at ${draft.kind.rate} Hz with a standard 44-byte header. No resampling or padding.")
+            Text("Choose a longer ${draft.kind.channels}-channel PCM16 WAV at ${draft.kind.rate} Hz with a standard 44-byte header. No resampling or padding.")
             OutlinedButton(enabled=idle,onClick={
                 draft.selecting=true
                 try{open.launch(arrayOf("audio/*","application/octet-stream"))}
@@ -188,8 +188,8 @@ private suspend fun listen(app:android.content.Context,clip:NexusAudioExcerpt.Cl
             }
             OutlinedTextField(draft.start,{draft.start=it;draft.clearReview()},enabled=idle,singleLine=true,
                 label={Text(if(draft.inMs)"Start in ms · from zero" else "First frame · from zero")})
-            if(draft.kind==Kind.SPEECH)OutlinedTextField(draft.frames,{draft.frames=it;draft.clearReview()},
-                enabled=idle,singleLine=true,label={Text("Frames · 1–1,536")})
+            if(draft.kind.variable)OutlinedTextField(draft.frames,{draft.frames=it;draft.clearReview()},
+                enabled=idle,singleLine=true,label={Text("Frames · 1–${draft.kind.size}")})
             else Text("Length: ${draft.kind.size} frames · ${1000*draft.kind.size/draft.kind.rate} ms")
             OutlinedButton(enabled=idle&&draft.source!=null&&draft.start.isNotBlank(),onClick=::review){Text("Review interval")}
             draft.clip?.let{clip->

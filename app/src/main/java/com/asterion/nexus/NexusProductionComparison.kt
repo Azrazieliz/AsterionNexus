@@ -339,9 +339,11 @@ internal object NexusProductionComparison {
         if(expectedCertificate!=null)require(report.getJSONObject("qualification").getJSONObject("verification")
             .getString("certificateDigest")==expectedCertificate){"The campaign qualification changed before measurement"}
         val prior=store.learningEvidence(store.evidence(c,current))
-        if(prior==null||prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
-            return verdict("incomplete","The exact learning parent could not be established.")
-        report.put("specification",p.digest(spec)).put("parentCheckpoint",journal.getString("parentCheckpoint"))
+        val transition=NexusVoiceTopologyTransition.matchesJournal(journal,current,prior)
+        if(prior==null||!transition&&prior.getString("checkpointSha256")!=journal.optString("parentCheckpoint"))
+            return verdict("incomplete","The exact learning parent or authorized Voice topology comparison baseline could not be established.")
+        report.put("specification",p.digest(spec)).put("parentCheckpoint",prior.getString("checkpointSha256"))
+        if(transition)report.put("voiceTopologyTransition",journal.getJSONObject("voiceTopologyTransition"))
         report.put("capacityMigration",journal.optJSONObject("capacityMigration"))
         if(spec.optString("policy")!=NexusPairedDecision.policy)
             return verdict("incomplete","Reserve a fresh suite with the current measurement policy.")
@@ -352,8 +354,9 @@ internal object NexusProductionComparison {
         report.put("beforeRevision",current.revision).put("afterRevision",pin.revision)
             .put("checkpoint",journal.getString("checkpointSha256")).put("profile",pin.profile)
             .put("policy",NexusPairedDecision.policy)
-        val excluded=journal.getJSONArray("acquiredRoots").strings().toSet()
-        if(excluded.isEmpty()||!excluded.containsAll(prior.getJSONArray("acquiredRoots").strings())||
+        val acquired=journal.getJSONArray("acquiredRoots").strings().toSet()
+        val excluded=if(transition)acquired+prior.getJSONArray("acquiredRoots").strings() else acquired
+        if(acquired.isEmpty()||!excluded.containsAll(prior.getJSONArray("acquiredRoots").strings())||
             cases.map{normalized(it.getString("brief"))}.distinct().size!=cases.size)
             return verdict("incomplete","Missing learning roots or duplicate instructions.")
         if(cases.any{row->row.optString("source") in excluded||listOf("brief","argument","statement").any{key->

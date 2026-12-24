@@ -260,9 +260,14 @@ fn authorize(request: &Value, grant: Option<&Grant>, b: &mut Budget<'_>) -> Resu
     }
     let originals = roots(&authority["originals"])?;
     let mut observed = BTreeSet::new();
+    // A real stored Voice acoustic window may use the existing V2 sample
+    // span envelope. The in-memory and historical curricula retain their
+    // original smaller wire grant; this is not an unlimited parser budget.
+    let sample_limit=if grant.is_some() && request["profile"]=="E06" &&
+        proposal["architecture"]["source"]["voiceProfile"]["id"]=="nexus.voice.library48k.v2" {storage::SAMPLE_WIRE}else{REQUEST as u64};
     let maximum = proposal["acquisition"]["maximum_sample_bytes"]
         .as_u64()
-        .filter(|n| *n <= REQUEST as u64)
+        .filter(|n| *n <= sample_limit)
         .ok_or("E_LIMIT: input sample grant")?;
     let samples = request["samples"]
         .as_array()
@@ -342,8 +347,10 @@ fn admit(request: &Value, b: &mut Budget<'_>) -> Result<owned_graph::Checked> {
         enrollment["policy"]["acceleration"]=crate::native_acceleration::matrix_trial_policy(mode)?;
         enrollment["policy"]["matrixDeviceCheck"]=mode.clone();
     }
+    let sample_limit=if request["schema"]==storage::DOMAIN&&request["profile"]=="E06"&&
+        request["proposal"]["architecture"]["source"]["voiceProfile"]["id"]=="nexus.voice.library48k.v2" {storage::SAMPLE_WIRE}else{REQUEST as u64};
     let authority = json!({"devices":["cpu","native"],"architectureLimits":limits,
-        "maximumSteps":10000000,"maximumSampleBytes":REQUEST,"maximumStages":128,
+        "maximumSteps":10000000,"maximumSampleBytes":sample_limit,"maximumStages":128,
         "maximumScheduleWeight":1048576,"learningRateRange":[1e-10,1.0],
         "weightDecayRange":[0.0,1.0],"gradientClipRange":[1e-9,10000.0]});
     let mut checked=owned_graph::admit(&request["proposal"], &enrollment, &authority, &json!({}), b)?;

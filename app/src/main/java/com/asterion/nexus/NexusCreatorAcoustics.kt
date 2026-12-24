@@ -62,8 +62,14 @@ internal class NexusCreatorAcoustics {
             check();require(windows.size<NexusCreatorCurriculum.STEPS)
             val shift=if(count==1)span/2 else (span/(count-1))*i+(span%(count-1))*i/(count-1)
             val split=first+shift;val base=split-16
+            // The context/prediction tensors still use only their exact
+            // adjacent windows. A separate observed interval retains honest
+            // acoustic/prosody measurements for later alignment, not labels.
+            val intervalFirst=maxOf(0L,split-2400L);val intervalEnd=minOf(frames,split+2400L)
+            val measurement=NexusVoiceProsodyObservation.measure(FloatArray((intervalEnd-intervalFirst).toInt()){sample(intervalFirst+it)},hz)
+            val observed=p.copy(projection).put("observedAcoustics",measurement.put("firstFrame",intervalFirst).put("endFrame",intervalEnd))
             windows.add(Window(expected,hz,1,frames,split,
-                FloatArray(n){sample(split-n+it)},FloatArray(n){sample(split+it)},p.copy(projection)))
+                FloatArray(n){sample(split-n+it)},FloatArray(n){sample(split+it)},observed))
             val x=ArrayList<Number>();val y=ArrayList<Number>()
             for(j in base until split){
                 x.add(hz/192000f);x.add(sample(j));x.add(sample(j-1));x.add(sample(j-2));y.add(sample(j+1))

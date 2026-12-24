@@ -1459,12 +1459,14 @@ internal object NexusIntegratedExecutables {
                 }
                 requirePreservedScope(c,dir,identity,pin.profile,route,signal)
             }
-            require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
+            val transition=NexusVoiceTopologyTransition.matchesJournal(journal,current.binding,prior)
+            if(transition)require(report.has("voiceTopologyTransition")&&p.same(report.getJSONObject("voiceTopologyTransition"),journal.getJSONObject("voiceTopologyTransition")))
+            else require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             val recovered=journal.optJSONObject("recoveryBase")
             if(recovered!=null){NexusLearningRecovery.requireBase(recovered)
                 require(recovered.getString("sourceRevision")==current.binding.revision&&
                     recovered.getString("sourceNamespace")==current.binding.namespace)}
-            else require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
+            else if(!transition)require(journal.has("optimizerRestart")==prior.optBoolean("weightsOnly"))
             NexusPairedDecision.verify(report)
             require(p.same(next,report.getJSONObject("frozenCases")))
             if(visual){

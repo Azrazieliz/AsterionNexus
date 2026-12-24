@@ -191,6 +191,16 @@ internal object NexusFullAcquisition {
         p.integer(row,"maximumStorageBytes",maximum,maximum)
         for (flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(flag) == false)
+        val acousticParent=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").optJSONObject("acousticInitialization")
+        if(acousticParent!=null){
+            require(route.profile=="E06")
+            val inherited=row.getJSONObject("refinementBase")
+            require(inherited.getString("requestSha256")==acousticParent.getString("requestSha256")&&
+                inherited.getString("checkpointSha256")==acousticParent.getString("checkpointSha256")&&
+                inherited.getJSONObject("capacityMigration").getString("schema")=="asterion.e06-acoustic-bootstrap-transfer/1"){
+                "The actual full Voice optimizer did not initialize from the selected acoustic foundation."
+            }
+        }
         matrices.observe(request,row)
         val checked = row.getJSONObject("checkpoint")
         val last = row.getJSONObject("last")

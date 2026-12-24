@@ -19,7 +19,8 @@ internal object NexusAudioStudySheet {
 
     data class Preview(
         val profile: String, val sheetSha: String, val recordings: List<Pair<String, String>>,
-        val start: Long, val end: Long, val boundaries: String, val allowance: Long
+        val start: Long, val end: Long, val boundaries: String, val allowance: Long,
+        val voiceTopology:NexusVoiceIntake.Topology?=null
     ) {
         fun excerptLabel(kind: NexusAudioExcerpt.Kind, sha: String, now: Long): String {
             if (now < start || now >= end) return "Check the study sheet again. Its permission is not current."
@@ -46,7 +47,7 @@ internal object NexusAudioStudySheet {
             }
             "E06" -> NexusVoiceApproval.read(raw, independentOwnerPin, now).let {
                 Preview(profile, it.sheetSha, listOf("Speech" to it.speech, "Singing" to it.singing),
-                    it.start, it.end, it.boundaries, it.maximumStorageBytes)
+                    it.start, it.end, it.boundaries, it.maximumStorageBytes,it.topology)
             }
             else -> throw IllegalArgumentException()
         }

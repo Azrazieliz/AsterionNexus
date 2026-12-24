@@ -46,7 +46,7 @@ internal object NexusRetainedTrainingIntake {
             when(profile){
                 "E03","E04"->NexusSpatialForeground.restore(c,profile,refs,context,signal)
                 "E05"->NexusSoundForeground.restore(c,refs,context,signal)
-                "E06"->NexusVoiceForeground.restore(c,refs,context,signal)
+                "E06"->NexusVoiceForeground.restore(c,refs,context,signal,row.optJSONObject("acousticParent")?.let(NexusVoiceIntake.Parent::read))
                 "E08"->NexusRecognitionForeground.restore(c,refs,context,row.getLong("maximum"),signal)
                 "E09"->NexusCreatorForeground.restore(c,refs,context,signal)
                 else->error("The exact foreground intake is required.")

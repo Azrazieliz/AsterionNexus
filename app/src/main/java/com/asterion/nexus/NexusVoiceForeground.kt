@@ -16,6 +16,7 @@ internal class NexusVoiceForeground private constructor(
     override val binding = reviewed.pin.binding
     override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
     override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(reviewed.sheet,reviewed.speech,reviewed.singing),reviewed.owner)
+        .apply{reviewed.pin.parent?.let{put("acousticParent",it.wire())}}
 
     class Review internal constructor(
         val owner: String, val sheet: Uri, val speech: Uri, val singing: Uri,
@@ -45,31 +46,45 @@ internal class NexusVoiceForeground private constructor(
         private fun read(c: Context, speech: Uri, singing: Uri, permission: NexusVoiceApproval, signal: CancellationSignal) =
             listOf(speech, singing).mapIndexed { i, uri ->
                 require(permission.current(System.currentTimeMillis()))
-                val wave = bytes(c, uri, signal, NexusVoiceIntake.WAVE_BYTES)
+                val wave = bytes(c, uri, signal, permission.topology.waveBytes)
                 require(NexusVoiceIntake.hash(wave) == if (i == 0) permission.speech else permission.singing)
                 NexusVoiceIntake.Source(uri.toString(), wave)
             }
 
         private fun retainedReview(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal,
-                                   saved:NexusAudioStudySelection.Saved?=null):Review{
+                                   saved:NexusAudioStudySelection.Saved?=null,parent:NexusVoiceIntake.Parent?=saved?.voiceParent):Review{
             require(refs.size==3&&refs.distinct().size==3)
             val (sheet,speech,singing)=refs
             val permission=permit(c,sheet,owner,signal)
             saved?.requireSheet(permission.sheetSha,permission.scopeSha)
             val sources=read(c,speech,singing,permission,signal)
-            val pin=NexusVoiceIntake.inspect(sources,permission)
+            val pin=NexusVoiceIntake.inspect(sources,permission,parent)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
             return Review(owner,sheet,speech,singing,permission,pin)
         }
 
-        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal):NexusVoiceForeground=
-            retainedReview(c,refs,owner,signal).start(signal)
+        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal,parent:NexusVoiceIntake.Parent?=null):NexusVoiceForeground=
+            retainedReview(c,refs,owner,signal,parent=parent).start(signal)
 
         fun reopenReview(c:Context,saved:NexusAudioStudySelection.Saved,signal:CancellationSignal):Review{
             require(saved.profile=="E06")
             val refs=NexusRetainedTrainingIntake.documents(c,saved.continuation(),signal)
             return retainedReview(c,refs,saved.owner,signal,saved).also{saved.requireSame(NexusAudioStudySelection.voice(it))}
+        }
+
+        private fun acousticFoundation(c:Context,permission:NexusVoiceApproval,signal:CancellationSignal):NexusVoiceIntake.Parent?{
+            if(permission.topology!=NexusVoiceIntake.library)return null
+            val previous=NexusIntegratedExecutables.operationalJournal(c,"E06")
+            if(previous!=null&&NexusCreatorTraining.fullVoiceTopology(c,previous.getString("job"),signal)=="nexus.voice.library48k.v2")return null
+            val scope=NexusLibraryNativeTraining.exactSource("",NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c)))?:return null
+            if(NexusArtworkTrainingSetup.voiceAcousticConsent(c,scope.account)==null)return null
+            val parent=NexusArtworkPartitions.latestVoiceAcousticParent(c,scope.account)?:return null
+            NexusCreatorDrafts(c,parent.job).exclusive{
+                val actual=NexusCreatorTraining.acousticTerminal(c,parent.job,signal)
+                require(actual.getString("requestSha256")==parent.request&&actual.getString("checkpointSha256")==parent.checkpoint)
+            }
+            return parent
         }
 
         fun inspect(c: Context, sheet: Uri, owner: String, speech: Uri, singing: Uri, signal: CancellationSignal,
@@ -85,7 +100,7 @@ internal class NexusVoiceForeground private constructor(
                 NexusRetainedRead.retain(c, uri)
             }
             val sources = read(c, speech, singing, permission, signal)
-            val pin = NexusVoiceIntake.inspect(sources, permission)
+            val pin = NexusVoiceIntake.inspect(sources, permission,acousticFoundation(c,permission,signal))
             NexusCreatorSpans.review(c,"E06",pin.job,permission.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
@@ -109,8 +124,8 @@ internal class NexusVoiceForeground private constructor(
 
     override fun prepare(c: Context, signal: CancellationSignal): JSONObject {
         val (current, sources) = reopen(c, signal)
-        val graphs = ByteArray(NexusVoiceIntake.GRAPH_BYTES)
-        DataInputStream(c.assets.open(NexusVoiceIntake.ASSET)).use {
+        val graphs = ByteArray(current.topology.graphBytes)
+        DataInputStream(c.assets.open(current.topology.asset)).use {
             it.readFully(graphs)
             require(it.read() == -1)
         }

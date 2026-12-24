@@ -95,6 +95,7 @@ internal object NexusVoiceCloudAcoustics {
                 }
                 val request=if(stored==null){
                     boundary();val course=NexusCreatorCurriculum(job,"E06",binding,roots.size)
+                    val observer=NexusVoiceObservations.retained(c,signal)
                     NexusCorpusClient.embedded(c).use{client->NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),2L*1024*1024*1024).use{store->
                         store.requireObservedAdmission(client,inventory,snapshot)
                         for(row in batch.entries){
@@ -113,6 +114,8 @@ internal object NexusVoiceCloudAcoustics {
                                     };out.flush();out.fd.sync()}
                                     require(received==extent&&NexusOriginalStore.matches(file,extent,sha){signal.throwIfCanceled()})
                                     course.add(sha){count,emit->NexusVoiceAcousticInput.captureFile(c,file,sha,extent,course,count,signal,::current,emit)}
+                                    if(observer!=null)NexusVoiceObservations.observe(c,observer,file,sha,extent,
+                                        promoted.getJSONObject("verifiedAsset").getString("mime"),signal,::current)
                                     current()
                                 }
                             }finally{file.delete()}

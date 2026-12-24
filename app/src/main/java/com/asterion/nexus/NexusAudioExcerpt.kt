@@ -14,18 +14,21 @@ import java.security.MessageDigest
  * gain changes, hidden padding or automatic selection of study/evaluation data. */
 internal object NexusAudioExcerpt {
     private val p=NexusCorpusProtocol
-    private const val LAST=(0xffff_ffffL-36)/4
-    enum class Kind(val title:String,val rate:Int,val size:Int){
+    enum class Kind(val title:String,val rate:Int,val size:Int,val channels:Int=2,val variable:Boolean=false){
         SOUND("Sound",NexusSoundIntake.RATE,NexusSoundIntake.FRAMES),
-        SPEECH("Speech",8000,NexusVoiceIntake.FRAMES),
-        SINGING("Singing",8000,NexusVoiceIntake.FRAMES)
+        SPEECH("Speech",8000,NexusVoiceIntake.FRAMES,variable=true),
+        SINGING("Singing",8000,NexusVoiceIntake.FRAMES),
+        SPEECH_48K("Speech",48000,48000,1,true),
+        SINGING_48K("Singing",48000,48000,1);
+        val stride get()=channels*2
+        val last get()=(0xffff_ffffL-36)/stride
     }
     data class Range(val kind:Kind,val first:Long,val count:Int){
         init {
-            require(count in 1..kind.size&&(kind==Kind.SPEECH||count==kind.size)){
-                "Use the full study length, or 1–1,536 frames for speech."
+            require(count in 1..kind.size&&(kind.variable||count==kind.size)){
+                "Use the full study length, or 1–${kind.size} frames for speech."
             }
-            require(first in 0..LAST-count){"Choose a start within a standard WAV."}
+            require(first in 0..kind.last-count){"Choose a start within a standard WAV."}
         }
         val end get()=first+count
     }
@@ -36,24 +39,24 @@ internal object NexusAudioExcerpt {
         }
         val units=if(ms)kind.rate/1000 else 1
         val first=number(start)
-        require(first<=LAST/units){"Choose a start within a standard WAV."}
-        val count=if(kind==Kind.SPEECH)number(length).also{require(it in 1L..kind.size.toLong()){
-            "Use 1–1,536 frames of speech."
+        require(first<=kind.last/units){"Choose a start within a standard WAV."}
+        val count=if(kind.variable)number(length).also{require(it in 1L..kind.size.toLong()){
+            "Use 1–${kind.size} frames of speech."
         }}.toInt() else kind.size
         return Range(kind,first*units,count)
     }
-    private fun header(rate:Int,frames:Long):ByteArray {
-        require(frames in 1L..LAST)
-        val data=frames*4
+    private fun header(kind:Kind,frames:Long):ByteArray {
+        require(frames in 1L..kind.last)
+        val data=frames*kind.stride;val rate=kind.rate
         return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply{
             put(p.utf8("RIFF"));putInt((36L+data).toInt());put(p.utf8("WAVEfmt "));putInt(16)
-            putShort(1);putShort(2);putInt(rate);putInt(rate*4);putShort(4);putShort(16)
+            putShort(1);putShort(kind.channels.toShort());putInt(rate);putInt(rate*kind.stride);putShort(kind.stride.toShort());putShort(16)
             put(p.utf8("data"));putInt(data.toInt())
         }.array()
     }
     class Clip(val range:Range,val originalFrames:Long,val originalSha:String,val sha:String,val pcmPeak:Int,
                private val retained:ByteArray){
-        val originalBytes get()=44L+originalFrames*4
+        val originalBytes get()=44L+originalFrames*range.kind.stride
         fun wave():ByteArray=retained.copyOf()
         fun verify(other:Clip){
             require(range==other.range&&originalFrames==other.originalFrames&&originalSha==other.originalSha&&
@@ -66,15 +69,15 @@ internal object NexusAudioExcerpt {
         val h=ByteArray(44)
         DataInputStream(input).readFully(h)
         val data=ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN).getInt(40).toLong() and 0xffff_ffffL
-        val frames=data/4
-        require(data%4L==0L&&frames in 1L..LAST&&h.contentEquals(header(range.kind.rate,frames))){
-            "Use a standard 44-byte-header, stereo PCM16 WAV at ${range.kind.rate} Hz. No other chunks are accepted."
+        val stride=range.kind.stride;val frames=data/stride
+        require(data%stride==0L&&frames in 1L..range.kind.last&&h.contentEquals(header(range.kind,frames))){
+            "Use a standard 44-byte-header, ${range.kind.channels}-channel PCM16 WAV at ${range.kind.rate} Hz. No other chunks are accepted."
         }
         require(range.end<=frames){"The recording has $frames frames. Choose an earlier interval."}
         require(range.count.toLong()!=frames){"That is already a complete study-sized WAV. Use the original with its approval."}
         val digest=MessageDigest.getInstance("SHA-256").apply{update(h)}
-        val selected=ByteArray(44+range.count*4)
-        header(range.kind.rate,range.count.toLong()).copyInto(selected)
+        val selected=ByteArray(44+range.count*stride)
+        header(range.kind,range.count.toLong()).copyInto(selected)
         val block=ByteArray(64*1024)
         var used=0L
         var copied=0
@@ -83,8 +86,8 @@ internal object NexusAudioExcerpt {
             val n=input.read(block,0,minOf(block.size.toLong(),data-used).toInt())
             require(n>0){"The source WAV ends before its declared length."}
             digest.update(block,0,n)
-            val lo=maxOf(used,range.first*4)
-            val hi=minOf(used+n,range.end*4)
+            val lo=maxOf(used,range.first*stride)
+            val hi=minOf(used+n,range.end*stride)
             if(hi>lo){
                 block.copyInto(selected,44+copied,(lo-used).toInt(),(hi-used).toInt())
                 copied+=(hi-lo).toInt()
@@ -92,7 +95,7 @@ internal object NexusAudioExcerpt {
             used+=n
         }
         check()
-        require(input.read()==-1&&copied==range.count*4){"The source WAV has unaccounted bytes."}
+        require(input.read()==-1&&copied==range.count*stride){"The source WAV has unaccounted bytes."}
         val parent=p.hex(digest.digest())
         val sha=p.hex(digest.digest(selected))
         val pcm=ByteBuffer.wrap(selected).order(ByteOrder.LITTLE_ENDIAN)

@@ -17,25 +17,45 @@ internal object NexusVoiceIntake {
     const val GRAPH_BYTES = 219658
     const val FRAMES = 1536
     const val WAVE_BYTES = 44 + FRAMES * 4
+    /** Exact selected signed graph profiles. The legacy experiment stays
+     * reopenable. The library production topology shares the acquired 48 kHz
+     * acoustic/codec parameter dimensions and uses a one-second native window. */
+    data class Topology(val asset:String,val sha:String,val graphBytes:Int,val rate:Int,val channels:Int,
+                        val frames:Int,val phones:Int,val tokens:Int,val context:Int,val width:Int,
+                        val latent:Int,val latentFrames:Int,val maximumSampleBytes:Int,val maximumObservationBytes:Int){
+        val waveBytes:Int get()=44+frames*channels*2
+    }
+    val legacy=Topology(ASSET,TEMPLATE,GRAPH_BYTES,8000,2,FRAMES,4,384,512,4,2,768,1 shl 20,65536)
+    val library=Topology("asterion/voice-graphs-library48k-v2.json","c7514afc8a12100cad82e70733c916f3a1eb6582ae174f8172cc6202211ba9fa",
+        268857,48000,1,48000,32,1024,2048,8,4,24000,4 shl 20,3 shl 20)
+    fun topology(sha:String)=listOf(legacy,library).singleOrNull{it.sha==sha}?:error("Unknown owned Voice acquisition topology.")
     const val STEPS = 16
     const val SLICE = 4
     private val p = NexusCorpusProtocol
     val roles = listOf("phonology", "singing-score", "singing-alignment", "vocal-identity-construction",
         "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow")
     data class Source(val reference: String, val wave: ByteArray)
-    data class Pin(val job: String, val binding: String, val speech: String, val singing: String)
+    data class Parent(val job:String,val request:String,val checkpoint:String){
+        init{require(p.uuid.matches(job)&&p.sha.matches(request)&&p.sha.matches(checkpoint))}
+        fun wire()=JSONObject().put("job",job).put("requestSha256",request).put("checkpointSha256",checkpoint)
+        companion object{fun read(row:JSONObject)=Parent(row.getString("job"),row.getString("requestSha256"),row.getString("checkpointSha256"))}
+    }
+    data class Pin(val job: String, val binding: String, val speech: String, val singing: String,val parent:Parent?=null)
     private data class Bank(val pin: Pin, val pages: JSONArray, val assets: JSONObject, val roots: JSONArray)
 
     fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-    private fun frames(raw: ByteArray, sung: Boolean): Int {
-        require(raw.size in 48..WAVE_BYTES && (raw.size - 44) % 4 == 0 && (!sung || raw.size == WAVE_BYTES))
+    private fun frames(raw: ByteArray, sung: Boolean,top:Topology): Int {
+        val stride=top.channels*2
+        require(raw.size in (44+stride)..top.waveBytes && (raw.size - 44) % stride == 0 && expectedWindow(raw,sung,top))
         val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
         fun tag(s: String) = s.all { b.get().toInt() == it.code }
         require(tag("RIFF") && b.int == raw.size - 8 && tag("WAVEfmt ") && b.int == 16 &&
-            b.short.toInt() == 1 && b.short.toInt() == 2 && b.int == 8000 && b.int == 32000 &&
-            b.short.toInt() == 4 && b.short.toInt() == 16 && tag("data") && b.int == raw.size - 44)
-        return (raw.size - 44) / 4
+            b.short.toInt() == 1 && b.short.toInt() == top.channels && b.int == top.rate && b.int == top.rate*stride &&
+            b.short.toInt() == stride && b.short.toInt() == 16 && tag("data") && b.int == raw.size - 44)
+        return (raw.size - 44) / stride
     }
+
+    private fun expectedWindow(raw:ByteArray,sung:Boolean,top:Topology)=!sung||raw.size==top.waveBytes
 
     private fun exact(value: JSONObject, vararg fields: String) {
         require(value.keys().asSequence().toSet() == fields.toSet())
@@ -54,7 +74,7 @@ internal object NexusVoiceIntake {
 
     /** The native verifier reconstructs the exact signed UTF-8 envelope.
      * Teacher bytes must not be reserialized through JSONObject. */
-    private fun sequence(raw: String, role: String): JSONObject {
+    private fun sequence(raw: String, role: String,top:Topology): JSONObject {
         val pair = Json.parseToJsonElement(raw).jsonObject
         val context = pair.getValue("captured_context").jsonObject
         val label = pair.getValue("value").jsonObject
@@ -66,12 +86,12 @@ internal object NexusVoiceIntake {
             return field(listOf(1, n), JSONArray(data + List(n - data.size) { fill }), true)
         }
         val answer = tokens(label.toString())
-        return JSONObject().put("brief_tokens", literal(listOf(1) + tokens(context.toString()) + 2, 512))
-            .put("tokens", literal(listOf(1) + answer, 384))
-            .put("targets", literal(answer + 2, 384, -100))
+        return JSONObject().put("brief_tokens", literal(listOf(1) + tokens(context.toString()) + 2, top.context))
+            .put("tokens", literal(listOf(1) + answer, top.tokens))
+            .put("targets", literal(answer + 2, top.tokens, -100))
     }
 
-    private fun controls(raw: String, component: String, wave: String, phones: Set<Int>, hop: Int): JSONObject {
+    private fun controls(raw: String, component: String, wave: String, phones: Set<Int>, hop: Int,top:Topology): JSONObject {
         val doc = JSONObject(raw)
         exact(doc, "schema", "component", "waveSha256", "observations")
         require(doc.get("schema") == "asterion.voice-controls/1" &&
@@ -86,26 +106,26 @@ internal object NexusVoiceIntake {
             require(Json.parseToJsonElement(p.canonical(values)) == spelling.getValue(name))
             result.put(name, field(dims.toList(), values, name in setOf("phones", "brief_tokens", "register")))
         }
-        bind("phones", 1, 4)
-        bind("brief_tokens", 1, 512)
+        bind("phones", 1, top.phones)
+        bind("brief_tokens", 1, top.context)
         val performance = component == "performance"
         if (performance) {
             for (name in listOf("log_duration", "phone_valid", "log_hz", "voiced", "effort", "register",
-                "observed_log_note_ratio", "note_valid")) bind(name, 1, 4)
-            bind("acoustic", 1, 4, 4)
-            bind("acoustic_valid", 1, 4, 4)
+                "observed_log_note_ratio", "note_valid")) bind(name, 1, top.phones)
+            bind("acoustic", 1, top.phones, top.width)
+            bind("acoustic_valid", 1, top.phones, top.width)
         } else {
-            bind("start", 1, 4)
-            bind("end", 1, 4)
-            bind("identity", 1, 4, 4)
+            bind("start", 1, top.phones)
+            bind("end", 1, top.phones)
+            bind("identity", 1, top.phones, top.width)
             bind("time", 1)
-            for (name in listOf("source", "state", "target_velocity")) bind(name, 1, 2, 768)
+            for (name in listOf("source", "state", "target_velocity")) bind(name, 1, top.latent, top.latentFrames)
         }
         require(measured.length() == result.length())
         val ids = measured.getJSONArray("phones")
         var padded = false
         var last = 0.0
-        for (i in 0..3) {
+        for (i in 0 until top.phones) {
             val id = ids.getInt(i)
             require(if (id == 0) i != 0 else !padded && id in phones)
             padded = padded || id == 0
@@ -114,19 +134,21 @@ internal object NexusVoiceIntake {
             } else if (!padded) {
                 val start = measured.getJSONArray("start").getDouble(i)
                 val end = measured.getJSONArray("end").getDouble(i)
-                require(start >= last && end > start && end * hop <= FRAMES)
+                require(start >= last && end > start && end * hop <= top.frames)
                 last = end
             }
         }
         return result
     }
 
-    private fun open(inputs: List<Source>, permit: NexusVoiceApproval): Bank {
+    private fun open(inputs: List<Source>, permit: NexusVoiceApproval,parent:Parent?=null): Bank {
         require(inputs.size == 2 && inputs.map { it.reference }.distinct().size == 2)
         val speech = inputs[0]
         val sung = inputs[1]
-        val extent = frames(speech.wave, false)
-        frames(sung.wave, true)
+        val top=permit.topology
+        require(parent==null||top==library)
+        val extent = frames(speech.wave, false,top)
+        frames(sung.wave, true,top)
         require(hash(speech.wave) == permit.speech && hash(sung.wave) == permit.singing)
         val catalog = JSONObject()
         val pages = JSONArray()
@@ -150,7 +172,7 @@ internal object NexusVoiceIntake {
                         exact(doc, "schema", "waveSha256", "transcription")
                         val observed = doc.getJSONObject("transcription")
                         val text = observed.get("text") as String
-                        require(text.isNotBlank() && p.utf8(p.canonical(observed)).size < 384)
+                        require(text.isNotBlank() && p.utf8(p.canonical(observed)).size < top.tokens)
                         val events = observed.getJSONArray("events")
                         require(events.length() > 0)
                         var previous = 0
@@ -163,15 +185,15 @@ internal object NexusVoiceIntake {
                     } else {
                         exact(doc, "schema", "waveSha256", "phones")
                         val ids = doc.getJSONArray("phones")
-                        require(ids.length() in 1..4 && (0 until ids.length()).all { (ids.get(it) as Int) in permit.phones })
+                        require(ids.length() in 1..top.phones && (0 until ids.length()).all { (ids.get(it) as Int) in permit.phones })
                     }
                     evidence.put(permit.speech).put(sha)
                     page.put("voice", JSONObject().put("waveHex", speechHex).put("annotationUtf8", raw))
                 } else {
                     evidence.put(sha)
                     catalog.put(sha, raw)
-                    page.put("fields", if (i < 4) sequence(raw, role)
-                        else controls(raw, role, permit.singing, permit.phones, permit.hop))
+                    page.put("fields", if (i < 4) sequence(raw, role,top)
+                        else controls(raw, role, permit.singing, permit.phones, permit.hop,top))
                 }
             }
             pages.put(page.put("evidence", evidence))
@@ -181,28 +203,30 @@ internal object NexusVoiceIntake {
             .put("phone_inventory", JSONArray(permit.inventory)).put("acoustic_hop_samples", permit.hop)
             .put("initialVoice", voice)
         val binding = p.digest(JSONObject().put("schema", "nexus.voice.local-evidence/1").put("profile", "E06")
-            .put("scope", permit.scopeSha).put("template", TEMPLATE)
+            .put("scope", permit.scopeSha).put("template", top.sha)
             .put("references", JSONArray(inputs.map { p.digest(it.reference) }))
-            .put("originals", JSONArray(roots.sorted())))
+            .put("originals", JSONArray(roots.sorted())).apply{parent?.let{put("acousticInitialization",it.wire())}})
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
-        return Bank(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, permit.speech, permit.singing),
+        return Bank(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, permit.speech, permit.singing,parent),
             pages, assets, JSONArray(roots.sorted()))
     }
 
-    fun inspect(inputs: List<Source>, permit: NexusVoiceApproval) = open(inputs, permit).pin
+    fun inspect(inputs: List<Source>, permit: NexusVoiceApproval,parent:Parent?=null) = open(inputs, permit,parent).pin
 
     fun request(asset: ByteArray, inputs: List<Source>, permit: NexusVoiceApproval, approved: Pin): JSONObject {
-        require(asset.size == GRAPH_BYTES && hash(asset) == TEMPLATE)
-        val bank = open(inputs, permit)
+        val top=permit.topology
+        require(asset.size == top.graphBytes && hash(asset) == top.sha)
+        val bank = open(inputs, permit,approved.parent)
         require(bank.pin == approved)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
+            .apply{approved.parent?.let{put("acousticInitialization",it.wire())}}
         val plan = JSONObject().put("steps", STEPS).put("checkpoint_every", SLICE)
             .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
-            .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", 1 shl 20)
+            .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", top.maximumSampleBytes)
             .put("device", "cpu").put("stages", template.getJSONArray("stages"))
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("profile", "E06")
             .put("job", approved.job).put("samples", bank.pages)

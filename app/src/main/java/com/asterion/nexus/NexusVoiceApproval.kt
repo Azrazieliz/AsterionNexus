@@ -12,12 +12,12 @@ internal class NexusVoiceApproval private constructor(
     val scopeSha: String, val sheetSha: String, val boundaries: String,
     val start: Long, val end: Long, val speech: String, val singing: String,
     val inventory: String, val phones: Set<Int>, val hop: Int, val observations: Map<String, String>,
-    val maximumStorageBytes: Long
+    val maximumStorageBytes: Long,val topology:NexusVoiceIntake.Topology
 ) {
     fun current(now: Long) = now >= start && now < end
 
     companion object {
-        const val MAX_BYTES = 192 * 1024
+        const val MAX_BYTES = 4 * 1024 * 1024
         private val p = NexusCorpusProtocol
         private val evidence = setOf("sha256", "source", "identity", "work", "lineage", "rightsReceipt")
         private fun JSONObject.exact(names: Set<String>) = require(keys().asSequence().toSet() == names)
@@ -58,7 +58,9 @@ internal class NexusVoiceApproval private constructor(
                 "boundaries", "steps", "checkpoint", "maximumStorageBytes"))
             require(q.get("schema") == "nexus.initial-voice-selection/1" && q.get("profile") == "E06" &&
                 q.get("scope") == "unsealed-private-voice-construction-and-study-retention" &&
-                q.pin("ownerSpkiPin") == independentOwnerPin && q.pin("template") == NexusVoiceIntake.TEMPLATE)
+                q.pin("ownerSpkiPin") == independentOwnerPin)
+            val topology=NexusVoiceIntake.topology(q.pin("template"))
+            if(topology==NexusVoiceIntake.legacy)require(bytes.size<=192*1024)
             p.integer(q, "steps", 16, 16)
             p.integer(q, "checkpoint", 4, 4)
             val maximum = NexusCreatorSpans.scopeMaximum(q)
@@ -103,7 +105,7 @@ internal class NexusVoiceApproval private constructor(
                 val wave = if (role == "speech-transcription" || role == "acoustic-alignment") speech else singing
                 require(row.get("component") == role && row.get("waveSha256") == wave)
                 val original = row.get("originalUtf8") as String
-                require(p.utf8(original).size in 1..65536 && p.digest(original) == roots(row, train))
+                require(p.utf8(original).size in 1..topology.maximumObservationBytes && p.digest(original) == roots(row, train))
                 document(original)
                 labels[role] = original
             }
@@ -127,7 +129,7 @@ internal class NexusVoiceApproval private constructor(
                 roots(row, excluded)
             }
             require(protected.distinct().size == protected.size && train.none { it in excluded })
-            val hop = p.integer(q, "acoustic_hop_samples", 1, NexusVoiceIntake.FRAMES.toLong()).toInt()
+            val hop = p.integer(q, "acoustic_hop_samples", 1, topology.frames.toLong()).toInt()
             val inventory = q.getJSONArray("phone_inventory")
             require(inventory.length() in 1..263 && p.utf8(inventory.toString()).size <= 32768)
             val phones = (0 until inventory.length()).map {
@@ -140,7 +142,7 @@ internal class NexusVoiceApproval private constructor(
             }.toSet()
             require(phones.size == inventory.length())
             return NexusVoiceApproval(p.digest(signed), p.digest(text), limits, start, end, speech, singing,
-                inventory.toString(), phones, hop, labels.toMap(), maximum)
+                inventory.toString(), phones, hop, labels.toMap(), maximum,topology)
         }
     }
 }
